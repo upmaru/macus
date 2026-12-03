@@ -8,7 +8,7 @@ Lets unmodified Docker clients use Macus through its authenticated gateway, with
 
 ### Requirement: Gateway transport
 
-The gateway SHALL offer a `transport` setting of `ssl` or `teals`, read at server start and defaulting to `ssl`. Both SHALL use the same port, certificate and key files, trust store, ALPN and TLS 1.3, and present a client's certificate to gateway policy alike. Changing it MUST NOT change trust or workload data. On `teals`, Incus, runtime and MCP behaviour SHALL be unchanged, WebSockets SHALL still end on the client's `close_notify`, and revocation SHALL end streams within the same interval. On `ssl`, Docker routes MUST NOT be served.
+The gateway SHALL offer a `transport` setting of `ssl` or `teals`, read at server start and defaulting to `ssl`. Both SHALL use the same port, certificate and key files, trust store, ALPN and TLS 1.3, and present a client's certificate to gateway policy alike. Changing it MUST NOT change trust or workload data. On `teals`, Incus, runtime and MCP behaviour SHALL be unchanged, WebSockets SHALL still end on the client's `close_notify`, and revocation SHALL end streams within the same interval. On `ssl`, Docker routes MUST NOT be served. Selecting `teals` SHALL be refused, naming the key, when the gateway's certificate key is one `teals` cannot use, and enrolled client certificates whose keys `teals` cannot verify SHALL be reported before the switch. A server configured for `teals` with such a key SHALL fail its gateway preflight and MUST NOT fall back to `ssl`.
 
 #### Scenario: Incus client across a switch
 
@@ -19,6 +19,11 @@ The gateway SHALL offer a `transport` setting of `ssl` or `teals`, read at serve
 
 - **WHEN** the gateway runs on `ssl` and a client requests `/v1.57/containers/json`
 - **THEN** it returns its unknown-path failure and no request reaches the engine
+
+#### Scenario: Operator key teals cannot use
+
+- **WHEN** the gateway uses an operator certificate with a P-521 key and `teals` is selected
+- **THEN** the setting is refused naming the key, and the gateway stays on `ssl`
 
 #### Scenario: Rollback
 
