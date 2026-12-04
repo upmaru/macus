@@ -147,10 +147,31 @@ defmodule Macus.Proxy.Trust do
   """
   @spec lookup(store(), binary(), DateTime.t()) :: {:ok, map()} | :error
   def lookup(store, der, now) when is_binary(der) do
-    fingerprint = fingerprint(der)
+    case snapshot(store) do
+      {:ok, snapshot} -> lookup_in(snapshot, der, now)
+      {:error, _} -> :error
+    end
+  end
 
+  def lookup(_store, _der, _now), do: :error
+
+  @typedoc "`entries/1` indexed by fingerprint, read once (`snapshot/1`)."
+  @opaque snapshot :: %{String.t() => map()}
+
+  @doc """
+  Reads the store once for checking many certificates (`lookup_in/3`,
+  `lookup_in/4`): the entries of `entries/1` indexed by fingerprint.
+  """
+  @spec snapshot(store()) :: {:ok, snapshot()} | {:error, atom()}
+  def snapshot(store) do
     with {:ok, entries} <- entries(store),
-         %{} = entry <- Enum.find(entries, &(&1["fingerprint"] == fingerprint)),
+         do: {:ok, Map.new(entries, &{&1["fingerprint"], &1})}
+  end
+
+  @doc "As `lookup/3`, against a snapshot."
+  @spec lookup_in(snapshot(), binary(), DateTime.t()) :: {:ok, map()} | :error
+  def lookup_in(snapshot, der, now) when is_map(snapshot) and is_binary(der) do
+    with %{} = entry <- Map.get(snapshot, fingerprint(der)),
          {:ok, ^der} <- der(entry["certificate"]),
          true <- valid_at?(der, now) do
       {:ok, entry}
@@ -159,7 +180,13 @@ defmodule Macus.Proxy.Trust do
     end
   end
 
-  def lookup(_store, _der, _now), do: :error
+  def lookup_in(_snapshot, _der, _now), do: :error
+
+  @doc "As `lookup/4`, against a snapshot."
+  @spec lookup_in(snapshot(), binary(), DateTime.t(), scope()) ::
+          {:ok, map()} | {:error, :forbidden | :unauthenticated}
+  def lookup_in(snapshot, der, now, scope) when scope in @scopes,
+    do: scoped(lookup_in(snapshot, der, now), scope)
 
   @doc """
   As `lookup/3`, and the entry must hold `scope`: `{:error, :forbidden}`
@@ -168,15 +195,13 @@ defmodule Macus.Proxy.Trust do
   """
   @spec lookup(store(), binary(), DateTime.t(), scope()) ::
           {:ok, map()} | {:error, :forbidden | :unauthenticated}
-  def lookup(store, der, now, scope) when scope in @scopes do
-    case lookup(store, der, now) do
-      {:ok, entry} ->
-        if scope in entry["scopes"], do: {:ok, entry}, else: {:error, :forbidden}
+  def lookup(store, der, now, scope) when scope in @scopes,
+    do: scoped(lookup(store, der, now), scope)
 
-      :error ->
-        {:error, :unauthenticated}
-    end
-  end
+  defp scoped({:ok, entry}, scope),
+    do: if(scope in entry["scopes"], do: {:ok, entry}, else: {:error, :forbidden})
+
+  defp scoped(:error, _scope), do: {:error, :unauthenticated}
 
   # Changing
 

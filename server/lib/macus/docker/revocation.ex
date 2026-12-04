@@ -7,8 +7,9 @@ defmodule Macus.Docker.Revocation do
   Native Incus exchanges recheck their grant themselves. Docker relays and
   long Plug responses do not, so this process sweeps the Docker relay
   registry (`Opsmaru.Containers.Docker.Relays`, a duplicate-key `Registry`)
-  every `interval` (default 1 s). Each key there is a `Macus.Docker.Peer`;
-  one that `Macus.Docker.Peer.valid?/3` refuses is cancelled with
+  every `interval` (default 1 s). Each key there is a `Macus.Docker.Peer`.
+  A sweep reads trust once (`Macus.Proxy.Trust.snapshot/1`), and a key that
+  `Macus.Docker.Peer.valid_in?/3` refuses against it is cancelled with
   `Relays.cancel/3`, which ends its raw relays at once and its Plug
   responses within about 1.5 s. A sweep and its cancellation therefore end
   a revoked certificate's streams within the gateway's 5 s revocation bound.
@@ -34,6 +35,7 @@ defmodule Macus.Docker.Revocation do
   use GenServer
 
   alias Macus.Docker.Peer
+  alias Macus.Proxy.Trust
   alias Opsmaru.Containers.Docker.Relays
 
   @interval 1_000
@@ -93,7 +95,8 @@ defmodule Macus.Docker.Revocation do
 
   defp run(state) do
     busy = MapSet.new(Map.values(state.cancelling))
-    revoked = Enum.reject(keys(state.registry), &(MapSet.member?(busy, &1) or valid?(state, &1)))
+    keys = Enum.reject(keys(state.registry), &MapSet.member?(busy, &1))
+    revoked = if keys == [], do: [], else: revoked(state, keys)
 
     cancelling =
       Enum.reduce(revoked, state.cancelling, fn key, acc ->
@@ -115,10 +118,14 @@ defmodule Macus.Docker.Revocation do
     ArgumentError -> []
   end
 
-  defp valid?(state, key) do
-    case state.store.() do
-      {:ok, store} -> Peer.valid?(store, key, state.clock.())
-      _ -> false
+  # One trust read and one clock reading per sweep, however many keys.
+  defp revoked(state, keys) do
+    with {:ok, store} <- state.store.(),
+         {:ok, snapshot} <- Trust.snapshot(store) do
+      now = state.clock.()
+      Enum.reject(keys, &Peer.valid_in?(snapshot, &1, now))
+    else
+      _ -> keys
     end
   end
 end

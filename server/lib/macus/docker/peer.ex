@@ -37,9 +37,21 @@ defmodule Macus.Docker.Peer do
 
   @doc "Whether gateway trust still grants `peer` the `docker` scope at `now`."
   @spec valid?(Trust.store(), term(), DateTime.t()) :: boolean()
-  def valid?(store, %__MODULE__{fingerprint: fingerprint, certificate: der}, now) do
-    match?({:ok, %__MODULE__{fingerprint: ^fingerprint}}, resolve(store, der, now))
+  def valid?(store, peer, now) do
+    case Trust.snapshot(store) do
+      {:ok, snapshot} -> valid_in?(snapshot, peer, now)
+      {:error, _} -> false
+    end
   end
 
-  def valid?(_store, _peer, _now), do: false
+  @doc "As `valid?/3`, against one `Macus.Proxy.Trust.snapshot/1` for many peers."
+  @spec valid_in?(Trust.snapshot(), term(), DateTime.t()) :: boolean()
+  def valid_in?(snapshot, %__MODULE__{fingerprint: fingerprint, certificate: der}, now) do
+    match?(
+      {:ok, %{"fingerprint" => ^fingerprint}},
+      Trust.lookup_in(snapshot, der, now, "docker")
+    )
+  end
+
+  def valid_in?(_snapshot, _peer, _now), do: false
 end

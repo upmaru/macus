@@ -116,6 +116,32 @@ defmodule Macus.Docker.RevocationTest do
     assert Revocation.sweep(server) == []
   end
 
+  test "a sweep reads trust once however many peers stream", context do
+    docker = peer!(context, context.docker)
+    kept = peer!(context, context.kept)
+    for _ <- 1..3, key <- [docker, kept], do: relay!(context.registry, key)
+    reads = :counters.new(1, [])
+
+    server =
+      start!(context,
+        store: fn ->
+          :counters.add(reads, 1, 1)
+          {:ok, context.store}
+        end
+      )
+
+    assert Revocation.sweep(server) == []
+    assert :counters.get(reads, 1) == 1
+
+    # No registered stream, no read.
+    stop_supervised!(Revocation)
+    stop_supervised!(context.registry)
+    start_supervised!({Registry, keys: :duplicate, name: context.registry})
+    server = start!(context, store: fn -> :counters.add(reads, 1, 1) && {:ok, context.store} end)
+    assert Revocation.sweep(server) == []
+    assert :counters.get(reads, 1) == 1
+  end
+
   test "an expired certificate's streams end", context do
     docker = peer!(context, context.docker)
     relay = relay!(context.registry, docker)
