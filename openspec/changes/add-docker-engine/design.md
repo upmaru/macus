@@ -78,7 +78,13 @@ Dispatch runs before the unknown-path fallback. All other paths keep their curre
 
 ### 2. Docker access is a certificate scope
 
-Gateway trust records a scope set for each enrolled client certificate. Existing Incus enrollments are recorded with `incus`. The Docker certificate is enrolled with `docker` only.
+Gateway trust records a scope set for each enrolled client certificate. Existing Incus enrollments are recorded with `incus`. The Docker certificate is enrolled with `docker` only. A certificate holds one scope.
+
+**One file per scope (task 3.2).** `incus` certificates stay in `server/trusted-certificates.json`, unchanged in shape. `docker` certificates are in `server/trusted-docker-certificates.json`. The scope is the file, not a field, because every Macus before scopes accepts unknown fields in a trust record: a `scopes` field in the shared file would make a downgraded Macus treat the Docker certificate as a full Incus client, and any field it rejects would make it trust nothing. With two files a downgraded Macus keeps its Incus clients and ignores the Docker ones. A fingerprint in both files makes trust refuse every certificate, as any other malformed store does.
+
+**Docker tokens are bound.** A token record with `"scopes": ["docker"]` must carry `client_fingerprint`; an unbound one makes the token store malformed. The native token is unchanged, and the scope is only in the owner's record. A Macus older than scopes ignores the field, so after a downgrade it would enroll a still-unredeemed Docker token as an Incus client. The token is bound to the key the owner's `macus` just generated and is redeemed at once (task 4.2 issues it for five minutes), so this needs a downgrade inside that window, and only ever grants the owner's own new key.
+
+**Listing.** `incus config trust list` and `remove` cover Docker certificates, so revocation uses the same command. The shared gateway answers only unrestricted client objects, so a Docker certificate is listed as an ordinary client, described as `Docker Engine API only (docker scope)` at enrollment. Gateway trust, not the listing, decides access, and an update keeps the scope.
 
 - Docker routes require an enrolled certificate with `docker`.
 - Native Incus routes require `incus`.
@@ -89,7 +95,7 @@ A certificate without the required scope is refused before dispatch, with a Dock
 The Swift client generates the Docker key pair (ECDSA P-384, owner-private) and enrolls the public certificate through the gateway's single-use enrollment with proof of the private key, using the local owner credential to mint the token. It then passes the files to `docker context create`. The client deletes its staged copies once Docker holds them.
 
 - **Why:** a Docker credential grants control of the engine, not the guest's Incus. Keeping the scopes apart lets the owner revoke either one alone and attributes access-log lines correctly. An Incus certificate gains nothing from also being a Docker credential, because Incus can already exec into the engine.
-- **Revocation:** Docker streams are gateway streams, so revoking the certificate closes active Docker streams within the existing revocation interval.
+- **Revocation:** Docker streams are gateway streams, so revoking the certificate closes active Docker streams within the existing revocation interval. Native exchanges recheck their own grant; Docker relays and Plug responses do not, so `Macus.Docker.Revocation` sweeps the Docker relay registry every second and cancels, with `Relays.cancel/3`, every key that is not a `Macus.Docker.Peer` gateway trust still grants `docker`: removed, expired, or unreadable from a safe store. The peer (fingerprint and DER) is the relay registry key, the raw `host_peer` and the Plug `:opsmaru_containers_peer`, so one cancel reaches every stream of a certificate.
 
 ### 3. One engine per state, in a dedicated project
 

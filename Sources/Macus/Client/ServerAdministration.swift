@@ -282,6 +282,7 @@ extension HumanPresentation {
     for token in tokens {
       heading("\n" + token.id)
       field("Name", token.name)
+      field("Scope", token.scope.rawValue)
       field("Status", trustStatus(token, now: now))
       field("Created", token.createdAt)
     }
