@@ -66,7 +66,14 @@ defmodule Macus.MixProject do
       # Shared Incus client, native gateway relay and operation descriptors.
       # A pure library: no application callback, listener or process. Hex is
       # its only distribution route; mix.lock records the exact checksum.
-      {:opsmaru_incus, "~> 0.2.10"},
+      {:opsmaru_incus, "~> 0.2.11"},
+      # Docker Engine API: Engine API dispatch and admission, the raw Docker
+      # stream relays and the relay registry the gateway cancels on
+      # revocation. A pure library; Hex is its only distribution route.
+      {:opsmaru_containers, "~> 0.3.0"},
+      # rustls TLS 1.3 transport for the gateway's `teals` setting: keeps a
+      # peer's close_notify as read EOF with writing open (half-close).
+      {:teals, "~> 0.1.0"},
       # Operation index behind the /mcp search and execute tools. No
       # application callback; Macus supervises its index process.
       {:tama_dex, "~> 0.1.0"}

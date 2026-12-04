@@ -6,9 +6,11 @@
 # dependency resolution, strict formatting, warning-free compilation and the
 # full fixture-only test suite (gateway, proxy, MCP, dex, release).
 #
-# The locked opsmaru_incus is a released Hex package. A sibling ../opsmaru-incus
-# checkout is never an input: the guard below fails before any Mix command if
-# server/mix.exs or server/mix.lock references a path or git dependency for it.
+# The locked opsmaru_incus, opsmaru_containers and teals are released Hex
+# packages. A sibling checkout (../opsmaru-incus, ../opsmaru-containers,
+# ../teals) is never an input: the guard below fails before any Mix command if
+# server/mix.exs or server/mix.lock references a path or git dependency for
+# any of them.
 # Everything here is fixture-only; no listener, VM, state or download beyond
 # `mix deps.get` resolving the locked Hex packages.
 set -eu
@@ -16,7 +18,7 @@ set -eu
 cd "$(dirname "$0")/../.."
 root="$PWD"
 
-# The dependency must stay a released Hex package, never a sibling path or a
+# Each dependency must stay a released Hex package, never a sibling path or a
 # git revision. Mix dependencies use keyword syntax, so catch every form:
 #   {:opsmaru_incus, path: "../opsmaru-incus"}
 #   {:opsmaru_incus, git: "..."}
@@ -24,15 +26,17 @@ root="$PWD"
 # plus any literal "../" on the dependency line.
 guard_hex_dependency() {
     project_root="$1"
-    if grep -nE '\{ *:opsmaru_incus *[^}]*(\.\.|[ (](path|git|github):)' "$project_root/server/mix.exs"; then
-        echo "check-server: $project_root/server/mix.exs references a non-Hex opsmaru_incus dependency" >&2
-        return 1
-    fi
-    source="$(sed -n 's/^  "opsmaru_incus": {:\([a-z]*\).*/\1/p' "$project_root/server/mix.lock")"
-    if [ "$source" != "hex" ]; then
-        echo "check-server: $project_root/server/mix.lock does not lock opsmaru_incus from Hex (found: ${source:-nothing})" >&2
-        return 1
-    fi
+    for name in opsmaru_incus opsmaru_containers teals; do
+        if grep -nE "\\{ *:$name *[^}]*(\\.\\.|[ (](path|git|github):)" "$project_root/server/mix.exs"; then
+            echo "check-server: $project_root/server/mix.exs references a non-Hex $name dependency" >&2
+            return 1
+        fi
+        source="$(sed -n "s/^  \"$name\": {:\\([a-z]*\\).*/\\1/p" "$project_root/server/mix.lock")"
+        if [ "$source" != "hex" ]; then
+            echo "check-server: $project_root/server/mix.lock does not lock $name from Hex (found: ${source:-nothing})" >&2
+            return 1
+        fi
+    done
 }
 
 # `check-server.sh --guard-only PROJECT_ROOT` runs only the guard, so a copy
