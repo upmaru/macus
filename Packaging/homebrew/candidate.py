@@ -376,6 +376,17 @@ def relinked_by_homebrew(original, installed, expected_name):
     return True
 
 
+def homebrew_install_name(original, stable_path):
+    """The install name Homebrew gives a bundled dylib: its opt directory and the basename of the
+    archived install name, not of the file (`Keg#dylib_id_for`). teals' NIF is named
+    libteals_nif-v….so on disk but libteals_nif.dylib inside."""
+    try:
+        _, name = macho_layout(original)
+    except (ValueError, struct.error):
+        return None
+    return str(stable_path.parent / Path(name).name) if name else None
+
+
 def release_archive(archive):
     """{relative path: entry} for the archived release, under its single top-level folder."""
     entries, top = {}, None
@@ -439,7 +450,8 @@ def verify_payload(release, archive, stable_release):
         if entry[2] and not found[2]:
             raise ValueError(f"The installed server release lost the executable bit on {name}")
         if entry[1] != found[1]:
-            if not relinked_by_homebrew(entry[3], release / name, str(stable_release / name)):
+            expected = homebrew_install_name(entry[3], stable_release / name)
+            if not expected or not relinked_by_homebrew(entry[3], release / name, expected):
                 raise ValueError(f"The installed server release changed {name}")
             relinked.append(name)
     return {"archive_sha256": digest(archive), "entries": len(archived), "relinked_install_names": relinked,
