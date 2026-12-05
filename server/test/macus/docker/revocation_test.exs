@@ -116,6 +116,25 @@ defmodule Macus.Docker.RevocationTest do
     assert Revocation.sweep(server) == []
   end
 
+  test "a sweep skips a key whose relay has ended but is still registered", context do
+    docker = peer!(context, context.docker)
+    relay = relay!(context.registry, docker)
+    server = start!(context)
+    delete!(context, context.docker)
+
+    # Hold the registry's partition so the ended relay's entry outlives it,
+    # as it does briefly after every relay exits.
+    [{_, partition, _, _}] = Supervisor.which_children(context.registry)
+    :sys.suspend(partition)
+    on_exit(fn -> if Process.alive?(partition), do: :sys.resume(partition) end)
+    Process.exit(relay, :kill)
+    assert_receive {:DOWN, _, :process, ^relay, :killed}
+
+    assert Registry.lookup(context.registry, docker) != []
+    assert Revocation.sweep(server) == []
+    :sys.resume(partition)
+  end
+
   test "a sweep reads trust once however many peers stream", context do
     docker = peer!(context, context.docker)
     kept = peer!(context, context.kept)
