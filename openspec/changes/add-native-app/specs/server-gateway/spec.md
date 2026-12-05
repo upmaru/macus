@@ -23,12 +23,22 @@ The server SHALL expose one Phoenix Channels WebSocket at `/live` on its authent
 
 ### Requirement: Live channel authorization
 
-A connection to the live channel SHALL require a valid bearer credential, a client certificate in gateway trust, or both, and SHALL be refused otherwise before any topic is joined. The bearer credential MUST NOT be accepted from the request URL. The runtime topic SHALL require a bearer credential with the `runtime.read` scope. Topics that carry Incus data SHALL require a trusted client certificate and MUST NOT be opened by a bearer credential alone. The access topic SHALL require the owner-local credential of the selected state and MUST NOT be opened by a trusted certificate or by any other bearer credential. Authorization SHALL be decided at join, before the join can cause backend access. Revoking the credential or certificate SHALL close the connection within the gateway's documented revocation bound.
+A connection to the live channel SHALL require a valid bearer credential, a client certificate that gateway trust grants the `incus` scope, or both, and SHALL be refused otherwise before any topic is joined. A certificate that gateway trust grants only the `docker` scope SHALL be treated as no certificate. The bearer credential MUST NOT be accepted from the request URL. The runtime topic SHALL require a bearer credential with the `runtime.read` scope. Topics that carry Incus data SHALL require a client certificate with the `incus` scope and MUST NOT be opened by a bearer credential alone or by a `docker`-scoped certificate. The access topic SHALL require the owner-local credential of the selected state and MUST NOT be opened by a certificate of any scope or by any other bearer credential. Authorization SHALL be decided at join, before the join can cause backend access. Revoking the bearer credential, or removing, expiring or rescoping the certificate, SHALL close the connection within the gateway's documented revocation bound. These rules SHALL hold on every gateway transport.
 
 #### Scenario: Bearer without certificate
 
 - **WHEN** a client with a valid `runtime.read` bearer credential and no trusted certificate joins the instances topic
 - **THEN** the join is refused and no Incus request is made
+
+#### Scenario: Docker certificate
+
+- **WHEN** a client whose certificate gateway trust holds only with the `docker` scope joins the instances topic or an instance topic
+- **THEN** the join is refused, no Incus request is made and no command is started in any instance
+
+#### Scenario: Docker certificate without bearer
+
+- **WHEN** a client presents only a certificate that gateway trust holds with the `docker` scope
+- **THEN** the connection is refused
 
 #### Scenario: Remote client and access records
 
@@ -44,6 +54,16 @@ A connection to the live channel SHALL require a valid bearer credential, a clie
 
 - **WHEN** the owner removes a certificate from gateway trust while its live connection is open
 - **THEN** the connection is closed within the revocation bound and receives no further push
+
+#### Scenario: Unreadable trust
+
+- **WHEN** gateway trust can no longer be read from a safe store while a connection admitted by certificate is open
+- **THEN** the connection is closed within the revocation bound
+
+#### Scenario: Default transport
+
+- **WHEN** the gateway runs on its default transport and a client with a certificate that has the `incus` scope connects to the live channel
+- **THEN** the connection is admitted by that certificate and Docker Engine API dispatch does not take the request
 
 ### Requirement: Read-only live channel
 
