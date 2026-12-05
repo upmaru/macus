@@ -109,6 +109,16 @@ defmodule Macus.Incus.Evidence do
        {Opsmaru.Incus.Gateway, :new!, 1},
        {Opsmaru.Incus.Gateway.Plug, :init, 0}
      ]},
+    {"Docker engine project, lifecycle and readiness (Macus.Docker.Engine)", "GetInstance",
+     [
+       {Opsmaru.Incus, :call, 3},
+       {Opsmaru.Incus, :call, 4},
+       {Opsmaru.Incus, :project, 2},
+       {Opsmaru.Incus, :with_context, 2},
+       {Opsmaru.Incus.Operation, :from_response, 2},
+       {Opsmaru.Incus.Operation, :wait, 2},
+       {Opsmaru.Incus.RequestContext, :new!, 1}
+     ]},
     {"server information, readiness and extension checks (Opsmaru.Incus.has_extension?/2)",
      "helper:connect", []},
     {"typed method calls with member selection (Opsmaru.Incus.call/4)", "GetInstance", []},

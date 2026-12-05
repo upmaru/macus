@@ -1,0 +1,153 @@
+defmodule Macus.Docker do
+  @moduledoc """
+  The Docker Engine API on the gateway (`add-docker-engine`), and the host
+  policy `opsmaru_containers` calls for every Docker request
+  (`Opsmaru.Containers.Host`).
+
+  Docker is served only while the gateway runs on `teals`
+  (`Macus.Gateway.Config`), at Docker's own paths: `/_ping`, versioned
+  `/vX.Y/...`, and BuildKit's `/grpc` and `/session`
+  (`docker_path?/1`). Every request comes from an enrolled client
+  certificate with the `docker` scope (`Macus.Docker.Peer`), resolved by
+  the gateway before the library sees it, and only once the readiness
+  cache (`Macus.Docker.Readiness`) holds a fresh snapshot of a running
+  engine.
+
+  ## Host callbacks
+
+    * `context/1` builds the request's context from the readiness
+      snapshot: the peer as identity, the engine target, the exec bridge
+      dialer and the capabilities. A request without a resolved peer is
+      refused.
+    * `authorize/2` allows any route for a resolved Docker peer: the scope
+      grants the whole Docker Engine API on this one engine.
+    * `map_bind_source/2` maps a bind source through the configured shares
+      to its guest path (`Macus.Docker.Shares`).
+
+  ## Processes
+
+  `child_specs/1` returns one supervisor (`Macus.Docker.Supervisor`) when
+  the gateway serves on `teals`, and nothing otherwise. A Docker failure
+  never stops the server.
+  """
+
+  @behaviour Opsmaru.Containers.Host
+
+  alias Macus.Docker.{Peer, Readiness, Shares}
+  alias Opsmaru.Containers.Context
+
+  @registry Macus.Docker.Relays
+  @versioned ~r/\A\/v[0-9]+\.[0-9]+(\/|\z)/
+
+  @doc "The Docker relay registry the gateway cancels revoked peers through."
+  @spec registry() :: atom()
+  def registry, do: @registry
+
+  @doc "Whether a request path is one of Docker's (design decision 1)."
+  @spec docker_path?(String.t()) :: boolean()
+  def docker_path?(path) when is_binary(path) do
+    path in ["/_ping", "/grpc", "/session"] or Regex.match?(@versioned, path)
+  end
+
+  def docker_path?(_path), do: false
+
+  @doc "The Docker processes for a serving gateway: none unless it runs on `teals`."
+  @spec child_specs(Macus.Gateway.t() | nil) :: [Supervisor.child_spec()]
+  def child_specs(%Macus.Gateway{config: %{transport: :teals}} = gateway),
+    do: [Supervisor.child_spec({Macus.Docker.Supervisor, gateway}, restart: :temporary)]
+
+  def child_specs(_gateway), do: []
+
+  @doc "Whether Docker is served now: a gateway on `teals` with its supervisor running."
+  @spec serving?() :: boolean()
+  def serving? do
+    Macus.Gateway.transport() == :teals and is_pid(Process.whereis(Macus.Docker.Supervisor))
+  end
+
+  @doc """
+  Admits a Docker request from the certificate its TLS handshake proved:
+  `{:ok, peer}` for an enrolled certificate with the `docker` scope and a
+  fresh engine snapshot, else `{:error, status, message}` for a
+  Docker-shaped refusal before the library (403 for a missing or
+  wrongly-scoped certificate, 503 naming the engine's state), or
+  `:not_served` when Docker is not served and the request should get the
+  gateway's unknown-path answer.
+  """
+  @spec admit(binary() | nil, keyword()) ::
+          {:ok, Peer.t()} | {:error, pos_integer(), String.t()} | :not_served
+  def admit(der, opts \\ []) do
+    serving? = Keyword.get_lazy(opts, :serving?, &serving?/0)
+
+    with {:serving, true} <- {:serving, serving?},
+         {:ok, store} <- Macus.Proxy.store(),
+         {:ok, peer} <- Peer.resolve(store, der, DateTime.utc_now()),
+         {:ok, _snapshot} <- Readiness.check(Readiness, Keyword.get(opts, :timeout, 5_000)) do
+      {:ok, peer}
+    else
+      {:serving, false} ->
+        :not_served
+
+      :error ->
+        {:error, 503, describe(:unavailable)}
+
+      {:error, :forbidden} ->
+        {:error, 403, "client certificate is not enrolled for Docker (docker scope required)"}
+
+      {:error, :unauthenticated} ->
+        {:error, 403, "Docker requires an enrolled client certificate with the docker scope"}
+
+      {:error, state} ->
+        {:error, 503, describe(state)}
+    end
+  end
+
+  # --- Host -----------------------------------------------------------------
+
+  @impl true
+  def context(%{host_peer: %Peer{} = peer}) do
+    case Readiness.current() do
+      {:ok, snapshot, fresh?} ->
+        {:ok,
+         %Context{
+           identity: peer,
+           target: snapshot.target,
+           dialer: snapshot.dialer,
+           capabilities: snapshot.capabilities,
+           ready?: fresh?
+         }}
+
+      :none ->
+        {:error, :engine_not_ready}
+    end
+  end
+
+  def context(_request), do: {:error, :unauthenticated}
+
+  @impl true
+  def authorize(%Context{identity: %Peer{}}, _request), do: :allow
+  def authorize(_context, _request), do: :deny
+
+  @impl true
+  def map_bind_source(%Context{identity: %Peer{}}, source) do
+    case Readiness.current() do
+      {:ok, %{shares: shares}, _fresh?} -> Shares.map_source(shares, source)
+      _ -> :deny
+    end
+  end
+
+  def map_bind_source(_context, _source), do: :deny
+
+  @doc """
+  A Docker-shaped message for a readiness state, for the 503 the gateway
+  answers before the library when the engine is not ready.
+  """
+  @spec describe(atom()) :: String.t()
+  def describe(:not_set_up), do: "docker not set up: run macus docker setup"
+  def describe(:runtime_not_ready), do: "runtime not ready: run macus start"
+  def describe(:engine_missing), do: "engine missing: run macus docker setup"
+  def describe(:engine_stopped), do: "engine stopped: run macus docker setup to start it"
+  def describe(:engine_not_ready), do: "engine not ready"
+  def describe(:invalid_state), do: "docker state is unreadable: check server/docker.json"
+  def describe(:unavailable), do: "docker unavailable"
+  def describe(_state), do: "docker unavailable"
+end
