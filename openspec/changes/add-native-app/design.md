@@ -95,6 +95,11 @@ Observers read Incus through the server's own client on `incus.sock`, as `/mcp` 
 
 The server needs to be told about state changes, or it would poll `runtime.sock` on the app's behalf. The daemon gains `GET /v1/runtime/events`: a chunked response of newline-delimited JSON on the private socket, one object with the full status on connect and one on every transition of `RuntimeState`. The `RuntimeService` actor already owns every transition, so it yields to registered continuations where it assigns state. The stream is bounded to 8 concurrent readers and sends a comment line every 30 s so a dead peer is detected.
 
+Not every transition starts in the actor. An unexpected guest exit and lost guest health are discovered today by `refresh()`, which runs only when something reads status; with client polling gone, nothing would read, and the Overview could show `ready` indefinitely. Two additions close that:
+
+- **Driver stop.** The VM driver's stop callbacks (the `VZVirtualMachineDelegate` stop and error callbacks, and the guest's power-off) call into `RuntimeService`, which runs the same transition `refresh()` would and so yields it to the stream.
+- **Guest health.** While at least one events reader is connected, `RuntimeService` runs `refresh()` itself every 5 s, so lost bridge health becomes a transition without a client read. With no reader it does nothing, as today. This is one check inside the daemon, not one per client.
+
 `Macus.Runtime.Client` gains a streaming read used only by the `runtime` observer. The route is private: it is not added to the public `/runtime` API.
 
 ### 6. The app's own identity, enrolled once with consent
@@ -144,7 +149,8 @@ The topic carries exactly the records the handler formats. A record the handler 
 **The app.** The files remain necessary: they hold history and they work when the server is stopped, which a channel cannot. So the view has two inputs and one table keyed by `id`:
 
 - On open it loads history from the files.
-- While joined to `access`, new rows come from the topic, and the join reply's 200 records close the gap between the file read and the join. Duplicates are dropped by `id`, and rows of one boot are ordered by `SEQ`.
+- While joined to `access`, new rows come from the topic. Duplicates are dropped by `id`, and rows of one boot are ordered by `SEQ`.
+- **Switching from files to the topic.** The file reader keeps its position and keeps following until the topic is proven to cover everything after it: that is, until the join reply (or a later push) holds a record of the same boot whose `SEQ` is at or below the next `SEQ` the reader expects. The 200-record join reply usually overlaps at once. If more than 200 exchanges finished in between, the reader carries on through the files until it reaches the reply's oldest record, and only then stops. Records the handler dropped are gaps in both and are not waited for. A new boot in the reply ends the old boot's records in the files, so the reader finishes them first.
 - While not joined (server stopped, or the socket is down), it follows the files with a file-system event source. Neither path is polling.
 - A record with no `id` (written before this change) can only come from a file and is keyed by its position.
 

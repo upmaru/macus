@@ -24,7 +24,7 @@ Planning only. All tasks remain unchecked until implementation and their specifi
 
 ## 3. Runtime state stream in the Swift daemon
 
-- [ ] 3.1 Add `GET /v1/runtime/events` to the private control API: full status on connect, one line per `RuntimeState` transition, a keep-alive comment every 30 s, at most 8 readers. Verify each transition is emitted once, the reader bound, release of a disconnected reader, and that the route is absent from the public `/runtime` API.
+- [ ] 3.1 Add `GET /v1/runtime/events` to the private control API: full status on connect, one line per `RuntimeState` transition, a keep-alive comment every 30 s, at most 8 readers. Route the VM driver's stop callbacks into `RuntimeService`, and run `refresh()` every 5 s while a reader is connected. Verify each transition is emitted once, the reader bound, release of a disconnected reader, that an unexpected guest stop and lost guest health are each pushed after the initial ready status with no client read, that no health check runs without a reader, and that the route is absent from the public `/runtime` API.
 - [ ] 3.2 Add the streaming read to `Macus.Runtime.Client` and the runtime observer, which adds the Incus version (`GET /1.0`) and CPU, memory and disk figures (`GET /1.0/resources`) each time the runtime becomes ready. Verify reconnection after the daemon restarts, `unavailable` while `runtime.sock` is absent, and a failed Incus read pushed as `unavailable` for those figures only.
 
 ## 4. App connection and identity
@@ -49,7 +49,7 @@ Planning only. All tasks remain unchecked until implementation and their specifi
 
 ## 7. Access log
 
-- [ ] 7.1 Add the log model: initial 5,000 records from the files, live records from the `access` topic while joined and from following the files otherwise, merging by `id` and ordering by `SEQ` within a boot, 50,000-row bound, filters, caller naming from gateway trust, `dropped_before` rows, tolerance of a newer `v` and of malformed lines. Verify each, including no duplicate or lost record across a rotation, a join during a burst, a rejoin after a disconnect, records that reach the file out of `SEQ` order and records without an `id`.
+- [ ] 7.1 Add the log model: initial 5,000 records from the files, live records from the `access` topic while joined and from following the files otherwise, merging by `id` and ordering by `SEQ` within a boot, 50,000-row bound, filters, caller naming from gateway trust, `dropped_before` rows, tolerance of a newer `v` and of malformed lines. Verify each, including no duplicate or lost record across a rotation, a join during a burst, a join after more than 200 exchanges finished since the last file read (the reader keeps following until the topic overlaps it), a rejoin after a disconnect, records that reach the file out of `SEQ` order and records without an `id`.
 - [ ] 7.2 Add the Access Log view. Verify a missing file shows an explained empty table and an unsafe directory shows an error and no records.
 
 ## 8. Packaging and documentation
