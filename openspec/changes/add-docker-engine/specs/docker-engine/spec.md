@@ -112,17 +112,46 @@ The server SHALL dial dockerd with the exec bridge transport packaged in `opsmar
 
 ### Requirement: Bind path policy
 
-The bind source callback SHALL accept only absolute, normalized macOS paths inside a configured Macus share, and SHALL map each to the same path. Each share SHALL be attached to the engine as an Incus disk device at its macOS path, with the share's access mode. Paths outside every share, relative or non-normalized paths, and paths that resolve outside a share SHALL be denied with a Docker-shaped error naming the share requirement. Docker setup MUST NOT create, widen or change a share.
+The bind source callback SHALL accept only absolute, normalized macOS paths inside a configured Macus share, and SHALL map each to the same relative path under the share's guest mount `/mnt/tama-shares/<name>`. Each share SHALL be attached to the engine as an Incus disk device at its guest mount, with the share's access mode, so the mapped path is valid for nested containers and as the Incus disk source of native containers. Symbolic links SHALL be resolved on the host, and a source that does not exist yet SHALL be checked through its deepest existing ancestor. Paths outside every share, relative or non-normalized paths, and paths that resolve outside a share SHALL be denied with a Docker-shaped error naming the share requirement. Docker setup MUST NOT create, widen or change a share.
 
 #### Scenario: Source inside a share
 
-- **WHEN** `docker run -v /Users/me/src/app:/app` runs and `/Users/me/src` is a configured share
-- **THEN** the container sees the share's files at `/app`
+- **WHEN** `docker run -v /Users/me/src/app:/app` runs and `/Users/me/src` is the configured share `src`
+- **THEN** the source is mapped to `/mnt/tama-shares/src/app` and the container sees the share's files at `/app`
 
 #### Scenario: Source outside every share
 
 - **WHEN** a bind source is `/Users/me/Documents` and no share contains it
 - **THEN** the request is refused before reaching the engine and the error names the share requirement
+
+#### Scenario: Symbolic link leaving a share
+
+- **WHEN** a bind source inside a share is a symbolic link to a directory outside every share
+- **THEN** the request is refused before reaching the engine and the error names the share requirement
+
+### Requirement: Native containers
+
+Once Macus locks an `opsmaru_containers` release with the native engine, container creates SHALL run as Incus OCI application containers in the project `macus-containers`, through `select_engine/2`, except creates labelled with `com.docker.compose.project`, which SHALL run in the nested engine. A create routed to native that the native engine cannot honour SHALL be refused with a Docker-shaped error naming each field, and MUST NOT be sent to the nested engine. Images and builds SHALL stay in the nested engine. The native project SHALL be separate from the engine's project and share its Incus connection, owner and identity. The release SHALL ship the library's init shim for linux/arm64, built from the locked package and checked against the library's digest, and SHALL record its digest in `macus-build.json`. Without a verified shim, creates routed to native SHALL get a Docker-shaped 503. Container creates and renames SHALL be serialized per target. Until that release is locked, every container SHALL run in the nested engine.
+
+#### Scenario: docker run on Incus
+
+- **WHEN** `docker run -d --name web nginx` runs with the native engine available
+- **THEN** `incus list --project macus-containers` shows `web` as an OCI application container, and `docker ps` lists it
+
+#### Scenario: Compose stays nested
+
+- **WHEN** `docker compose up` creates its containers
+- **THEN** they run in the nested engine and `docker compose down` removes them
+
+#### Scenario: Create native cannot honour
+
+- **WHEN** `docker run -it ubuntu bash` runs with the native engine available
+- **THEN** the create is refused with a Docker-shaped 400 naming the stdin and TTY fields, and nothing is created in either engine
+
+#### Scenario: Build then run
+
+- **WHEN** `docker build -t app .` then `docker run --rm app` run
+- **THEN** the image is built in the nested engine, handed to the native project once, and the container runs natively
 
 ### Requirement: Raw streams and half-close
 
@@ -174,8 +203,9 @@ Unit, protocol and fixture tests SHALL run without a VM and MUST NOT be reported
 - followed logs
 - BuildKit build
 - Compose up and down
-- a bind mount inside a share
+- a bind mount inside a share, for a native and a nested container
 - refusal outside a share
+- a native `docker run`, `exec`, `logs -f`, `stop` and `rm`, a refused native create, and a Compose project kept nested
 - scope refusal in both directions, and certificate revocation ending an active stream
 - Incus, runtime and MCP behaviour on `teals`
 - engine survival across a runtime restart
