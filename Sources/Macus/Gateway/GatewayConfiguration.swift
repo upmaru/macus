@@ -9,24 +9,34 @@ public struct GatewayConfiguration: Sendable, Equatable {
   public static let defaultPort = 8_443
   static let fields: Set<String> = [
     "schema_version", "bind_address", "port", "advertised_url", "certificate_file", "key_file",
+    "transport",
   ]
+  /// The TLS implementations the server's gateway can listen with: `teals` (the default), which
+  /// the Docker Engine API needs, or OTP `ssl`, for an operator key `teals` cannot serve.
+  public static let transports: [String] = ["ssl", "teals"]
+  public static let defaultTransport = "teals"
 
   public var bindAddress: String?
   public var port: Int?
   public var advertisedURL: String?
   public var certificateFile: String?
   public var keyFile: String?
+  public var transport: String?
 
   public init(
     bindAddress: String? = nil, port: Int? = nil, advertisedURL: String? = nil,
-    certificateFile: String? = nil, keyFile: String? = nil
+    certificateFile: String? = nil, keyFile: String? = nil, transport: String? = nil
   ) {
     self.bindAddress = bindAddress
     self.port = port
     self.advertisedURL = advertisedURL
     self.certificateFile = certificateFile
     self.keyFile = keyFile
+    self.transport = transport
   }
+
+  /// The TLS implementation the server listens with.
+  public var effectiveTransport: String { transport ?? Self.defaultTransport }
 
   /// The address and port the server binds.
   public var effectiveBindAddress: String { bindAddress ?? Self.defaultBindAddress }
@@ -49,6 +59,7 @@ public struct GatewayConfiguration: Sendable, Equatable {
     if let advertisedURL { object["advertised_url"] = advertisedURL }
     if let certificateFile { object["certificate_file"] = certificateFile }
     if let keyFile { object["key_file"] = keyFile }
+    if let transport { object["transport"] = transport }
     return object
   }
 
@@ -56,7 +67,7 @@ public struct GatewayConfiguration: Sendable, Equatable {
     [
       "bind_address": effectiveBindAddress, "port": effectivePort, "url": effectiveURL,
       "certificate_file": certificateFile ?? NSNull(), "key_file": keyFile ?? NSNull(),
-      "default_identity": usesDefaultIdentity,
+      "default_identity": usesDefaultIdentity, "transport": effectiveTransport,
     ]
   }
 
@@ -67,6 +78,9 @@ public struct GatewayConfiguration: Sendable, Equatable {
   /// that a non-loopback bind requires and whose host is then not a loopback name, and absolute
   /// certificate and key paths given together.
   public func validate() throws {
+    if let transport, !Self.transports.contains(transport) {
+      throw RuntimeError(.invalidRequest, "--transport must be ssl or teals")
+    }
     let bind = effectiveBindAddress
     guard let ip = Self.parseIP(bind) else {
       throw RuntimeError(.invalidRequest, "--bind-address must be an IPv4 or IPv6 address literal")
@@ -295,7 +309,8 @@ public struct GatewayConfigurationStore: Sendable {
     let configuration = GatewayConfiguration(
       bindAddress: try string("bind_address"), port: port,
       advertisedURL: try string("advertised_url"),
-      certificateFile: try string("certificate_file"), keyFile: try string("key_file"))
+      certificateFile: try string("certificate_file"), keyFile: try string("key_file"),
+      transport: try string("transport"))
     do {
       try configuration.validate()
     } catch let error as RuntimeError {

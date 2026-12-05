@@ -40,7 +40,7 @@ defmodule Macus.Build do
 
   # The release bundles these Hex packages; each is recorded by its locked
   # version and outer checksum.
-  @bundled [:opsmaru_incus, :tama_dex, :exqlite]
+  @bundled [:opsmaru_incus, :tama_dex, :exqlite, :teals]
 
   @locked Map.new(@bundled, fn name ->
             case Map.fetch(locked, name) do
@@ -105,11 +105,13 @@ defmodule Macus.Build do
   compares. It also records what `Macus.Release` verified in the assembled
   release, given as `bundle`: the cassette's file and SHA-256, the locked
   `tama_dex` and `exqlite` packages with the SHA-256 of exqlite's NIF, the
-  bundled ERTS version and target, and that distribution is off.
+  locked `teals` with its NIF's file name and SHA-256, the bundled ERTS
+  version and target, and that distribution is off.
   """
   @spec manifest(%{
           cassette_sha256: String.t(),
           nif_sha256: String.t(),
+          teals_nif: %{file: String.t(), sha256: String.t()},
           erts: String.t(),
           target: String.t()
         }) :: map()
@@ -117,6 +119,7 @@ defmodule Macus.Build do
     identity = identity()
     tama_dex = locked(:tama_dex)
     exqlite = locked(:exqlite)
+    teals = locked(:teals)
 
     %{
       "schema_version" => 1,
@@ -135,6 +138,11 @@ defmodule Macus.Build do
         "version" => exqlite.version,
         "checksum" => exqlite.checksum,
         "nif_sha256" => bundle.nif_sha256
+      },
+      "teals" => %{
+        "version" => teals.version,
+        "checksum" => teals.checksum,
+        "nif" => %{"file" => bundle.teals_nif.file, "sha256" => bundle.teals_nif.sha256}
       },
       "erts" => %{"version" => bundle.erts, "target" => bundle.target},
       "distribution" => "none"

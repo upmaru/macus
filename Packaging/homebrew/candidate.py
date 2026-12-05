@@ -217,7 +217,8 @@ def prepare(output, repo=ROOT, stamp=None, cassette=None):
                 "source_sha256": digest(source),
                 "server_release": {"file": release.name, "url": release.as_uri(), "sha256": digest(release),
                                    "opsmaru_incus": record["opsmaru_incus"], "tama_dex": record.get("tama_dex"),
-                                   "exqlite": record.get("exqlite"), "erts": record.get("erts")},
+                                   "exqlite": record.get("exqlite"), "teals": record.get("teals"),
+                                   "erts": record.get("erts")},
                 "bottle_root": root.as_uri(),
                 "formula_template_sha256": digest(root / "formula.rb.in"),
                 "signing_mode": "ad-hoc-development", "architecture": platform.machine(),
@@ -293,9 +294,13 @@ def release_contents(release, manifest):
             os.access(release / erts[0] / "bin" / tool, os.X_OK) for tool in ("erl", "beam.smp")):
         raise ValueError("The installed server release does not bundle exactly the recorded ERTS")
     libraries = sorted(entry.name for entry in (release / "lib").iterdir())
-    for name in ("opsmaru_incus", "tama_dex", "exqlite"):
+    for name in ("opsmaru_incus", "tama_dex", "exqlite", "teals"):
         if [entry for entry in libraries if entry.startswith(name + "-")] != [f"{name}-{recorded[name]['version']}"]:
             raise ValueError(f"The installed server release does not bundle exactly the locked {name}")
+    # teals' NIF by name: Homebrew may relink and re-sign it (`verify_payload` checks its content).
+    native = release / f"lib/teals-{recorded['teals']['version']}/priv/native"
+    if not native.is_dir() or sorted(entry.name for entry in native.iterdir()) != [recorded["teals"]["nif"]["file"]]:
+        raise ValueError("The installed server release does not bundle only the recorded teals NIF")
     cassette = recorded["opsmaru_incus"]["cassette"]
     folder = release / f"lib/macus-{manifest['macus_version']}/priv/cassettes"
     if (sorted(entry.name for entry in folder.iterdir()) != [cassette["file"]]
@@ -376,6 +381,17 @@ def relinked_by_homebrew(original, installed, expected_name):
     return True
 
 
+def homebrew_install_name(original, stable_path):
+    """The install name Homebrew gives a bundled dylib: its opt directory and the basename of the
+    archived install name, not of the file (`Keg#dylib_id_for`). teals' NIF is named
+    libteals_nif-v….so on disk but libteals_nif.dylib inside."""
+    try:
+        _, name = macho_layout(original)
+    except (ValueError, struct.error):
+        return None
+    return str(stable_path.parent / Path(name).name) if name else None
+
+
 def release_archive(archive):
     """{relative path: entry} for the archived release, under its single top-level folder."""
     entries, top = {}, None
@@ -439,7 +455,8 @@ def verify_payload(release, archive, stable_release):
         if entry[2] and not found[2]:
             raise ValueError(f"The installed server release lost the executable bit on {name}")
         if entry[1] != found[1]:
-            if not relinked_by_homebrew(entry[3], release / name, str(stable_release / name)):
+            expected = homebrew_install_name(entry[3], stable_release / name)
+            if not expected or not relinked_by_homebrew(entry[3], release / name, expected):
                 raise ValueError(f"The installed server release changed {name}")
             relinked.append(name)
     return {"archive_sha256": digest(archive), "entries": len(archived), "relinked_install_names": relinked,

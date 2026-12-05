@@ -98,6 +98,23 @@ fc00::/7) or link-local address may advertise local addresses and names such
 as `macmini`, as native Incus does. A gateway bound to a public address
 advertises only public addresses and dotted DNS names.
 
+### TLS implementation
+
+The gateway listens with `teals` (TLS 1.3 on rustls) by default. The Docker
+Engine API needs it: Docker clients end their input with TLS `close_notify`
+and still read the engine's output, and OTP `ssl` loses that output.
+
+`teals` refuses a few keys OTP accepts. An operator key on P-521, or an RSA
+key outside 2048 to 4096 bits, fails the start instead of falling back; the
+generated loopback identity (P-384) is always accepted. For such a key, run
+`macus server config set --transport ssl` (`"transport": "ssl"` in
+`gateway.json`) to listen with OTP `ssl` instead. Both serve the same
+certificate files, trust, ALPN and client certificates, and only TLS 1.3,
+but on `ssl` the gateway serves Incus only. Like every gateway setting, the
+transport takes effect at the next start. Enrolled client certificates with
+such keys cannot connect over `teals`; the server names them in its log when
+it starts.
+
 ## Gateway trust, not guest trust
 
 The gateway terminates TLS on macOS, so it alone decides who may use native
@@ -137,6 +154,28 @@ certificate, and does not consume it, so seeing that command line enrolls no
 one. A bound token whose certificate is already trusted succeeds without adding
 a duplicate entry.
 
+### Certificate scopes
+
+Each enrolled certificate has one scope. An `incus` certificate is a native
+Incus client; a `docker` certificate may use only the Docker Engine API routes
+and is refused on every native route that needs a trusted certificate. Every
+certificate enrolled before scopes existed is an `incus` certificate. The
+scopes are kept in separate files: `server/trusted-certificates.json` for
+`incus` and `server/trusted-docker-certificates.json` for `docker`, so a Macus
+older than scopes neither treats a Docker certificate as an Incus client nor
+refuses its trust store. A fingerprint may appear in only one of them; one in
+both makes gateway trust refuse every certificate until the files are fixed.
+
+A Docker certificate is enrolled only with a bound token whose record in
+`trust-tokens.json` carries `"scopes": ["docker"]`; `macus server trust token
+list` shows each token's scope. `incus config trust list` shows Docker
+certificates too, as ordinary clients described as `Docker Engine API only
+(docker scope)`, because the native listing has no Docker scope. Gateway
+trust, not the listing, decides their access, and a rename or description edit
+keeps the scope. `incus config trust remove` revokes a Docker certificate:
+new requests with it are refused at once and its open Docker streams end
+within 5 seconds.
+
 ## Native Incus
 
 Native Incus clients use the same HTTPS listener as the runtime API and `/mcp`,
@@ -154,7 +193,19 @@ are not passed on.
 | --- | --- |
 | HTTP requests under `/1.0` | Relayed and streamed, including binary uploads and chunked downloads |
 | WebSockets (`/1.0/events`, operation channels) | Data and Incus JSON control frames relayed both ways; ping/pong answered locally on each side; close codes and reasons preserved |
-| `GET /1.0/instances/NAME/sftp` and `/nbd`, `GET /1.0/storage-pools/POOL/volumes/TYPE/NAME/sftp` and `/nbd` | HTTP/1.1 `Upgrade` switched to a byte tunnel only after the guest itself accepts it; bytes sent along with the handshake, binary traffic and half-close are preserved |
+| `GET /1.0/instances/NAME/sftp` and `/nbd`, `GET /1.0/storage-pools/POOL/volumes/TYPE/NAME/sftp` and `/nbd` | HTTP/1.1 `Upgrade` switched to a byte tunnel only after the guest itself accepts it; bytes sent along with the handshake and binary traffic are preserved; half-close as below |
+
+Half-close on SFTP and NBD tunnels depends on the gateway's `transport`:
+
+- **Client first:** on `teals` (the default), TLS `close_notify` from the
+  client is a half-close. The guest sees end of stream after the bytes sent
+  before it, and what the guest writes afterwards still reaches the client. On
+  `ssl` (OTP), `close_notify` ends the whole tunnel: the bytes before it still
+  reach the guest, but nothing the guest writes afterwards reaches the client,
+  so a client that expects more data must keep its write side open.
+- **Guest first:** the client receives end of stream and can still send. The
+  open direction stays up while data moves and closes once it has been quiet
+  for 5 seconds; later bytes don't reach the guest.
 
 The gateway's identity differs from the guest's in four places:
 
@@ -235,6 +286,29 @@ Native streams have fixed limits:
 A slow reader holds the guest back rather than making the gateway buffer.
 A transfer or interactive session that runs past an hour is closed at that
 limit.
+
+## Docker Engine API
+
+On `teals` (the default), the same listener also serves the Docker Engine
+API (`/_ping`, `/vX.Y/...`, `/session`, `/grpc`) to certificates with the
+`docker` scope. On `ssl` those paths are unknown paths. Each request is
+admitted from the certificate its TLS handshake proved: no certificate, or an
+`incus` one, gets a Docker-shaped 403 before anything reaches the engine, and
+a request while the engine is not ready gets a 503 that names its state
+(`docker not set up: run macus docker setup`, `engine stopped`, and so on).
+
+Bind mounts work only through Macus shares. A bind source must be an
+absolute, normalized path inside a share, and it maps to the same path under
+the share's guest mount, `/mnt/tama-shares/<name>/...`; symbolic links are
+resolved on the Mac and must stay inside the share. Anything else is refused
+with a 400 and never reaches the engine.
+
+Docker requests are recorded in the gateway access log as `"protocol":
+"docker"`, with the route template as `operation`, including requests
+refused before the engine (without their path). The Docker processes run
+under their own supervisor: if they fail repeatedly, Docker answers `503
+docker unavailable` until the next start, and Incus, runtime and MCP keep
+serving.
 
 ## Bearer tokens
 

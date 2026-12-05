@@ -42,6 +42,7 @@ Every file in a candidate package traces to a verified origin. `candidate.json` 
 | Bundled ERTS | the mise-pinned OTP toolchain that assembles the release | exactly the recorded `erts-<version>` with an ARM64 `beam.smp`; every Mach-O in the keg links only `/usr/lib` and `/System/Library` |
 | `lib/opsmaru_incus-<version>` | Hex `opsmaru_incus` locked in `server/mix.lock` | the release carries exactly the locked library with its `.app`; its version and Hex checksum are recorded separately in `macus-build.json` and `candidate.json` and are never compared with the Macus commit |
 | exqlite's `sqlite3_nif.so` | the prebuilt macOS ARM64 NIF of the locked exqlite package | exqlite's own checksums, covered by the mix.lock checksum; on pour Homebrew may rewrite its install name to `opt/macus/...` and re-sign it ad hoc, and the payload check accepts that only when the Mach-O's code, data and link-edit content are otherwise unchanged; `macus-build.json`'s `nif_sha256` therefore describes the archived NIF, not the installed one |
+| teals' `libteals_nif-v<version>-…-aarch64-apple-darwin.so` | the prebuilt macOS ARM64 NIF from the `v<version>` GitHub Release of upmaru/teals, fetched by `rustler_precompiled` at compile time | the checksums in the locked teals Hex package; on pour Homebrew may rewrite its install name to the opt directory with the basename of the archived install name (`libteals_nif.dylib`, not the file's name) and re-sign it ad hoc, accepted under the same rule as exqlite's NIF |
 | opsmaru_incus tama-dex cassette | the `v<version>` GitHub Release of upmaru/opsmaru-incus, with `<version>` read from `server/mix.lock` | its `.sha256` sidecar and `gh attestation verify --repo upmaru/opsmaru-incus` at build time; its SHA-256 is recorded in `macus-build.json` as the import pin, and installed startup imports only the bundled file at that pin, never fetching it |
 
 The Macus identity is one: the version in `server/mix.exs` and the candidate's commit, embedded in the executable and recorded in the release's manifest. The `:opsmaru_incus` dependency keeps its own identity (Hex version and checksum) because it comes from a different repository; the two are matched by the lockfile at the build commit, not by comparing commits across repositories.
@@ -78,6 +79,8 @@ The runner records its isolated `INCUS_CONF`; retain that configuration for stan
 
 `<hash>` is the same on both labels. `macus start --json` reports both as `service_label` and `server_label`.
 
+A package change and an appliance upgrade are separate steps. Changing the package replaces only the keg; it never touches the runtime disks. A new package may ship a newer appliance, and `macus runtime upgrade` then replaces the state's root disk on request, after the package change.
+
 ### Stop and unload
 
 1. Stop the runtime through the server while both jobs still run, and confirm it is stopped. `runtime stop` shuts the guest down cleanly; it does not unload launchd.
@@ -107,9 +110,34 @@ macus --state-dir /absolute/selected/state start
 
 The server plist records the package's source revision (`MACUS_EXPECTED_REVISION`), so after a package change `start` refuses the old one as a conflict instead of replacing it. Start writes a new one for the installed revision. The Swift job's plist names the stable `opt/macus/bin/macus` and stays valid across versions; start bootstraps it again unchanged. An older plist that names a versioned keg path is a conflict: after stop and unload, remove that owned plist too. Registration replacement is never implicit.
 
+A package from before the Macus server registered `macus` as a direct-socket remote (`unix://…/incus.sock`). `start` refuses it as a conflict rather than changing it. Remove it yourself (`incus remote remove macus`) or choose another name with `--remote`, then run `start` again.
+
+#### Upgrade the appliance
+
+`start` on the new package checks the state's recorded appliance before booting. It continues and reports that an upgrade is available when the appliance or guest payload is older but still served. It fails with `conflict`, before booting, when the new package can no longer serve that guest. A state with no record yet is booted, probed, and stopped gracefully with `unavailable` if its guest is incompatible. In every case both jobs stay registered and the disks are kept. Then:
+
+```sh
+macus --state-dir /absolute/selected/state runtime upgrade --dry-run
+macus --state-dir /absolute/selected/state runtime upgrade
+```
+
+The dry run prints the plan: the target appliance, whether the upgrade is reversible (same Incus package) or migrating (the data disk is cloned first because Incus may migrate its database), the space needed, and that every workload restarts. It downloads and stops nothing. The upgrade prints the same plan, downloads the installed package's appliance, stops the guest gracefully, keeps the old root in `STATE/backups/<id>/` and boots the new root against the same ZFS pool. When the guest was ready before the upgrade, it reads every earlier instance, volume, network and profile name first and checks that Incus still lists each one after the boot. Right after the package change above the guest is stopped, so run `macus start` first to get that comparison. When the old guest cannot be started or cannot serve Incus to this host (a start the new package refused), the comparison is skipped and the result says so; check the inventory the upgrade returns, or `incus list --all-projects`, yourself. Any failure restores the previous state. Only ZFS states can be upgraded. See [Appliance upgrade](../../docs/cli.md#appliance-upgrade).
+
 ### Rollback
 
-Rollback is the same sequence with a retained, verified earlier bottle in place of `brew upgrade`: stop and unload both jobs, remove the server plist, install the earlier bottle (for a candidate, `candidate.py install --opt-in --candidate /absolute/earlier/candidate` after uninstalling the current one), then `macus start`. Rollback changes only the package. It never replaces or downgrades guest disks, server credentials or the Incus client configuration.
+Rolling back has two parts, in this order, because an earlier package may not serve the appliance the later one installed:
+
+1. **State.** If `macus runtime upgrade` ran on the later package, restore the earlier appliance while that package is still installed:
+
+   ```sh
+   macus --state-dir /absolute/selected/state runtime backups
+   macus --state-dir /absolute/selected/state runtime upgrade --rollback
+   ```
+
+   This restores the latest backup (or the one named) and leaves the runtime stopped. A reversible upgrade restores only the root. After a migrating upgrade the data disk copy taken before the upgrade is restored as well, which discards everything written since; the command refuses until you add `--discard-data-since-upgrade`. The replaced state becomes a new backup.
+2. **Package.** Use the same sequence as an upgrade with a retained, verified earlier bottle in place of `brew upgrade`: stop and unload both jobs, remove the server plist, install the earlier bottle (for a candidate, `candidate.py install --opt-in --candidate /absolute/earlier/candidate` after uninstalling the current one), then `macus start`.
+
+A package rollback alone never replaces or downgrades guest disks, server credentials or the Incus client configuration. Backups are kept until `macus runtime backups prune ID --confirm` removes one; no package command removes them.
 
 ### Removal
 
@@ -127,8 +155,10 @@ A default plist left in LaunchAgents would try to start a missing executable at 
 Upgrade, rollback and removal keep the selected state, which lives outside the keg:
 
 - runtime disks and settings: `STATE/runtime/root.raw`, `data.raw`, `efi.bin` and `STATE/config.json`, with every guest workload;
-- server credentials and trust: `STATE/server/gateway.crt` and `gateway.key` (clients keep their pinned certificate), `gateway.json`, `bearer-tokens.json`, `local-cli.token`, `trusted-certificates.json` and the enrollment token records;
-- the standard Incus client configuration and its `macus` remote.
+- appliance backups in `STATE/backups/`, and the guest and storage identity records in `STATE/runtime/`;
+- server credentials and trust: `STATE/server/gateway.crt` and `gateway.key` (clients keep their pinned certificate), `gateway.json`, `bearer-tokens.json`, `local-cli.token`, `trusted-certificates.json`, `trusted-docker-certificates.json` and the enrollment token records;
+- the standard Incus client configuration and its `macus` remote;
+- the logs in `STATE/logs`: `service.*.log`, `server.*.log` and the gateway access log `gateway-access.log` with its rotated archives `gateway-access.log.0` to `.4`.
 
 A reinstall followed by `macus start` serves the same gateway identity and the same credentials. To discard them, remove those files deliberately; no package command does it.
 
@@ -148,4 +178,4 @@ python3 Packaging/homebrew/candidate.py export --candidate /absolute/candidate \
 
 Replace uppercase examples with actual generated names. Export checks remote bytes against measured hashes, requires version-specific HTTPS URLs and refuses an existing destination. Macus code PRs target `develop`; tap formula PRs target `main`. Development acceptance is not a stable production release or authorization to finish Git Flow branches.
 
-For repeatable hardware phases, run `Integration/scripts/homebrew-acceptance.py --opt-in --hardware --candidate /absolute/candidate --root /private/tmp/SHORT_FRESH_ROOT --phase start`. It creates isolated state/client configuration and checks first/repeated startup plus a standard Incus workload marker. Run `--phase stop` before changing the package: it stops the runtime, unloads the server job and then the runtime job, waits until neither is loaded, removes only the owned server plist (and with `--transition removal` the runtime plist too) and records what must be retained: disk identities, keyed digests of the server credentials and the Incus client configuration, and the gateway certificate fingerprint. The report holds no secret or unkeyed digest of one. Then run `--phase resume` with a different poured candidate. Resume rejects the same version or a missing stop/unload record, and after start requires the retained data unchanged and a server plist re-registered for the new revision. After a removal stop and `brew uninstall`, `--phase removed` verifies that neither job is loaded, no owned plist remains and the retained data is unchanged. `retry-start` explicitly retries a retained owned failed fixture without resetting it. The report stays under the test root.
+For repeatable hardware phases, run `Integration/scripts/homebrew-acceptance.py --opt-in --hardware --candidate /absolute/candidate --root /private/tmp/SHORT_FRESH_ROOT --phase start`. It creates isolated state/client configuration, gives the state its own gateway port in `STATE/server/gateway.json` (never the default 8443, which an ordinary runtime on the host may hold), and checks first/repeated startup on that port plus a standard Incus workload marker. Run `--phase stop` before changing the package: it stops the runtime, unloads the server job and then the runtime job, waits until neither is loaded, removes only the owned server plist (and with `--transition removal` the runtime plist too) and records what must be retained: disk identities, keyed digests of the server credentials and the Incus client configuration, and the gateway certificate fingerprint. The report holds no secret or unkeyed digest of one. Then run `--phase resume` with a different poured candidate. Resume rejects the same version or a missing stop/unload record, and after start requires the retained data unchanged and a server plist re-registered for the new revision. After a removal stop and `brew uninstall`, `--phase removed` verifies that neither job is loaded, no owned plist remains and the retained data is unchanged. `retry-start` explicitly retries a retained owned failed fixture without resetting it. The report stays under the test root.

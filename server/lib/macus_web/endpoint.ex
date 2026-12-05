@@ -11,6 +11,8 @@ defmodule MacusWeb.Endpoint do
   plug Plug.Telemetry, event_prefix: [:phoenix, :endpoint]
 
   # Each protocol boundary owns body framing, authentication and upgrades.
-  # Do not consume Incus or MCP bytes in a shared parser.
+  # Do not consume Incus, Docker or MCP bytes in a shared parser. Docker's
+  # paths are dispatched before the router while Docker is served.
+  plug MacusWeb.Docker
   plug MacusWeb.Router
 end

@@ -34,9 +34,11 @@ defmodule Macus.ReleaseTest do
     lib = Path.join(dir, "lib")
     write(Path.join([dir, "erts-15.2.7.12", "bin", "beam.smp"]), @arm64)
 
-    for name <- [:opsmaru_incus, :tama_dex] do
+    for name <- [:opsmaru_incus, :tama_dex, :teals] do
       write(Path.join([lib, "#{name}-#{Macus.Build.locked(name).version}", "ebin", "x"]), "")
     end
+
+    write(teals_nif_path(dir), @arm64)
 
     write(
       Path.join([lib, "macus-0.1.0", "priv", "cassettes", Macus.Build.cassette_file()]),
@@ -63,6 +65,16 @@ defmodule Macus.ReleaseTest do
         "sqlite3_nif.so"
       ])
 
+  defp teals_nif_name do
+    version = Macus.Build.locked(:teals).version
+    "libteals_nif-v#{version}-nif-2.17-aarch64-apple-darwin.so"
+  end
+
+  defp teals_native(dir),
+    do: Path.join([dir, "lib", "teals-#{Macus.Build.locked(:teals).version}", "priv", "native"])
+
+  defp teals_nif_path(dir), do: Path.join(teals_native(dir), teals_nif_name())
+
   defp cassette_path(dir),
     do: Path.join([dir, "lib", "macus-0.1.0", "priv", "cassettes", Macus.Build.cassette_file()])
 
@@ -81,6 +93,7 @@ defmodule Macus.ReleaseTest do
     assert bundle == %{
              cassette_sha256: ctx.pin,
              nif_sha256: sha256(@arm64),
+             teals_nif: %{file: teals_nif_name(), sha256: sha256(@arm64)},
              erts: "15.2.7.12",
              target: "aarch64-apple-darwin"
            }
@@ -88,6 +101,7 @@ defmodule Macus.ReleaseTest do
     identity = Macus.Build.identity()
     tama_dex = Macus.Build.locked(:tama_dex)
     exqlite = Macus.Build.locked(:exqlite)
+    teals = Macus.Build.locked(:teals)
 
     assert Macus.Build.manifest(bundle) == %{
              "schema_version" => 1,
@@ -104,12 +118,17 @@ defmodule Macus.ReleaseTest do
                "checksum" => exqlite.checksum,
                "nif_sha256" => sha256(@arm64)
              },
+             "teals" => %{
+               "version" => teals.version,
+               "checksum" => teals.checksum,
+               "nif" => %{"file" => teals_nif_name(), "sha256" => sha256(@arm64)}
+             },
              "erts" => %{"version" => "15.2.7.12", "target" => "aarch64-apple-darwin"},
              "distribution" => "none"
            }
 
     # Recorded versions are the loaded, locked dependencies.
-    for name <- [:opsmaru_incus, :tama_dex, :exqlite] do
+    for name <- [:opsmaru_incus, :tama_dex, :exqlite, :teals] do
       assert Macus.Build.locked(name).version == to_string(Application.spec(name, :vsn))
     end
   end
@@ -222,6 +241,56 @@ defmodule Macus.ReleaseTest do
     File.rm!(nif_path(ctx.dir))
     assert {:error, message} = verify(ctx.dir)
     assert message =~ "sqlite3_nif.so"
+  end
+
+  test "teals' NIF must be the only ARM64 NIF for the locked version", ctx do
+    File.write!(teals_nif_path(ctx.dir), @x86_64)
+    assert {:error, message} = verify(ctx.dir)
+    assert message =~ "teals' NIF is not an ARM64"
+
+    File.rm!(teals_nif_path(ctx.dir))
+    assert {:error, message} = verify(ctx.dir)
+    assert message =~ "libteals_nif"
+
+    # Another target's or another version's build, or an extra file.
+    for name <- [
+          "libteals_nif-v#{Macus.Build.locked(:teals).version}-nif-2.17-x86_64-unknown-linux-gnu.so",
+          "libteals_nif-v0.0.1-nif-2.17-aarch64-apple-darwin.so"
+        ] do
+      write(Path.join(teals_native(ctx.dir), name), @arm64)
+      assert {:error, message} = verify(ctx.dir)
+      assert message =~ "libteals_nif"
+      File.rm!(Path.join(teals_native(ctx.dir), name))
+    end
+
+    write(teals_nif_path(ctx.dir), @arm64)
+    write(Path.join(teals_native(ctx.dir), "extra.so"), @arm64)
+    assert {:error, _} = verify(ctx.dir)
+    File.rm!(Path.join(teals_native(ctx.dir), "extra.so"))
+
+    # A link to a NIF elsewhere is not the bundled NIF.
+    elsewhere = Path.join(ctx.dir, "elsewhere.so")
+    File.write!(elsewhere, @arm64)
+    File.rm!(teals_nif_path(ctx.dir))
+    File.ln_s!(elsewhere, teals_nif_path(ctx.dir))
+    assert {:error, _} = verify(ctx.dir)
+
+    File.rm!(teals_nif_path(ctx.dir))
+    write(teals_nif_path(ctx.dir), @arm64)
+
+    File.rm_rf!(
+      Path.join([ctx.dir, "lib", "teals-#{Macus.Build.locked(:teals).version}", "ebin"])
+    )
+
+    assert {:ok, _} = verify(ctx.dir)
+
+    File.rename!(
+      Path.join(ctx.dir, "lib/teals-#{Macus.Build.locked(:teals).version}"),
+      Path.join(ctx.dir, "lib/teals-0.0.1")
+    )
+
+    assert {:error, message} = verify(ctx.dir)
+    assert message =~ "teals"
   end
 
   test "env.sh must turn distribution off", ctx do

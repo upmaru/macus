@@ -12,9 +12,9 @@ much of the reference the library covers.
 
 | | |
 | --- | --- |
-| Dependency | `opsmaru_incus` 0.2.9 |
-| Hex outer checksum (`server/mix.lock`) | `10eef7015038da99532ced4e8d2b31228df29842ddc557780a0810312d5ca705` |
-| Package version (loaded) | 0.2.9 |
+| Dependency | `opsmaru_incus` 0.2.11 |
+| Hex outer checksum (`server/mix.lock`) | `80dd6700c100d5421a20c0ee56fb4a877d85269dd6894e9f7cc15447777d0eed` |
+| Package version (loaded) | 0.2.11 |
 | Package source | https://github.com/upmaru/opsmaru-incus |
 | Reference | `github.com/lxc/incus/v7` v7.0.1 (`13f3992766142d5087fff2e362cd2e1a75294fe8`) |
 | Evidence records | 12 files under the package's `priv/incus`; every one that pins the Incus reference agrees with `reference.json` |
@@ -41,7 +41,7 @@ Every binding Macus's code makes into the shared library, the library
 requirement or evidence class whose evidence backs it, and the
 library MFAs Macus's compiled code calls under it. The call set is
 read out of the compiled modules, so aliases, imports, pipes and
-multi-line calls all count: every one of the `19`
+multi-line calls all count: every one of the `26`
 calls is covered by exactly one entry, an entry never lists an MFA no
 Macus code calls, and a binding with no library evidence fails
 `mix macus.incus.evidence --check`.
@@ -57,6 +57,7 @@ Macus code calls, and a binding with no library evidence fails
 | linked-evidence introspection (Macus.Incus.Evidence, Macus.Incus.Coverage) | operation documents and the endpoint-inventory ledger | `Opsmaru.Incus.Operations.Composite.all/0`, `Opsmaru.Incus.Operations.Composite.unavailable/0`, `Opsmaru.Incus.Operations.Evidence.lookup/1`, `Opsmaru.Incus.Operations.Native.unavailable/0` |
 | endpoint-inventory diff (Mix.Tasks.Macus.Incus.Coverage) | operation documents and the endpoint-inventory ledger | `Opsmaru.Incus.Inventory.diff/2` |
 | private gateway relay (Macus.Proxy, Macus.Proxy.Host, MacusWeb.Router) | relay class; the gateway-transfer record | `Opsmaru.Incus.Connection.project/2`, `Opsmaru.Incus.Gateway.Plug.init/0`, `Opsmaru.Incus.Gateway.new!/1`, `Opsmaru.Incus.raw_query/5` |
+| Docker engine project, lifecycle and readiness (Macus.Docker.Engine) | `GetInstance` | `Opsmaru.Incus.Operation.from_response/2`, `Opsmaru.Incus.Operation.wait/2`, `Opsmaru.Incus.RequestContext.new!/1`, `Opsmaru.Incus.call/3`, `Opsmaru.Incus.call/4`, `Opsmaru.Incus.project/2`, `Opsmaru.Incus.with_context/2` |
 | server information, readiness and extension checks (Opsmaru.Incus.has_extension?/2) | `helper:connect` | _consumer tests only_ |
 | typed method calls with member selection (Opsmaru.Incus.call/4) | `GetInstance` | _consumer tests only_ |
 | instance file reads (Opsmaru.Incus.Files.read/4) | `helper:read` | _consumer tests only_ |

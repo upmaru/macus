@@ -2,10 +2,19 @@ import Darwin
 import Foundation
 import Security
 
+/// What a certificate enrolled through gateway trust may use: native Incus, or only the Docker
+/// Engine API routes. The server keeps the two apart (`Macus.Proxy.Trust`).
+public enum GatewayScope: String, Sendable, Equatable {
+  case incus
+  case docker
+}
+
 /// An issued enrollment token, as listed. Neither the token nor its secret appears here.
 public struct TrustTokenSummary: Sendable, Equatable {
   public let id: String
   public let name: String
+  /// The scope the certificate that redeems it is enrolled with.
+  public let scope: GatewayScope
   public let createdAt: String
   public let expiresAt: String
   public let revokedAt: String?
@@ -15,7 +24,8 @@ public struct TrustTokenSummary: Sendable, Equatable {
 
   var jsonObject: [String: Any] {
     [
-      "id": id, "name": name, "created_at": createdAt, "expires_at": expiresAt,
+      "id": id, "name": name, "scope": scope.rawValue, "created_at": createdAt,
+      "expires_at": expiresAt,
       "revoked_at": revokedAt ?? NSNull(), "redeemed_at": redeemedAt ?? NSNull(),
       "redeemed_by": redeemedBy ?? NSNull(),
     ]
@@ -31,7 +41,8 @@ public struct TrustTokenSummary: Sendable, Equatable {
 /// which the client checks before sending the token, and 32 random bytes of secret as hex. The
 /// token is written only to a new 0600 `--output` file. `trust-tokens.json` keeps the record with
 /// the secret's SHA-256 verifier; every token expires, after at most 30 days, and enrolls one
-/// unrestricted owner-admin client named by the token. The server alone writes
+/// client named by the token: an unrestricted owner-admin Incus client, or, for a bound token
+/// with `"scopes": ["docker"]`, a certificate for the Docker Engine API only. The server alone writes
 /// `trust-token-redemptions.json`, which listing reads to show consumed tokens. Nothing here
 /// touches gateway trust, runtime disks, Incus or services.
 public struct TrustTokenStore: Sendable {
@@ -103,10 +114,11 @@ public struct TrustTokenStore: Sendable {
   /// `macus client setup` to pass to `incus remote add`. The server refuses that token from any
   /// other certificate without consuming it, so seeing it (on a command line) cannot enroll
   /// another client. Returns the token without writing it anywhere; its record holds only the
-  /// verifier and the bound fingerprint.
+  /// verifier and the bound fingerprint. With `scope` `.docker` the certificate is enrolled for
+  /// the Docker Engine API only; a Docker token is always bound.
   func issueBound(
     name: String, addresses: [String], serverFingerprint: String, clientFingerprint: String,
-    expiresAt: Date, now: Date = Date()
+    expiresAt: Date, scope: GatewayScope = .incus, now: Date = Date()
   ) throws -> (summary: TrustTokenSummary, token: String) {
     try Self.validateName(name)
     try Self.validateAddresses(addresses)
@@ -118,7 +130,7 @@ public struct TrustTokenStore: Sendable {
     var issued = ""
     let summary = try record(
       name: name, addresses: addresses, serverFingerprint: serverFingerprint,
-      clientFingerprint: clientFingerprint, expiresAt: expiresAt, now: now
+      clientFingerprint: clientFingerprint, scope: scope, expiresAt: expiresAt, now: now
     ) { token, commit in
       try commit()
       issued = token
@@ -130,8 +142,11 @@ public struct TrustTokenStore: Sendable {
   /// that writes the store; it decides what happens to the token around that write.
   private func record(
     name: String, addresses: [String], serverFingerprint: String, clientFingerprint: String?,
-    expiresAt: Date, now: Date, deliver: (String, () throws -> Void) throws -> Void
+    scope: GatewayScope = .incus, expiresAt: Date, now: Date,
+    deliver: (String, () throws -> Void) throws -> Void
   ) throws -> TrustTokenSummary {
+    // The server refuses an unbound Docker token as a malformed store.
+    precondition(scope == .incus || clientFingerprint != nil)
     try tokens.requireStateDirectory()
     try tokens.prepareGatewayDirectory()
     return try tokens.withLock {
@@ -156,6 +171,8 @@ public struct TrustTokenStore: Sendable {
         "revoked_at": NSNull(),
       ]
       if let clientFingerprint { record["client_fingerprint"] = clientFingerprint }
+      // Incus tokens keep the shape every earlier Macus wrote and reads.
+      if scope != .incus { record["scopes"] = [scope.rawValue] }
       records.append(record)
       stored["tokens"] = records
       let data = try tokens.encode(stored)
@@ -302,6 +319,17 @@ public struct TrustTokenStore: Sendable {
       && (record["type"] == nil || record["type"] as? String == "client")
       && (record["client_fingerprint"] == nil
         || GatewayDocument.isHex64(record["client_fingerprint"]))
+      && scope(record) != nil
+  }
+
+  /// A record's scope: `incus` without `scopes`, else exactly one known scope, and a Docker token
+  /// must be bound. `nil` for anything else, as the server refuses it.
+  static func scope(_ record: [String: Any]) -> GatewayScope? {
+    guard let value = record["scopes"] else { return .incus }
+    guard let scopes = value as? [String], scopes.count == 1,
+      let scope = GatewayScope(rawValue: scopes[0])
+    else { return nil }
+    return scope == .docker && record["client_fingerprint"] == nil ? nil : scope
   }
 
   @Sendable static func isRedemption(_ record: [String: Any]) -> Bool {
@@ -313,7 +341,7 @@ public struct TrustTokenStore: Sendable {
   static func summary(_ record: [String: Any], redemption: [String: Any]?) -> TrustTokenSummary {
     TrustTokenSummary(
       id: record["id"] as? String ?? "", name: record["name"] as? String ?? "",
-      createdAt: record["created_at"] as? String ?? "",
+      scope: scope(record) ?? .incus, createdAt: record["created_at"] as? String ?? "",
       expiresAt: record["expires_at"] as? String ?? "",
       revokedAt: record["revoked_at"] as? String,
       redeemedAt: redemption?["redeemed_at"] as? String,

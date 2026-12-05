@@ -98,6 +98,27 @@ defmodule Macus.Proxy do
     ]
   end
 
+  @doc """
+  The gateway trust store (`Macus.Proxy.Trust`) for the current
+  configuration: the running gateway's state directory and owner, or
+  `:error`.
+  """
+  @spec store() :: {:ok, Macus.Proxy.Trust.store()} | :error
+  def store do
+    env = Application.get_env(:macus, __MODULE__, [])
+    serving = Macus.Gateway.current()
+
+    with {:ok, state} <- state(serving),
+         uid when is_integer(uid) and uid >= 0 <-
+           Keyword.get(env, :owner_uid, serving && serving.uid) do
+      {:ok, %{state: state, uid: uid}}
+    else
+      _ -> :error
+    end
+  rescue
+    _ -> :error
+  end
+
   @doc "The gateway for the current configuration, built per request."
   @spec gateway() :: Gateway.t() | :error
   def gateway do

@@ -191,3 +191,148 @@ The `recover-incus-boot-crash` change passed [opt-in hardware acceptance](testin
 - **Crash recovered by the host restart (3 launches):** ready in 94 s, twice.
 
 Two fixes came out of the run and were verified on the same appliance: the evidence now copies the start of the last Go crash dump, which a plain tail cut off, and a guard that gives up zaps the dead incusd so OpenRC's shutdown no longer fails at incusd. Even then, the export failed. A diagnostic shutdown hook showed incusd's tmpfs mounts (`devices`, `shmounts`, `guestapi`) and an orphaned `dnsmasq` holding its lease file under `/var/lib/incus`. Storage stop now releases those when incusd's daemon is gone and retries. On the next 3-crash run, the recovery shutdown terminated `dnsmasq`, unmounted the three tmpfs mounts and exported the pool (`TAMA_ZFS_EXPORT_OK`, no OpenRC stop errors), and start was ready in 93 s. A plain graceful stop still exported on the first attempt with nothing released. **Deviation:** later guard revisions were copied into the provisioned guest by sha256 rather than provisioned on a second fresh state. The hook, its counter and the helper container were removed, `conf.d` was restored, a clean boot was ready in 37 s, and the isolated agent was unloaded.
+
+## Installed two-component package — 2026-11-23
+
+Task 4.2 of `add-homebrew-tap` passed [opt-in hardware acceptance](testing/homebrew-two-component-hardware-acceptance.json) from the Homebrew-installed two-component package on ARM64 macOS 27.0.1.
+
+**Candidate.** The candidate was built from `develop` at `ac86fe90f4fd54cadedd569d3ade170b2152ddee`:
+
+- version `0.0.0-dev.20261123073709.ac86fe90f4fd`, Macus 0.1.0;
+- opsmaru_incus 0.2.9, with cassette `e95571af…`;
+- ERTS 15.2.7.12.
+
+`candidate.py` built it through Homebrew from source, uninstalled that test keg, and then poured the `arm64_golden_gate` bottle `00f64875…` from the local tap. The package report recorded `poured-bottle`, a verified signature and virtualization entitlement, system-only linkage, no runtime dependencies, no Homebrew service, and a passive install.
+
+**Run.** `start-acceptance.py --opt-in --hardware` ran from outside the checkout against the installed `opt/macus` pair. It used a fresh short isolated state, its own `INCUS_CONF`, remote `macus-brew-42`, and hashed labels for both jobs.
+
+**First use.** The runner downloaded the 785 MiB appliance in 60 s, and Incus was ready at 66 s. The serial log showed `stage=image state=verified`, then storage, Incus and ready. The prebuilt LTS image booted `6.18.62-0-lts` directly, so its reboot allowance stayed available. The guest ran Incus 7.0.1 on Alpine 3.24.4 with ZFS, `lxc` and `qemu`.
+
+**Repeated start.** The second start was ready again with the same runtime and server PIDs.
+
+**Client and isolation.**
+
+- The standard Incus 7.5.1 client was trusted over native HTTPS. `incus list` exited 0, and the default remote was unchanged.
+- The runtime job ran `opt/macus/bin/macus serve`, and the server job ran `opt/macus/libexec/macus/bin/macus start` from the keg's bundled ERTS. No process came from the checkout.
+- The server opened one loopback listener.
+- Public runtime control returned 200 for status and start-when-ready, and 403 for a stop with a read-only token.
+- The default jobs and endpoint did not change during the run.
+
+All 14 checks passed. The isolated runtime was then stopped, both of its jobs were unloaded, and its state was retained.
+
+**Upgrade from an earlier package (not 4.3 evidence).** The machine's default state had been created on 2026-11-04 by the Swift-only candidate `64a2ec08`. After the run, that state was started on this package. Two things failed:
+
+- `start` refused the earlier direct-socket `macus` remote as a conflict. With the user's approval, that remote was removed.
+- `start` then booted the existing VM and stopped with `unavailable`, because its guest bridge predates the flow-controlled relay. The disks were kept.
+
+With the user's approval, the old state was moved aside intact and a fresh default state was started on the package. The [pre-relay observation](#pre-relay-state-on-a-later-package--2026-11-23-utc) below records that state in detail; `macus runtime upgrade` from the add-runtime-upgrade change now handles such a guest, and [the candidate documentation](../Packaging/homebrew/README.md#upgrade) describes the remote step.
+
+Task 4.3 is still open: upgrading between two server-era revisions with marker persistence, then removal.
+
+## Pre-relay state on a later package — 2026-11-23 UTC
+
+This is an observation, not acceptance. It motivated the [add-runtime-upgrade change](../openspec/changes/add-runtime-upgrade/proposal.md).
+
+The default state (`~/.tama/incus-mac`) was created on 2026-11-04 by an earlier package, with ZFS storage. On 2026-11-23 it was started with `macus start` on the current package. Start activated both launchd jobs and booted the VM. After about 33 s at the Provisioning Linux stage it failed with `unavailable`: the guest bridge predates the flow-controlled Incus relay. The message offered only recreating the appliance. Start left both services registered and deleted no runtime data. The workloads stayed on disks that only the earlier package could serve.
+
+What the state shows:
+
+- The guest bridge answers health but not the flow relay, so the current host cannot reach that guest's Incus API. Its inventory cannot be read before an upgrade.
+- The guest reports no storage identity, guest contract, payload revision or Incus package in health. At the time the state had no `guest-record.json` or `storage-identity.json`, so its Incus package is unknown, and any upgrade of it is migrating.
+- `serial.log` is append-only, and the seed's `bootcmd` copies `/var/log/tama-storage.log` to the console on every boot. Each boot of the state therefore wrote a `TAMA_STORAGE_ZFS_READY <guid>` line, which is the only host-readable source of its pool GUID.
+
+The change answers this with `macus runtime upgrade`: start now records such a guest as contract 0 and names the upgrade command, and the upgrade reads the pool GUID from `serial.log`, skips the inventory comparison (it says why) and clones the data disk before booting a new root. The original state is retained untouched. Hardware acceptance (task 5.7 of that change) must run on an isolated copy of a state with this shape, never on the original, and has not run yet.
+
+## Reversible runtime upgrade and rollback — 2026-11-24 UTC
+
+Task 5.3 of `add-runtime-upgrade` passed [opt-in hardware acceptance](testing/runtime-upgrade-reversible-acceptance.json) on an isolated state (`/tmp/macus-r53`) on a Mac16,5 with macOS 27.0.1. The source package was `develop` (`ac86fe9`), which predates guest identity reporting. The target was `56685b2`. Both were release builds installed in turn into one isolated prefix. The package change followed the Homebrew upgrade sequence without Homebrew: stop, unload both jobs, remove the server plist, install, start.
+
+- **Source state:** created by `start-acceptance.py` on the develop package, with a container, an attached custom volume and a profile in the default project, a container in a second project, and a random marker in each container and on the volume.
+- **Start on the new package:** ready in 41 s. It reported an upgrade as available, recorded the Incus package `7.0.1-r2` from the catalog, and the workloads ran.
+- **Dry run:** reversible (`7.0.1-r2` to `7.0.1-r2`), pool `3952008500462468296` from `serial.log`, no data copy. Nothing in the state directory changed and the runtime stayed ready.
+- **Upgrade:** 49 s. The new root adopted the pool (`TAMA_STORAGE_ADOPTED`), and Incus listed every earlier instance, volume, network and profile in both projects. The old root, firmware store and seed moved into the backup with the same inodes, and the data disk kept its inode. The guest record and storage identity now come from health. Every marker was intact and a second dry run reported the state current.
+- **Rollback:** a marker was written after the upgrade, then `runtime upgrade --rollback` ran in 7 s. It restored the original root, firmware store and seed by inode, kept the data disk without `--discard-data-since-upgrade`, restored the earlier guest record, left the runtime stopped and kept the replaced state as a new backup.
+- **Restored root:** `start` was ready in 39 s on the develop root and reported an upgrade available. The original markers and the one written after the upgrade were all intact.
+
+**Finding:** the develop seed copies the storage log to the console 20 s after boot. On the provisioning boot storage was still starting, so the first boot wrote no `TAMA_STORAGE_ZFS_READY` line; the second boot did. A develop-era state that has booted only once has no pool identity source, and its upgrade would be refused. A package rollback to the develop build after the state rollback was not run. Tasks 5.4 to 5.7 are not covered by this run. The state directory is retained and both of its jobs are unloaded.
+
+## Failed upgrade by adoption refusal — 2026-11-24 UTC
+
+Task 5.5 of `add-runtime-upgrade` passed [opt-in hardware acceptance](testing/runtime-upgrade-adoption-refusal-acceptance.json) on the retained isolated state from task 5.3 (`/tmp/macus-r53`). That state was on the develop root, with its workload markers, and `56685b2` was installed.
+
+- **Forced refusal:** with the runtime ready, one digit of the pool GUID in `runtime/storage-identity.json` was changed, so the plan, the staged seed and the adoption record all named a pool that does not exist. The dry run showed the forged GUID.
+- **Upgrade:** failed after 39 s with exit 1. The guest logged `stage=failed code=storage_adoption_refused`: the named pool could not be imported from `/dev/vdb1` without force, and the disk was preserved. The error named the code and said the previous root and configuration were restored. Root, firmware store and seed were back on their original inodes, and the data disk kept its inode. The guest record and `config.json` matched the copies taken before the stop. No intent or staging directory remained, and the runtime was stopped. The rejected root, firmware store and seed were kept under the backup's `failed/`, and the backup lists as not restorable (incomplete).
+- **Earlier package:** the real record was restored. The develop package was reinstalled into the same prefix (same binary SHA-256 as in 5.3) after unloading both jobs and removing the server plist. `macus start` was ready in 42 s with the server job registered for the develop revision. Both containers ran and every marker was intact. The develop package ignores the guest record, storage identity and `backups/` that this change adds.
+
+**Finding:** the failure message ended with the generic boot-failure remedy (`macus runtime stop --force`, then `macus start`), although automatic rollback had already stopped the runtime. After this run the message was changed to drop that remedy, say the runtime is stopped and end with `Run macus start to boot the previous root.`; `refusedAdoptionRollsBackAndNamesOnlyStart` covers it. The hardware run used the earlier wording and was not repeated. The new root never imported the pool in this run, so a forced stop with the pool imported remains task 5.6. The state directory is retained, the develop package is installed in its prefix, and both of its jobs are unloaded.
+
+## Migrating runtime upgrade — 2026-11-25 UTC
+
+Task 5.4 of `add-runtime-upgrade` is [blocked](testing/runtime-upgrade-migrating-acceptance.json): no second appliance with a different Incus package exists. The catalog's only qualified entry is `alpine-3.24.2-lts-1` (Incus `7.0.1-r2`). The draft `alpine-3.24.2-stable-1`, which is unqualified, ships the same `incus-7.0.1-r2` and changes only the kernel and ZFS module, which the design classifies as reversible. The task stays open until an appliance with another Incus package is qualified.
+
+A substitute run on the retained isolated state (`/tmp/macus-r53`) exercised the migrating path with `56a2513` installed. That state was on the develop root with its workload markers.
+
+- **Forced class:** with the runtime ready, the recorded Incus package in `runtime/guest-record.json` was changed to `7.0.0-r2`. The dry run then planned a migrating upgrade (`7.0.0-r2` to `7.0.1-r2`) that named the data clone, and it changed nothing.
+- **Upgrade:** upgraded in 50 s, with the inventory compared. The live `data.raw` kept its inode, and the backup holds a clonefile copy with a new inode. `data_copied_at` (08:28:23Z) precedes the backup's `created_at` (08:28:55Z). The old root, firmware store and seed moved into the backup by inode. The guest record came from health (`7.0.1-r2`, payload `50670a7d…`). Every marker was intact.
+- **Rollback:** a token written to the custom volume after the upgrade, plus a new volume, stood for later writes. Without `--discard-data-since-upgrade`, rollback was refused with `conflict`: the error named the copy time, nothing changed, and the runtime stayed ready. With the flag, it was restored in 7 s. The data disk is the clone's inode, the original root, firmware store and seed inodes are back, and the migrated data and new root were kept as safety backup `20261125T082933Z-63eb2a91`.
+- **Restored state:** `macus start` was ready. Both containers ran. The pre-upgrade markers, including a token written just before the upgrade, were intact, and the post-upgrade token and volume were gone. The host went into clamshell sleep for 295 s during this start; the boot resumed after wake, and without the sleep the start took about 34 s.
+
+**Not covered:** an Incus database migration, since both roots ran `7.0.1-r2`.
+
+**Findings:**
+- On a refused rollback, the client printed `Stopping the runtime to restore the latest backup…` before the request, although nothing is stopped.
+- When the copy is the backup's own, the refusal named that backup twice.
+
+Both were fixed after this run. The client now prints `Checking the latest backup; the runtime is stopped only if it can be restored…`, and the refusal names a second backup only when the copy comes from a later one (`copy from backup Y taken at …`). `migratingUpgradeShowsWhatHappensBeforeTheStopAndRollbackNeedsTheDiscardFlag`, `discardWarningNamesWhenTheDataCopyWasTaken` and `rollbackAcrossALaterMigrationUsesTheLaterDataCopy` cover the fixes. The hardware run used the earlier wording and was not repeated.
+
+The state directory is retained, `56a2513` is installed in its prefix, and both jobs are unloaded.
+
+## Forced stop of the new root with the pool imported — 2026-11-25 UTC
+
+Task 5.6 of `add-runtime-upgrade` passed [opt-in hardware acceptance](testing/runtime-upgrade-forced-stop-acceptance.json) on the retained isolated state (`/tmp/macus-r53`), on the develop root with its workload markers. `4183af2` (develop with upmaru/macus#20 merged) was installed.
+
+- **Forced stop:** an upgrade can only end before commit by the readiness timeout or daemon death, so a watcher sent SIGKILL to the runtime service once the new root's storage service had finished (`stage=storage`, then the first `stage=incus`) while `upgrade.pending` existed. The new root had adopted and imported the pool and Incus was starting. The VM process ended with the daemon, with no guest shutdown or pool export. The client failed after 45 s with `unavailable`.
+- **Journal rollback:** launchd restarted the daemon within 12 s, and it rolled the journal back before anything else. Root, firmware store, seed and data disk were on the earlier root's inodes. The guest record, storage identity and `config.json` were byte-identical to the copies taken before the upgrade. `upgrade.pending` was gone, the new root, firmware store and seed were kept under the backup's `failed/`, and the runtime was stopped with a last error saying the uncommitted upgrade was rolled back.
+- **Earlier root:** `macus start` was ready in 37 s. The develop root imports its owned pool only without `-f` and refuses otherwise, and no refusal appeared, so it imported the pool the killed root left imported. Both containers ran, every marker (including one written just before the upgrade) was intact and the custom volume was present.
+
+A first attempt keyed the kill on `TAMA_STORAGE_ZFS_READY`, which the guest prints only in a log dump after bootstrap readiness. The upgrade committed before that line appeared, so nothing was killed. It was rolled back explicitly (`runtime upgrade --rollback`, root only, 6 s) and the develop root started again before the second attempt.
+
+**Not covered:** a forced stop during a migrating upgrade. No findings. The state directory is retained, `4183af2` is installed in its prefix, and both jobs are unloaded.
+
+## Pre-relay state upgrade and discard rollback — 2026-11-25 UTC
+
+Task 5.7 of `add-runtime-upgrade` passed [opt-in hardware acceptance](testing/runtime-upgrade-prerelay-acceptance.json) on an isolated APFS clone (`/tmp/macus-r57`) of the 2026-11-04 pre-relay state described above, with `4183af2` installed. The retained original (`~/.tama/incus-mac.backup-20261123`) was only read and cloned. Its 25 files had the same inode, size and modification time after the run. In the copy, the absolute appliance paths in `config.json` and `reboot-allowance.json` were pointed at the copy's own cache, and `server/gateway.json` was given a free port instead of the default 8443, which the live default gateway holds.
+
+- **Start:** the guest booted and was stopped gracefully after 39 s with `unavailable`. The error said the bridge predates the flow-controlled relay and named `macus runtime upgrade`, and the guest was recorded as contract 0.
+- **Plan:** migrating (Incus unknown to `7.0.1-r2`). The pool `16202589654529525438` came from the single `TAMA_STORAGE_ZFS_READY` line in `serial.log`, and the plan named the data clone.
+- **Upgrade:** done in 118 s, including the appliance download. The new root adopted the named pool. The inventory comparison was skipped and the result said why, then listed four projects carried over from the original, including two containers and two custom volumes. The live data disk kept its inode, and the backup holds a clone with a new inode taken before the new root booted. A carried-over container started and ran. A marker in it and a new custom volume stood for later writes.
+- **Rollback:** without `--discard-data-since-upgrade` it was refused with `conflict`, naming the copy time once and changing nothing. With the flag it was restored in 7 s: the original root, firmware store and seed inodes, the data clone, and byte-identical `config.json` and contract-0 guest record. The storage identity was written from the backup's pool (`source: backup`), which is the upmaru/macus#20 review fix. The upgraded state and its data were kept as a safety backup.
+- **Restored state:** `start` on the installed package refused it before boot (contract 0) and named the upgrade, and the next dry run planned the same pool.
+
+The discarded writes are shown by file identity: the restored data disk is the pre-boot clone, and the disk that received them is in the safety backup. A second upgrade to look inside the guest was skipped because the host volume was 99% full. The guest-level discard was shown in the task 5.4 substitute run. **Not covered:** booting the restored pre-relay root, which only the earlier package can serve. No findings. The copy is retained with both jobs unloaded.
+
+## Installed package upgrade and removal — 2026-11-25 UTC
+
+Task 4.3 of `add-homebrew-tap` passed [opt-in hardware acceptance](testing/homebrew-upgrade-acceptance.json) on ARM64 macOS 27.0.1. It used two verified candidates installed by Homebrew from a local tap:
+
+- **Old:** `ac86fe90`, the 4.2 candidate, with opsmaru_incus 0.2.9 and bottle `00f64875…`.
+- **New:** `develop` at `d92f1368`, with opsmaru_incus 0.2.10. Homebrew built it from source and then poured bottle `919cc071…`. The package report recorded a verified signature and virtualization entitlement, system-only linkage, no runtime dependencies, no Homebrew service and a passive install.
+
+`homebrew-acceptance.py` ran the phases against one isolated state, with its own `INCUS_CONF`, remote `macus-brew`, gateway port and hashed labels:
+
+- **Start on the old package:** both starts were ready. A standard Incus container, `macus-brew-marker` (Alpine 3.24), was launched and a marker file written into it.
+- **Stop for upgrade:** the runtime stopped, and the server job and then the runtime job were unloaded. Only the revision-bound server plist was removed. The runner then recorded disk identities, keyed digests of the settings, server credentials and client configuration, and the gateway certificate.
+- **Package change:** `brew uninstall` of the old package and an untap, then the new candidate was built and poured.
+- **Resume on the new package:**
+  - Ready on the same port, and the marker read back unchanged.
+  - The disks were the same files, and every recorded digest and the gateway certificate were unchanged.
+  - The server plist was registered again for `d92f1368`.
+  - Start reported `upgrade_available` and changed nothing: no guest image upgrade and no disk reset.
+- **Removal:** both jobs were stopped and unloaded and both owned plists removed. Then `brew uninstall` ran. No job, plist or package remained, and the disks, credentials and client configuration were unchanged.
+
+**Runner fixes.** Two runner bugs were fixed during the run.
+
+- **Gateway port.** The runner gave the isolated state no gateway port, so its server tried the default `127.0.0.1:8443`, which the machine's default runtime holds, and crash-looped on `eaddrinuse`. That attempt was unloaded with its files kept, and the runner now writes the state's own port, as `start-acceptance.py` does.
+- **Marker listing.** `incus list macus-brew:macus-brew-marker` was read as a filter on the default remote, which the isolated client lacks. The runner now lists `macus-brew:` and matches the marker by name. The retained state was finished with `--phase retry-start`.
+
+**Default state.** With the user's approval, the machine's default state, created on the old candidate, went through the same documented sequence and was started on the new package. It was ready, with the server job registered for the new revision and the same gateway certificate. Its container kept running, and the appliance upgrade was reported but not applied.

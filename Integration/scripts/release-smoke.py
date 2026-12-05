@@ -148,6 +148,12 @@ def run(release, keep):
             target, "lib", "exqlite-%s" % manifest["exqlite"]["version"], "priv", "sqlite3_nif.so"
         )
         check(digest(nif) == manifest["exqlite"]["nif_sha256"], "the NIF differs from the manifest")
+        teals = manifest.get("teals") or {}
+        teals_nif = os.path.join(
+            target, "lib", "teals-%s" % teals.get("version"), "priv", "native", teals.get("nif", {}).get("file", "")
+        )
+        check(os.path.isfile(teals_nif) and digest(teals_nif) == teals["nif"]["sha256"],
+              "the teals NIF differs from the manifest")
 
         home = os.path.join(root, "home")
         state = os.path.join(root, "state")
@@ -271,6 +277,7 @@ def run(release, keep):
             "opsmaru_incus": library["version"],
             "cassette_sha256": library["cassette"]["sha256"],
             "exqlite_nif_sha256": manifest["exqlite"]["nif_sha256"],
+            "teals_nif_sha256": teals["nif"]["sha256"],
             "listeners": bound,
             "macho_files": len(machos),
             "shutdown_status": status,
