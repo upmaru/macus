@@ -1,16 +1,31 @@
 defmodule Macus.Proxy.Trust do
   @moduledoc """
-  The gateway's own client-certificate trust store,
-  `<state-dir>/server/trusted-certificates.json`:
+  The gateway's own client-certificate trust store, one file per scope in
+  the gateway directory:
+
+    * `trusted-certificates.json`: certificates with the `incus` scope,
+      owner-admin clients with full native access;
+    * `trusted-docker-certificates.json`: certificates with the `docker`
+      scope, which grants the Docker Engine API routes and nothing else.
+
+  Each is
 
       {"schema_version": 1, "certificates": [entry, ...]}
 
   An entry is `%{"fingerprint", "name", "type", "certificate",
   "description", "created_at"}`: the lowercase hex SHA-256 of the DER
   certificate, a name, the type `"client"`, the PEM certificate, a
-  description and an ISO 8601 UTC creation time. Every enrolled certificate
-  is an owner-admin client with full native access; restricted and project
-  scoped certificates are never stored.
+  description and an ISO 8601 UTC creation time. Restricted and project
+  scoped certificates are never stored. Every record enrolled before scopes
+  existed is in the first file and so keeps the `incus` scope.
+
+  The scope is the file, not a field, so a Macus older than scopes reads
+  only `trusted-certificates.json`: after a downgrade it neither treats a
+  Docker certificate as an Incus client nor refuses the store. Entries
+  returned here carry their scope set as `"scopes"` (`["incus"]` or
+  `["docker"]`), which is never written. A certificate has one scope: a
+  fingerprint is unique across both files, and a fingerprint in both makes
+  the store malformed.
 
   This is gateway trust only. The guest's Incus trust store is never read
   or written here, and nothing the guest trusts grants gateway access.
@@ -28,12 +43,14 @@ defmodule Macus.Proxy.Trust do
 
   alias Macus.{Configuration, PrivatePath}
 
-  @file_name "trusted-certificates.json"
+  @files %{"incus" => "trusted-certificates.json", "docker" => "trusted-docker-certificates.json"}
+  @scopes ["incus", "docker"]
   @max_bytes 1_048_576
   @max_entries 1_024
   @fingerprint ~r/\A[0-9a-f]{64}\z/
 
   @type store :: %{state: Configuration.t(), uid: non_neg_integer()}
+  @type scope :: String.t()
 
   def start_link(opts),
     do: GenServer.start_link(__MODULE__, :ok, Keyword.put_new(opts, :name, __MODULE__))
@@ -41,9 +58,14 @@ defmodule Macus.Proxy.Trust do
   @impl true
   def init(:ok), do: {:ok, nil}
 
-  @doc "The store path for the selected state."
-  @spec path(Configuration.t()) :: String.t()
-  def path(%Configuration{} = state), do: Path.join(Configuration.gateway_dir(state), @file_name)
+  @doc "The store path of `scope` (default `\"incus\"`) for the selected state."
+  @spec path(Configuration.t(), scope()) :: String.t()
+  def path(%Configuration{} = state, scope \\ "incus") when scope in @scopes,
+    do: Path.join(Configuration.gateway_dir(state), Map.fetch!(@files, scope))
+
+  @doc "The scopes a certificate can hold."
+  @spec scopes() :: [scope()]
+  def scopes, do: @scopes
 
   @doc "The SHA-256 fingerprint of a DER certificate."
   @spec fingerprint(binary()) :: String.t()
@@ -52,12 +74,33 @@ defmodule Macus.Proxy.Trust do
   # Reading
 
   @doc """
-  Reads the store. A missing file is an empty store; anything unsafe or
-  malformed is `{:error, reason}`.
+  Reads both files, as `%{scope => document}`. A missing file is empty;
+  anything unsafe or malformed in either, or a fingerprint in both, is
+  `{:error, reason}`.
   """
-  @spec load(store()) :: {:ok, map()} | {:error, atom()}
-  def load(%{state: state, uid: uid}) do
-    path = path(state)
+  @spec load(store()) :: {:ok, %{scope() => map()}} | {:error, atom()}
+  def load(store) do
+    Enum.reduce_while(@scopes, {:ok, %{}}, fn scope, {:ok, documents} ->
+      case load(store, scope) do
+        {:ok, document} -> {:cont, {:ok, Map.put(documents, scope, document)}}
+        {:error, reason} -> {:halt, {:error, reason}}
+      end
+    end)
+    |> case do
+      {:ok, documents} ->
+        fingerprints = for {_, d} <- documents, e <- d["certificates"], do: e["fingerprint"]
+
+        if length(Enum.uniq(fingerprints)) == length(fingerprints),
+          do: {:ok, documents},
+          else: {:error, :invalid_store}
+
+      error ->
+        error
+    end
+  end
+
+  defp load(%{state: state, uid: uid}, scope) do
+    path = path(state, scope)
 
     with :ok <- PrivatePath.private_dir(Path.dirname(path), uid) do
       case PrivatePath.private_entry(path, uid, :regular) do
@@ -83,10 +126,19 @@ defmodule Macus.Proxy.Trust do
     end
   end
 
-  @doc "All entries, in store order."
+  @doc """
+  All entries with their `"scopes"`: the `incus` file's in store order,
+  then the `docker` file's.
+  """
   @spec entries(store()) :: {:ok, [map()]} | {:error, atom()}
   def entries(store) do
-    with {:ok, document} <- load(store), do: {:ok, document["certificates"]}
+    with {:ok, documents} <- load(store), do: {:ok, merged(documents)}
+  end
+
+  defp merged(documents) do
+    for scope <- @scopes,
+        entry <- documents[scope]["certificates"],
+        do: Map.put(entry, "scopes", [scope])
   end
 
   @doc """
@@ -95,10 +147,31 @@ defmodule Macus.Proxy.Trust do
   """
   @spec lookup(store(), binary(), DateTime.t()) :: {:ok, map()} | :error
   def lookup(store, der, now) when is_binary(der) do
-    fingerprint = fingerprint(der)
+    case snapshot(store) do
+      {:ok, snapshot} -> lookup_in(snapshot, der, now)
+      {:error, _} -> :error
+    end
+  end
 
+  def lookup(_store, _der, _now), do: :error
+
+  @typedoc "`entries/1` indexed by fingerprint, read once (`snapshot/1`)."
+  @opaque snapshot :: %{String.t() => map()}
+
+  @doc """
+  Reads the store once for checking many certificates (`lookup_in/3`,
+  `lookup_in/4`): the entries of `entries/1` indexed by fingerprint.
+  """
+  @spec snapshot(store()) :: {:ok, snapshot()} | {:error, atom()}
+  def snapshot(store) do
     with {:ok, entries} <- entries(store),
-         %{} = entry <- Enum.find(entries, &(&1["fingerprint"] == fingerprint)),
+         do: {:ok, Map.new(entries, &{&1["fingerprint"], &1})}
+  end
+
+  @doc "As `lookup/3`, against a snapshot."
+  @spec lookup_in(snapshot(), binary(), DateTime.t()) :: {:ok, map()} | :error
+  def lookup_in(snapshot, der, now) when is_map(snapshot) and is_binary(der) do
+    with %{} = entry <- Map.get(snapshot, fingerprint(der)),
          {:ok, ^der} <- der(entry["certificate"]),
          true <- valid_at?(der, now) do
       {:ok, entry}
@@ -107,14 +180,37 @@ defmodule Macus.Proxy.Trust do
     end
   end
 
-  def lookup(_store, _der, _now), do: :error
+  def lookup_in(_snapshot, _der, _now), do: :error
+
+  @doc "As `lookup/4`, against a snapshot."
+  @spec lookup_in(snapshot(), binary(), DateTime.t(), scope()) ::
+          {:ok, map()} | {:error, :forbidden | :unauthenticated}
+  def lookup_in(snapshot, der, now, scope) when scope in @scopes,
+    do: scoped(lookup_in(snapshot, der, now), scope)
+
+  @doc """
+  As `lookup/3`, and the entry must hold `scope`: `{:error, :forbidden}`
+  for a trusted certificate without it, else `{:error,
+  :unauthenticated}`.
+  """
+  @spec lookup(store(), binary(), DateTime.t(), scope()) ::
+          {:ok, map()} | {:error, :forbidden | :unauthenticated}
+  def lookup(store, der, now, scope) when scope in @scopes,
+    do: scoped(lookup(store, der, now), scope)
+
+  defp scoped({:ok, entry}, scope),
+    do: if(scope in entry["scopes"], do: {:ok, entry}, else: {:error, :forbidden})
+
+  defp scoped(:error, _scope), do: {:error, :unauthenticated}
 
   # Changing
 
   @doc """
-  Applies `change` to the current entries under the store's lock and writes
-  the result. `change` receives the entries and returns `{:ok, entries,
-  reply}` to write, `{:noop, reply}` or `{:error, status}`.
+  Applies `change` to the current entries (as `entries/1` gives them) under
+  the store's lock and writes the result. `change` returns `{:ok, entries,
+  reply}` to write, `{:noop, reply}` or `{:error, status}`. Each entry is
+  written to the file of its `"scopes"`, which must be one known scope
+  (`incus` when absent); only a file whose entries changed is rewritten.
   """
   @spec update(store(), ([map()] -> {:ok, [map()], term()} | {:noop, term()} | {:error, term()})) ::
           {:ok, term()} | {:error, term()}
@@ -124,10 +220,11 @@ defmodule Macus.Proxy.Trust do
   @impl true
   def handle_call({:update, store, change}, _from, state) do
     reply =
-      with {:ok, document} <- load(store) do
-        case change.(document["certificates"]) do
+      with {:ok, documents} <- load(store) do
+        case change.(merged(documents)) do
           {:ok, entries, reply} when is_list(entries) ->
-            with :ok <- write(store, Map.put(document, "certificates", entries)),
+            with {:ok, split} <- split(entries),
+                 :ok <- write_changed(store, documents, split),
                  do: {:ok, reply}
 
           {:noop, reply} ->
@@ -141,12 +238,52 @@ defmodule Macus.Proxy.Trust do
     {:reply, reply, state}
   end
 
-  defp write(%{state: state} = store, document) do
+  # The entries of each scope, without the in-memory "scopes" key.
+  defp split(entries) do
+    Enum.reduce_while(entries, {:ok, Map.new(@scopes, &{&1, []})}, fn entry, {:ok, acc} ->
+      case Map.get(entry, "scopes", ["incus"]) do
+        [scope] when scope in @scopes ->
+          {:cont, {:ok, Map.update!(acc, scope, &[Map.delete(entry, "scopes") | &1])}}
+
+        _ ->
+          {:halt, {:error, :unwritable}}
+      end
+    end)
+    |> case do
+      {:ok, split} -> {:ok, Map.new(split, fn {scope, list} -> {scope, Enum.reverse(list)} end)}
+      error -> error
+    end
+  end
+
+  defp write_changed(store, documents, split) do
+    fingerprints = for {_, list} <- split, entry <- list, do: entry["fingerprint"]
+
+    if length(Enum.uniq(fingerprints)) == length(fingerprints) do
+      Enum.reduce_while(@scopes, :ok, fn scope, :ok ->
+        document = documents[scope]
+
+        if document["certificates"] == split[scope] do
+          {:cont, :ok}
+        else
+          case write(store, scope, Map.put(document, "certificates", split[scope])) do
+            :ok -> {:cont, :ok}
+            error -> {:halt, error}
+          end
+        end
+      end)
+    else
+      {:error, :unwritable}
+    end
+  end
+
+  defp write(%{state: state} = store, scope, document) do
+    path = path(state, scope)
+
     with true <- length(document["certificates"]) <= @max_entries,
          {:ok, bytes} <- Jason.encode(document),
          true <- byte_size(bytes) < @max_bytes,
-         :ok <- PrivatePath.private_dir(Path.dirname(path(state)), store.uid) do
-      PrivatePath.replace(path(state), bytes <> "\n")
+         :ok <- PrivatePath.private_dir(Path.dirname(path), store.uid) do
+      PrivatePath.replace(path, bytes <> "\n")
     else
       _ -> {:error, :unwritable}
     end
@@ -154,16 +291,17 @@ defmodule Macus.Proxy.Trust do
 
   # Entries
 
-  @doc "Builds a new entry for a DER certificate."
-  @spec entry(binary(), String.t(), String.t(), DateTime.t()) :: map()
-  def entry(der, name, description, now) do
+  @doc "Builds a new entry for a DER certificate with `scope` (default `\"incus\"`)."
+  @spec entry(binary(), String.t(), String.t(), DateTime.t(), scope()) :: map()
+  def entry(der, name, description, now, scope \\ "incus") when scope in @scopes do
     %{
       "fingerprint" => fingerprint(der),
       "name" => name,
       "type" => "client",
       "certificate" => pem(der),
       "description" => description,
-      "created_at" => now |> DateTime.truncate(:second) |> DateTime.to_iso8601()
+      "created_at" => now |> DateTime.truncate(:second) |> DateTime.to_iso8601(),
+      "scopes" => [scope]
     }
   end
 

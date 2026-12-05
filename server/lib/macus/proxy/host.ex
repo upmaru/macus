@@ -7,8 +7,10 @@ defmodule Macus.Proxy.Host do
 
   A native request is authenticated only by the TLS peer certificate the
   server adapter collected: its SHA-256 fingerprint must be in the gateway's
-  own trust store (`Macus.Proxy.Trust`), the stored certificate must be
-  exactly that certificate, and it must be within its validity period. The
+  own trust store (`Macus.Proxy.Trust`) with the `incus` scope, the stored
+  certificate must be exactly that certificate, and it must be within its
+  validity period. A certificate trusted only for Docker is unauthenticated
+  here, so it reaches nothing native beyond what an anonymous client does. The
   grant is rechecked (`valid?/3`) before backend access and during every
   exchange, so removing a certificate or reaching its expiry ends its
   requests and streams within the gateway recheck interval (5 s). Bearer
@@ -87,6 +89,14 @@ defmodule Macus.Proxy.Host do
   certificate is an unrestricted owner-admin client; restricted and
   project-scoped requests are refused by the shared gateway before this
   callback. The guest trust store is never read or changed.
+
+  Docker-scoped certificates are listed, fetched and deleted here too, so
+  `incus config trust remove` revokes them as it revokes Incus clients. The
+  shared gateway answers only unrestricted client objects, so they appear
+  as ordinary clients; enrollment describes them as Docker-only (see
+  `Macus.Proxy.Enrollment`), and gateway trust, not the listing, decides
+  their access. Create adds Incus certificates only, and a certificate keeps
+  its scope through an update.
   """
 
   @behaviour Opsmaru.Incus.Gateway.Host
@@ -106,9 +116,9 @@ defmodule Macus.Proxy.Host do
 
   @impl true
   def authorize(%Request{peer: %{certificate: der}}, config) when is_binary(der) do
-    case Trust.lookup(config.store, der, now(config)) do
+    case Trust.lookup(config.store, der, now(config), "incus") do
       {:ok, entry} -> {:ok, %{fingerprint: entry["fingerprint"], certificate: der}}
-      :error -> {:error, :unauthenticated}
+      {:error, _} -> {:error, :unauthenticated}
     end
   end
 
@@ -116,7 +126,10 @@ defmodule Macus.Proxy.Host do
 
   @impl true
   def valid?(%Request{}, %{fingerprint: fingerprint, certificate: der}, config) do
-    match?({:ok, %{"fingerprint" => ^fingerprint}}, Trust.lookup(config.store, der, now(config)))
+    match?(
+      {:ok, %{"fingerprint" => ^fingerprint}},
+      Trust.lookup(config.store, der, now(config), "incus")
+    )
   end
 
   def valid?(%Request{}, %{peer: kind, expires: expires}, config)

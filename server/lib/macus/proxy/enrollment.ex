@@ -17,7 +17,8 @@ defmodule Macus.Proxy.Enrollment do
     * `trust-tokens.json`, written only by the owner's `macus` command:
       `{"schema_version": 1, "tokens": [record, ...]}` with records
       `%{"id", "verifier", "name", "created_at", "expires_at",
-      "revoked_at"}`, optionally with `"client_fingerprint"`. The verifier
+      "revoked_at"}`, optionally with `"client_fingerprint"` and
+      `"scopes"` (`["incus"]`, the default, or `["docker"]`). The verifier
       is the lowercase hex SHA-256 of the token's secret; the secret is
       never stored. Every token expires.
     * `trust-token-redemptions.json`, written only by this process:
@@ -30,7 +31,7 @@ defmodule Macus.Proxy.Enrollment do
   consumed token never enrolls again even after a failure, and an expired
   token is consumed and refused. Only then is the presented TLS peer
   certificate, whose private key the TLS handshake proved, added to gateway
-  trust (`Macus.Proxy.Trust`) as an unrestricted client named by the token.
+  trust (`Macus.Proxy.Trust`) with the token's scope, named by the token.
   Nothing from the request other than the token and the peer certificate is
   used, and nothing reaches the guest.
 
@@ -40,7 +41,15 @@ defmodule Macus.Proxy.Enrollment do
   403 before the token is consumed, so a token seen by someone else neither
   enrolls them nor spends the owner's token. Redeeming a bound token for a
   certificate that is already trusted succeeds without adding a duplicate,
-  because the owner explicitly issued it for that certificate. A store that is unsafe, oversized or
+  because the owner explicitly issued it for that certificate; one trusted
+  with the other scope is refused with 409 after the token is consumed, as
+  a certificate holds one scope.
+
+  A Docker token (`"scopes": ["docker"]`) must be bound: an unbound one
+  makes the store malformed. A Docker certificate is enrolled by the
+  owner's own `macus` for a key it just generated, so it never needs a
+  token that anyone else could redeem. Its trust entry is described as
+  Docker-only (`description/1`). A store that is unsafe, oversized or
   malformed enrolls nothing and is never rewritten.
   """
 
@@ -228,19 +237,15 @@ defmodule Macus.Proxy.Enrollment do
   end
 
   defp enroll(store, record, der, now) do
-    entry = Trust.entry(der, record["name"], "", now)
+    [scope] = scopes(record)
+    entry = Trust.entry(der, record["name"], description(scope), now, scope)
     bound? = Map.has_key?(record, "client_fingerprint")
 
     Trust.update(store, fn entries ->
-      cond do
-        not Enum.any?(entries, &(&1["fingerprint"] == entry["fingerprint"])) ->
-          {:ok, entries ++ [entry], entry["fingerprint"]}
-
-        bound? ->
-          {:noop, entry["fingerprint"]}
-
-        true ->
-          {:error, 409}
+      case Enum.find(entries, &(&1["fingerprint"] == entry["fingerprint"])) do
+        nil -> {:ok, entries ++ [entry], entry["fingerprint"]}
+        %{"scopes" => [^scope]} when bound? -> {:noop, entry["fingerprint"]}
+        _ -> {:error, 409}
       end
     end)
     |> case do
@@ -267,7 +272,8 @@ defmodule Macus.Proxy.Enrollment do
       timestamp?(expires_at) and (is_nil(revoked_at) or timestamp?(revoked_at)) and
       Map.get(record, "type", "client") == "client" and
       Map.get(record, "restricted", false) == false and Map.get(record, "projects", []) == [] and
-      fingerprint?(Map.get(record, "client_fingerprint", :unbound))
+      fingerprint?(Map.get(record, "client_fingerprint", :unbound)) and
+      scopes?(Map.get(record, "scopes", ["incus"]), Map.has_key?(record, "client_fingerprint"))
   end
 
   defp token?(_record), do: false
@@ -278,6 +284,22 @@ defmodule Macus.Proxy.Enrollment do
   end
 
   defp redemption?(_record), do: false
+
+  # A token enrolls with one scope, and a Docker token is always bound.
+  defp scopes?(["incus"], _bound?), do: true
+  defp scopes?(["docker"], bound?), do: bound?
+  defp scopes?(_scopes, _bound?), do: false
+
+  defp scopes(record), do: Map.get(record, "scopes", ["incus"])
+
+  @doc """
+  The description a certificate enrolled with `scope` gets. A Docker one
+  says so, because native listings show every certificate as an
+  unrestricted client.
+  """
+  @spec description(String.t()) :: String.t()
+  def description("docker"), do: "Docker Engine API only (docker scope)"
+  def description(_scope), do: ""
 
   defp fingerprint?(:unbound), do: true
   defp fingerprint?(value), do: is_binary(value) and Regex.match?(@hex64, value)

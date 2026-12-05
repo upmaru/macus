@@ -457,3 +457,48 @@ private func hex256(_ text: String) -> String {
   #expect(throws: RuntimeError.self) { try fixture.store.list() }
   #expect(throws: RuntimeError.self) { try fixture.store.revoke(id: summary.id) }
 }
+
+@Test func dockerTokensAreBoundAndCarryTheirScope() throws {
+  let fixture = try TrustFixture()
+  defer { fixture.remove() }
+  let client = String(repeating: "d", count: 64)
+  let now = Date(timeIntervalSince1970: 1_800_000_000)
+  let incus = try fixture.issue()
+  let docker = try fixture.store.issueBound(
+    name: "macus-docker", addresses: ["127.0.0.1:8443"],
+    serverFingerprint: gatewayFingerprint, clientFingerprint: client,
+    expiresAt: now.addingTimeInterval(300), scope: .docker, now: now)
+
+  #expect(docker.summary.scope == .docker)
+  #expect(docker.summary.jsonObject["scope"] as? String == "docker")
+  // The native token is the same shape: the scope lives only in the owner's record.
+  let token =
+    try JSONSerialization.jsonObject(with: try #require(Data(base64Encoded: docker.token)))
+    as! [String: Any]
+  #expect(Set(token.keys) == ["client_name", "fingerprint", "addresses", "secret", "expires_at"])
+
+  let records = try fixture.records()
+  #expect(records[0]["scopes"] == nil)
+  #expect(records[1]["scopes"] as? [String] == ["docker"])
+  #expect(records[1]["client_fingerprint"] as? String == client)
+  #expect(try fixture.store.list().map(\.scope) == [.incus, .docker])
+  #expect(try fixture.store.list().map(\.id) == [incus.id, docker.summary.id])
+}
+
+@Test func unboundOrUnknownTokenScopesMakeTheStoreUnusable() throws {
+  for (scopes, bound) in [
+    (["docker"] as Any, false), (["docker", "incus"] as Any, true), ([] as [String] as Any, true),
+    (["admin"] as Any, true), ("docker" as Any, true),
+  ] {
+    let fixture = try TrustFixture()
+    defer { fixture.remove() }
+    let summary = try fixture.issue()
+    var records = try fixture.records()
+    records[0]["scopes"] = scopes
+    if bound { records[0]["client_fingerprint"] = String(repeating: "e", count: 64) }
+    try JSONSerialization.data(withJSONObject: ["schema_version": 1, "tokens": records])
+      .write(to: fixture.store.file)
+    #expect(throws: RuntimeError.self) { try fixture.store.list() }
+    #expect(throws: RuntimeError.self) { try fixture.store.revoke(id: summary.id) }
+  }
+}
