@@ -43,7 +43,7 @@ The runtime SHALL provide an explicit upgrade that replaces the root disk with t
 
 ### Requirement: Upgrade classes and Incus direction
 
-Upgrade SHALL compare the target appliance's full Incus package version, including its package release suffix, with the state's recorded Incus package. The recorded package SHALL be the full installed version last reported by a ready guest of the state or, when none was reported, the pinned Incus package of the state's catalog entry when the installed package knows that entry and it is a prebuilt appliance verified against its package manifest at first boot. The Incus server version alone MUST NOT be used, and a state with neither source SHALL be treated as unknown. When the two are exactly equal, the data disk SHALL NOT be copied. When the target is newer or the earlier version is unknown, the data disk SHALL be copied before the new root first boots. When the target is older, or the direction cannot be determined, upgrade MUST be refused. The class and its consequences SHALL be stated before the runtime is stopped.
+Upgrade SHALL compare the target appliance's full Incus package version with the state's recorded Incus package. It SHALL compare the upstream version numerically across Alpine APK and exOS Nix versions. For two APK packages at the same upstream version, it SHALL use the numeric package revision. For other unequal package versions at the same upstream version, it SHALL refuse to infer an upgrade direction. The recorded package SHALL be the full installed version last reported by a ready guest of the state or, when none was reported, the pinned Incus package of the state's catalog entry when the installed package knows that entry and it is a prebuilt appliance verified against its package manifest at first boot. The Incus server version alone MUST NOT be used, and a state with neither source SHALL be treated as unknown. When the two are exactly equal, the data disk SHALL NOT be copied. When the target is newer or the earlier version is unknown, the data disk SHALL be copied before the new root first boots. When the target is older, or the direction cannot be determined, upgrade MUST be refused. The class and its consequences SHALL be stated before the runtime is stopped.
 
 #### Scenario: Same Incus package
 
@@ -64,6 +64,16 @@ Upgrade SHALL compare the target appliance's full Incus package version, includi
 
 - **WHEN** the target carries the same Incus upstream version with a lower package release suffix
 - **THEN** upgrade is refused
+
+#### Scenario: Upgrade from Alpine to exOS
+
+- **WHEN** the recorded Alpine Incus package is `7.0.1-r2` and an exOS draft pins `7.0.2-unstable-2026-11-27`
+- **THEN** upgrade is migrating and copies the data disk before first boot
+
+#### Scenario: Same upstream version across package families
+
+- **WHEN** the recorded Alpine Incus package is `7.7.0-r1` and the exOS appliance pins `7.7.0`
+- **THEN** upgrade is refused because package ordering at that upstream version is unresolved
 
 #### Scenario: Server version only
 
