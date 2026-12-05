@@ -1,35 +1,62 @@
 import Foundation
 
-/// A full APK package version with its release suffix, such as `7.0.1-r2`. Only the dotted
-/// numeric upstream form with an `-rN` release has a direction; anything else is refused.
-struct IncusPackageVersion: Comparable, Sendable {
+/// An installed Incus package version from APK or Nix. The package's upstream version
+/// provides cross-appliance ordering. APK revisions can resolve direction at the same version.
+struct IncusPackageVersion: Sendable {
   let upstream: [Int]
-  let release: Int
+  let apkRevision: Int?
 
   init?(_ text: String) {
-    guard let dash = text.range(of: "-r", options: .backwards) else { return nil }
-    let upstreamText = text[..<dash.lowerBound]
-    let releaseText = text[dash.upperBound...]
-    let parts = upstreamText.split(separator: ".", omittingEmptySubsequences: false)
+    let components = text.split(separator: "-", omittingEmptySubsequences: false)
+    guard let version = components.first else { return nil }
+    let parts = version.split(separator: ".", omittingEmptySubsequences: false)
     guard !parts.isEmpty, parts.count <= 8,
-      parts.allSatisfy({ !$0.isEmpty && $0.count <= 9 && $0.allSatisfy(\.isASCIIDigit) }),
-      !releaseText.isEmpty, releaseText.count <= 9, releaseText.allSatisfy(\.isASCIIDigit),
-      let release = Int(releaseText)
+      parts.allSatisfy({ !$0.isEmpty && $0.count <= 9 && $0.allSatisfy(\.isASCIIDigit) })
     else { return nil }
-    self.upstream = parts.map { Int($0)! }
-    self.release = release
-  }
 
-  static func < (lhs: Self, rhs: Self) -> Bool {
-    let count = max(lhs.upstream.count, rhs.upstream.count)
-    for index in 0..<count {
-      let left = index < lhs.upstream.count ? lhs.upstream[index] : 0
-      let right = index < rhs.upstream.count ? rhs.upstream[index] : 0
-      if left != right { return left < right }
+    switch components.count {
+    case 1:
+      apkRevision = nil
+    case 2:
+      let suffix = components[1]
+      let revision = suffix.dropFirst()
+      guard suffix.first == "r", !revision.isEmpty, revision.count <= 9,
+        revision.allSatisfy(\.isASCIIDigit), let value = Int(revision)
+      else { return nil }
+      apkRevision = value
+    case 5:
+      guard components[1] == "unstable", Self.isSnapshotDate(components[2...]) else { return nil }
+      apkRevision = nil
+    default:
+      return nil
     }
-    return lhs.release < rhs.release
+    upstream = parts.map { Int($0)! }
   }
 
+  private static func isSnapshotDate(_ parts: ArraySlice<Substring>) -> Bool {
+    let date = Array(parts)
+    guard date[0].count == 4, date[1].count == 2, date[2].count == 2,
+      date.allSatisfy({ $0.allSatisfy(\.isASCIIDigit) }),
+      let year = Int(date[0]), let month = Int(date[1]), let day = Int(date[2]), year > 0
+    else { return false }
+    return DateComponents(
+      calendar: Calendar(identifier: .gregorian), year: year, month: month, day: day
+    ).isValidDate
+  }
+
+  /// Only APK revisions establish an order for differing packages at the same upstream version.
+  func compare(to other: Self) -> ComparisonResult {
+    let count = max(upstream.count, other.upstream.count)
+    for index in 0..<count {
+      let left = index < upstream.count ? upstream[index] : 0
+      let right = index < other.upstream.count ? other.upstream[index] : 0
+      if left != right { return left < right ? .orderedAscending : .orderedDescending }
+    }
+    guard let lhs = apkRevision, let rhs = other.apkRevision, lhs != rhs else {
+      return .orderedSame
+    }
+    return lhs < rhs ? .orderedAscending : .orderedDescending
+  }
 }
 
 extension Character {
@@ -177,14 +204,14 @@ enum UpgradePlanner {
         "This state recorded Incus package \(recorded), which cannot be compared with \(target), so the upgrade direction cannot be determined. Nothing was changed."
       )
     }
-    // Equal in value but not in text, such as 7.1-r0 and 7.1.0-r0: not provably the same.
-    if !(recordedVersion < targetVersion) && !(targetVersion < recordedVersion) {
+    let direction = recordedVersion.compare(to: targetVersion)
+    if direction == .orderedSame {
       throw RuntimeError(
         .conflict,
         "This state recorded Incus package \(recorded), which is not exactly \(target), so the upgrade direction cannot be determined. Nothing was changed."
       )
     }
-    guard recordedVersion < targetVersion else {
+    guard direction == .orderedAscending else {
       throw RuntimeError(
         .conflict,
         "This state last ran Incus package \(recorded), newer than \(target) in the installed Macus appliance. Incus is never downgraded: install a Macus whose appliance carries Incus \(recorded) or newer. Nothing was changed."

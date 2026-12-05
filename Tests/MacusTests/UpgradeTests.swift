@@ -312,6 +312,31 @@ func exists(_ url: URL) -> Bool { FileManager.default.fileExists(atPath: url.pat
   #expect(older?.message.contains("Incus 7.0.1-r3 or newer") == true)
 }
 
+@Test func exosIncusPackageVersionsPreserveConservativeUpgradeOrdering() throws {
+  let lts = "7.0.2-unstable-2026-11-27"
+  let stable = "7.7.0"
+  #expect(try UpgradePlanner.classify(recorded: "7.0.1-r2", target: lts) == .migrating)
+  #expect(try UpgradePlanner.classify(recorded: lts, target: stable) == .migrating)
+  #expect(try UpgradePlanner.classify(recorded: lts, target: lts) == .reversible)
+  #expect(try UpgradePlanner.classify(recorded: stable, target: stable) == .reversible)
+  #expect(try UpgradePlanner.classify(recorded: nil, target: stable) == .migrating)
+  let older = #expect(throws: RuntimeError.self) {
+    try UpgradePlanner.classify(recorded: stable, target: lts)
+  }
+  #expect(older?.message.contains("Incus 7.7.0 or newer") == true)
+
+  for (recorded, target) in [
+    (stable, "7.7.0-r1"), ("7.7.0-r1", stable), (lts, "7.0.2"),
+    (lts, "7.0.2-unstable-2026-11-28"), ("7.0.1-r2", "7.0.2-unstable-2026-02-30"),
+    ("7.0.1-r2", "7.0.2-unstable-20261127"), ("7.0.1-r2", "7.0.2-rc1"),
+  ] {
+    let refused = #expect(throws: RuntimeError.self) {
+      try UpgradePlanner.classify(recorded: recorded, target: target)
+    }
+    #expect(refused?.message.contains("upgrade direction cannot be determined") == true)
+  }
+}
+
 // MARK: Plan (3.2)
 
 @Test func planReportsCurrentOnlyWhenCatalogAndPayloadMatch() throws {

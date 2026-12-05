@@ -25,6 +25,8 @@
 - [x] 3.7 Implement the inventory read and comparison through an internal relay stream; verify preserved, missing-name, added-name and unreachable-guest cases.
 - [x] 3.8 Implement explicit rollback with the pairing rules and the discard confirmation; verify root-only rollback, a backup with an unknown root package and its own data copy, rollback across multiple upgrades (reversible A to B, migrating B to C, then rollback to A restores the B to C data copy), refusal when the matching data copy was pruned, and the prune warning for a dependent backup.
 
+- [x] 3.9 Recognize full exOS Incus package versions in the upgrade planner. Verify APK-only revision comparisons, plain and dated exOS versions, Alpine-to-exOS migration, downgrade refusal, and refusal when differing identifiers share one upstream version without a comparable APK revision.
+
 ## 4. API, client and server
 
 - [x] 4.1 Add `POST /runtime/upgrade/plan`, `POST /runtime/upgrade` and the backup routes to the runtime API and the server's runtime route list, with the existing authorization; verify route and conformance tests.
