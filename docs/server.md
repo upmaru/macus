@@ -100,18 +100,20 @@ advertises only public addresses and dotted DNS names.
 
 ### TLS implementation
 
-The gateway listens with OTP `ssl` by default. `macus server config set
---transport teals` (`"transport": "teals"` in `gateway.json`) switches it to
-`teals`, which the Docker Engine API needs: Docker clients end their input
-with TLS `close_notify` and still read the engine's output, and OTP `ssl`
-loses that output. Both serve the same certificate files, trust, ALPN and
-client certificates, and only TLS 1.3. `--transport ssl` switches back; like
-every gateway setting, it takes effect at the next start.
+The gateway listens with `teals` (TLS 1.3 on rustls) by default. The Docker
+Engine API needs it: Docker clients end their input with TLS `close_notify`
+and still read the engine's output, and OTP `ssl` loses that output.
 
 `teals` refuses a few keys OTP accepts. An operator key on P-521, or an RSA
-key outside 2048 to 4096 bits, fails the start instead of falling back to
-`ssl`. Enrolled client certificates with such keys cannot connect over
-`teals`; the server names them in its log when it starts.
+key outside 2048 to 4096 bits, fails the start instead of falling back; the
+generated loopback identity (P-384) is always accepted. For such a key, run
+`macus server config set --transport ssl` (`"transport": "ssl"` in
+`gateway.json`) to listen with OTP `ssl` instead. Both serve the same
+certificate files, trust, ALPN and client certificates, and only TLS 1.3,
+but on `ssl` the gateway serves Incus only. Like every gateway setting, the
+transport takes effect at the next start. Enrolled client certificates with
+such keys cannot connect over `teals`; the server names them in its log when
+it starts.
 
 ## Gateway trust, not guest trust
 
@@ -275,7 +277,7 @@ limit.
 
 ## Docker Engine API
 
-With the gateway on `teals`, the same listener also serves the Docker Engine
+On `teals` (the default), the same listener also serves the Docker Engine
 API (`/_ping`, `/vX.Y/...`, `/session`, `/grpc`) to certificates with the
 `docker` scope. On `ssl` those paths are unknown paths. Each request is
 admitted from the certificate its TLS handshake proved: no certificate, or an

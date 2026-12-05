@@ -158,7 +158,7 @@ public enum MacusCLI {
                         [--certificate-file ABSOLUTE_PATH --key-file ABSOLUTE_PATH]
                         [--transport ssl|teals]
         Change STATE/server/gateway.json; the server reads it when it next starts.
-        --transport teals serves the Docker Engine API beside Incus (default ssl).
+        --transport ssl serves Incus only, for an operator key teals refuses (default teals).
       server config reset             Return to loopback 127.0.0.1:8443 defaults.
       server token issue --principal NAME --scope SCOPE [--scope SCOPE ...]
                          [--expires-in DURATION] --output ABSOLUTE_PATH

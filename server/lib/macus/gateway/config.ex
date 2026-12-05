@@ -26,9 +26,10 @@ defmodule Macus.Gateway.Config do
     certificate must name; the default identity names only loopback, so a
     LAN or remote identity needs `certificate_file` and `key_file`, which
     are absolute paths given together.
-  - `transport` is the TLS implementation under the listener: `ssl` (the
-    default, OTP `:ssl`) or `teals` (rustls through `teals`, which keeps a
-    client's `close_notify` as read EOF with writing open). Port,
+  - `transport` is the TLS implementation under the listener: `teals` (the
+    default, rustls through `teals`, which keeps a client's `close_notify`
+    as read EOF with writing open) or `ssl` (OTP `:ssl`, for an operator key
+    `teals` cannot serve). Port,
     certificates, trust and clients are the same on both. Docker is served
     only on `teals` (`Macus.Docker`).
 
@@ -46,7 +47,7 @@ defmodule Macus.Gateway.Config do
   @default_port 8443
 
   @enforce_keys [:bind_ip, :port, :url, :host, :address, :certfile, :keyfile, :default_identity]
-  defstruct @enforce_keys ++ [transport: :ssl]
+  defstruct @enforce_keys ++ [transport: :teals]
 
   @type t :: %__MODULE__{
           bind_ip: :inet.ip_address(),
@@ -136,7 +137,7 @@ defmodule Macus.Gateway.Config do
   defp schema(%{"schema_version" => 1}), do: :ok
   defp schema(_fields), do: {:error, {:invalid_configuration, "schema_version"}}
 
-  defp transport(nil), do: {:ok, :ssl}
+  defp transport(nil), do: {:ok, :teals}
   defp transport("ssl"), do: {:ok, :ssl}
   defp transport("teals"), do: {:ok, :teals}
   defp transport(_transport), do: invalid("transport")

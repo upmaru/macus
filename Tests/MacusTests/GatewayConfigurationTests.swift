@@ -65,7 +65,7 @@ private func mode(_ url: URL) -> mode_t {
   #expect(shown["port"] as? Int == 8443)
   #expect(shown["url"] as? String == "https://127.0.0.1:8443")
   #expect(shown["default_identity"] as? Bool == true)
-  #expect(shown["transport"] as? String == "ssl")
+  #expect(shown["transport"] as? String == "teals")
   #expect(shown["file"] is NSNull)
   #expect(!FileManager.default.fileExists(atPath: fixture.gatewayDirectory.path))
 
@@ -108,19 +108,19 @@ private func mode(_ url: URL) -> mode_t {
 
   // The TLS implementation is stored only when chosen, and kept by later changes.
   let transport = try await runMacus([
-    "--json", "--state-dir", state, "server", "config", "set", "--transport", "teals",
+    "--json", "--state-dir", state, "server", "config", "set", "--transport", "ssl",
   ])
   #expect(transport.status == 0, "\(transport.stderr)")
-  #expect(try fixture.stored()["transport"] as? String == "teals")
+  #expect(try fixture.stored()["transport"] as? String == "ssl")
   #expect(try fixture.stored()["port"] as? Int == 9443)
-  let teals = try jsonObject(Data(transport.stdout.utf8))["gateway"] as! [String: Any]
-  #expect(teals["transport"] as? String == "teals")
+  let ssl = try jsonObject(Data(transport.stdout.utf8))["gateway"] as! [String: Any]
+  #expect(ssl["transport"] as? String == "ssl")
 
   let human = try await runMacus(["--state-dir", state, "server", "config", "show"])
   #expect(human.stdout.contains("192.168.1.20:9443"))
   #expect(human.stdout.contains("https://macus.example.net:8443"))
   #expect(human.stdout.contains(certificate))
-  #expect(human.stdout.contains("teals"))
+  #expect(human.stdout.contains("TLS") && human.stdout.contains("ssl"))
 
   let reset = try await runMacus(["--json", "--state-dir", state, "server", "config", "reset"])
   #expect(reset.status == 0)
@@ -181,7 +181,7 @@ private func mode(_ url: URL) -> mode_t {
     #expect(throws: Never.self, "\(configuration)") { try configuration.validate() }
   }
   #expect(GatewayConfiguration(bindAddress: "::1").effectiveURL == "https://[::1]:8443")
-  #expect(GatewayConfiguration().effectiveTransport == "ssl")
+  #expect(GatewayConfiguration().effectiveTransport == "teals")
   #expect(GatewayConfiguration().document["transport"] == nil)
   #expect(GatewayConfiguration(transport: "teals").document["transport"] as? String == "teals")
 

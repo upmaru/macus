@@ -152,8 +152,8 @@ defmodule Macus.GatewayTealsTest do
   end
 
   describe "configuration" do
-    test "transport is ssl by default, teals when chosen, and nothing else", context do
-      assert {:ok, %Config{transport: :ssl}} =
+    test "transport is teals by default, ssl when chosen, and nothing else", context do
+      assert {:ok, %Config{transport: :teals}} =
                Config.build(context.state, %{"schema_version" => 1})
 
       assert {:ok, %Config{transport: :teals}} =
@@ -166,7 +166,7 @@ defmodule Macus.GatewayTealsTest do
         fields = %{"schema_version" => 1, "transport" => bad}
 
         if bad == nil do
-          assert {:ok, %Config{transport: :ssl}} = Config.build(context.state, fields)
+          assert {:ok, %Config{transport: :teals}} = Config.build(context.state, fields)
         else
           assert Config.build(context.state, fields) ==
                    {:error, {:invalid_configuration, "transport"}}
@@ -185,12 +185,16 @@ defmodule Macus.GatewayTealsTest do
         "key_file" => identity.keyfile
       }
 
-      configure!(context, fields)
+      configure!(context, Map.put(fields, "transport", "ssl"))
       assert {:ok, %Gateway{teals: nil}} = prepare(context)
 
-      configure!(context, Map.put(fields, "transport", "teals"))
-      assert {:error, {:teals_unsupported_key, "ECDSA P-521"} = reason} = prepare(context)
-      assert Gateway.describe(reason) =~ "cannot serve on the teals transport"
+      # teals is the default: the same key without a transport fails too.
+      for fields <- [fields, Map.put(fields, "transport", "teals")] do
+        configure!(context, fields)
+        assert {:error, {:teals_unsupported_key, "ECDSA P-521"} = reason} = prepare(context)
+        assert Gateway.describe(reason) =~ "cannot serve on the teals transport"
+        assert Gateway.describe(reason) =~ "--transport ssl"
+      end
     end
 
     test "enrolled certificates teals cannot verify are named", context do
@@ -219,7 +223,7 @@ defmodule Macus.GatewayTealsTest do
       assert log =~ "fixture (#{String.slice(fingerprint, 0, 12)}, ECDSA P-521)"
       refute log =~ Trust.fingerprint(fine.der) |> String.slice(0, 12)
 
-      configure!(context, %{})
+      configure!(context, %{"transport" => "ssl"})
       {:ok, gateway} = prepare(context)
 
       assert ExUnit.CaptureLog.capture_log(fn ->
@@ -326,7 +330,7 @@ defmodule Macus.GatewayTealsTest do
 
   describe "serving on ssl" do
     test "Docker paths are unknown paths", context do
-      gateway = serve!(context, %{})
+      gateway = serve!(context, %{"transport" => "ssl"})
       Gateway.put_current(gateway)
       docker = TLSIdentity.self_signed(context.root, "docker")
       trust!(context.state, "docker", [docker])

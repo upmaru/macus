@@ -207,7 +207,7 @@ The Docker dispatch, engine lifecycle and readiness refresh run under their own 
 
 The gateway stays one Ranch listener on the same port, certificate files, trust store, ALPN `http/1.1` and TLS 1.3. On `teals` it is `Teals.Ranch` with `cowboy_clear` and the `teals` stream handler, in client mode `verify: :request`, which accepts any certificate or none and leaves trust to the gateway, as the `verify_fun` does today. `:cowboy_req.cert/1` and `Plug.Conn.get_peer_data/1` keep returning the certificate.
 
-- **Selected by configuration.** A `transport` setting in `server/gateway.json`, `ssl` or `teals`, is read at server start. It starts as `ssl`. Docker requires `teals`.
+- **Selected by configuration.** A `transport` setting in `server/gateway.json`, `teals` or `ssl`, is read at server start. It defaults to `teals` (Zack, 2026-12-05: OTP `ssl` breaks Docker and stalls OTP clients' closes), and `ssl` remains for an operator key `teals` refuses. Docker requires `teals`.
 - **Incus behaviour is preserved.** WebSockets still end when the client sends `close_notify`, because the stream handler turns half-close off for them. Native SFTP and NBD tunnels gain half-close only with an `opsmaru_incus` release whose raw relay reads the transport's message tags, treats read EOF as one direction, and no longer cuts the open direction at its fixed drain deadline while traffic flows.
 - **Libraries first.** `teals`, that `opsmaru_incus` release, and an `opsmaru_containers` release whose `Transport.CowboyStream` handles `teals` messages are released before Macus depends on them. The library changes also work on `ssl`.
 - **Revocation** keeps its 5 s bound for every kind of stream, so `teals`'s `close_timeout` is set inside it.
@@ -244,8 +244,8 @@ Containers run as Incus OCI application containers through the native engine of 
 ## Migration / Rollback
 
 1. Pass the gates (tasks 1.4 and 1.5) and take the library releases (tasks 1.3 and 1.6).
-2. Ship the server with the `transport` setting at `ssl`. Nothing changes for existing states.
-3. Select `teals`, and accept Incus, runtime and MCP behaviour on it before Docker (task 5.3).
+2. Ship the server with the `transport` setting defaulting to `teals`; the whole server suite, including the gateway conformance tests, passes on it. An existing state whose operator key `teals` refuses fails its start with a message naming `--transport ssl`.
+3. Accept Incus, runtime and MCP behaviour on `teals` before Docker (task 5.3).
 4. Enable Docker. It is opt-in and has no effect on states that do not enable it.
 5. Take the `opsmaru_containers` release with the native engine. New containers then run natively; containers created in the nested engine before it stay there until removed.
 
@@ -253,4 +253,4 @@ Disabling Docker means removing the context with `docker context rm` and revokin
 
 ## Open Questions
 
-- When does `transport` default to `teals` for new and existing states?
+None at present.

@@ -11,10 +11,10 @@ public struct GatewayConfiguration: Sendable, Equatable {
     "schema_version", "bind_address", "port", "advertised_url", "certificate_file", "key_file",
     "transport",
   ]
-  /// The TLS implementations the server's gateway can listen with: OTP `ssl` (the default) or
-  /// `teals`, which the Docker Engine API needs.
+  /// The TLS implementations the server's gateway can listen with: `teals` (the default), which
+  /// the Docker Engine API needs, or OTP `ssl`, for an operator key `teals` cannot serve.
   public static let transports: [String] = ["ssl", "teals"]
-  public static let defaultTransport = "ssl"
+  public static let defaultTransport = "teals"
 
   public var bindAddress: String?
   public var port: Int?

@@ -501,7 +501,7 @@ defmodule Macus.Gateway do
 
   def describe({:teals_unsupported_key, name}),
     do:
-      "the gateway key (#{name}) cannot serve on the teals transport; use ECDSA P-256 or P-384, Ed25519 or RSA of 2048 to 4096 bits, or set transport to ssl"
+      "the gateway key (#{name}) cannot serve on the teals transport; use ECDSA P-256 or P-384, Ed25519 or RSA of 2048 to 4096 bits, or run macus server config set --transport ssl"
 
   def describe(:teals_configuration),
     do: "the gateway certificate and key could not be loaded for the teals transport"
