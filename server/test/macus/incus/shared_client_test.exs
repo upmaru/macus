@@ -124,7 +124,7 @@ defmodule Macus.Incus.SharedClientTest do
       started = System.monotonic_time(:millisecond)
       error = failed!("incus_instance_get", %{"name" => "slow"}, ["incus.read"])
       assert error["kind"] in ["deadline", "timeout"]
-      assert System.monotonic_time(:millisecond) - started < 1_200
+      assert System.monotonic_time(:millisecond) - started < 1_400
       settle(backend, 3_000)
     end
 

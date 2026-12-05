@@ -47,7 +47,7 @@ defmodule Macus.Proxy.NativeRelayTest do
     :ok
   end
 
-  setup do
+  setup tags do
     root = DexFixtures.private_root!()
     on_exit(fn -> File.rm_rf!(root) end)
     {state_dir, uid} = AuthFixtures.state!(root)
@@ -76,7 +76,10 @@ defmodule Macus.Proxy.NativeRelayTest do
     {:ok, port} = :inet.port(socket)
     :gen_tcp.close(socket)
     path = Path.join(Macus.Configuration.gateway_dir(state), "gateway.json")
-    File.write!(path, Jason.encode!(%{"schema_version" => 1, "port" => port}))
+    # The listener's TLS stack is `teals` unless a test tags another.
+    fields = %{"schema_version" => 1, "port" => port}
+    fields = if tags[:transport], do: Map.put(fields, "transport", tags[:transport]), else: fields
+    File.write!(path, Jason.encode!(fields))
     File.chmod!(path, 0o600)
 
     {:ok, gateway} =
@@ -671,11 +674,40 @@ defmodule Macus.Proxy.NativeRelayTest do
       assert_receive {:backend_bytes, ^remaining}, 1_000
     end
 
-    # TLS close_notify from the client ends both directions at the gateway
-    # (OTP :ssl, erlang/otp#12296). The same client and backend over the
-    # Unix socket alone show that the reply is the gateway's to lose.
+    # Under `teals` (the default) the client's TLS close_notify is a
+    # half-close, as a shutdown over the Unix socket is: the guest sees end of
+    # stream and its reply still reaches the client.
     @tag protocol: "nbd"
-    test "a client close_notify delivers what preceded it and loses the reply", context do
+    test "a client close_notify delivers what preceded it and keeps the reply", context do
+      native!(context, session: reply_after_eof(self()))
+      payload = :binary.copy(<<0, 255, 2, 128>>, 1_048_576)
+
+      fields = %{
+        "protocol" => "nbd",
+        "payload" => Base.encode64(payload),
+        "close_write" => true
+      }
+
+      direct = driver!(context, Map.put(fields, "socket", context.sock))
+      assert_receive {:backend_eof, received}, 2_000
+      assert received == byte_size(payload)
+      assert_receive {:backend_reply, :ok}
+      assert Base.decode64!(direct["reply"]) == "after-eof"
+
+      result = driver!(context, fields)
+      assert_receive {:backend_eof, ^received}, 2_000
+      assert_receive {:backend_reply, :ok}
+      assert Base.decode64!(result["reply"]) == "after-eof"
+      refute result["read_error"]
+      wait_for_count(context.baseline)
+    end
+
+    # Under OTP :ssl, close_notify from the client ends both directions at the
+    # gateway (erlang/otp#12296). The same client and backend over the Unix
+    # socket alone show that the reply is the gateway's to lose.
+    @tag protocol: "nbd", transport: "ssl"
+    test "on ssl a client close_notify delivers what preceded it and loses the reply",
+         context do
       native!(context, session: reply_after_eof(self()))
       payload = :binary.copy(<<0, 255, 2, 128>>, 1_048_576)
 
@@ -719,9 +751,10 @@ defmodule Macus.Proxy.NativeRelayTest do
     end
 
     # The drain window is the connection's 5 s timeout, counted from the first
-    # EOF; traffic in the open direction does not extend it.
+    # EOF and refreshed by data in either direction: a direction still
+    # carrying data stays open, and one that goes quiet closes 5 s later.
     @tag protocol: "nbd"
-    test "a backend half-close leaves the client direction open for only 5 s", context do
+    test "after a backend half-close a busy client direction stays open", context do
       native!(context, half_close: true, session: drain(self()))
 
       driver!(context, %{
@@ -733,8 +766,27 @@ defmodule Macus.Proxy.NativeRelayTest do
       })
 
       assert_receive {:backend_drained, received, elapsed}, 2_000
-      assert elapsed >= 4_500 and elapsed < 7_000, "drained after #{elapsed} ms"
-      assert received in 8..13, "#{received} of 16 writes arrived"
+      assert received == 16, "#{received} of 16 writes arrived"
+      assert elapsed >= 7_000, "drained after #{elapsed} ms"
+      wait_for_count(context.baseline)
+    end
+
+    @tag protocol: "nbd"
+    test "after a backend half-close a quiet client direction closes after 5 s", context do
+      native!(context, half_close: true, session: drain(self()))
+
+      # One write, then nothing for 7 s: the gateway ends the tunnel first.
+      driver!(context, %{
+        "protocol" => "nbd",
+        "payload" => Base.encode64("x"),
+        "half_close" => true,
+        "repeat" => 2,
+        "interval_ms" => 7_000
+      })
+
+      assert_receive {:backend_drained, received, elapsed}, 2_000
+      assert received == 1, "#{received} writes arrived"
+      assert elapsed >= 4_500 and elapsed < 6_500, "drained after #{elapsed} ms"
       wait_for_count(context.baseline)
     end
 
