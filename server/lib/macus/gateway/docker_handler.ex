@@ -38,7 +38,10 @@ defmodule Macus.Gateway.DockerHandler do
     {plug, plug_opts} = Map.fetch!(opts, :plug)
 
     if Macus.Docker.docker_path?(req.path) do
-      case Macus.Docker.admit(der(:cowboy_req.cert(req)), Map.get(opts, :admit, [])) do
+      started = System.monotonic_time()
+      der = der(:cowboy_req.cert(req))
+
+      case Macus.Docker.admit(der, Map.get(opts, :admit, [])) do
         {:ok, peer} ->
           docker = Map.fetch!(opts, :docker)
 
@@ -52,7 +55,10 @@ defmodule Macus.Gateway.DockerHandler do
           wrap(docker, docker.init(req, docker_opts))
 
         {:error, status, message} ->
-          {:ok, reply(req, status, message), :refused}
+          {address, port} = :cowboy_req.peer(req)
+          req = reply(req, status, message)
+          refused(req.method, address, port, der, status, started)
+          {:ok, req, :refused}
 
         :not_served ->
           wrap(plug, plug.init(req, plug_opts))
@@ -60,6 +66,23 @@ defmodule Macus.Gateway.DockerHandler do
     else
       wrap(plug, plug.init(req, plug_opts))
     end
+  end
+
+  @doc false
+  # The access record of a request refused before the library: never its
+  # path, as the libraries record refusals.
+  def refused(method, address, port, der, status, started) do
+    Macus.Proxy.AccessLog.docker_refused(
+      %{
+        method: method,
+        path: nil,
+        peer_address: address,
+        peer_port: port,
+        peer_fingerprint: der && Base.encode16(:crypto.hash(:sha256, der), case: :lower),
+        status: status
+      },
+      started
+    )
   end
 
   defp der(der) when is_binary(der), do: der

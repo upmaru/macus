@@ -60,32 +60,39 @@ defmodule Macus.Docker do
 
   @doc "Whether Docker is served now: a gateway on `teals` with its supervisor running."
   @spec serving?() :: boolean()
-  def serving? do
-    Macus.Gateway.transport() == :teals and is_pid(Process.whereis(Macus.Docker.Supervisor))
-  end
+  def serving?, do: Macus.Gateway.transport() == :teals and running?()
+
+  defp running?, do: is_pid(Process.whereis(Macus.Docker.Supervisor))
 
   @doc """
   Admits a Docker request from the certificate its TLS handshake proved:
   `{:ok, peer}` for an enrolled certificate with the `docker` scope and a
   fresh engine snapshot, else `{:error, status, message}` for a
   Docker-shaped refusal before the library (403 for a missing or
-  wrongly-scoped certificate, 503 naming the engine's state), or
-  `:not_served` when Docker is not served and the request should get the
-  gateway's unknown-path answer.
+  wrongly-scoped certificate, 503 naming the engine's state, or
+  "docker unavailable" once the Docker supervisor has stopped), or
+  `:not_served` when the gateway is not on `teals` and the request should
+  get the gateway's unknown-path answer.
   """
   @spec admit(binary() | nil, keyword()) ::
           {:ok, Peer.t()} | {:error, pos_integer(), String.t()} | :not_served
   def admit(der, opts \\ []) do
-    serving? = Keyword.get_lazy(opts, :serving?, &serving?/0)
+    dispatched? = Keyword.get_lazy(opts, :serving?, fn -> Macus.Gateway.transport() == :teals end)
 
-    with {:serving, true} <- {:serving, serving?},
+    with {:serving, true} <- {:serving, dispatched?},
          {:ok, store} <- Macus.Proxy.store(),
          {:ok, peer} <- Peer.resolve(store, der, DateTime.utc_now()),
+         {:running, true} <- {:running, Keyword.get_lazy(opts, :running?, &running?/0)},
          {:ok, _snapshot} <- Readiness.check(Readiness, Keyword.get(opts, :timeout, 5_000)) do
       {:ok, peer}
     else
       {:serving, false} ->
         :not_served
+
+      # The Docker supervisor gave up (design decision 10): Docker alone is
+      # down, and says so.
+      {:running, false} ->
+        {:error, 503, describe(:unavailable)}
 
       :error ->
         {:error, 503, describe(:unavailable)}

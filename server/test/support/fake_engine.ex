@@ -1,28 +1,169 @@
 defmodule Macus.TestSupport.FakeEngine do
   @moduledoc """
-  A scripted dockerd behind a test dialer: a Cowboy listener on loopback
-  that answers `/_ping`, `/version` (API 1.24 to 1.57) and a few versioned
-  routes, reached through `Macus.TestSupport.FakeEngine.Dialer` instead of
-  an Incus exec. Every request is reported to `observer` as
-  `{:engine, method, path, body}`.
+  A scripted dockerd on loopback TCP, reached through
+  `Macus.TestSupport.FakeEngine.Dialer` instead of an Incus exec. One
+  request per connection. It answers:
+
+    * `GET /_ping` and `GET /version` (also versioned): API 1.24 to 1.57;
+    * `GET /v1.57/containers/json` and `POST /v1.57/containers/create`
+      (echoing the decoded body);
+    * `POST /v1.57/exec/<id>/start` without `Upgrade`: a detached start
+      (`200`, empty body);
+    * raw streams: `POST .../exec/<id>/start` or `.../attach` with
+      `Upgrade: tcp`, and `POST /session` or `/grpc` with `Upgrade: h2c`.
+      After the 101 every chunk read comes back as `"out:" <> chunk`; the
+      caller's write EOF is answered with `"done\\n"` before the engine
+      closes (TLS half-close end to end).
+
+  Every request is reported to `observer` as `{:engine, method, path,
+  body}`, and its headers as `{:engine_headers, path, headers}` (names
+  lowercased, repeats kept in order).
   """
 
   def start!(observer) do
-    ref = {__MODULE__, make_ref()}
-    dispatch = :cowboy_router.compile([{:_, [{:_, __MODULE__.Handler, %{observer: observer}}]}])
+    {:ok, listener} =
+      :gen_tcp.listen(0, [:binary, active: false, ip: {127, 0, 0, 1}, reuseaddr: true])
 
-    {:ok, _} =
-      :cowboy.start_clear(ref, %{socket_opts: [ip: {127, 0, 0, 1}, port: 0]}, %{
-        env: %{dispatch: dispatch}
-      })
-
-    ExUnit.Callbacks.on_exit(fn -> :cowboy.stop_listener(ref) end)
-    %{port: :ranch.get_port(ref), ref: ref}
+    {:ok, port} = :inet.port(listener)
+    acceptor = spawn(fn -> accept(listener, observer) end)
+    :ok = :gen_tcp.controlling_process(listener, acceptor)
+    ExUnit.Callbacks.on_exit(fn -> Process.exit(acceptor, :kill) end)
+    %{port: port}
   end
 
-  @doc "The dialer for a running fake engine; `:down` makes every dial fail."
+  @doc "The dialer for a running fake engine."
   def dialer(%{port: port}, observer \\ nil),
     do: {__MODULE__.Dialer, %{port: port, observer: observer}}
+
+  defp accept(listener, observer) do
+    case :gen_tcp.accept(listener) do
+      {:ok, socket} ->
+        pid = spawn(fn -> receive(do: (:go -> serve(socket, observer))) end)
+        :ok = :gen_tcp.controlling_process(socket, pid)
+        send(pid, :go)
+        accept(listener, observer)
+
+      {:error, _} ->
+        :ok
+    end
+  end
+
+  defp serve(socket, observer) do
+    with {:ok, head, rest} <- read_head(socket, ""),
+         [request_line | lines] = String.split(head, "\r\n"),
+         [method, target, "HTTP/1.1"] <- String.split(request_line, " ") do
+      headers =
+        for line <- lines, line != "" do
+          [name, value] = String.split(line, ":", parts: 2)
+          {String.downcase(name), String.trim(value)}
+        end
+
+      path = target |> String.split("?") |> hd()
+      body = read_body(socket, headers, rest)
+      send(observer, {:engine_headers, path, headers})
+      send(observer, {:engine, method, path, body})
+      respond(socket, method, path, headers, body)
+    end
+
+    :gen_tcp.close(socket)
+  end
+
+  defp read_head(socket, acc) do
+    case String.split(acc, "\r\n\r\n", parts: 2) do
+      [head, rest] ->
+        {:ok, head, rest}
+
+      [_] ->
+        case :gen_tcp.recv(socket, 0, 5_000) do
+          {:ok, data} -> read_head(socket, acc <> data)
+          error -> error
+        end
+    end
+  end
+
+  defp read_body(socket, headers, rest) do
+    case List.keyfind(headers, "content-length", 0) do
+      {_, length} -> read_exact(socket, String.to_integer(length), rest)
+      nil -> rest
+    end
+  end
+
+  defp read_exact(_socket, length, acc) when byte_size(acc) >= length, do: acc
+
+  defp read_exact(socket, length, acc) do
+    {:ok, data} = :gen_tcp.recv(socket, 0, 5_000)
+    read_exact(socket, length, acc <> data)
+  end
+
+  defp respond(socket, method, path, headers, body) do
+    upgrade = List.keyfind(headers, "upgrade", 0)
+
+    case {method, unversioned(path), upgrade} do
+      {"GET", "/_ping", _} -> reply(socket, 200, "text/plain", "OK")
+      {"HEAD", "/_ping", _} -> reply(socket, 200, "text/plain", "")
+      {"GET", "/version", _} -> json(socket, 200, version())
+      {"GET", "/containers/json", _} -> json(socket, 200, [%{"Id" => "abc", "Names" => ["/web"]}])
+      {"POST", "/containers/create", _} -> json(socket, 201, created(body))
+      {"POST", "/exec/" <> _, nil} -> reply(socket, 200, nil, "")
+      {"POST", _path, {_, protocol}} -> raw(socket, protocol)
+      _ -> json(socket, 404, %{"message" => "page not found"})
+    end
+  end
+
+  defp unversioned(path) do
+    case Regex.run(~r/\A\/v\d+\.\d+(\/.*)\z/, path) do
+      [_, rest] -> rest
+      nil -> path
+    end
+  end
+
+  defp created(""), do: %{"Id" => "def", "Warnings" => []}
+  defp created(body), do: %{"Id" => "def", "Warnings" => [], "Echo" => Jason.decode!(body)}
+
+  defp raw(socket, protocol) do
+    :ok =
+      :gen_tcp.send(
+        socket,
+        "HTTP/1.1 101 UPGRADED\r\nConnection: Upgrade\r\nUpgrade: #{protocol}\r\n" <>
+          "Api-Version: 1.57\r\n\r\n"
+      )
+
+    echo(socket)
+  end
+
+  defp echo(socket) do
+    case :gen_tcp.recv(socket, 0, 30_000) do
+      {:ok, data} ->
+        :ok = :gen_tcp.send(socket, "out:" <> data)
+        echo(socket)
+
+      {:error, :closed} ->
+        :gen_tcp.send(socket, "done\n")
+
+      {:error, _} ->
+        :ok
+    end
+  end
+
+  defp version,
+    do: %{"ApiVersion" => "1.57", "MinAPIVersion" => "1.24", "Version" => "29.10.0"}
+
+  defp json(socket, status, body),
+    do: reply(socket, status, "application/json", Jason.encode!(body))
+
+  defp reply(socket, status, type, body) do
+    type = if type, do: "Content-Type: #{type}\r\n", else: ""
+
+    :gen_tcp.send(
+      socket,
+      "HTTP/1.1 #{status} #{reason(status)}\r\n#{type}Api-Version: 1.57\r\n" <>
+        "Content-Length: #{byte_size(body)}\r\nConnection: close\r\n\r\n" <> body
+    )
+  end
+
+  defp reason(200), do: "OK"
+  defp reason(201), do: "Created"
+  defp reason(404), do: "Not Found"
 
   defmodule Dialer do
     @moduledoc false
@@ -33,7 +174,7 @@ defmodule Macus.TestSupport.FakeEngine do
 
     @impl Opsmaru.Containers.Transport
     def dial(_target, %{port: port} = options, _deadline) do
-      if options[:observer], do: send(options[:observer], :engine_dial)
+      if options[:observer], do: Kernel.send(options[:observer], :engine_dial)
 
       case :gen_tcp.connect(~c"127.0.0.1", port, [:binary, active: false], 1_000) do
         {:ok, socket} -> {:ok, %Stream{adapter: __MODULE__, handle: socket}}
@@ -76,50 +217,5 @@ defmodule Macus.TestSupport.FakeEngine do
 
     @impl Opsmaru.Containers.Transport.Stream
     def close(socket), do: :gen_tcp.close(socket)
-  end
-
-  defmodule Handler do
-    @moduledoc false
-
-    def init(req, state) do
-      {:ok, body, req} = :cowboy_req.read_body(req)
-      send(state.observer, {:engine, req.method, req.path, body})
-      {:ok, reply(req.method, req.path, body, req), state}
-    end
-
-    defp reply("GET", "/_ping", _body, req), do: text(req, "OK")
-    defp reply("HEAD", "/_ping", _body, req), do: text(req, "")
-
-    defp reply("GET", "/version", _body, req), do: json(req, 200, version())
-    defp reply("GET", "/v1.57/version", _body, req), do: json(req, 200, version())
-
-    defp reply("GET", "/v1.57/containers/json", _body, req),
-      do: json(req, 200, [%{"Id" => "abc", "Names" => ["/web"]}])
-
-    defp reply("POST", "/v1.57/containers/create", body, req),
-      do: json(req, 201, %{"Id" => "def", "Warnings" => [], "Echo" => Jason.decode!(body)})
-
-    defp reply(_method, _path, _body, req), do: json(req, 404, %{"message" => "page not found"})
-
-    defp version,
-      do: %{"ApiVersion" => "1.57", "MinAPIVersion" => "1.24", "Version" => "29.10.0"}
-
-    defp text(req, body),
-      do:
-        :cowboy_req.reply(
-          200,
-          %{"content-type" => "text/plain", "api-version" => "1.57"},
-          body,
-          req
-        )
-
-    defp json(req, status, body),
-      do:
-        :cowboy_req.reply(
-          status,
-          %{"content-type" => "application/json", "api-version" => "1.57"},
-          Jason.encode!(body),
-          req
-        )
   end
 end

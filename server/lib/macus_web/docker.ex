@@ -32,6 +32,8 @@ defmodule MacusWeb.Docker do
   end
 
   defp serve(conn, opts) do
+    started = System.monotonic_time()
+
     der =
       case get_peer_data(conn) do
         %{ssl_cert: der} when is_binary(der) -> der
@@ -40,16 +42,32 @@ defmodule MacusWeb.Docker do
 
     case Macus.Docker.admit(der, Keyword.get(opts, :admit, [])) do
       {:ok, peer} ->
+        Macus.Proxy.AccessLog.put_docker_peer(peer.fingerprint)
+
         conn
         |> put_private(:opsmaru_containers_peer, peer)
         |> Docker.Plug.call(plug_options())
         |> halt()
 
       {:error, status, message} ->
+        %{port: port} = get_peer_data(conn)
+
+        conn =
+          conn
+          |> put_resp_content_type("application/json")
+          |> send_resp(status, Jason.encode!(%{message: message}))
+          |> halt()
+
+        Macus.Gateway.DockerHandler.refused(
+          conn.method,
+          conn.remote_ip,
+          port,
+          der,
+          status,
+          started
+        )
+
         conn
-        |> put_resp_content_type("application/json")
-        |> send_resp(status, Jason.encode!(%{message: message}))
-        |> halt()
 
       :not_served ->
         conn
