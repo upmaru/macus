@@ -75,7 +75,7 @@
 ## 4. Client
 
 - [x] 4.1 Add Docker CLI discovery and Homebrew installation, reusing the Incus client rules, plus the Compose and Buildx plugin links. Verify fixture-process tests for present, missing with Homebrew, missing without Homebrew, an explicit `--docker-cli` with missing plugins (no Homebrew run, plugins reported), and an existing plugin left untouched.
-- [ ] 4.2 Add Docker key generation, enrollment, and context create, reuse, update and conflict handling through standard `docker context` commands under `DOCKER_CONFIG`. Verify command-sequence tests, including that `config.json` is never written and staged keys are removed.
+- [x] 4.2 Add Docker key generation, enrollment, and context create, reuse, update and conflict handling through standard `docker context` commands under `DOCKER_CONFIG`. Verify command-sequence tests, including that `config.json` is never written and staged keys are removed.
 - [ ] 4.3 Add `macus docker setup|status`, the `start --docker` stage with its flags and persisted enablement, and the Docker checks in `doctor`, with human and JSON output. Verify CLI tests for success, a stopped runtime, a failed Docker stage after Incus setup, Docker not enabled, a gateway still on `ssl`, and the environment override warning.
 
 ## 5. Documentation and verification

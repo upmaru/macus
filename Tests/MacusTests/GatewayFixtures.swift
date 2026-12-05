@@ -96,7 +96,7 @@ final class ScriptedGateway: @unchecked Sendable {
 
   init(
     directory: URL? = nil, tlsVersion: tls_protocol_version_t = .TLSv13,
-    publish: Bool = true,
+    publish: Bool = true, clientFingerprint: String? = nil,
     responder: @escaping @Sendable (String, String, Data) -> Data
   ) throws {
     self.directory =
@@ -109,6 +109,16 @@ final class ScriptedGateway: @unchecked Sendable {
     sec_protocol_options_set_local_identity(options, sec_identity_create(identity.identity)!)
     sec_protocol_options_set_min_tls_protocol_version(options, tlsVersion)
     sec_protocol_options_set_max_tls_protocol_version(options, tlsVersion)
+    if let clientFingerprint {
+      sec_protocol_options_set_peer_authentication_required(options, true)
+      sec_protocol_options_set_verify_block(
+        options,
+        { _, peer, completion in
+          let trust = sec_trust_copy_ref(peer).takeRetainedValue()
+          let leaf = (SecTrustCopyCertificateChain(trust) as? [SecCertificate])?.first
+          completion(leaf.map(HTTPSGatewayClient.fingerprint) == clientFingerprint)
+        }, DispatchQueue(label: "macus.test.gateway.client-trust"))
+    }
     let parameters = NWParameters(tls: tls, tcp: NWProtocolTCP.Options())
     parameters.requiredLocalEndpoint = .hostPort(host: "127.0.0.1", port: .any)
     listener = try NWListener(using: parameters)

@@ -10,9 +10,10 @@ struct GatewayTrust: Sendable {
 
   let document: GatewayDocument
 
-  init(stateDirectory: URL) {
+  init(stateDirectory: URL, scope: GatewayScope = .incus) {
     document = GatewayDocument(
-      stateDirectory: stateDirectory.standardizedFileURL, name: "trusted-certificates",
+      stateDirectory: stateDirectory.standardizedFileURL,
+      name: scope == .docker ? "trusted-docker-certificates" : "trusted-certificates",
       label: "gateway trust store", collection: "certificates", maxRecords: Self.maxEntries,
       isRecord: { GatewayDocument.isHex64($0["fingerprint"]) }, idKey: "fingerprint")
   }
@@ -27,12 +28,15 @@ struct GatewayTrust: Sendable {
 /// The lowercase hex SHA-256 of the DER certificate in `pem`, which must hold exactly one valid
 /// certificate.
 func pemCertificateFingerprint(_ pem: String) -> String? {
+  pemCertificate(pem).map(HTTPSGatewayClient.fingerprint)
+}
+
+func pemCertificate(_ pem: String) -> SecCertificate? {
   let blocks = pem.components(separatedBy: "-----BEGIN CERTIFICATE-----").dropFirst()
   guard blocks.count == 1, let block = blocks.first,
     let end = block.range(of: "-----END CERTIFICATE-----"),
     let der = Data(
-      base64Encoded: String(block[..<end.lowerBound]), options: .ignoreUnknownCharacters),
-    SecCertificateCreateWithData(nil, der as CFData) != nil
+      base64Encoded: String(block[..<end.lowerBound]), options: .ignoreUnknownCharacters)
   else { return nil }
-  return GatewayDocument.sha256Hex(data: der)
+  return SecCertificateCreateWithData(nil, der as CFData)
 }

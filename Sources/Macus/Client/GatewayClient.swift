@@ -142,7 +142,7 @@ extension GatewayEndpoint: CustomStringConvertible {
   public var description: String { "GatewayEndpoint(\(url.absoluteString))" }
 }
 
-/// One request to the public `/runtime` API of the local Macus server.
+/// One request to the local Macus server using the owner bearer credential.
 public protocol GatewayTransport: Sendable {
   func request(
     _ endpoint: GatewayEndpoint, method: String, path: String, body: Data, timeout: Int
@@ -155,7 +155,7 @@ public protocol GatewayTransport: Sendable {
 /// records, over TLS 1.3; system trust, proxies, cookies, caches and redirects are not used. One
 /// deadline covers connecting, sending and the whole response, and the body is limited to
 /// 16 MiB. A failure is reported, never retried, and never answered from a private socket.
-public struct HTTPSGatewayClient: GatewayTransport {
+public struct HTTPSGatewayClient: GatewayTransport, DockerEnrollmentTransport {
   public static let maximumResponseBody = 16 * 1024 * 1024
   static let methods: Set<String> = ["GET", "POST", "PUT", "DELETE"]
   static let cannotConnect = "Cannot connect to the Macus server"
@@ -182,8 +182,49 @@ public struct HTTPSGatewayClient: GatewayTransport {
   public func request(
     _ endpoint: GatewayEndpoint, method: String, path: String, body: Data = Data(), timeout: Int
   ) async throws -> LocalHTTPResponse {
-    guard Self.methods.contains(method), path == "/runtime" || path.hasPrefix("/runtime/"),
-      !path.utf8.contains(where: { $0 < 33 || $0 == 127 || $0 == 35 || $0 == 63 }),
+    let runtime =
+      Self.methods.contains(method) && (path == "/runtime" || path.hasPrefix("/runtime/"))
+    let dockerEngine = path == "/docker/engine" && ["GET", "POST"].contains(method)
+    guard runtime || dockerEngine else {
+      throw RuntimeError(.invalidRequest, "Invalid Macus server request")
+    }
+    return try await exchange(
+      endpoint, method: method, path: path, body: body, timeout: timeout,
+      authorization: "Bearer \(endpoint.token)"
+    ).response
+  }
+
+  func certificate(_ endpoint: GatewayEndpoint, timeout: Int) async throws -> Data {
+    let result = try await exchange(
+      endpoint, method: "GET", path: "/runtime/status", body: Data(), timeout: timeout,
+      authorization: "Bearer \(endpoint.token)")
+    _ = try requireGatewaySuccess(result.response)
+    guard let der = result.certificate else {
+      throw RuntimeError(.unavailable, "The Macus gateway did not supply its pinned certificate")
+    }
+    let lines = der.base64EncodedString(options: [.lineLength64Characters, .endLineWithLineFeed])
+    return Data(("-----BEGIN CERTIFICATE-----\n" + lines + "\n-----END CERTIFICATE-----\n").utf8)
+  }
+
+  func enroll(
+    _ endpoint: GatewayEndpoint, token: String, credential: URLCredential, timeout: Int
+  ) async throws {
+    let body = try JSONSerialization.data(withJSONObject: ["trust_token": token])
+    let result = try await exchange(
+      endpoint, method: "POST", path: "/1.0/certificates", body: body, timeout: timeout,
+      authorization: nil, clientIdentity: credential)
+    guard (200...299).contains(result.response.status) else {
+      throw RuntimeError(
+        .unavailable,
+        "The Macus gateway refused Docker certificate enrollment (HTTP \(result.response.status))")
+    }
+  }
+
+  private func exchange(
+    _ endpoint: GatewayEndpoint, method: String, path: String, body: Data, timeout: Int,
+    authorization: String?, clientIdentity: URLCredential? = nil
+  ) async throws -> (response: LocalHTTPResponse, certificate: Data?) {
+    guard !path.utf8.contains(where: { $0 < 33 || $0 == 127 || $0 == 35 || $0 == 63 }),
       (1...3600).contains(timeout), body.count <= 1_048_576,
       let url = URL(string: endpoint.url.absoluteString + path)
     else { throw RuntimeError(.invalidRequest, "Invalid Macus server request") }
@@ -191,7 +232,7 @@ public struct HTTPSGatewayClient: GatewayTransport {
     var request = URLRequest(url: url)
     request.httpMethod = method
     request.timeoutInterval = TimeInterval(timeout)
-    request.setValue("Bearer \(endpoint.token)", forHTTPHeaderField: "Authorization")
+    request.setValue(authorization, forHTTPHeaderField: "Authorization")
     request.setValue("application/json", forHTTPHeaderField: "Accept")
     if !body.isEmpty {
       request.httpBody = body
@@ -212,10 +253,11 @@ public struct HTTPSGatewayClient: GatewayTransport {
 
     let exchange = PinnedExchange(
       fingerprint: endpoint.fingerprint, server: endpoint.url.absoluteString,
-      limit: Self.maximumResponseBody)
+      limit: Self.maximumResponseBody, clientIdentity: clientIdentity)
     let session = URLSession(configuration: configuration, delegate: exchange, delegateQueue: nil)
     defer { session.invalidateAndCancel() }
-    return try await exchange.run(session.dataTask(with: request), timeout: timeout)
+    let response = try await exchange.run(session.dataTask(with: request), timeout: timeout)
+    return (response, exchange.certificate)
   }
 
   /// Lowercase hex SHA-256 of a certificate's DER bytes.
@@ -229,17 +271,22 @@ private final class PinnedExchange: NSObject, URLSessionDataDelegate, @unchecked
   private let fingerprint: String
   private let server: String
   private let limit: Int
+  private let clientIdentity: URLCredential?
   private let lock = NSLock()
   private var continuation: CheckedContinuation<LocalHTTPResponse, any Error>?
   private var task: URLSessionTask?
   private var status = 0
   private var data = Data()
   private var failure: RuntimeError?
+  private var leaf: Data?
 
-  init(fingerprint: String, server: String, limit: Int) {
+  var certificate: Data? { lock.withLock { leaf } }
+
+  init(fingerprint: String, server: String, limit: Int, clientIdentity: URLCredential?) {
     self.fingerprint = fingerprint
     self.server = server
     self.limit = limit
+    self.clientIdentity = clientIdentity
   }
 
   func run(_ task: URLSessionDataTask, timeout: Int) async throws -> LocalHTTPResponse {
@@ -290,10 +337,14 @@ private final class PinnedExchange: NSObject, URLSessionDataDelegate, @unchecked
         completionHandler(.cancelAuthenticationChallenge, nil)
         return
       }
+      lock.withLock { self.leaf = SecCertificateCopyData(leaf) as Data }
       completionHandler(.useCredential, URLCredential(trust: trust))
     case NSURLAuthenticationMethodClientCertificate:
-      // The gateway accepts but never needs a client certificate on /runtime.
-      completionHandler(.performDefaultHandling, nil)
+      if let clientIdentity, challenge.previousFailureCount == 0 {
+        completionHandler(.useCredential, clientIdentity)
+      } else {
+        completionHandler(.performDefaultHandling, nil)
+      }
     default:
       completionHandler(.cancelAuthenticationChallenge, nil)
     }
