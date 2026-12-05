@@ -147,6 +147,77 @@ class StorageStopTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, log)
         self.assertIn('kill -TERM 900', recorded)
 
+    # exOS runs incus.service under systemd: its state and MainPID decide.
+    def stop_systemd(self, export_failures, active, main_pid):
+        write_stub(self.root / 'bin', 'systemctl', f'''
+printf "systemctl %s\\n" "$*" >> "$FIXTURE/calls"
+case "$*" in
+  "is-active --quiet incus.service") exit {0 if active else 3} ;;
+  "show incus.service -p MainPID --value") printf '%s\\n' '{main_pid}' ;;
+  *) exit 1 ;;
+esac
+''')
+        self.export_fails.write_text(f'{export_failures}\n')
+        result, calls = self.run_storage(self.root, self.disk, action='stop', extra_env={
+            'TAMA_INIT': 'systemd',
+            'TAMA_PROC': str(self.root / 'proc'),
+            'TAMA_PROC_MOUNTS': str(self.mounts),
+            'TAMA_KILL': str(self.kill),
+            'TAMA_EXPORT_FAILS_FILE': str(self.export_fails),
+            'FIXTURE': str(self.root),
+        })
+        log = (self.root / 'storage.log').read_text()
+        recorded = calls.read_text() if calls.exists() else ''
+        self.assertNotIn('rc-service', recorded)
+        return result, log, recorded
+
+    def test_systemd_active_incus_is_never_released(self):
+        self.process(3267, 'dnsmasq', fds=[f'{self.metadata}/networks/x'])
+        result, log, recorded = self.stop_systemd(1, active=True, main_pid='0')
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('TAMA_STORAGE_INCUS_ALIVE', log)
+        self.assertNotIn('kill', recorded)
+        self.assertNotIn('umount', recorded)
+        self.assertEqual(recorded.count('zpool export'), 1)
+
+    def test_systemd_inactive_service_with_live_main_pid_is_alive(self):
+        # Stopping or failed, but the store's incusd still runs under its MainPID.
+        self.process(900, 'incusd --group incus', exe='/nix/store/abc-incus-7.0.2/bin/incusd')
+        self.process(3267, 'dnsmasq', fds=[f'{self.metadata}/networks/x'])
+        result, log, recorded = self.stop_systemd(1, active=False, main_pid='900')
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('TAMA_STORAGE_INCUS_ALIVE', log)
+        self.assertNotIn('kill', recorded)
+        self.assertNotIn('umount', recorded)
+
+    def test_systemd_zero_or_stale_main_pid_is_dead(self):
+        for main_pid in ('0', '', '900', 'n/a'):
+            with self.subTest(main_pid=main_pid):
+                self.tearDown()
+                self.setUp()
+                # PID 900, where named, is no longer incusd.
+                self.process(900, 'sleep 60', exe='/nix/store/abc-coreutils/bin/sleep')
+                self.process(3267, 'dnsmasq', fds=[f'{self.metadata}/networks/x'])
+                result, log, recorded = self.stop_systemd(1, active=False, main_pid=main_pid)
+                self.assertEqual(result.returncode, 0, log)
+                self.assertIn('TAMA_STORAGE_RELEASING_DEAD_INCUS', log)
+                self.assertIn('kill -TERM 3267', recorded)
+                self.assertNotIn('kill -TERM 900', recorded)
+                self.assertIn('TAMA_ZFS_EXPORT_OK', log)
+
+    def test_systemd_dead_daemon_leftovers_are_released_then_exported(self):
+        self.process(3267, 'dnsmasq --interface=incusbr0', exe='/nix/store/abc-dnsmasq/bin/dnsmasq',
+                     fds=[f'{self.metadata}/networks/incusbr0/dnsmasq.leases'])
+        result, log, recorded = self.stop_systemd(1, active=False, main_pid='0')
+        self.assertEqual(result.returncode, 0, log)
+        self.assertIn('systemctl is-active --quiet incus.service', recorded)
+        self.assertIn('kill -TERM 3267', recorded)
+        umounts = [line for line in recorded.splitlines() if line.startswith('umount')]
+        self.assertEqual(umounts, [f'umount {self.metadata}/{name}'
+                                   for name in ('shmounts', 'guestapi', 'devices')])
+        self.assertEqual(recorded.count('zpool export'), 2)
+        self.assertIn('TAMA_ZFS_EXPORT_OK', log)
+
     def test_export_still_busy_reports_holders_and_fails(self):
         self.process(3267, 'dnsmasq', fds=[f'{self.metadata}/networks/x'])
         result, log, recorded = self.stop(2)
