@@ -83,6 +83,13 @@ enum SeedPreparation {
       text += "  - path: /etc/macus-appliance-expected\n    permissions: \"0600\"\n    content: |\n"
       text += identity.record(id: entry.id).split(separator: "\n").map { "      \($0)\n" }.joined()
     }
+    if entry?.prebuiltIdentity?.isExos == true {
+      // exOS starts tama-bootstrap.service on every boot once the helpers exist, so the seed
+      // carries no runcmd: a second copy of the bootstrap must never run beside it.
+      text +=
+        "bootcmd:\n  - [sh, -c, \"(sleep 20; systemctl --no-pager --plain list-units 'tama-*' 'incus*'; cat /var/log/tama-storage.log) > /dev/hvc0 2>&1 &\"]\n"
+      return text
+    }
     text +=
       "bootcmd:\n  - [sh, -c, \"(sleep 20; rc-status default; cat /var/log/tama-storage.log; test ! -f /var/log/tama-bridge.log || cat /var/log/tama-bridge.log) > /dev/hvc0 2>&1 &\"]\n"
     text += "runcmd:\n  - [sh, /usr/local/libexec/tama-bootstrap.sh]\n"

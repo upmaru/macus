@@ -109,9 +109,14 @@ defmodule Macus.Docker.Revocation do
     {revoked, %{state | cancelling: cancelling}}
   end
 
+  # Only keys with a live process. A relay that has just ended stays in the
+  # registry until its partition handles the exit, and cancelling it again
+  # in that gap would only repeat a finished cancellation.
   defp keys(registry) do
     registry
-    |> Registry.select([{{:"$1", :_, :_}, [], [:"$1"]}])
+    |> Registry.select([{{:"$1", :"$2", :_}, [], [{{:"$1", :"$2"}}]}])
+    |> Enum.filter(fn {_key, pid} -> Process.alive?(pid) end)
+    |> Enum.map(fn {key, _pid} -> key end)
     |> Enum.uniq()
   rescue
     # A stopped registry has already ended its relays and guards.
