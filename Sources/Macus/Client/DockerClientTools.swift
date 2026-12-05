@@ -42,6 +42,7 @@ struct DockerClientTools: Sendable {
   let runner: any LocalCommandRunner
   let environment: [String: String]
   let homeDirectory: URL
+  var deadline: ContinuousClock.Instant? = nil
 
   var configurationDirectory: URL {
     if let path = environment["DOCKER_CONFIG"], !path.isEmpty {
@@ -195,11 +196,20 @@ struct DockerClientTools: Sendable {
     return DockerToolVersion(available: true, version: version)
   }
 
+  func limit(_ timeout: Int) throws -> Int {
+    guard let deadline else { return timeout }
+    try Task.checkCancellation()
+    let remaining = ContinuousClock.now.duration(to: deadline).components.seconds
+    guard remaining >= 1 else { throw RuntimeError(.timeout, "Docker setup deadline exceeded") }
+    return min(timeout, Int(remaining))
+  }
+
   private func run(
     _ executable: String, _ arguments: [String], environment: [String: String], timeout: Int
   ) async throws -> LocalCommandResult {
     try await runner.run(
-      executable: executable, arguments: arguments, environment: environment, timeout: timeout,
+      executable: executable, arguments: arguments, environment: environment,
+      timeout: try limit(timeout),
       input: Data())
   }
 }

@@ -25,6 +25,145 @@ struct DockerContextTests {
     #expect(try jsonObject(request.body)["trust_token"] as? String == "fixture-bound-token")
   }
 
+  @Test func cliSetsUpDockerThenReportsStatusAndDoctor() async throws {
+    let fixture = try DockerContextFixture()
+    defer { fixture.remove() }
+    fixture.gateway.responder = { method, path, _ in
+      switch (method, path) {
+      case ("GET", "/runtime/status"):
+        return mustJSON(200, publicStatus(state: "ready"))
+      case ("GET", "/runtime/capabilities"):
+        return mustJSON(200, ["supported": true])
+      case ("GET", "/runtime/health"):
+        return mustJSON(200, ["protocol_version": 1])
+      case ("POST", "/docker/engine"):
+        return mustJSON(200, ["minimum": "1.24", "maximum": "1.57", "outdated": false])
+      case ("GET", "/docker/engine"):
+        return mustJSON(
+          200,
+          [
+            "engine": [
+              "state": "ready", "minimum": "1.24", "maximum": "1.57", "outdated": true,
+            ]
+          ])
+      default:
+        return mustJSON(404, [:])
+      }
+    }
+    let setup = StartCapture()
+    #expect(
+      await fixture.cli(
+        ["--json", "docker", "setup", "--docker-cli", fixture.executable.path], setup) == 0)
+    let setupReport = try jsonObject(Data(setup.output.utf8))
+    #expect(setupReport["enabled"] as? Bool == true)
+    #expect(setupReport["negotiated_api"] as? String == "1.57")
+    #expect(
+      fixture.gateway.requests().prefix(2).map(\.path) == ["/runtime/status", "/docker/engine"])
+
+    // The actual owner route persists this after ensuring the engine.
+    try fixture.enableDocker()
+    let status = StartCapture()
+    #expect(
+      await fixture.cli(
+        ["--json", "docker", "status", "--docker-cli", fixture.executable.path], status) == 0)
+    let statusReport = try jsonObject(Data(status.output.utf8))
+    let engine = try #require(statusReport["engine"] as? [String: Any])
+    #expect(engine["outdated"] as? Bool == true)
+    #expect(engine["minimum"] as? String == "1.24")
+    #expect(statusReport["context_reachable"] as? Bool == true)
+    #expect(statusReport["endpoint"] as? String == "tcp://127.0.0.1:\(fixture.gateway.port)")
+
+    let doctor = StartCapture()
+    #expect(await fixture.cli(["doctor"], doctor) == 0)
+    #expect(doctor.output.contains("DOCKER_HOST"))
+    #expect(doctor.output.contains("DOCKER_CONTEXT"))
+    #expect(doctor.output.contains("1.57"))
+    #expect(fixture.gateway.requests().filter { $0.method == "POST" }.count == 1)
+    #expect(try fixture.contextConfiguration() == fixture.originalConfiguration)
+  }
+
+  @Test func startWithDockerConnectsIncusBeforeVerifyingTheDockerContext() async throws {
+    let pair = try PairFixture()
+    defer { pair.remove() }
+    let docker = try DockerContextFixture()
+    defer { docker.remove() }
+    let enrollment = FixtureDockerEnrollment(
+      directory: pair.state, certificatePEM: FixtureCertificate.server.pem)
+    _ = try pair.openRuntime()
+    pair.launch.register(pair.runtimeJob(loaded: true))
+    pair.launch.register(pair.serverJob(loaded: true))
+    pair.probe.serving = true
+    pair.probe.dockerEngineResponse = LocalHTTPResponse(
+      status: 200, body: Data(#"{"minimum":"1.24","maximum":"1.57","outdated":false}"#.utf8))
+    pair.environment = docker.environment
+    let capture = StartCapture()
+    let arguments = [
+      "--json", "--progress", "none", "--timeout", successDeadline, "--incus", pair.tools.incus,
+      "start", "--docker", "--docker-cli", docker.executable.path,
+    ]
+
+    #expect(
+      await pair.run(arguments, capture: capture) {
+        $0.dockerEnrollment = enrollment
+      } == 0, "\(capture.error)")
+    let result = try jsonObject(Data(capture.output.utf8))
+    let report = try #require(result["docker"] as? [String: Any])
+    #expect(result["ready"] as? Bool == true)
+    #expect(try pair.tools.remoteAddresses()["macus"] != nil)
+    #expect(report["negotiated_api"] as? String == "1.57")
+    #expect(pair.probe.requests.last?.path == "/docker/engine")
+    #expect(await enrollment.enrollments == 1)
+  }
+
+  @Test func stoppedRuntimeAndSSLGatewayLeaveDockerConfigurationUntouched() async throws {
+    let fixture = try DockerContextFixture()
+    defer { fixture.remove() }
+    fixture.gateway.responder = { _, _, _ in mustJSON(200, publicStatus(state: "stopped")) }
+    let stopped = StartCapture()
+    #expect(await fixture.cli(["docker", "setup"], stopped) == 1)
+    #expect(stopped.error.contains("stopped"))
+    #expect(fixture.gateway.requests().map(\.path) == ["/runtime/status"])
+
+    fixture.gateway.responder = { _, path, _ in
+      if path == "/runtime/status" { return mustJSON(200, publicStatus(state: "ready")) }
+      return mustJSON(
+        503,
+        [
+          "error": "unavailable",
+          "message":
+            "Docker is served only when the gateway transport is teals (server/gateway.json).",
+        ])
+    }
+    let ssl = StartCapture()
+    #expect(await fixture.cli(["docker", "setup"], ssl) == 1)
+    #expect(ssl.error.contains("teals"))
+    #expect(
+      fixture.gateway.requests().dropFirst().map(\.path) == ["/runtime/status", "/docker/engine"])
+    #expect(try fixture.commandLog().isEmpty)
+    #expect(try fixture.contextConfiguration() == fixture.originalConfiguration)
+  }
+
+  @Test func doctorReportsDisabledDockerWithoutInvokingTheCLI() async throws {
+    let fixture = try DockerContextFixture()
+    defer { fixture.remove() }
+    fixture.gateway.responder = { _, path, _ in
+      switch path {
+      case "/runtime/status": return mustJSON(200, publicStatus(state: "ready"))
+      case "/runtime/capabilities": return mustJSON(200, ["supported": true])
+      case "/runtime/health": return mustJSON(200, ["protocol_version": 1])
+      default: return mustJSON(404, [:])
+      }
+    }
+    let capture = StartCapture()
+    #expect(await fixture.cli(["--json", "doctor"], capture) == 0)
+    let object = try jsonObject(Data(capture.output.utf8))
+    let docker = try #require(object["docker"] as? [String: Any])
+    let engine = try #require(docker["engine"] as? [String: Any])
+    #expect(docker["enabled"] as? Bool == false)
+    #expect(engine["state"] as? String == "not_set_up")
+    #expect(try fixture.commandLog().isEmpty)
+  }
+
   @Test func createsAndReusesContextThroughCommands() async throws {
     let fixture = try DockerContextFixture()
     defer { fixture.remove() }
@@ -122,13 +261,17 @@ private struct DockerContextFixture {
     gateway = try ScriptedGateway { _, _, _ in mustJSON(200, publicStatus(state: "ready")) }
     directory = gateway.directory
     configuration = directory.appendingPathComponent("docker-conf", isDirectory: true)
-    executable = directory.appendingPathComponent("fixture-docker")
+    executable = directory.appendingPathComponent("docker")
     endpointFile = directory.appendingPathComponent("context-endpoint")
     failNextUpdate = directory.appendingPathComponent("fail-next-update")
     log = directory.appendingPathComponent("docker.log")
     tls = configuration.appendingPathComponent(
       "contexts/tls/\(GatewayDocument.sha256Hex("macus"))", isDirectory: true)
-    enrollment = FixtureDockerEnrollment(gateway: gateway)
+    let base64 = gateway.identity.certificate.base64EncodedString(
+      options: [.lineLength64Characters, .endLineWithLineFeed])
+    enrollment = FixtureDockerEnrollment(
+      directory: directory,
+      certificatePEM: "-----BEGIN CERTIFICATE-----\n" + base64 + "\n-----END CERTIFICATE-----\n")
     try FileManager.default.createDirectory(at: configuration, withIntermediateDirectories: true)
     try originalConfiguration.write(to: configuration.appendingPathComponent("config.json"))
     try Data().write(to: log)
@@ -136,19 +279,36 @@ private struct DockerContextFixture {
     try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: executable.path)
   }
 
+  var environment: [String: String] {
+    [
+      "PATH": "\(directory.path):/usr/bin:/bin",
+      "DOCKER_CONTEXT": "foreign",
+      "DOCKER_HOST": "tcp://far-away:2376",
+      "DOCKER_CONFIG": configuration.path,
+      "FIXTURE_ENDPOINT": endpointFile.path,
+      "FIXTURE_FAIL_NEXT_UPDATE": failNextUpdate.path,
+      "FIXTURE_TLS": tls.path,
+      "FIXTURE_LOG": log.path,
+    ]
+  }
+
+  func cli(_ arguments: [String], _ capture: StartCapture) async -> Int32 {
+    await MacusCLI.run(
+      arguments: ["--state-dir", directory.path, "--timeout", "8"] + arguments,
+      environment: environment, streams: capture.streams,
+      overrides: StartupOverrides(dockerEnrollment: enrollment))
+  }
+
+  func enableDocker() throws {
+    try GatewayDocument.writeExclusive(
+      Data(
+        #"{"schema_version":1,"enabled":true,"project":"macus-docker","instance":"engine"}"#.utf8),
+      to: directory.appendingPathComponent("server/docker.json"))
+  }
+
   func setup(setDefault: Bool = false) async throws -> DockerContextResult {
     let tools = DockerClientTools(
-      runner: ProcessCommandRunner(),
-      environment: [
-        "PATH": "/usr/bin:/bin",
-        "DOCKER_CONTEXT": "foreign",
-        "DOCKER_HOST": "tcp://far-away:2376",
-        "DOCKER_CONFIG": configuration.path,
-        "FIXTURE_ENDPOINT": endpointFile.path,
-        "FIXTURE_FAIL_NEXT_UPDATE": failNextUpdate.path,
-        "FIXTURE_TLS": tls.path,
-        "FIXTURE_LOG": log.path,
-      ], homeDirectory: directory)
+      runner: ProcessCommandRunner(), environment: environment, homeDirectory: directory)
     return try await DockerContextClient(tools: tools, enrollment: enrollment).setup(
       name: "macus", executable: executable.path, setDefault: setDefault,
       endpoint: GatewayEndpoint.discover(stateDirectory: directory), directory: directory,
@@ -192,6 +352,7 @@ private struct DockerContextFixture {
     umask 077
     [ -z "${DOCKER_HOST+x}" ] && [ -z "${DOCKER_CONTEXT+x}" ]
     printf '%s\\n' "$*" >> "$FIXTURE_LOG"
+    if [ "$1" = --version ]; then printf 'Docker version 29.10.0\\n'; exit 0; fi
     case "$1/$2" in
       context/ls)
         if [ -f "$FIXTURE_ENDPOINT" ]; then printf '%s\\n' macus; fi ;;
@@ -228,14 +389,16 @@ private struct DockerContextFixture {
 
 private actor FixtureDockerEnrollment: DockerEnrollmentTransport {
   var enrollments = 0
-  let gateway: ScriptedGateway
+  let directory: URL
+  let certificatePEM: String
 
-  init(gateway: ScriptedGateway) { self.gateway = gateway }
+  init(directory: URL, certificatePEM: String) {
+    self.directory = directory
+    self.certificatePEM = certificatePEM
+  }
 
   func certificate(_ endpoint: GatewayEndpoint, timeout: Int) -> Data {
-    let base64 = gateway.identity.certificate.base64EncodedString(
-      options: [.lineLength64Characters, .endLineWithLineFeed])
-    return Data(("-----BEGIN CERTIFICATE-----\n" + base64 + "\n-----END CERTIFICATE-----\n").utf8)
+    Data(certificatePEM.utf8)
   }
 
   func enroll(_ endpoint: GatewayEndpoint, token: String, credential: URLCredential, timeout: Int)
@@ -247,13 +410,13 @@ private actor FixtureDockerEnrollment: DockerEnrollmentTransport {
     let fingerprint = HTTPSGatewayClient.fingerprint(try #require(cert))
     let tokenData = try #require(Data(base64Encoded: token))
     #expect(jsonString(try jsonObject(tokenData)["fingerprint"]) == endpoint.fingerprint)
-    let issued = try TrustTokenStore(stateDirectory: gateway.directory).list()
+    let issued = try TrustTokenStore(stateDirectory: directory).list()
     #expect(issued.last?.scope == .docker)
     let payload = Data(
       "{\"schema_version\":1,\"certificates\":[{\"fingerprint\":\"\(fingerprint)\"}]}".utf8)
     try GatewayDocument.writeExclusive(
       payload,
-      to: gateway.directory.appendingPathComponent("server/trusted-docker-certificates.json"))
+      to: directory.appendingPathComponent("server/trusted-docker-certificates.json"))
     enrollments += 1
   }
 }

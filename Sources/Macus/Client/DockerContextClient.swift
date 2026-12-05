@@ -77,8 +77,8 @@ struct DockerContextClient: Sendable {
     defer { stage.cleanup() }
     let previous = try existing.map { try backup($0, in: stage) }
     try GatewayDocument.writeExclusive(
-      try await enrollment.certificate(endpoint, timeout: timeout), to: stage.ca)
-    let credential = try await stage.generate(runner: tools.runner, timeout: timeout)
+      try await enrollment.certificate(endpoint, timeout: tools.limit(timeout)), to: stage.ca)
+    let credential = try await stage.generate(runner: tools.runner, timeout: tools.limit(timeout))
     let issued = try trustTokens.issueBound(
       name: "docker-context-\(name)", addresses: [String(address.dropFirst("tcp://".count))],
       serverFingerprint: endpoint.fingerprint, clientFingerprint: credential.fingerprint,
@@ -86,7 +86,8 @@ struct DockerContextClient: Sendable {
       scope: .docker)
     do {
       try await enrollment.enroll(
-        endpoint, token: issued.token, credential: credential.identity, timeout: timeout)
+        endpoint, token: issued.token, credential: credential.identity,
+        timeout: tools.limit(timeout))
     } catch {
       _ = try? trustTokens.revoke(id: issued.summary.id)
       throw error
@@ -107,9 +108,12 @@ struct DockerContextClient: Sendable {
         let restored = endpointFlags(
           address: existing.host, skipVerification: existing.skipVerification, files: previous)
         let options = ["context", "update", "--docker", restored, name]
+        var recoveryTools = tools
+        recoveryTools.deadline = nil
+        let recoveryClient = DockerContextClient(tools: recoveryTools, enrollment: enrollment)
         let recovery = Task.detached {
-          try await command(
-            executable, options, timeout: timeout,
+          try await recoveryClient.command(
+            executable, options, timeout: min(timeout, 10),
             failure: "Docker could not restore context \(name)")
         }
         do {
@@ -235,7 +239,8 @@ struct DockerContextClient: Sendable {
       environment.removeValue(forKey: name)
     }
     let result = try await tools.runner.run(
-      executable: executable, arguments: args, environment: environment, timeout: timeout,
+      executable: executable, arguments: args, environment: environment,
+      timeout: try tools.limit(timeout),
       input: Data())
     guard result.status == 0 else {
       let detail = String(decoding: result.stderr.prefix(500), as: UTF8.self)
@@ -266,7 +271,7 @@ struct DockerContextClient: Sendable {
     return endpoint
   }
 
-  private static func normalize(_ input: String) -> String? {
+  static func normalize(_ input: String) -> String? {
     guard var parts = URLComponents(string: input), parts.scheme == "tcp", let host = parts.host,
       !host.isEmpty, let port = parts.port, (1...65_535).contains(port), parts.user == nil,
       parts.password == nil, parts.fragment == nil, parts.query == nil,

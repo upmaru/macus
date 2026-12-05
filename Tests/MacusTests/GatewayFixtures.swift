@@ -289,6 +289,11 @@ final class FakeServerProbe: ServerProbe, GatewayTransport, @unchecked Sendable 
   private var states: [String: URL] = [:]
   private var recorded: [Request] = []
   private var drops: [String: Drop] = [:]
+  var dockerEngineResponse: LocalHTTPResponse? {
+    get { lock.withLock { engineResponse } }
+    set { lock.withLock { engineResponse = newValue } }
+  }
+  private var engineResponse: LocalHTTPResponse?
 
   /// How a scripted request loses its connection: before it reaches Swift, or after Swift has
   /// accepted it (the gateway connection then breaks while Swift keeps working).
@@ -345,6 +350,9 @@ final class FakeServerProbe: ServerProbe, GatewayTransport, @unchecked Sendable 
     }
     if drop == .beforeDispatch {
       throw RuntimeError(.unavailable, "Cannot connect to the Macus server (fixture)")
+    }
+    if method == "POST", path == "/docker/engine", let dockerEngineResponse {
+      return dockerEngineResponse
     }
     let socket = directory.appendingPathComponent("runtime.sock")
     let response: LocalHTTPResponse

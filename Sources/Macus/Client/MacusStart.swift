@@ -8,6 +8,7 @@ struct StartupOverrides: Sendable {
   var launchControl: (any LaunchControl)?
   var server: (any ServerProbe)?
   var gateway: (any GatewayTransport)?
+  var dockerEnrollment: (any DockerEnrollmentTransport)?
   var build: BuildIdentity?
   var executablePath: (@Sendable () -> String)?
   var now: (@Sendable () -> ContinuousClock.Instant)?
@@ -57,6 +58,7 @@ func startupDependencies(
 
 func runStart(
   directory: URL, remote: String, setDefault: Bool, incusOverride: String?,
+  docker: Bool = false, dockerOptions: DockerOptions = DockerOptions(),
   progress: ProgressSelection,
   timeout: Int, json: Bool, environment: [String: String], transport: any LocalHTTPTransport,
   gateway: any GatewayTransport = HTTPSGatewayClient(), runner: any LocalCommandRunner,
@@ -89,7 +91,30 @@ func runStart(
   let request = StartupRequest(
     stateDirectory: directory, remote: remote, setDefault: setDefault, incusOverride: incusOverride,
     timeout: timeout, environment: environment)
-  let task = Task { try await StartupCoordinator(dependencies: dependencies).run(request) }
+  let budget = StartupBudget(seconds: timeout, now: dependencies.now())
+  let task = Task {
+    var result = try await StartupCoordinator(dependencies: dependencies).run(request)
+    do {
+      if try docker || DockerAdministration.enabled(directory: directory) {
+        let administration = dockerAdministration(
+          environment: environment, runner: runner, gateway: gateway, overrides: overrides,
+          deadline: budget.deadline)
+        result.docker = try await administration.setup(
+          dockerOptions, directory: directory, timeout: timeout)
+      }
+    } catch is CancellationError {
+      throw StartupInterrupted(
+        message:
+          "Docker setup was interrupted. The runtime and Incus remote \(remote) remain ready.")
+    } catch {
+      let failure = error as? RuntimeError ?? RuntimeError(.io, error.localizedDescription)
+      throw RuntimeError(
+        failure.code,
+        "Docker setup failed. \(failure.message) The runtime and Incus remote \(remote) remain ready."
+      )
+    }
+    return result
+  }
   let signals = overrides.installSignals ? SignalCancellation(task: task) : nil
   defer { signals?.cancel() }
   let result: StartupResult
@@ -107,7 +132,9 @@ func runStart(
   if json {
     streams.writeOutput(try jsonText(resultObject(result)))
   } else {
-    HumanPresentation(streams: streams, environment: environment).startup(result)
+    let presentation = HumanPresentation(streams: streams, environment: environment)
+    presentation.startup(result)
+    if let docker = result.docker { presentation.docker(docker) }
   }
 }
 
@@ -128,6 +155,7 @@ func resultObject(_ result: StartupResult) -> [String: Any] {
   if let url = result.serverEndpoint, let fingerprint = result.serverFingerprint {
     object["server_endpoint"] = ["url": url, "certificate_fingerprint": fingerprint]
   }
+  if let docker = result.docker { object["docker"] = docker.object }
   if let guidance = result.pathGuidance { object["path_guidance"] = guidance }
   if let upgrade = result.upgradeAvailable { object["upgrade_available"] = upgrade }
   if let capabilities = result.capabilities,
