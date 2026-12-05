@@ -30,6 +30,16 @@ defmodule Macus.Docker.Dialer do
      }}
   end
 
+  @doc """
+  The same dialer for the engine's own readiness probes: their dial
+  failures are what the probe reports, so they must not invalidate the
+  cache the probe is refreshing (which would discard the result and probe
+  again at once). Other dialers are returned unchanged.
+  """
+  @spec probe({module(), term()}) :: {module(), term()}
+  def probe({__MODULE__, %{} = options}), do: {__MODULE__, %{options | readiness: nil}}
+  def probe(dialer), do: dialer
+
   @impl true
   def dial(target, %{bridge: bridge} = options, deadline) do
     case ExecBridge.dial(target, bridge, deadline) do

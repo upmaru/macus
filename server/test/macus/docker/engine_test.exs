@@ -402,6 +402,42 @@ defmodule Macus.Docker.EngineTest do
 
   # --- Observe --------------------------------------------------------------
 
+  test "a probe whose bridge dial fails is remembered, not retried in a loop", ctx do
+    :ok =
+      State.write(ctx.state, ctx.uid, %{
+        enabled: true,
+        project: "macus-docker",
+        instance: "engine",
+        catalog_id: "docker-engine-29.10.0-1",
+        fingerprint: @fingerprint
+      })
+
+    put_world(ctx.world, &%{&1 | project: true, instance: running(@fingerprint)})
+    readiness = :"readiness_#{System.unique_integer([:positive])}"
+    # The production dialer: the scripted guest refuses its exec.
+    config = %{ctx.config | dialer: Macus.Docker.Dialer.dialer("/usr/libexec/bridge", readiness)}
+    observed = :counters.new(1, [])
+
+    start_supervised!(
+      {Readiness,
+       name: readiness,
+       observe: fn ->
+         :counters.add(observed, 1, 1)
+         Engine.observe(config)
+       end}
+    )
+
+    assert {:error, :engine_not_ready} = Readiness.check(readiness, 5_000)
+    Process.sleep(300)
+    assert :counters.get(observed, 1) == 1
+    assert {:error, :engine_not_ready} = Readiness.check(readiness, 5_000)
+    assert :counters.get(observed, 1) == 1
+
+    # The snapshot a request uses still invalidates on its own dial failure.
+    assert {Macus.Docker.Dialer, %{readiness: ^readiness}} = config.dialer
+    assert {Macus.Docker.Dialer, %{readiness: nil}} = Macus.Docker.Dialer.probe(config.dialer)
+  end
+
   test "observe reports each state without changing anything", ctx do
     assert {:error, :not_set_up} = Engine.observe(ctx.config)
 

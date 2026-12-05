@@ -126,7 +126,7 @@ defmodule Macus.Docker.Engine do
          {:ok, existing} <- existing(target),
          spec = spec(catalog, shares),
          {:ok, range} <-
-           Nested.ensure(target, spec, request_context: lifetime, dialer: dialer(config))
+           Nested.ensure(target, spec, request_context: lifetime, dialer: probe_dialer(config))
            |> nested_error(),
          :ok <- align_devices(target, spec.devices),
          :ok <-
@@ -201,7 +201,7 @@ defmodule Macus.Docker.Engine do
   end
 
   defp readiness(target, lifetime, config) do
-    case Nested.readiness(target, request_context: lifetime, dialer: dialer(config)) do
+    case Nested.readiness(target, request_context: lifetime, dialer: probe_dialer(config)) do
       {:ok, range} -> {:ok, range}
       {:error, %Error{http_status: 404}} -> {:error, :engine_missing}
       _ -> {:error, :engine_not_ready}
@@ -271,6 +271,10 @@ defmodule Macus.Docker.Engine do
       end
     end)
   end
+
+  # Lifecycle and readiness probes report their own dial failures; only
+  # client requests (the snapshot's dialer) invalidate readiness.
+  defp probe_dialer(config), do: Macus.Docker.Dialer.probe(dialer(config))
 
   defp catalog(config) do
     loader = Map.get(config, :catalog, &EngineCatalog.current/0)
