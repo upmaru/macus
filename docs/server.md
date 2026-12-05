@@ -137,6 +137,28 @@ certificate, and does not consume it, so seeing that command line enrolls no
 one. A bound token whose certificate is already trusted succeeds without adding
 a duplicate entry.
 
+### Certificate scopes
+
+Each enrolled certificate has one scope. An `incus` certificate is a native
+Incus client; a `docker` certificate may use only the Docker Engine API routes
+and is refused on every native route that needs a trusted certificate. Every
+certificate enrolled before scopes existed is an `incus` certificate. The
+scopes are kept in separate files: `server/trusted-certificates.json` for
+`incus` and `server/trusted-docker-certificates.json` for `docker`, so a Macus
+older than scopes neither treats a Docker certificate as an Incus client nor
+refuses its trust store. A fingerprint may appear in only one of them; one in
+both makes gateway trust refuse every certificate until the files are fixed.
+
+A Docker certificate is enrolled only with a bound token whose record in
+`trust-tokens.json` carries `"scopes": ["docker"]`; `macus server trust token
+list` shows each token's scope. `incus config trust list` shows Docker
+certificates too, as ordinary clients described as `Docker Engine API only
+(docker scope)`, because the native listing has no Docker scope. Gateway
+trust, not the listing, decides their access, and a rename or description edit
+keeps the scope. `incus config trust remove` revokes a Docker certificate:
+new requests with it are refused at once and its open Docker streams end
+within 5 seconds.
+
 ## Native Incus
 
 Native Incus clients use the same HTTPS listener as the runtime API and `/mcp`,

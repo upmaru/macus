@@ -43,7 +43,8 @@ DISKS = ("runtime/root.raw", "runtime/data.raw", "runtime/efi.bin")
 # Settings, server credentials and trust, compared by content. endpoint.json is rewritten by every start.
 SETTINGS = ("config.json",)
 CREDENTIALS = ("server/gateway.crt", "server/gateway.key", "server/gateway.json", "server/bearer-tokens.json",
-               "server/local-cli.token", "server/trusted-certificates.json", "server/trust-tokens.json",
+               "server/local-cli.token", "server/trusted-certificates.json",
+               "server/trusted-docker-certificates.json", "server/trust-tokens.json",
                "server/trust-token-redemptions.json")
 
 
