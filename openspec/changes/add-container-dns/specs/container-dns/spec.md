@@ -85,12 +85,17 @@ When container DNS is enabled and the helper is ready, `/etc/resolver/<domain>` 
 
 ### Requirement: Bridge routes
 
-After each VM start, and after a managed bridge's IPv4 subnet changes, the runtime SHALL ask the helper to route every managed bridge's IPv4 subnet through the VM's `eth0` address as Incus reports it. A subnet that overlaps a Mac route the helper did not install, an interface network, or the vmnet shared network SHALL NOT be routed, and status SHALL report `route_conflict` with the overlap. Macus MUST NOT change Incus network configuration to resolve a conflict.
+After each VM start, and after a managed bridge's IPv4 subnet changes, the runtime SHALL ask the helper to route every managed bridge's IPv4 subnet through the VM's `eth0` address as Incus reports it. A subnet that overlaps a conflicting Mac route, an interface network, or the vmnet shared network SHALL NOT be routed, and status SHALL report `route_conflict` with the overlap. A conflicting route is one the helper did not install whose prefix length is 8 or more. A default route (`0.0.0.0/0`) and the `0.0.0.0/1` and `128.0.0.0/1` pair that full-tunnel VPNs install SHALL NOT count as conflicts, because the more specific bridge route takes precedence over them. Macus MUST NOT change Incus network configuration to resolve a conflict.
 
 #### Scenario: Direct reachability
 
 - **WHEN** container DNS is ready and a container listens on TCP port 5432
 - **THEN** a Mac client connects to the container's bridge address on port 5432 and the container sees the connection come from the Mac's vmnet address
+
+#### Scenario: Ordinary default route
+
+- **WHEN** the Mac has a default route through its Wi-Fi router and no other route overlaps the bridge subnet
+- **THEN** the bridge route is installed beside the default route and containers are reachable
 
 #### Scenario: Subnet conflict
 
@@ -104,7 +109,7 @@ After each VM start, and after a managed bridge's IPv4 subnet changes, the runti
 
 ### Requirement: Privileged network helper
 
-Root-only changes SHALL be made only by an optional helper that the owner installs explicitly with `sudo macus network helper install`. Installing Macus, `macus start` and enabling container DNS MUST NOT require root. The install SHALL copy the packaged helper to `/Library/PrivilegedHelperTools` owned by `root:wheel` after verifying its SHA-256 against the package build record, and the LaunchDaemon MUST NOT run a binary from a user-writable path. The helper SHALL accept requests only from the UID that installed it, only as one versioned desired-state message, and SHALL refuse a resolver file other than `127.0.0.1` for a valid domain, a route destination outside `10.0.0.0/8`, `172.16.0.0/12` and `192.168.0.0/16` or with a prefix length under 16, a destination that overlaps a route or network it does not own, and a gateway that is not on-link through the vmnet shared network. It MUST NOT run a shell, and SHALL remove only routes and files it recorded installing. `sudo macus network helper uninstall` SHALL remove the helper, its LaunchDaemon, its record and everything it installed.
+Root-only changes SHALL be made only by an optional helper that the owner installs explicitly with `sudo macus network helper install`. Installing Macus, `macus start` and enabling container DNS MUST NOT require root. The install SHALL copy the packaged helper to `/Library/PrivilegedHelperTools` owned by `root:wheel` after verifying its SHA-256 against the package build record, and the LaunchDaemon MUST NOT run a binary from a user-writable path. The helper SHALL accept requests only from the UID that installed it, only as one versioned desired-state message, and SHALL refuse a resolver file other than `127.0.0.1` for a valid domain, a route destination outside `10.0.0.0/8`, `172.16.0.0/12` and `192.168.0.0/16` or with a prefix length under 16, a destination that overlaps an interface network, the vmnet shared network or a conflicting route as defined under Bridge routes, and a gateway that is not on-link through the vmnet shared network. It MUST NOT run a shell, and SHALL remove only routes and files it recorded installing. `sudo macus network helper uninstall` SHALL remove the helper, its LaunchDaemon, its record and everything it installed.
 
 #### Scenario: Another user
 
