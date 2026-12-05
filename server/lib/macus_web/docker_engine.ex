@@ -83,6 +83,14 @@ defmodule MacusWeb.DockerEngine do
         {:error, :runtime_not_ready} ->
           error(conn, 503, "runtime_not_ready", "The runtime is not ready; run macus start.")
 
+        {:error, :uncertain} ->
+          error(
+            conn,
+            503,
+            "uncertain",
+            "Incus did not confirm the last change; run the setup again to reconcile it."
+          )
+
         {:error, reason} ->
           error(conn, 502, "engine_failed", "The engine could not be ensured: #{inspect(reason)}")
       end

@@ -126,7 +126,8 @@ defmodule Macus.Docker.Engine do
          {:ok, existing} <- existing(target),
          spec = spec(catalog, shares),
          {:ok, range} <-
-           Nested.ensure(target, spec, request_context: lifetime, dialer: dialer(config)),
+           Nested.ensure(target, spec, request_context: lifetime, dialer: dialer(config))
+           |> nested_error(),
          :ok <- align_devices(target, spec.devices),
          :ok <-
            State.write(config.state, config.uid, %{
@@ -304,6 +305,20 @@ defmodule Macus.Docker.Engine do
       _ -> {:error, :runtime_not_ready}
     end
   end
+
+  # Library errors as the owner route reports them: an outcome Incus did
+  # not confirm is `:uncertain` (the next ensure reads the instance), a
+  # failed operation `:operation_failed`, an instance another feature owns
+  # `:foreign_instance`; the engine's own answers pass through.
+  defp nested_error({:ok, range}), do: {:ok, range}
+  defp nested_error({:error, %Error{kind: :uncertain}}), do: {:error, :uncertain}
+  defp nested_error({:error, %Error{kind: :operation_failed}}), do: {:error, :operation_failed}
+
+  defp nested_error({:error, %Error{http_status: status}}) when status in 500..599,
+    do: {:error, :uncertain}
+
+  defp nested_error({:error, %Error{}}), do: {:error, :runtime_not_ready}
+  defp nested_error({:error, reason}), do: {:error, reason}
 
   defp state_error({:ok, record}), do: {:ok, record}
   defp state_error({:error, _}), do: {:error, :invalid_state}

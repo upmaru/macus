@@ -18,7 +18,8 @@ defmodule Macus.Docker.Readiness do
   naming what it observed. `clear/1` drops everything before a lifecycle
   change, and the lifecycle `put/2`s the snapshot it observed.
 
-  Readers use the ETS table named after the process, so a crash here never
+  Readers use the ETS table named after the process (public so that an
+  invalidation takes effect before the failing request answers), so a crash here never
   blocks a request longer than its own timeout: without the process,
   `check/2` answers `{:error, :unavailable}`.
   """
@@ -67,9 +68,17 @@ defmodule Macus.Docker.Readiness do
     end
   end
 
-  @doc "Drops the snapshot and starts a refresh."
+  @doc """
+  Drops the snapshot at once, so no later request is admitted with it, and
+  starts a refresh.
+  """
   @spec invalidate(atom()) :: :ok
-  def invalidate(server \\ __MODULE__), do: GenServer.cast(server, :invalidate)
+  def invalidate(server \\ __MODULE__) do
+    :ets.delete(server, :snapshot)
+    GenServer.cast(server, :invalidate)
+  rescue
+    ArgumentError -> :ok
+  end
 
   @doc "Drops the snapshot and any remembered failure."
   @spec clear(atom()) :: :ok
@@ -111,7 +120,7 @@ defmodule Macus.Docker.Readiness do
   @impl true
   def init(opts) do
     table =
-      :ets.new(Keyword.fetch!(opts, :name), [:named_table, :protected, read_concurrency: true])
+      :ets.new(Keyword.fetch!(opts, :name), [:named_table, :public, read_concurrency: true])
 
     {:ok,
      %{
