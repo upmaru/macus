@@ -17,9 +17,10 @@ defmodule Macus.Docker.Shares do
   container's Incus disk device takes it as its source.
 
   The server runs on the Mac that owns the shares, so symbolic links are
-  resolved on the host: the source, or the deepest existing ancestor of a
-  source that does not exist yet, must resolve inside the same share's
-  resolved path. Relative, non-normalized and NUL-carrying sources are
+  resolved on the host: the source must resolve inside the same share's
+  resolved path. For a source that does not exist yet, that is the path
+  it would have once created, every link on the way followed, so a
+  dangling link is checked by its target, not by its own name. Relative, non-normalized and NUL-carrying sources are
   refused, as is anything outside every share. Nothing here creates,
   widens or changes a share.
   """
@@ -53,7 +54,11 @@ defmodule Macus.Docker.Shares do
   Maps a bind source through the shares: `{:ok, guest_path}` or `:deny`.
   `resolve` (default: the host filesystem) follows symbolic links.
   """
-  @spec map_source([share()], term(), (String.t() -> {:ok, String.t()} | :error)) ::
+  @spec map_source(
+          [share()],
+          term(),
+          (String.t() -> {:ok, String.t()} | {:missing, String.t()} | :error)
+        ) ::
           {:ok, String.t()} | :deny
   def map_source(shares, source, resolve \\ &resolve/1)
 
@@ -114,26 +119,27 @@ defmodule Macus.Docker.Shares do
   defp relative(path, root),
     do: binary_part(path, byte_size(root), byte_size(path) - byte_size(root))
 
-  # The source itself, or its deepest existing ancestor, resolved.
+  # The source resolved, or where it would be once created. A dangling
+  # link resolves to its target: rebuilding the missing path from its
+  # existing ancestor would keep the link's own name and drop where it
+  # points.
   defp resolve_existing(path, resolve) do
     case resolve.(path) do
-      {:ok, real} ->
-        {:ok, real}
-
-      :missing when path != "/" ->
-        with {:ok, parent} <- resolve_existing(Path.dirname(path), resolve),
-             do: {:ok, Path.join(parent, Path.basename(path))}
-
-      _ ->
-        :error
+      {:ok, real} -> {:ok, real}
+      {:missing, real} -> {:ok, real}
+      _ -> :error
     end
   end
 
   @doc """
   Resolves every symbolic link in an absolute path on the host:
-  `{:ok, real}`, `:missing` when the path does not exist, or `:error`.
+  `{:ok, real}`; `{:missing, real}` when the path does not exist, `real`
+  being where it would be, with every link up to the first missing
+  component followed; or `:error`. A missing path whose remaining
+  components (from a link's target) still hold `.` or `..` is `:error`,
+  since where it leads depends on directories that do not exist yet.
   """
-  @spec resolve(String.t()) :: {:ok, String.t()} | :missing | :error
+  @spec resolve(String.t()) :: {:ok, String.t()} | {:missing, String.t()} | :error
   def resolve(path) do
     path
     |> String.split("/", trim: true)
@@ -164,7 +170,9 @@ defmodule Macus.Docker.Shares do
         walk(rest, next, links)
 
       {:error, reason} when reason in [:enoent, :enotdir] ->
-        :missing
+        if Enum.any?(rest, &(&1 in [".", ".."])),
+          do: :error,
+          else: {:missing, Path.join([next | rest])}
 
       _ ->
         :error

@@ -83,6 +83,30 @@ defmodule Macus.Docker.SharesTest do
              {:ok, "/mnt/tama-shares/src/app/new/file"}
   end
 
+  test "a dangling link is checked by its target, not its own name", context do
+    # The target is missing on the Mac but may exist in the engine, which
+    # would follow the link out of the share.
+    outside = Path.join(context.root, "outside/missing")
+    dangling = Path.join(context.src, "dangling")
+    File.ln_s!(outside, dangling)
+    assert Shares.map_source(context.shares, dangling) == :deny
+    assert Shares.map_source(context.shares, Path.join(dangling, "child")) == :deny
+
+    relative = Path.join(context.src, "dangling-relative")
+    File.ln_s!("../outside/missing", relative)
+    assert Shares.map_source(context.shares, relative) == :deny
+
+    # A dangling link whose target would be inside the share maps to it.
+    inside = Path.join(context.src, "dangling-inside")
+    File.ln_s!("app/later", inside)
+    assert Shares.map_source(context.shares, inside) == {:ok, "/mnt/tama-shares/src/app/later"}
+
+    # Where a missing target's path still climbs, it is refused.
+    climbing = Path.join(context.src, "climbing")
+    File.ln_s!("not-yet/../../Documents", climbing)
+    assert Shares.map_source(context.shares, climbing) == :deny
+  end
+
   test "each share is an engine disk device at its guest mount, read-only when the share is",
        context do
     assert Shares.devices(context.shares) == %{
