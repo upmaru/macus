@@ -1,3 +1,5 @@
+import Foundation
+
 /// The image record Macus expects at first boot. Format 1 is an Alpine image with an APK
 /// manifest; format 2 is an exOS (NixOS) image whose record names its system closure. See
 /// macus-appliance docs/image-contract.md.
