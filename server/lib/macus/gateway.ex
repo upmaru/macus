@@ -38,8 +38,9 @@ defmodule Macus.Gateway do
 
   ## Listener
 
-  One Cowboy TLS listener on the configured address and port: TLS 1.3
-  only, HTTP/1.1, and any client certificate collected without being
+  One Cowboy TLS listener on the configured address and port, on OTP
+  `:ssl` or, with `"transport": "teals"`, on `teals` (`Macus.Gateway.Teals`):
+  TLS 1.3 only, HTTP/1.1, and any client certificate collected without being
   trusted (no acceptable-CA names are sent, or Go clients would withhold
   self-signed certificates). Trust is decided per request by
   `Macus.Proxy.Host` and bearer verification, not by the handshake. An
@@ -49,8 +50,10 @@ defmodule Macus.Gateway do
   Every request enters `Opsmaru.Incus.Gateway.CowboyHandler`, which
   switches native SFTP/NBD upgrades under `/1.0` to the shared raw tunnel
   after `Macus.Proxy` host policy, and hands all other requests (native
-  HTTP and WebSockets, `/runtime`, `/mcp`) to `MacusWeb.Endpoint`. The
-  library opens no listener of its own.
+  HTTP and WebSockets, `/runtime`, `/mcp`) to `MacusWeb.Endpoint`. On
+  `teals`, `Macus.Gateway.DockerHandler` sits between them and takes the
+  Docker Engine API paths (`Macus.Docker`). The libraries open no listener
+  of their own.
 
   ## Endpoint metadata
 
@@ -88,14 +91,15 @@ defmodule Macus.Gateway do
   @metadata "endpoint.json"
 
   @enforce_keys [:state, :uid, :config, :certificate, :build]
-  defstruct @enforce_keys
+  defstruct @enforce_keys ++ [:teals]
 
   @type t :: %__MODULE__{
           state: Configuration.t(),
           uid: non_neg_integer(),
           config: Config.t(),
           certificate: Certificate.t(),
-          build: Build.identity()
+          build: Build.identity(),
+          teals: Teals.Config.t() | nil
         }
 
   @doc """
@@ -168,17 +172,26 @@ defmodule Macus.Gateway do
          :ok <- gateway_dir(Configuration.gateway_dir(state), uid),
          {:ok, config} <- Config.load(state, uid),
          :ok <- default_identity(state, config, now),
-         {:ok, certificate} <- Certificate.load(config, uid, config.host, now) do
+         {:ok, certificate} <- Certificate.load(config, uid, config.host, now),
+         {:ok, teals} <- teals(config) do
       {:ok,
        %__MODULE__{
          state: state,
          uid: uid,
          config: config,
          certificate: certificate,
-         build: Build.identity()
+         build: Build.identity(),
+         teals: teals
        }}
     end
   end
+
+  # On `teals` the same files must also be usable by rustls; a key it
+  # cannot serve fails the preflight instead of falling back to `ssl`.
+  defp teals(%Config{transport: :teals, certfile: certfile, keyfile: keyfile}),
+    do: Macus.Gateway.Teals.config(certfile, keyfile)
+
+  defp teals(%Config{}), do: {:ok, nil}
 
   defp state_dir(path, uid) do
     real = PrivatePath.system_alias(path)
@@ -249,10 +262,32 @@ defmodule Macus.Gateway do
 
   @doc "The Ranch listener child for a prepared gateway."
   @spec listener(t()) :: Supervisor.child_spec()
-  def listener(%__MODULE__{config: config, certificate: certificate}) do
-    dispatch =
-      :cowboy_router.compile([{:_, [{:_, Opsmaru.Incus.Gateway.CowboyHandler, handler()}]}])
+  def listener(%__MODULE__{config: %Config{transport: :teals} = config, teals: %{} = teals}) do
+    transport = %{
+      num_acceptors: 8,
+      max_connections: 1024,
+      connection_type: :supervisor,
+      socket_opts: [ip: config.bind_ip, port: config.port, config: teals]
+    }
 
+    # Cowboy reads the client certificate only from `:ssl` sockets; the
+    # teals stream handler gives every request the one the handshake
+    # accepted, and turns half-close off for WebSockets.
+    # `Macus.Gateway.TealsHttp` keeps half-close for raw tunnels only, so a
+    # client's close_notify ends an ordinary HTTP connection at once.
+    protocol = %{
+      env: %{dispatch: dispatch(:teals)},
+      connection_type: :supervisor,
+      dynamic_buffer: false,
+      stream_handlers: [Teals.Cowboy.StreamHandler, Macus.Gateway.TealsHttp, :cowboy_stream_h]
+    }
+
+    @listener
+    |> :ranch.child_spec(Teals.Ranch, transport, :cowboy_clear, protocol)
+    |> Supervisor.child_spec(id: @listener)
+  end
+
+  def listener(%__MODULE__{config: config, certificate: certificate}) do
     transport = %{
       num_acceptors: 8,
       max_connections: 1024,
@@ -275,21 +310,50 @@ defmodule Macus.Gateway do
       ]
     }
 
-    protocol = %{env: %{dispatch: dispatch}, connection_type: :supervisor, dynamic_buffer: false}
+    protocol = %{
+      env: %{dispatch: dispatch(:ssl)},
+      connection_type: :supervisor,
+      dynamic_buffer: false
+    }
 
     @listener
     |> :ranch.child_spec(:ranch_ssl, transport, :cowboy_tls, protocol)
     |> Supervisor.child_spec(id: @listener)
   end
 
+  defp dispatch(transport),
+    do:
+      :cowboy_router.compile([
+        {:_, [{:_, Opsmaru.Incus.Gateway.CowboyHandler, handler(transport)}]}
+      ])
+
   @doc false
-  # Native raw upgrades through the shared gateway, everything else through
-  # the Phoenix endpoint.
-  def handler do
+  # Native raw upgrades through the shared gateway. On `teals`, Docker's
+  # paths go through `Macus.Gateway.DockerHandler`; everything else goes
+  # through the Phoenix endpoint. Docker routes are absent on `ssl`.
+  def handler(transport \\ :ssl)
+
+  def handler(:teals) do
+    %{
+      gateway: {Macus.Proxy, :gateway, []},
+      fallback: {Macus.Gateway.DockerHandler, Macus.Gateway.DockerHandler.options()}
+    }
+  end
+
+  def handler(_transport) do
     %{
       gateway: {Macus.Proxy, :gateway, []},
       fallback: {Plug.Cowboy.Handler, {MacusWeb.Endpoint, []}}
     }
+  end
+
+  @doc "The TLS implementation the running gateway listens with, or nil."
+  @spec transport() :: Config.transport() | nil
+  def transport do
+    case current() do
+      %__MODULE__{config: config} -> config.transport
+      nil -> nil
+    end
   end
 
   @doc false
@@ -430,6 +494,13 @@ defmodule Macus.Gateway do
 
   def describe(:identity_mismatch),
     do: "the gateway certificate does not name the advertised host"
+
+  def describe({:teals_unsupported_key, name}),
+    do:
+      "the gateway key (#{name}) cannot serve on the teals transport; use ECDSA P-256 or P-384, Ed25519 or RSA of 2048 to 4096 bits, or set transport to ssl"
+
+  def describe(:teals_configuration),
+    do: "the gateway certificate and key could not be loaded for the teals transport"
 
   def describe(:invalid_owner), do: "the server owner could not be determined"
   def describe(:invalid_state_dir), do: "the state directory is not an absolute path"

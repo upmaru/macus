@@ -8,7 +8,8 @@ defmodule Macus.Gateway.Config do
         "port": 8443,
         "advertised_url": "https://macus.example.net:8443",
         "certificate_file": "/Users/me/certs/macus.example.net.pem",
-        "key_file": "/Users/me/certs/macus.example.net.key"
+        "key_file": "/Users/me/certs/macus.example.net.key",
+        "transport": "teals"
       }
 
   Every field but `schema_version` is optional, and without the file the
@@ -25,6 +26,11 @@ defmodule Macus.Gateway.Config do
     certificate must name; the default identity names only loopback, so a
     LAN or remote identity needs `certificate_file` and `key_file`, which
     are absolute paths given together.
+  - `transport` is the TLS implementation under the listener: `ssl` (the
+    default, OTP `:ssl`) or `teals` (rustls through `teals`, which keeps a
+    client's `close_notify` as read EOF with writing open). Port,
+    certificates, trust and clients are the same on both. Docker is served
+    only on `teals` (`Macus.Docker`).
 
   The file must be an owner-private (0600) regular file of at most 64 KiB
   in the private gateway directory. Unknown fields are refused. Loading
@@ -35,12 +41,12 @@ defmodule Macus.Gateway.Config do
 
   @file_name "gateway.json"
   @max_bytes 65_536
-  @fields ~w(schema_version bind_address port advertised_url certificate_file key_file)
+  @fields ~w(schema_version bind_address port advertised_url certificate_file key_file transport)
   @default_bind {127, 0, 0, 1}
   @default_port 8443
 
   @enforce_keys [:bind_ip, :port, :url, :host, :address, :certfile, :keyfile, :default_identity]
-  defstruct @enforce_keys
+  defstruct @enforce_keys ++ [transport: :ssl]
 
   @type t :: %__MODULE__{
           bind_ip: :inet.ip_address(),
@@ -50,8 +56,12 @@ defmodule Macus.Gateway.Config do
           address: String.t(),
           certfile: String.t(),
           keyfile: String.t(),
-          default_identity: boolean()
+          default_identity: boolean(),
+          transport: transport()
         }
+
+  @typedoc "The TLS implementation under the listener."
+  @type transport :: :ssl | :teals
 
   @type error ::
           :unsafe_configuration
@@ -99,7 +109,8 @@ defmodule Macus.Gateway.Config do
          {:ok, port} <- port(Map.get(fields, "port", @default_port)),
          {:ok, {url, host, advertised_port}} <-
            advertised(Map.get(fields, "advertised_url"), ip, port),
-         {:ok, {certfile, keyfile, default?}} <- identity_files(state, fields) do
+         {:ok, {certfile, keyfile, default?}} <- identity_files(state, fields),
+         {:ok, transport} <- transport(Map.get(fields, "transport")) do
       {:ok,
        %__MODULE__{
          bind_ip: ip,
@@ -109,7 +120,8 @@ defmodule Macus.Gateway.Config do
          address: authority(host, advertised_port),
          certfile: certfile,
          keyfile: keyfile,
-         default_identity: default?
+         default_identity: default?,
+         transport: transport
        }}
     end
   end
@@ -123,6 +135,11 @@ defmodule Macus.Gateway.Config do
 
   defp schema(%{"schema_version" => 1}), do: :ok
   defp schema(_fields), do: {:error, {:invalid_configuration, "schema_version"}}
+
+  defp transport(nil), do: {:ok, :ssl}
+  defp transport("ssl"), do: {:ok, :ssl}
+  defp transport("teals"), do: {:ok, :teals}
+  defp transport(_transport), do: invalid("transport")
 
   defp bind(nil), do: {:ok, @default_bind}
 
