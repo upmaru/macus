@@ -223,6 +223,22 @@ struct DockerContextTests {
     #expect(try fixture.contextConfiguration() == fixture.originalConfiguration)
   }
 
+  @Test func restoresExistingContextIfNewCredentialsFailVerification() async throws {
+    let fixture = try DockerContextFixture()
+    defer { fixture.remove() }
+    _ = try await fixture.setup()
+    let previous = try fixture.savedCertificate()
+    try fixture.removeTrust()
+    try Data().write(to: fixture.failNextVersion)
+
+    await #expect(throws: RuntimeError.self) { try await fixture.setup(setDefault: true) }
+
+    #expect(try fixture.savedCertificate() == previous)
+    let commands = try fixture.commandLog()
+    #expect(commands.filter { $0.hasPrefix("context update ") }.count == 2)
+    #expect(!commands.contains("context use macus"))
+  }
+
   @Test func restoresExistingContextFilesIfDockerUpdateFailsPartway() async throws {
     let fixture = try DockerContextFixture()
     defer { fixture.remove() }
@@ -252,6 +268,7 @@ private struct DockerContextFixture {
   let executable: URL
   let endpointFile: URL
   let failNextUpdate: URL
+  let failNextVersion: URL
   let tls: URL
   let log: URL
   let enrollment: FixtureDockerEnrollment
@@ -264,6 +281,7 @@ private struct DockerContextFixture {
     executable = directory.appendingPathComponent("docker")
     endpointFile = directory.appendingPathComponent("context-endpoint")
     failNextUpdate = directory.appendingPathComponent("fail-next-update")
+    failNextVersion = directory.appendingPathComponent("fail-next-version")
     log = directory.appendingPathComponent("docker.log")
     tls = configuration.appendingPathComponent(
       "contexts/tls/\(GatewayDocument.sha256Hex("macus"))", isDirectory: true)
@@ -287,6 +305,7 @@ private struct DockerContextFixture {
       "DOCKER_CONFIG": configuration.path,
       "FIXTURE_ENDPOINT": endpointFile.path,
       "FIXTURE_FAIL_NEXT_UPDATE": failNextUpdate.path,
+      "FIXTURE_FAIL_NEXT_VERSION": failNextVersion.path,
       "FIXTURE_TLS": tls.path,
       "FIXTURE_LOG": log.path,
     ]
@@ -381,6 +400,10 @@ private struct DockerContextFixture {
       context/use) ;;
       --context/macus)
         [ "$3" = version ]; [ -s "$FIXTURE_TLS/docker/key.pem" ]
+        if [ -f "$FIXTURE_FAIL_NEXT_VERSION" ]; then
+          rm "$FIXTURE_FAIL_NEXT_VERSION"
+          exit 8
+        fi
         printf '%s\\n' '1.57' ;;
       *) exit 7 ;;
     esac

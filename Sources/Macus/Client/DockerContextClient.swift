@@ -41,17 +41,15 @@ struct DockerContextClient: Sendable {
       try existing.map {
         try canReuse($0, trust: trust, gateway: endpoint)
       } ?? false
-    if !reused {
-      try await configure(
+    let serverVersion: String
+    if reused {
+      serverVersion = try await verifyAndSelect(
+        name, executable: executable, setDefault: setDefault, timeout: timeout)
+    } else {
+      serverVersion = try await configure(
         name, executable: executable, address: address, endpoint: endpoint,
         trustTokens: TrustTokenStore(stateDirectory: directory), existing: existing,
-        timeout: timeout)
-    }
-    let serverVersion = try await verify(name, executable: executable, timeout: timeout)
-    if setDefault {
-      _ = try await command(
-        executable, ["context", "use", name], timeout: timeout,
-        failure: "Docker could not select context \(name)")
+        setDefault: setDefault, timeout: timeout)
     }
     return DockerContextResult(
       name: name, endpoint: address, reused: reused, serverVersion: serverVersion)
@@ -69,10 +67,22 @@ struct DockerContextClient: Sendable {
     return version
   }
 
+  private func verifyAndSelect(
+    _ name: String, executable: String, setDefault: Bool, timeout: Int
+  ) async throws -> String {
+    let serverVersion = try await verify(name, executable: executable, timeout: timeout)
+    if setDefault {
+      _ = try await command(
+        executable, ["context", "use", name], timeout: timeout,
+        failure: "Docker could not select context (name)")
+    }
+    return serverVersion
+  }
+
   private func configure(
     _ name: String, executable: String, address: String, endpoint: GatewayEndpoint,
-    trustTokens: TrustTokenStore, existing: Context?, timeout: Int
-  ) async throws {
+    trustTokens: TrustTokenStore, existing: Context?, setDefault: Bool, timeout: Int
+  ) async throws -> String {
     let stage = try DockerCredentialStage()
     defer { stage.cleanup() }
     let previous = try existing.map { try backup($0, in: stage) }
@@ -101,9 +111,11 @@ struct DockerContextClient: Sendable {
       _ = try await command(
         executable, ["context", action, "--docker", arguments, name], timeout: timeout,
         failure: "Docker could not \(action) context \(name)")
+      return try await verifyAndSelect(
+        name, executable: executable, setDefault: setDefault, timeout: timeout)
     } catch {
-      // Docker replaces endpoint metadata before it rewrites the TLS files. Restore the
-      // previous endpoint and files if the update failed partway through.
+      // Docker rewrites metadata and TLS files separately. Keep the previous endpoint
+      // and credentials when the update or verification fails.
       if let existing, let previous {
         let restored = endpointFlags(
           address: existing.host, skipVerification: existing.skipVerification, files: previous)
