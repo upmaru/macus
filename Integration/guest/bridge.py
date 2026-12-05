@@ -79,8 +79,27 @@ def guest_record():
     return result
 
 
+# exOS: the Nix store directory of the Incus client on the system path names its version.
+NIX_INCUS = re.compile(r'[0-9a-df-np-sv-z]{32}-incus(?:-lts)?(?:-client)?-([0-9][0-9A-Za-z._+-]*)')
+NIX_INCUS_CLIENT = '/run/current-system/sw/bin/incus'
+
+
+def read_nix_incus_package(client=NIX_INCUS_CLIENT):
+    """The Incus version of an exOS system, e.g. 7.0.2-unstable-2026-11-27, or None."""
+    try:
+        store_dir = os.path.realpath(client).split('/')
+    except (OSError, ValueError):
+        return None
+    if len(store_dir) < 4 or store_dir[1:3] != ['nix', 'store']:
+        return None
+    match = NIX_INCUS.fullmatch(store_dir[3])
+    return match.group(1) if match else None
+
+
 def read_incus_package():
     """The full installed `incus` package version from APK, e.g. 7.0.1-r2, or None."""
+    if os.path.isdir('/run/current-system'):
+        return read_nix_incus_package()
     try:
         # supervise-daemon does not promise a login PATH; apk lives in /sbin or /usr/bin.
         listing = subprocess.run(['apk', 'info', '-v'], capture_output=True, text=True,

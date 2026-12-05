@@ -24,6 +24,33 @@ import Testing
   #expect(!((try SeedPreparation.userData()).contains("path: /etc/macus-appliance-expected")))
 }
 
+@Test func exosSeedCarriesFormatTwoRecordAndNoRunCommand() throws {
+  var entry = ApplianceCatalogEntry.current
+  entry.id = "exos-26.05-stable-1"
+  let closure = String(repeating: "c", count: 64)
+  let system = "/nix/store/0123456789abcdfghijklmnpqrsvwxyz-nixos-system-tama-incus-26.05"
+  let identity = PrebuiltImageIdentity.exos(
+    channel: "stable", nixosRelease: "26.05", systemPath: system, closureSHA256: closure,
+    kernelRelease: "7.3.6")
+  entry.prebuiltIdentity = identity
+  let expected =
+    "format=2\nappliance_id=exos-26.05-stable-1\nchannel=stable\nbase=exos\n"
+    + "nixos_release=26.05\nsystem_path=\(system)\nclosure_sha256=\(closure)\n"
+    + "kernel_release=7.3.6\n"
+  #expect(identity.record(id: entry.id) == expected)
+  let yaml = try SeedPreparation.userData(entry: entry)
+  #expect(
+    yaml.contains(
+      "  - path: /etc/macus-appliance-expected\n    permissions: \"0600\"\n    content: |\n"
+        + expected.split(separator: "\n").map { "      \($0)\n" }.joined()))
+  // tama-bootstrap.service runs the helper; a runcmd copy would run it twice.
+  #expect(!yaml.contains("runcmd:"))
+  #expect(!yaml.contains("rc-status"))
+  #expect(yaml.contains("  - path: /usr/local/libexec/tama-bootstrap.sh\n"))
+  // Alpine seeds keep their runcmd.
+  #expect((try SeedPreparation.userData(entry: .current)).contains("runcmd:"))
+}
+
 @Test func seedCarriesTheGuestRecordForHealth() throws {
   let record =
     "format=1\npayload_revision=\(EmbeddedGuestPayload.revision)\nappliance_id=\(ApplianceCatalogEntry.current.id)\n"
@@ -121,6 +148,52 @@ import Testing
     try FileManager.default.createDirectory(at: state, withIntermediateDirectories: false)
     #expect(throws: RuntimeError.self) {
       try DraftQualification.load(environment: env, state: state)
+    }
+  }
+
+  @Test func draftLoaderAcceptsExosPinsAndRejectsMixedFormats() throws {
+    let root = URL(fileURLWithPath: "/private/tmp/macus-draft-\(UUID().uuidString.prefix(8))")
+    defer { try? FileManager.default.removeItem(at: root) }
+    let client = root.appendingPathComponent("client", isDirectory: true)
+    try FileManager.default.createDirectory(at: client, withIntermediateDirectories: true)
+    let archive = root.appendingPathComponent("archive")
+    try Data().write(to: archive)
+    let system = "/nix/store/0123456789abcdfghijklmnpqrsvwxyz-nixos-system-tama-incus-26.05"
+    let base: [String: Any] = [
+      "image_format": 2, "appliance_id": "exos-26.05-lts-1", "channel": "lts",
+      "nixos_release": "26.05", "system_path": system,
+      "closure_sha256": String(repeating: "c", count: 64), "kernel_release": "6.18.65",
+      "archive_bytes": 1000, "archive_sha512": String(repeating: "a", count: 128),
+      "raw_bytes": 4_000_000_000, "raw_sha256": String(repeating: "b", count: 64),
+    ]
+    func load(_ pins: [String: Any], name: String) throws -> ApplianceCatalogEntry? {
+      let path = root.appendingPathComponent(name)
+      try JSONSerialization.data(withJSONObject: pins).write(to: path)
+      let env = [
+        "MACUS_QUALIFICATION_PINS": path.path, "MACUS_QUALIFICATION_ARCHIVE": archive.path,
+        "INCUS_CONF": client.path,
+      ]
+      let state = root.appendingPathComponent("state-\(name)", isDirectory: true)
+      return try DraftQualification.load(environment: env, state: state)?.catalog
+    }
+    let entry = try #require(try load(base, name: "good.json"))
+    #expect(entry.id == "exos-26.05-lts-1")
+    #expect(entry.prebuiltIdentity?.isExos == true)
+    #expect(entry.prebuiltIdentity?.systemPath == system)
+    var bad: [[String: Any]] = []
+    for (key, value) in [
+      ("appliance_id", "exos-26.05-stable-1"), ("appliance_id", "exos-25.11-lts-1"),
+      ("system_path", "/tmp/system"), ("closure_sha256", "c"), ("alpine_branch", "v3.24"),
+    ] as [(String, Any)] {
+      var pins = base
+      pins[key] = value
+      bad.append(pins)
+    }
+    var unformatted = base
+    unformatted.removeValue(forKey: "image_format")
+    bad.append(unformatted)
+    for (index, pins) in bad.enumerated() {
+      #expect(throws: RuntimeError.self) { try load(pins, name: "bad-\(index).json") }
     }
   }
 #endif

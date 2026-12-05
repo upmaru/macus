@@ -4,7 +4,20 @@ umask 077
 boot=${TAMA_BOOT_ROOT:-}
 storage_script=${TAMA_STORAGE_SCRIPT:-/usr/local/libexec/tama-storage.sh}
 incus_guard=${TAMA_INCUS_GUARD:-/usr/local/libexec/tama-incus-guard.sh}
-echo 'TAMA_ALPINE_PROVISIONING'
+# exOS (NixOS, systemd) images bake their configuration and units; Alpine (OpenRC)
+# images are configured here. See macus-appliance docs/image-contract.md.
+if [ -n "${TAMA_INIT:-}" ]; then
+    init=$TAMA_INIT
+elif [ -d "$boot/run/systemd/system" ]; then
+    init=systemd
+else
+    init=openrc
+fi
+if [ "$init" = systemd ]; then
+    echo 'TAMA_EXOS_PROVISIONING'
+else
+    echo 'TAMA_ALPINE_PROVISIONING'
+fi
 prebuilt=false
 if [ -e "$boot/etc/macus-appliance-expected" ] || [ -e "$boot/etc/macus-appliance-image" ]; then
     sh "$boot/usr/local/libexec/tama-verify-appliance-image.sh"
@@ -13,7 +26,8 @@ else
     echo 'MACUS_OBSERVATION v1 stage=packages'
 fi
 # Cloud-init runcmd runs once. Register continuation before any kernel reboot.
-if [ -x "$boot/etc/init.d/tama-bootstrap" ]; then
+# (exOS runs this script from tama-bootstrap.service on every boot.)
+if [ "$init" = openrc ] && [ -x "$boot/etc/init.d/tama-bootstrap" ]; then
     rc-update add tama-bootstrap default
     sync
 fi
@@ -30,9 +44,15 @@ if [ -f "$boot/var/lib/tama-bootstrap-complete" ]; then
         exit 0
     fi
 fi
+if [ "$init" = systemd ] && [ "$prebuilt" != true ]; then
+    echo 'MACUS_OBSERVATION v1 stage=failed code=image_mismatch' >&2
+    echo 'TAMA_APPLIANCE_IMAGE_MISMATCH: an exOS root needs a prebuilt image record' >&2
+    exit 1
+fi
 ip address
 ip route
 if [ -r "$boot/etc/resolv.conf" ]; then cat "$boot/etc/resolv.conf"; fi
+if [ "$init" = openrc ]; then
 rc-service networking status || rc-service networking start
 cat "$boot/etc/network/interfaces"
 cat "$boot/etc/dhcpcd.conf"
@@ -48,6 +68,8 @@ fi
 # IPv6 router advertisements can make OpenRC networking appear ready before
 # Apple NAT's IPv4 DHCP lease. Wait for the route required by Incus.
 dhcpcd -4 -w -t 45 eth0
+fi
+# exOS configures eth0 by DHCPv4 with systemd-networkd; wait for the same route.
 network_ready=false
 for i in $(seq 1 45); do
     if ip -4 route show default | grep -q '^default '; then network_ready=true; break; fi
@@ -57,10 +79,17 @@ done
 ip -4 address
 ip -4 route
 . "$boot/etc/os-release"
-[ "$ID" = alpine ] && [ "${VERSION_ID%.*}" = 3.24 ] || {
-    echo 'Expected Alpine Linux 3.24; refusing mixed distribution provisioning' >&2
-    exit 1
-}
+if [ "$init" = systemd ]; then
+    [ "$ID" = nixos ] || {
+        echo 'Expected exOS (NixOS) under systemd; refusing mixed distribution provisioning' >&2
+        exit 1
+    }
+else
+    [ "$ID" = alpine ] && [ "${VERSION_ID%.*}" = 3.24 ] || {
+        echo 'Expected Alpine Linux 3.24; refusing mixed distribution provisioning' >&2
+        exit 1
+    }
+fi
 mkdir -p "$boot/etc/modprobe.d" "$boot/var/log" "$boot/var/lib"
 # The currently shipped Alpine catalog still names the upstream image.
 if [ "$prebuilt" = false ]; then
@@ -105,6 +134,23 @@ if [ "$(uname -r)" != "$(cat "$boot/etc/tama-zfs-qualified-kernel")" ]; then
 fi
 fi
 printf 'options zfs zfs_arc_max=536870912\n' > "$boot/etc/modprobe.d/tama-zfs.conf"
+if [ "$init" = systemd ]; then
+    # The exOS image bakes forwarding, cgroup v2, subordinate IDs, the Incus
+    # configuration and the units below. Its store path names every package.
+    readlink "$boot/run/current-system" > "$boot/var/log/tama-appliance-packages.txt"
+    cat "$boot/var/log/tama-appliance-packages.txt"
+    test -e "$boot/sys/fs/cgroup/cgroup.controllers"
+    modprobe vmw_vsock_virtio_transport
+    modprobe virtiofs
+    modprobe vhost_vsock
+    modprobe tun
+    # Only now may storage, Incus and the bridge start, on this and every later boot.
+    mkdir -p "$boot/var/lib/tama-guest"
+    printf 'verified\n' > "$boot/var/lib/tama-guest/enabled"
+    sync
+    echo 'MACUS_OBSERVATION v1 stage=storage'
+    systemctl start tama-storage.service || storage_failed=true
+else
 apk info -v > "$boot/var/log/tama-appliance-packages.txt"
 cat "$boot/var/log/tama-appliance-packages.txt"
 grep -q '^root:' "$boot/etc/subuid" || echo 'root:1000000:1000000000' >> "$boot/etc/subuid"
@@ -143,7 +189,9 @@ rc-update add dbus default
 rc-update add acpid default
 rc-service acpid start
 echo 'MACUS_OBSERVATION v1 stage=storage'
-rc-service tama-storage start || {
+rc-service tama-storage start || storage_failed=true
+fi
+if [ "${storage_failed:-false}" = true ]; then
     # Storage names a more specific refusal, such as a refused adoption, in /run.
     code=storage_refused
     if [ "$(cat "$boot/run/tama-storage-failure" 2>/dev/null || true)" = storage_adoption_refused ]; then
@@ -152,9 +200,9 @@ rc-service tama-storage start || {
     echo "MACUS_OBSERVATION v1 stage=failed code=$code" >&2
     cat "$boot/var/log/tama-storage.log"
     exit 1
-}
+fi
 echo 'MACUS_OBSERVATION v1 stage=incus'
-rc-service dbus start
+[ "$init" = systemd ] || rc-service dbus start
 # Starts incusd and waits for startup cleanup/autostart (/1.0 can respond
 # earlier), restarting a crashed daemon a bounded number of times.
 "$incus_guard" ensure
@@ -216,6 +264,12 @@ if [ "$backend" = zfs ] && [ "$(tr -d '\n' < "$boot/etc/tama-storage/phase" 2>/d
     "$storage_script" mark-ready
 fi
 "$storage_script" ready
+if [ "$init" = systemd ]; then
+    systemctl start tama-bridge.service
+    mkdir -p "$boot/var/lib"
+    printf 'complete\n' > "$boot/var/lib/tama-bootstrap-complete"
+    sync
+else
 # SSH is not part of the appliance's normal control surface.
 if [ -x "$boot/etc/init.d/sshd" ]; then
     rc-service sshd stop || true
@@ -226,6 +280,7 @@ mkdir -p "$boot/var/lib"
 printf 'complete\n' > "$boot/var/lib/tama-bootstrap-complete"
 sync
 rc-update del tama-bootstrap default || true
+fi
 touch "$boot/run/tama-bootstrap-ready"
 echo 'MACUS_OBSERVATION v1 stage=ready'
 printf 'TAMA_BOOTSTRAP_READY\n'

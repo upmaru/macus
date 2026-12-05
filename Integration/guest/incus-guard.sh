@@ -1,7 +1,9 @@
 #!/bin/sh
 # Start or wait for incusd at boot, restarting a crashed daemon a bounded
 # number of times per boot. Alpine's incusd service and its stop() are left
-# unchanged; this never supervises incusd after boot.
+# unchanged; this never supervises incusd after boot. On exOS (systemd) the
+# image disables systemd's own restarts of incus.service, so this guard keeps
+# the same bounded policy there.
 #
 # Usage: tama-incus-guard.sh ensure [readiness command...]
 set -u
@@ -18,6 +20,18 @@ state_dir=$boot/run/tama-incus-guard
 guard_log=$boot/var/log/tama-incus-guard.log
 incus_log=$boot/var/log/incus/incusd.log
 incus_err=$boot/var/log/incus/incusd.err
+if [ -n "${TAMA_INIT:-}" ]; then
+    init=$TAMA_INIT
+elif [ -d "$boot/run/systemd/system" ]; then
+    init=systemd
+else
+    init=openrc
+fi
+if [ "$init" = systemd ]; then
+    # incus.service logs to the journal; copy it to files the evidence below reads.
+    incus_log=$state_dir/incusd.journal
+    incus_err=$incus_log
+fi
 
 # The host reads only the serial console. Write there directly so output is
 # not lost or duplicated by whichever service runner invoked the guard.
@@ -32,7 +46,18 @@ say() {
 
 # OpenRC status: 0 started, 32 crashed, 3 stopped, 16 inactive,
 # 4 stopping, 8 starting.
+# systemd: active/running, failed, inactive, or a transition.
 service_state() {
+    if [ "$init" = systemd ]; then
+        state=$(systemctl show incus.service -p ActiveState --value 2>/dev/null || true)
+        case $state in
+            active) echo running ;;
+            failed) echo crashed ;;
+            inactive) echo stopped ;;
+            *) echo transitional ;;
+        esac
+        return 0
+    fi
     rc-service incusd status >/dev/null 2>&1
     case $? in
         0) echo running ;;
@@ -40,6 +65,31 @@ service_state() {
         3 | 16) echo stopped ;;
         *) echo transitional ;;
     esac
+}
+
+start_incus() {
+    if [ "$init" = systemd ]; then
+        systemctl start --no-block incus.service >/dev/null 2>&1 || true
+    else
+        rc-service incusd start >/dev/null 2>&1 || true
+    fi
+}
+
+# Clear a crashed service so it can start again, and so shutdown reaches the storage stop.
+clear_crash() {
+    if [ "$init" = systemd ]; then
+        systemctl reset-failed incus.service >/dev/null 2>&1 || true
+    else
+        rc-service incusd zap >/dev/null 2>&1 || true
+    fi
+}
+
+wait_ready() {
+    if [ "$init" = systemd ]; then
+        incus admin waitready --timeout 5 >/dev/null 2>&1
+    else
+        incusd waitready --timeout 5 >/dev/null 2>&1
+    fi
 }
 
 restarts() {
@@ -79,9 +129,15 @@ crash_head() {
 evidence() {
     # $1 observed state, $2 restart label
     say "TAMA_INCUSD_CRASHED state=$1 restart=$2"
-    crash_head
-    tail_file "$incus_log" "$log_lines"
-    tail_file "$incus_err" "$err_lines"
+    if [ "$init" = systemd ]; then
+        journalctl -b -u incus.service --no-pager -o cat > "$incus_log" 2>/dev/null || : > "$incus_log"
+        crash_head
+        tail_file "$incus_log" "$log_lines"
+    else
+        crash_head
+        tail_file "$incus_log" "$log_lines"
+        tail_file "$incus_err" "$err_lines"
+    fi
     say 'TAMA_INCUSD_EVIDENCE_END'
 }
 
@@ -113,11 +169,11 @@ ensure() {
         if [ "$state" = stopped ] && [ "$launched" = false ]; then
             launched=true
             started_at=$(now)
-            rc-service incusd start >/dev/null 2>&1 || true
+            start_incus
             continue
         fi
         if [ "$state" = running ] || [ "$state" = transitional ]; then
-            if [ "$state" = running ] && incusd waitready --timeout 5 >/dev/null 2>&1; then
+            if [ "$state" = running ] && wait_ready; then
                 if [ "$#" -eq 0 ] || "$@"; then
                     count=$(restarts)
                     [ "$count" -eq 0 ] || say "TAMA_INCUSD_RECOVERED restarts=$count"
@@ -149,16 +205,16 @@ ensure() {
             # tama-storage is never asked to stop. Its process is gone; mark it
             # stopped so shutdown reaches the storage stop. (The export can still
             # find /var/lib/incus busy after a crash; the next boot imports it.)
-            [ "$state" != crashed ] || rc-service incusd zap >/dev/null 2>&1 || true
+            [ "$state" != crashed ] || clear_crash
             fail incus_crashed "incusd exited during boot after $count restarts"
         fi
         count=$((count + 1))
         printf '%s\n' "$count" > "$state_dir/restarts"
         evidence "$state" "$count/$max_restarts"
         say 'MACUS_OBSERVATION v1 stage=incus state=restarting'
-        [ "$state" != crashed ] || rc-service incusd zap >/dev/null 2>&1 || true
+        [ "$state" != crashed ] || clear_crash
         launched=true
-        rc-service incusd start >/dev/null 2>&1 || true
+        start_incus
         sleep 1
         started_at=$(now)
     done

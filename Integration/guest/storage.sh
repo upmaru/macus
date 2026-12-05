@@ -17,6 +17,13 @@ run_dir=$root/run
 # Lets bootstrap report the specific refusal code; /run does not survive a reboot.
 failure_file=$run_dir/tama-storage-failure
 proc=${TAMA_PROC:-/proc}
+if [ -n "${TAMA_INIT:-}" ]; then
+    init=$TAMA_INIT
+elif [ -d "$root/run/systemd/system" ]; then
+    init=systemd
+else
+    init=openrc
+fi
 kill_cmd=${TAMA_KILL:-kill}
 release_wait=${TAMA_RELEASE_WAIT:-10}
 inspect=$root/mnt/tama-inspect
@@ -441,10 +448,20 @@ start_storage() {
 incus_alive() {
     # The service state alone is not enough: a zapped or crashed service
     # reports stopped. The daemon is alive only if its pidfile names incusd.
-    rc-service incusd status >/dev/null 2>&1 && return 0
-    pid=$(cat "$run_dir/incus/incusd.pid" 2>/dev/null || true)
+    if [ "$init" = systemd ]; then
+        systemctl is-active --quiet incus.service && return 0
+        pid=$(systemctl show incus.service -p MainPID --value 2>/dev/null || true)
+        [ "$pid" != 0 ] || pid=
+    else
+        rc-service incusd status >/dev/null 2>&1 && return 0
+        pid=$(cat "$run_dir/incus/incusd.pid" 2>/dev/null || true)
+    fi
     case $pid in '' | *[!0-9]*) return 1 ;; esac
-    [ "$(readlink "$proc/$pid/exe" 2>/dev/null)" = /usr/sbin/incusd ]
+    # Alpine installs /usr/sbin/incusd; exOS runs it from the Nix store.
+    case $(readlink "$proc/$pid/exe" 2>/dev/null) in
+        /usr/sbin/incusd | /nix/store/*/bin/incusd) return 0 ;;
+    esac
+    return 1
 }
 
 mount_holders() {
