@@ -255,6 +255,14 @@ defmodule Macus.Docker.GatewayDockerTest do
     {socket, head, rest}
   end
 
+  defp flush_incus do
+    receive do
+      {:incus, _, _, _, _} -> flush_incus()
+    after
+      0 -> :ok
+    end
+  end
+
   defp read_head(socket, acc) do
     case String.split(acc, "\r\n\r\n", parts: 2) do
       [head, rest] ->
@@ -509,6 +517,16 @@ defmodule Macus.Docker.GatewayDockerTest do
       started = System.monotonic_time(:millisecond)
       assert {:error, _} = :ssl.recv(socket, 0, 6_000)
       assert System.monotonic_time(:millisecond) - started < 5_000
+    end
+
+    test "an engine failure after the dial refreshes readiness at once", context do
+      served = serve!(context)
+      assert {200, _} = request(served, "GET", "/_ping")
+      flush_incus()
+
+      # The snapshot is fresh for 10 s, so only the invalidation re-observes.
+      assert {502, _} = request(served, "GET", "/v1.57/containers/boom/json")
+      assert_receive {:incus, "GET", "/1.0/instances/engine", _, _}, 2_000
     end
 
     test "a stopped engine answers 503 by name; Incus keeps serving", context do

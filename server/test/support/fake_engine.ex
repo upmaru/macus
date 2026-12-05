@@ -6,7 +6,8 @@ defmodule Macus.TestSupport.FakeEngine do
 
     * `GET /_ping` and `GET /version` (also versioned): API 1.24 to 1.57;
     * `GET /v1.57/containers/json` and `POST /v1.57/containers/create`
-      (echoing the decoded body);
+      (echoing the decoded body), and `GET /v1.57/containers/boom/json`,
+      which ends the connection without an answer;
     * `POST /v1.57/exec/<id>/start` without `Upgrade`: a detached start
       (`200`, empty body);
     * raw streams: `POST .../exec/<id>/start` or `.../attach` with
@@ -104,6 +105,8 @@ defmodule Macus.TestSupport.FakeEngine do
       {"GET", "/version", _} -> json(socket, 200, version())
       {"GET", "/containers/json", _} -> json(socket, 200, [%{"Id" => "abc", "Names" => ["/web"]}])
       {"POST", "/containers/create", _} -> json(socket, 201, created(body))
+      # An engine that fails after the dial: the connection ends unanswered.
+      {"GET", "/containers/boom/json", _} -> :ok
       {"POST", "/exec/" <> _, nil} -> reply(socket, 200, nil, "")
       {"POST", _path, {_, protocol}} -> raw(socket, protocol)
       _ -> json(socket, 404, %{"message" => "page not found"})

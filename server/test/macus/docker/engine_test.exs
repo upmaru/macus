@@ -83,6 +83,7 @@ defmodule Macus.Docker.EngineTest do
       created_project: nil,
       create_project: :ok,
       create_instance: :ok,
+      update_devices: :ok,
       ops: 0
     }
   end
@@ -146,9 +147,17 @@ defmodule Macus.Docker.EngineTest do
     async(%{w | instance: %{w.instance | "status" => "Running"}}, :ok)
   end
 
+  # `update_devices`: `:ok`, `:wait_lost` (applied, the wait fails) or
+  # `:lost` (not applied, the wait fails).
   defp route("PUT", "/1.0/instances/engine", body, w) do
     request = Jason.decode!(body)
-    async(%{w | instance: %{w.instance | "devices" => request["devices"]}}, :ok)
+
+    w =
+      if w.update_devices == :lost,
+        do: w,
+        else: %{w | instance: %{w.instance | "devices" => request["devices"]}}
+
+    async(w, if(w.update_devices == :ok, do: :ok, else: :lost))
   end
 
   defp route("GET", "/1.0/operations/" <> rest, _body, w) do
@@ -353,6 +362,25 @@ defmodule Macus.Docker.EngineTest do
     assert {:ok, _} = Engine.ensure(engine)
     assert mutations() == [{"PUT", "/1.0/instances/engine"}]
     assert Agent.get(ctx.world, & &1.instance["devices"]) == %{"root" => %{"type" => "disk"}}
+    :persistent_term.erase(key)
+  end
+
+  test "a share update Incus did not confirm counts only once the devices are read back",
+       ctx do
+    key = {__MODULE__, make_ref()}
+    :persistent_term.put(key, [])
+    config = %{ctx.config | shares: fn -> {:ok, :persistent_term.get(key)} end}
+    engine = start_engine!(config)
+    assert {:ok, _} = Engine.ensure(engine)
+
+    :persistent_term.put(key, [%{name: "code", read_only: true}])
+    put_world(ctx.world, &%{&1 | update_devices: :wait_lost})
+    assert {:ok, _} = Engine.ensure(engine)
+
+    :persistent_term.put(key, [])
+    put_world(ctx.world, &%{&1 | update_devices: :lost})
+    assert {:error, :uncertain} = Engine.ensure(engine)
+    assert Map.has_key?(Agent.get(ctx.world, & &1.instance["devices"]), "macus-share-code")
     :persistent_term.erase(key)
   end
 

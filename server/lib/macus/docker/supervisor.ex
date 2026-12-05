@@ -40,7 +40,8 @@ defmodule Macus.Docker.Supervisor do
 
     children = [
       {Registry, keys: :duplicate, name: Macus.Docker.registry()},
-      {Macus.Docker.Readiness, observe: fn -> Macus.Docker.Engine.observe(config) end},
+      {Macus.Docker.Readiness,
+       observe: fn -> Macus.Docker.Engine.observe(config) end, exchange_events: true},
       {Macus.Docker.Engine, config: config},
       {Macus.Docker.Revocation, registry: Macus.Docker.registry()}
     ]

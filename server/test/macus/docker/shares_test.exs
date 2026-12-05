@@ -69,9 +69,18 @@ defmodule Macus.Docker.SharesTest do
     File.ln_s!("../Documents", relative)
     assert Shares.map_source(context.shares, relative) == :deny
 
+    # A link that stays maps to its target, so the guest needs no link: an
+    # absolute link names a macOS path the guest cannot follow.
     inside = Path.join(context.src, "inside")
     File.ln_s!("app", inside)
-    assert Shares.map_source(context.shares, inside) == {:ok, "/mnt/tama-shares/src/inside"}
+    assert Shares.map_source(context.shares, inside) == {:ok, "/mnt/tama-shares/src/app"}
+
+    absolute = Path.join(context.src, "absolute")
+    File.ln_s!(Path.join(context.src, "app"), absolute)
+    assert Shares.map_source(context.shares, absolute) == {:ok, "/mnt/tama-shares/src/app"}
+
+    assert Shares.map_source(context.shares, Path.join(absolute, "new/file")) ==
+             {:ok, "/mnt/tama-shares/src/app/new/file"}
   end
 
   test "each share is an engine disk device at its guest mount, read-only when the share is",

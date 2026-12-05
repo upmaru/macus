@@ -30,6 +30,50 @@ defmodule Macus.Docker.ReadinessTest do
     {name, calls}
   end
 
+  test "a refresh that a put or an invalidation made obsolete stores nothing" do
+    test = self()
+
+    {name, calls} =
+      start!(fn n ->
+        send(test, {:observing, n})
+        Process.sleep(200)
+        {:ok, Map.put(snapshot(5_000), :from, {:refresh, n})}
+      end)
+
+    # A put while a refresh runs: the refresh's result is discarded and its
+    # waiter gets the lifecycle's snapshot.
+    waiter = Task.async(fn -> Readiness.check(name, 2_000) end)
+    assert_receive {:observing, 1}
+    :ok = Readiness.put(name, Map.put(snapshot(5_000), :from, :lifecycle))
+    assert {:ok, %{from: :lifecycle}} = Task.await(waiter)
+    Process.sleep(250)
+    assert {:ok, %{from: :lifecycle}, true} = Readiness.current(name)
+    assert :counters.get(calls, 1) == 1
+
+    # An invalidation while a refresh runs: that refresh cannot restore a
+    # snapshot; a new one observes again.
+    :ok = Readiness.invalidate(name)
+    assert_receive {:observing, 2}
+    :ok = Readiness.invalidate(name)
+    assert Readiness.current(name) == :none
+    assert_receive {:observing, 3}, 1_000
+    Process.sleep(250)
+    assert {:ok, %{from: {:refresh, 3}}, true} = Readiness.current(name)
+  end
+
+  test "an engine failure in a Docker exchange invalidates the snapshot" do
+    {name, calls} = start!(fn _ -> {:ok, snapshot(5_000)} end, exchange_events: true)
+    assert {:ok, _} = Readiness.check(name)
+    stop = [:opsmaru_containers, :docker, :exchange, :stop]
+
+    :telemetry.execute(stop, %{}, %{reason: :not_found})
+    assert {:ok, _, true} = Readiness.current(name)
+
+    :telemetry.execute(stop, %{}, %{reason: :upstream_failed})
+    Process.sleep(50)
+    assert :counters.get(calls, 1) == 2
+  end
+
   test "a fresh snapshot answers without observing; an expired one refreshes once" do
     {name, calls} = start!(fn _ -> {:ok, snapshot(150)} end)
 

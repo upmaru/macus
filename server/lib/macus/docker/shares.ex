@@ -63,7 +63,9 @@ defmodule Macus.Docker.Shares do
          {:ok, root} <- resolve.(share.path),
          {:ok, real} <- resolve_existing(source, resolve),
          true <- inside?(real, root) do
-      {:ok, guest_path(share) <> relative(source, share.path)}
+      # The resolved path: a link inside the share may name its target by
+      # its macOS path, which the guest cannot follow.
+      {:ok, guest_path(share) <> relative(real, root)}
     else
       _ -> :deny
     end

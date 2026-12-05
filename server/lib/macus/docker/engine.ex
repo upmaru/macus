@@ -399,7 +399,7 @@ defmodule Macus.Docker.Engine do
 
       ours =
         for {name, device} <- current,
-            String.starts_with?(name, "macus-share-"),
+            share_device?(name),
             into: %{},
             do: {name, device}
 
@@ -411,14 +411,32 @@ defmodule Macus.Docker.Engine do
         case Incus.call(client, "UpdateInstance", %{"name" => target.instance},
                body: Map.put(instance, "devices", devices)
              ) do
-          {:ok, %Response{} = response} -> settle(client, response, fn -> :ok end)
-          _ -> {:error, :devices_not_updated}
+          {:ok, %Response{} = response} ->
+            settle(client, response, fn -> devices_confirmed(client, target, wanted) end)
+
+          _ ->
+            {:error, :devices_not_updated}
         end
       end
     else
       _ -> {:error, :runtime_not_ready}
     end
   end
+
+  # After an unconfirmed update: done only if the engine now carries
+  # exactly the wanted share devices.
+  defp devices_confirmed(client, target, wanted) do
+    case Incus.call(client, "GetInstance", %{"name" => target.instance}) do
+      {:ok, %Response{metadata: %Model{data: %{"devices" => devices}}}} when is_map(devices) ->
+        ours = for {name, device} <- devices, share_device?(name), into: %{}, do: {name, device}
+        if ours == wanted, do: :ok, else: {:error, :uncertain}
+
+      _ ->
+        {:error, :uncertain}
+    end
+  end
+
+  defp share_device?(name), do: String.starts_with?(name, "macus-share-")
 
   # The engine client with this call's request context (the target keeps
   # none, so the relay's stream deadline bounds streams instead).

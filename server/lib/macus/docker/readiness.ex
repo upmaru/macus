@@ -12,11 +12,19 @@ defmodule Macus.Docker.Readiness do
   engine is not probed by every request.
 
   `invalidate/1` drops the snapshot and starts a refresh. The dialer calls
-  it on a dial failure, and the access log telemetry on an engine failure
-  before any response byte reached the client, so a stale snapshot serves
-  at most that one request: later ones wait for the refresh and get a 503
+  it on a dial failure, and with `exchange_events: true` (the Docker
+  supervisor's instance) so does every Docker exchange that ends with
+  `:engine_unavailable` or `:upstream_failed`, an engine failure before any
+  response byte reached the client. A stale snapshot therefore serves at
+  most that one request: later ones wait for the refresh and get a 503
   naming what it observed. `clear/1` drops everything before a lifecycle
   change, and the lifecycle `put/2`s the snapshot it observed.
+
+  `clear/1`, `put/2` and `invalidate/1` advance a generation. A refresh
+  that began in an earlier generation is obsolete when it ends: its result
+  is not stored, so it can neither overwrite the lifecycle's snapshot nor
+  restore an invalidated one. Its waiters get what the cache holds then, or
+  wait for a new refresh.
 
   Readers use the ETS table named after the process (public so that an
   invalidation takes effect before the failing request answers), so a crash here never
@@ -27,6 +35,8 @@ defmodule Macus.Docker.Readiness do
   use GenServer
 
   @failure_ttl 1_000
+  @exchange_stop [:opsmaru_containers, :docker, :exchange, :stop]
+  @engine_failures [:engine_unavailable, :upstream_failed]
 
   def start_link(opts) do
     name = Keyword.get(opts, :name, __MODULE__)
@@ -80,6 +90,15 @@ defmodule Macus.Docker.Readiness do
     ArgumentError -> :ok
   end
 
+  @doc false
+  # The telemetry handler of `exchange_events: true`: runs in the library's
+  # exchange observer and never raises.
+  def handle_exchange(@exchange_stop, _measurements, %{reason: reason}, server)
+      when reason in @engine_failures,
+      do: invalidate(server)
+
+  def handle_exchange(_event, _measurements, _metadata, _server), do: :ok
+
   @doc "Drops the snapshot and any remembered failure."
   @spec clear(atom()) :: :ok
   def clear(server \\ __MODULE__), do: GenServer.call(server, :clear)
@@ -119,18 +138,33 @@ defmodule Macus.Docker.Readiness do
 
   @impl true
   def init(opts) do
-    table =
-      :ets.new(Keyword.fetch!(opts, :name), [:named_table, :public, read_concurrency: true])
+    name = Keyword.fetch!(opts, :name)
+    table = :ets.new(name, [:named_table, :public, read_concurrency: true])
+
+    handler =
+      if Keyword.get(opts, :exchange_events, false) do
+        Process.flag(:trap_exit, true)
+        id = {__MODULE__, name}
+        :telemetry.detach(id)
+        :ok = :telemetry.attach(id, @exchange_stop, &__MODULE__.handle_exchange/4, name)
+        id
+      end
 
     {:ok,
      %{
        table: table,
        observe: Keyword.fetch!(opts, :observe),
        failure_ttl: Keyword.get(opts, :failure_ttl, @failure_ttl),
+       handler: handler,
+       generation: 0,
        refresh: nil,
        waiters: []
      }}
   end
+
+  @impl true
+  def terminate(_reason, %{handler: id}) when id != nil, do: :telemetry.detach(id)
+  def terminate(_reason, _state), do: :ok
 
   @impl true
   def handle_call(:refresh, from, state) do
@@ -143,35 +177,40 @@ defmodule Macus.Docker.Readiness do
   def handle_call(:clear, _from, state) do
     :ets.delete(state.table, :snapshot)
     :ets.delete(state.table, :failure)
-    {:reply, :ok, state}
+    {:reply, :ok, advance(state)}
   end
 
   def handle_call({:put, snapshot}, _from, state) do
     :ets.insert(state.table, {:snapshot, snapshot})
     :ets.delete(state.table, :failure)
-    {:reply, :ok, state}
+    {:reply, :ok, advance(state)}
   end
 
   @impl true
   def handle_cast(:invalidate, state) do
     :ets.delete(state.table, :snapshot)
     :ets.delete(state.table, :failure)
-    {:noreply, refresh(state)}
+    {:noreply, state |> advance() |> refresh()}
   end
 
   @impl true
-  def handle_info({ref, result}, %{refresh: {_pid, ref}} = state) do
+  def handle_info({ref, result}, %{refresh: {_pid, ref, _generation}} = state) do
     Process.demonitor(ref, [:flush])
     finish(state, result)
   end
 
-  def handle_info({:DOWN, ref, :process, _pid, _reason}, %{refresh: {_pid2, ref}} = state),
+  def handle_info({:DOWN, ref, :process, _pid, _reason}, %{refresh: {_pid2, ref, _}} = state),
     do: finish(state, {:error, :engine_not_ready})
 
+  def handle_info({:EXIT, _pid, _reason}, state), do: {:noreply, state}
   def handle_info(_message, state), do: {:noreply, state}
 
-  # One refresh at a time; callers that arrive meanwhile wait on it.
-  defp refresh(%{refresh: {_, _}} = state), do: state
+  defp advance(state), do: %{state | generation: state.generation + 1}
+
+  # One refresh at a time; callers that arrive meanwhile wait on it. A
+  # running refresh of an earlier generation is left to end: `finish/2`
+  # discards its result and starts the next one.
+  defp refresh(%{refresh: {_, _, _}} = state), do: state
 
   defp refresh(state) do
     parent = self()
@@ -194,7 +233,23 @@ defmodule Macus.Docker.Readiness do
       end)
 
     send(pid, {:go, ref})
-    %{state | refresh: {pid, ref}}
+    %{state | refresh: {pid, ref, state.generation}}
+  end
+
+  # An obsolete refresh stores nothing. Its waiters get the cache's answer,
+  # or wait on a new refresh of this generation.
+  defp finish(%{refresh: {_, _, generation}} = state, _result)
+       when generation != state.generation do
+    state = %{state | refresh: nil}
+
+    case cached(state.table) do
+      :refresh ->
+        {:noreply, refresh(state)}
+
+      answer ->
+        Enum.each(state.waiters, &GenServer.reply(&1, answer))
+        {:noreply, %{state | waiters: []}}
+    end
   end
 
   defp finish(state, result) do
