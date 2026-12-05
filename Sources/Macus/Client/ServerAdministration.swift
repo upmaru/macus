@@ -164,6 +164,7 @@ struct GatewayConfigurationChange: Sendable, Equatable {
   var advertisedURL: String?
   var certificateFile: String?
   var keyFile: String?
+  var transport: String?
 
   var isEmpty: Bool { self == GatewayConfigurationChange() }
 
@@ -173,6 +174,7 @@ struct GatewayConfigurationChange: Sendable, Equatable {
     if let advertisedURL { configuration.advertisedURL = advertisedURL }
     if let certificateFile { configuration.certificateFile = certificateFile }
     if let keyFile { configuration.keyFile = keyFile }
+    if let transport { configuration.transport = transport }
   }
 }
 
@@ -187,6 +189,7 @@ extension HumanPresentation {
       field("Certificate", configuration.certificateFile)
       field("Key", configuration.keyFile)
     }
+    field("TLS", configuration.effectiveTransport)
     field("File", file ?? "None (loopback defaults)")
     if changed {
       text("  The Macus server reads this when it next starts; nothing was restarted.\n")

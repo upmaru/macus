@@ -19,6 +19,8 @@ defmodule Macus.Gateway.Teals do
   and the server logs them when it starts on `teals`.
   """
 
+  require Logger
+
   # Revocation keeps its 5 s bound, so closing may take at most 1 s to
   # flush data already accepted.
   @close_timeout 1_000
@@ -61,6 +63,33 @@ defmodule Macus.Gateway.Teals do
       {entry["name"], fingerprint, key}
     end
   end
+
+  @doc """
+  Logs one warning naming the enrolled certificates (both scopes) that
+  cannot connect while the gateway runs on `teals`. Nothing on `ssl`, and
+  nothing when trust cannot be read: requests then fail closed anyway.
+  """
+  @spec report_unverifiable(Macus.Gateway.t()) :: :ok
+  def report_unverifiable(%Macus.Gateway{config: %{transport: :teals}} = gateway) do
+    with {:ok, entries} <- Macus.Proxy.Trust.entries(%{state: gateway.state, uid: gateway.uid}),
+         [_ | _] = refused <- unverifiable(entries) do
+      names =
+        Enum.map_join(refused, "; ", fn {name, fingerprint, key} ->
+          "#{name || "unnamed"} (#{String.slice(fingerprint, 0, 12)}, #{key})"
+        end)
+
+      Logger.warning(
+        "The gateway runs on teals, which cannot verify these enrolled certificates; " <>
+          "they cannot connect until replaced or until transport is ssl: " <> names
+      )
+    end
+
+    :ok
+  rescue
+    _ -> :ok
+  end
+
+  def report_unverifiable(_gateway), do: :ok
 
   @doc """
   Whether `teals` verifies a client certificate's key: `:ok` or `{:refused,

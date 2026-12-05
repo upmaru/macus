@@ -205,6 +205,26 @@ defmodule Macus.GatewayTealsTest do
 
       assert [{"wide", fingerprint, "ECDSA P-521"}] = Macus.Gateway.Teals.unverifiable(entries)
       assert fingerprint == Trust.fingerprint(wide.der)
+
+      # At start on teals, the server logs them once; on ssl it says nothing.
+      configure!(context, %{"transport" => "teals"})
+      trust!(context.state, "incus", [fine])
+      trust!(context.state, "docker", [wide])
+      {:ok, gateway} = prepare(context)
+
+      log =
+        ExUnit.CaptureLog.capture_log(fn -> Macus.Gateway.Teals.report_unverifiable(gateway) end)
+
+      assert log =~ "cannot verify these enrolled certificates"
+      assert log =~ "fixture (#{String.slice(fingerprint, 0, 12)}, ECDSA P-521)"
+      refute log =~ Trust.fingerprint(fine.der) |> String.slice(0, 12)
+
+      configure!(context, %{})
+      {:ok, gateway} = prepare(context)
+
+      assert ExUnit.CaptureLog.capture_log(fn ->
+               Macus.Gateway.Teals.report_unverifiable(gateway)
+             end) == ""
     end
   end
 

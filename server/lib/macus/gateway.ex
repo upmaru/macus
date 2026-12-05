@@ -128,12 +128,16 @@ defmodule Macus.Gateway do
     if Keyword.get(env, :serve, false) == true do
       with {:ok, state} <- Configuration.new(Application.get_env(:macus, :state_dir)),
            {:ok, uid} <- owner_uid(env) do
-        prepare(
-          state: state,
-          uid: uid,
-          expected_revision: Keyword.get(env, :expected_revision),
-          now: DateTime.utc_now()
-        )
+        with {:ok, gateway} <-
+               prepare(
+                 state: state,
+                 uid: uid,
+                 expected_revision: Keyword.get(env, :expected_revision),
+                 now: DateTime.utc_now()
+               ) do
+          __MODULE__.Teals.report_unverifiable(gateway)
+          {:ok, gateway}
+        end
       end
     else
       {:ok, nil}

@@ -217,7 +217,8 @@ def prepare(output, repo=ROOT, stamp=None, cassette=None):
                 "source_sha256": digest(source),
                 "server_release": {"file": release.name, "url": release.as_uri(), "sha256": digest(release),
                                    "opsmaru_incus": record["opsmaru_incus"], "tama_dex": record.get("tama_dex"),
-                                   "exqlite": record.get("exqlite"), "erts": record.get("erts")},
+                                   "exqlite": record.get("exqlite"), "teals": record.get("teals"),
+                                   "erts": record.get("erts")},
                 "bottle_root": root.as_uri(),
                 "formula_template_sha256": digest(root / "formula.rb.in"),
                 "signing_mode": "ad-hoc-development", "architecture": platform.machine(),
@@ -293,9 +294,13 @@ def release_contents(release, manifest):
             os.access(release / erts[0] / "bin" / tool, os.X_OK) for tool in ("erl", "beam.smp")):
         raise ValueError("The installed server release does not bundle exactly the recorded ERTS")
     libraries = sorted(entry.name for entry in (release / "lib").iterdir())
-    for name in ("opsmaru_incus", "tama_dex", "exqlite"):
+    for name in ("opsmaru_incus", "tama_dex", "exqlite", "teals"):
         if [entry for entry in libraries if entry.startswith(name + "-")] != [f"{name}-{recorded[name]['version']}"]:
             raise ValueError(f"The installed server release does not bundle exactly the locked {name}")
+    # teals' NIF by name: Homebrew may relink and re-sign it (`verify_payload` checks its content).
+    native = release / f"lib/teals-{recorded['teals']['version']}/priv/native"
+    if not native.is_dir() or sorted(entry.name for entry in native.iterdir()) != [recorded["teals"]["nif"]["file"]]:
+        raise ValueError("The installed server release does not bundle only the recorded teals NIF")
     cassette = recorded["opsmaru_incus"]["cassette"]
     folder = release / f"lib/macus-{manifest['macus_version']}/priv/cassettes"
     if (sorted(entry.name for entry in folder.iterdir()) != [cassette["file"]]

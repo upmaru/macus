@@ -65,6 +65,7 @@ private func mode(_ url: URL) -> mode_t {
   #expect(shown["port"] as? Int == 8443)
   #expect(shown["url"] as? String == "https://127.0.0.1:8443")
   #expect(shown["default_identity"] as? Bool == true)
+  #expect(shown["transport"] as? String == "ssl")
   #expect(shown["file"] is NSNull)
   #expect(!FileManager.default.fileExists(atPath: fixture.gatewayDirectory.path))
 
@@ -105,10 +106,21 @@ private func mode(_ url: URL) -> mode_t {
   #expect(try fixture.stored()["port"] as? Int == 9443)
   #expect(try fixture.stored()["bind_address"] as? String == "192.168.1.20")
 
+  // The TLS implementation is stored only when chosen, and kept by later changes.
+  let transport = try await runMacus([
+    "--json", "--state-dir", state, "server", "config", "set", "--transport", "teals",
+  ])
+  #expect(transport.status == 0, "\(transport.stderr)")
+  #expect(try fixture.stored()["transport"] as? String == "teals")
+  #expect(try fixture.stored()["port"] as? Int == 9443)
+  let teals = try jsonObject(Data(transport.stdout.utf8))["gateway"] as! [String: Any]
+  #expect(teals["transport"] as? String == "teals")
+
   let human = try await runMacus(["--state-dir", state, "server", "config", "show"])
   #expect(human.stdout.contains("192.168.1.20:9443"))
   #expect(human.stdout.contains("https://macus.example.net:8443"))
   #expect(human.stdout.contains(certificate))
+  #expect(human.stdout.contains("teals"))
 
   let reset = try await runMacus(["--json", "--state-dir", state, "server", "config", "reset"])
   #expect(reset.status == 0)
@@ -150,6 +162,8 @@ private func mode(_ url: URL) -> mode_t {
     GatewayConfiguration(bindAddress: "192.168.1.20", advertisedURL: "https://127.0.0.1:8443"),
     GatewayConfiguration(certificateFile: "relative.pem", keyFile: "/k.pem"),
     GatewayConfiguration(certificateFile: "/c.pem"),
+    GatewayConfiguration(transport: "tls"),
+    GatewayConfiguration(transport: "TEALS"),
   ]
   for configuration in refused {
     #expect(throws: RuntimeError.self, "\(configuration)") { try configuration.validate() }
@@ -161,10 +175,15 @@ private func mode(_ url: URL) -> mode_t {
     GatewayConfiguration(bindAddress: "192.168.1.20", advertisedURL: url),
     GatewayConfiguration(bindAddress: "10.0.0.5", advertisedURL: "https://macmini"),
     GatewayConfiguration(bindAddress: "fd00::5", advertisedURL: "https://[fd00::5]:8443"),
+    GatewayConfiguration(transport: "ssl"),
+    GatewayConfiguration(transport: "teals"),
   ] {
     #expect(throws: Never.self, "\(configuration)") { try configuration.validate() }
   }
   #expect(GatewayConfiguration(bindAddress: "::1").effectiveURL == "https://[::1]:8443")
+  #expect(GatewayConfiguration().effectiveTransport == "ssl")
+  #expect(GatewayConfiguration().document["transport"] == nil)
+  #expect(GatewayConfiguration(transport: "teals").document["transport"] as? String == "teals")
 
   // A refused change leaves the stored configuration as it was.
   let certificate = try fixture.identityFile("c.pem", mode: 0o644)
@@ -248,6 +267,9 @@ private func mode(_ url: URL) -> mode_t {
     ["server", "config", "set", "--key-file", "/k.pem"],
     ["server", "config", "set", "--certificate-file", "c.pem", "--key-file", "/k.pem"],
     ["server", "config", "set", "--port", "1", "--port", "2"],
+    ["server", "config", "set", "--transport", "tls"],
+    ["server", "config", "set", "--transport", "ssl", "--transport", "teals"],
+    ["server", "config", "show", "--transport", "teals"],
     ["server", "config", "show", "--port", "9443"],
     ["server", "token", "list", "--bind-address", "127.0.0.1"],
     ["--timeout", "5", "server", "config", "show"],
@@ -276,6 +298,7 @@ private func mode(_ url: URL) -> mode_t {
   let help = try await runMacus(["--help"])
   for text in [
     "server config show", "server config set", "--advertised-url", "server config reset",
+    "--transport ssl|teals",
   ] {
     #expect(help.stdout.contains(text))
   }
