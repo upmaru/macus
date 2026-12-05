@@ -23,6 +23,12 @@ defmodule Macus.Release do
     * the locked `exqlite`'s `priv/sqlite3_nif.so`, the NIF `tama_dex`
       loads, is an ARM64 Mach-O. Its precompiled build is verified by
       exqlite's own checksums, which the locked package checksum covers;
+    * `lib/` holds the locked `teals`, and its `priv/native/` holds exactly
+      one file, the gateway's TLS NIF for this target
+      (`libteals_nif-v<version>-nif-<nif version>-aarch64-apple-darwin.so`),
+      an ARM64 Mach-O. `rustler_precompiled` fetched it at compile time
+      from the teals GitHub release and checked it against the checksums
+      in the Hex package, which the locked package checksum covers;
     * `releases/<vsn>/env.sh` turns Erlang distribution off
       (`rel/env.sh.eex`).
   """
@@ -97,6 +103,7 @@ defmodule Macus.Release do
            %{
              cassette_sha256: String.t(),
              nif_sha256: String.t(),
+             teals_nif: %{file: String.t(), sha256: String.t()},
              erts: String.t(),
              target: String.t()
            }}
@@ -114,8 +121,17 @@ defmodule Macus.Release do
          :ok <- library(path, :tama_dex),
          {:ok, cassette} <- cassette(path),
          {:ok, nif} <- nif(path),
+         :ok <- library(path, :teals),
+         {:ok, teals_nif} <- teals_nif(path),
          :ok <- distribution(path) do
-      {:ok, %{cassette_sha256: cassette, nif_sha256: nif, erts: erts, target: @target}}
+      {:ok,
+       %{
+         cassette_sha256: cassette,
+         nif_sha256: nif,
+         teals_nif: teals_nif,
+         erts: erts,
+         target: @target
+       }}
     end
   end
 
@@ -184,6 +200,29 @@ defmodule Macus.Release do
     else
       {:error, message} when is_binary(message) -> {:error, message}
       _ -> {:error, "it must bundle exqlite #{version}'s priv/sqlite3_nif.so"}
+    end
+  end
+
+  # The gateway's TLS NIF: the only file in teals' priv/native, named for
+  # the locked version and this target.
+  defp teals_nif(path) do
+    %{version: version} = Macus.Build.locked(:teals)
+    dir = Path.join([path, "lib", "teals-#{version}", "priv", "native"])
+    pattern = ~r/\Alibteals_nif-v#{Regex.escape(version)}-nif-\d+\.\d+-#{@target}\.so\z/
+
+    with {:ok, [name]} <- File.ls(dir),
+         true <- Regex.match?(pattern, name),
+         file = Path.join(dir, name),
+         {:ok, %File.Stat{type: :regular}} <- File.lstat(file),
+         :ok <- arm64(file, "teals' NIF") do
+      {:ok, %{file: name, sha256: sha256(file)}}
+    else
+      {:error, message} when is_binary(message) ->
+        {:error, message}
+
+      _ ->
+        {:error,
+         "teals #{version}'s priv/native must hold only its #{@target} NIF (libteals_nif-v#{version}-nif-*-#{@target}.so)"}
     end
   end
 

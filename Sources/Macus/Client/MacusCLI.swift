@@ -156,7 +156,9 @@ public enum MacusCLI {
       server config show              Show the gateway listener configuration.
       server config set [--bind-address IP] [--port PORT] [--advertised-url URL]
                         [--certificate-file ABSOLUTE_PATH --key-file ABSOLUTE_PATH]
+                        [--transport ssl|teals]
         Change STATE/server/gateway.json; the server reads it when it next starts.
+        --transport ssl serves Incus only, for an operator key teals refuses (default teals).
       server config reset             Return to loopback 127.0.0.1:8443 defaults.
       server token issue --principal NAME --scope SCOPE [--scope SCOPE ...]
                          [--expires-in DURATION] --output ABSOLUTE_PATH
@@ -304,6 +306,7 @@ private func requestsJSON(_ arguments: [String]) -> Bool {
       || token == "--name" || token == "--address" || token == "--server-certificate"
       || token == "--bind-address" || token == "--port" || token == "--advertised-url"
       || token == "--certificate-file" || token == "--key-file" || token == "--lines"
+      || token == "--transport"
     {
       index += 2
       continue
@@ -492,6 +495,13 @@ private func parse(_ arguments: [String]) throws -> Invocation {
         throw UsageError(message: "--key-file requires an absolute path")
       }
       gateway.keyFile = raw
+    case "--transport":
+      guard gateway.transport == nil else { throw UsageError(message: "Duplicate --transport") }
+      let raw = try value(for: "--transport")
+      guard GatewayConfiguration.transports.contains(raw) else {
+        throw UsageError(message: "--transport must be ssl or teals")
+      }
+      gateway.transport = raw
     case "--lines":
       guard lines == nil else { throw UsageError(message: "Duplicate --lines") }
       let raw = try value(for: "--lines")
@@ -559,7 +569,7 @@ private func parse(_ arguments: [String]) throws -> Invocation {
     guard !gateway.isEmpty else {
       throw UsageError(
         message:
-          "server config set requires --bind-address, --port, --advertised-url or --certificate-file with --key-file"
+          "server config set requires --bind-address, --port, --advertised-url, --transport or --certificate-file with --key-file"
       )
     }
     guard (gateway.certificateFile == nil) == (gateway.keyFile == nil) else {
@@ -673,7 +683,7 @@ private func parse(_ arguments: [String]) throws -> Invocation {
     } else {
       throw UsageError(
         message:
-          "--bind-address, --port, --advertised-url, --certificate-file and --key-file are only valid with server config set"
+          "--bind-address, --port, --advertised-url, --certificate-file, --key-file and --transport are only valid with server config set"
       )
     }
   }

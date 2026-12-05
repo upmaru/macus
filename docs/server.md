@@ -98,6 +98,23 @@ fc00::/7) or link-local address may advertise local addresses and names such
 as `macmini`, as native Incus does. A gateway bound to a public address
 advertises only public addresses and dotted DNS names.
 
+### TLS implementation
+
+The gateway listens with `teals` (TLS 1.3 on rustls) by default. The Docker
+Engine API needs it: Docker clients end their input with TLS `close_notify`
+and still read the engine's output, and OTP `ssl` loses that output.
+
+`teals` refuses a few keys OTP accepts. An operator key on P-521, or an RSA
+key outside 2048 to 4096 bits, fails the start instead of falling back; the
+generated loopback identity (P-384) is always accepted. For such a key, run
+`macus server config set --transport ssl` (`"transport": "ssl"` in
+`gateway.json`) to listen with OTP `ssl` instead. Both serve the same
+certificate files, trust, ALPN and client certificates, and only TLS 1.3,
+but on `ssl` the gateway serves Incus only. Like every gateway setting, the
+transport takes effect at the next start. Enrolled client certificates with
+such keys cannot connect over `teals`; the server names them in its log when
+it starts.
+
 ## Gateway trust, not guest trust
 
 The gateway terminates TLS on macOS, so it alone decides who may use native
@@ -257,6 +274,29 @@ Native streams have fixed limits:
 A slow reader holds the guest back rather than making the gateway buffer.
 A transfer or interactive session that runs past an hour is closed at that
 limit.
+
+## Docker Engine API
+
+On `teals` (the default), the same listener also serves the Docker Engine
+API (`/_ping`, `/vX.Y/...`, `/session`, `/grpc`) to certificates with the
+`docker` scope. On `ssl` those paths are unknown paths. Each request is
+admitted from the certificate its TLS handshake proved: no certificate, or an
+`incus` one, gets a Docker-shaped 403 before anything reaches the engine, and
+a request while the engine is not ready gets a 503 that names its state
+(`docker not set up: run macus docker setup`, `engine stopped`, and so on).
+
+Bind mounts work only through Macus shares. A bind source must be an
+absolute, normalized path inside a share, and it maps to the same path under
+the share's guest mount, `/mnt/tama-shares/<name>/...`; symbolic links are
+resolved on the Mac and must stay inside the share. Anything else is refused
+with a 400 and never reaches the engine.
+
+Docker requests are recorded in the gateway access log as `"protocol":
+"docker"`, with the route template as `operation`, including requests
+refused before the engine (without their path). The Docker processes run
+under their own supervisor: if they fail repeatedly, Docker answers `503
+docker unavailable` until the next start, and Incus, runtime and MCP keep
+serving.
 
 ## Bearer tokens
 

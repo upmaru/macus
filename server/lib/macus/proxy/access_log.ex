@@ -12,6 +12,17 @@ defmodule Macus.Proxy.AccessLog do
   `[:macus, :access]`. It rescues every error and counts it, because
   `:telemetry` detaches a handler that raises.
 
+  Docker exchanges come from `opsmaru_containers`:
+  `[:opsmaru_containers, :docker, :exchange, :stop]` is recorded the same
+  way, as `"protocol": "docker"` with the library's route template as
+  `operation` and `"admitted_as": "docker"`. The library's Plug adapter
+  does not see the client certificate, so `MacusWeb.Docker` puts the
+  admitted peer in its request process (`put_docker_peer/1`) and the
+  matching `:start` event, which the library emits in that process, keeps
+  its fingerprint for the stop event by `telemetry_span_context`. Requests
+  Macus refuses before the library (`Macus.Docker.admit/2`) are recorded
+  from `[:macus, :docker, :exchange, :stop]` (`docker_refused/2`).
+
   ## Writer
 
   A dedicated `:logger_std_h` handler (`#{inspect(:macus_access)}`) accepts
@@ -53,6 +64,11 @@ defmodule Macus.Proxy.AccessLog do
   alias Macus.PrivatePath
 
   @event [:opsmaru_incus, :gateway, :exchange, :stop]
+  @docker_start [:opsmaru_containers, :docker, :exchange, :start]
+  @docker_stop [:opsmaru_containers, :docker, :exchange, :stop]
+  @docker_refused [:macus, :docker, :exchange, :stop]
+  @spans __MODULE__.DockerSpans
+  @docker_peer {__MODULE__, :docker_peer}
   @domain [:macus, :access]
   @handler :macus_access
   @default_filter :macus_access
@@ -75,6 +91,39 @@ defmodule Macus.Proxy.AccessLog do
 
   @doc "The telemetry event the log records."
   def event, do: @event
+
+  @doc "The Docker library's stop event the log records."
+  def docker_event, do: @docker_stop
+
+  @doc """
+  Records `fingerprint` as the certificate of the Docker exchange the
+  library starts next in this process (the Plug adapter's).
+  """
+  @spec put_docker_peer(String.t()) :: :ok
+  def put_docker_peer(fingerprint) when is_binary(fingerprint) do
+    Process.put(@docker_peer, fingerprint)
+    :ok
+  end
+
+  @doc """
+  Records a Docker request Macus refused before the library: `metadata`
+  holds `method`, `path`, `peer_address`, `peer_port`, `peer_fingerprint`
+  and `status`.
+  """
+  @spec docker_refused(map(), integer()) :: :ok
+  def docker_refused(metadata, started) do
+    :telemetry.execute(
+      @docker_refused,
+      %{duration: System.monotonic_time() - started, request_bytes: 0, response_bytes: nil},
+      Map.merge(metadata, %{outcome: :not_sent, reason: refusal(metadata[:status])})
+    )
+  catch
+    _, _ -> :ok
+  end
+
+  defp refusal(403), do: :denied
+  defp refusal(503), do: :not_ready
+  defp refusal(_status), do: :denied
 
   @doc "The logger domain of access lines."
   def domain, do: @domain
@@ -219,7 +268,17 @@ defmodule Macus.Proxy.AccessLog do
       # silence it. Its handler accepts nothing else.
       :ok = :logger.set_module_level(__MODULE__, :info)
       _ = :logger.add_handler_filter(:default, @default_filter, default_filter())
-      :ok = :telemetry.attach(@telemetry_id, @event, &__MODULE__.handle_event/4, config)
+
+      if :ets.whereis(@spans) == :undefined,
+        do: :ets.new(@spans, [:named_table, :public, :set, write_concurrency: true])
+
+      :ok =
+        :telemetry.attach_many(
+          @telemetry_id,
+          [@event, @docker_start, @docker_stop, @docker_refused],
+          &__MODULE__.handle_event/4,
+          config
+        )
     else
       {:error, reason} -> {:error, {:handler, reason}}
     end
@@ -263,7 +322,57 @@ defmodule Macus.Proxy.AccessLog do
     _, _ -> count_error(config)
   end
 
+  def handle_event(@docker_start, _measurements, %{telemetry_span_context: span}, _config) do
+    case Process.delete(@docker_peer) do
+      fingerprint when is_binary(fingerprint) -> :ets.insert(@spans, {span, fingerprint})
+      _ -> :ok
+    end
+
+    :ok
+  rescue
+    _ -> :ok
+  end
+
+  def handle_event(@docker_stop, measurements, metadata, config) do
+    fingerprint =
+      case :ets.take(@spans, metadata[:telemetry_span_context]) do
+        [{_span, fingerprint}] -> fingerprint
+        [] -> nil
+      end
+
+    record(measurements, docker(metadata, metadata[:peer_fingerprint] || fingerprint), config)
+  rescue
+    _ -> count_error(config)
+  catch
+    _, _ -> count_error(config)
+  end
+
+  def handle_event(@docker_refused, measurements, metadata, config) do
+    record(measurements, Map.put(metadata, :protocol, "docker"), config)
+  rescue
+    _ -> count_error(config)
+  catch
+    _, _ -> count_error(config)
+  end
+
   def handle_event(_event, _measurements, _metadata, _config), do: :ok
+
+  # The library's Docker metadata in the record's terms.
+  defp docker(metadata, fingerprint) do
+    %{
+      protocol: "docker",
+      method: metadata[:method],
+      path: metadata[:path],
+      operation: metadata[:route],
+      peer_address: metadata[:peer_address],
+      peer_port: metadata[:peer_port],
+      peer_fingerprint: fingerprint,
+      admitted_as: "docker",
+      status: metadata[:status],
+      outcome: metadata[:outcome],
+      reason: metadata[:reason]
+    }
+  end
 
   defp record(measurements, metadata, %{stats: ref, boot: boot} = config) do
     # Taken before the drop decision: a dropped record leaves a gap.
@@ -341,6 +450,18 @@ defmodule Macus.Proxy.AccessLog do
     :reason
   ]
   @measurement_keys [:duration, :request_bytes, :response_bytes]
+  @docker_keys [
+    :telemetry_span_context,
+    :method,
+    :path,
+    :route,
+    :peer_address,
+    :peer_port,
+    :peer_fingerprint,
+    :status,
+    :outcome,
+    :reason
+  ]
 
   @doc """
   The stop event keys `line/5` reads. A test holds the locked library's
@@ -349,6 +470,10 @@ defmodule Macus.Proxy.AccessLog do
   """
   @spec reads() :: %{metadata: [atom()], measurements: [atom()]}
   def reads, do: %{metadata: @metadata_keys, measurements: @measurement_keys}
+
+  @doc "The Docker stop event keys the record reads, as `reads/0`."
+  @spec docker_reads() :: %{metadata: [atom()], measurements: [atom()]}
+  def docker_reads, do: %{metadata: @docker_keys, measurements: @measurement_keys}
 
   @doc """
   The JSON line for a stop event, without the trailing newline.

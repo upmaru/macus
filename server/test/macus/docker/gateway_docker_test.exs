@@ -1,0 +1,572 @@
+defmodule Macus.Docker.GatewayDockerTest do
+  # Global gateway, Docker supervisor and listener names.
+  use ExUnit.Case, async: false
+
+  alias Macus.{Build, Configuration, Gateway}
+  alias Macus.Docker.State
+  alias Macus.Proxy.Trust
+  alias Macus.TestSupport.{FakeEngine, IncusBackend, TLSIdentity}
+
+  @revision String.duplicate("ab12", 10)
+  @fingerprint String.duplicate("a1", 32)
+
+  setup do
+    n = System.unique_integer([:positive])
+    root = Path.join(System.tmp_dir!(), "macus-gwdocker-#{n}")
+    File.mkdir_p!(root)
+    File.chmod!(root, 0o700)
+    state_dir = Path.join(root, "state")
+    File.mkdir!(state_dir)
+    File.chmod!(state_dir, 0o700)
+    {:ok, state} = Configuration.new(state_dir)
+    %File.Stat{uid: uid} = File.lstat!(state_dir)
+    server = Path.join(state_dir, "server")
+    File.mkdir!(server)
+    File.chmod!(server, 0o700)
+
+    share = Path.join(root, "code")
+    File.mkdir_p!(Path.join(share, "app"))
+    File.mkdir_p!(Path.join(root, "secret"))
+    File.ln_s!(Path.join(root, "secret"), Path.join(share, "escape"))
+
+    socket = Path.join(System.tmp_dir!(), "gd-#{n}.sock")
+    guest = start_supervised!({Agent, fn -> "Running" end})
+
+    IncusBackend.start!(socket, self(),
+      extensions: ["certificate_update", "instances", "projects"],
+      script: &guest(guest, &1)
+    )
+
+    engine = FakeEngine.start!(self())
+
+    build = Application.get_env(:macus, Build)
+    docker = Application.get_env(:macus, Macus.Docker)
+    Application.put_env(:macus, Build, revision: @revision)
+
+    Application.put_env(:macus, Macus.Docker,
+      incus_socket: socket,
+      dialer: FakeEngine.dialer(engine),
+      shares: fn -> {:ok, [%{name: "code", path: share, read_only: false}]} end
+    )
+
+    :ok =
+      State.write(state, uid, %{
+        enabled: true,
+        project: "macus-docker",
+        instance: "engine",
+        catalog_id: "docker-engine-29.10.0-1",
+        fingerprint: @fingerprint
+      })
+
+    on_exit(fn ->
+      restore(Build, build)
+      restore(Macus.Docker, docker)
+      Gateway.clear_current()
+      File.rm_rf!(root)
+    end)
+
+    %{root: root, state: state, uid: uid, server: server, share: share, guest: guest}
+  end
+
+  defp restore(key, nil), do: Application.delete_env(:macus, key)
+  defp restore(key, value), do: Application.put_env(:macus, key, value)
+
+  # The guest: the engine instance in macus-docker, in the Agent's status.
+  defp guest(status, %{method: "GET", path: "/1.0/instances/engine" <> rest}) do
+    current = Agent.get(status, & &1)
+
+    case rest do
+      "" -> {:sync, instance(current)}
+      "/state" -> {:sync, %{"status" => current}}
+      _ -> nil
+    end
+  end
+
+  defp guest(_status, _request), do: nil
+
+  defp instance(status) do
+    %{
+      "name" => "engine",
+      "type" => "container",
+      "status" => status,
+      "config" => %{
+        "user.opsmaru.containers.role" => "engine",
+        "security.nesting" => "true",
+        "volatile.base_image" => @fingerprint
+      },
+      "devices" => %{},
+      "profiles" => ["default"]
+    }
+  end
+
+  defp serve!(context) do
+    path = Path.join(context.server, "gateway.json")
+
+    File.write!(
+      path,
+      Jason.encode!(%{"schema_version" => 1, "port" => free_port(), "transport" => "teals"})
+    )
+
+    File.chmod!(path, 0o600)
+
+    {:ok, gateway} =
+      Gateway.prepare(
+        state: context.state,
+        uid: context.uid,
+        expected_revision: @revision,
+        now: DateTime.utc_now()
+      )
+
+    start_supervised!(Gateway.listener(gateway))
+    start_supervised!({Gateway.Publisher, gateway})
+    Gateway.put_current(gateway)
+    docker = TLSIdentity.self_signed(context.root, "docker")
+    incus = TLSIdentity.self_signed(context.root, "incus")
+    trust!(context.state, "docker", [docker])
+    trust!(context.state, "incus", [incus])
+
+    supervisor =
+      start_supervised!(
+        Supervisor.child_spec({Macus.Docker.Supervisor, gateway}, restart: :temporary)
+      )
+
+    %{gateway: gateway, docker: docker, incus: incus, supervisor: supervisor}
+  end
+
+  defp free_port do
+    {:ok, socket} = :gen_tcp.listen(0, ip: {127, 0, 0, 1})
+    {:ok, port} = :inet.port(socket)
+    :gen_tcp.close(socket)
+    port
+  end
+
+  defp trust!(state, scope, identities) do
+    now = DateTime.utc_now()
+    entries = for %{der: der} <- identities, do: Trust.entry(der, "fixture", "", now, scope)
+    path = Trust.path(state, scope)
+    tmp = path <> ".tmp"
+    File.write!(tmp, Jason.encode!(%{"schema_version" => 1, "certificates" => entries}))
+    File.chmod!(tmp, 0o600)
+    File.rename!(tmp, path)
+  end
+
+  defp connect(%{gateway: gateway}, identity) do
+    pin = gateway.certificate.der
+
+    {:ok, socket} =
+      :ssl.connect(
+        ~c"127.0.0.1",
+        gateway.config.port,
+        [
+          versions: [:"tlsv1.3"],
+          verify: :verify_peer,
+          cacerts: [pin],
+          verify_fun: {&pinned/3, pin},
+          active: false,
+          mode: :binary,
+          certfile: identity.certfile,
+          keyfile: identity.keyfile
+        ],
+        5_000
+      )
+
+    socket
+  end
+
+  defp pinned(certificate, {:bad_cert, :selfsigned_peer}, pin) do
+    if :public_key.pkix_encode(:OTPCertificate, certificate, :otp) == pin,
+      do: {:valid, pin},
+      else: {:fail, :not_pinned}
+  end
+
+  defp pinned(_certificate, {:bad_cert, reason}, _pin), do: {:fail, reason}
+  defp pinned(_certificate, {:extension, _}, pin), do: {:unknown, pin}
+  defp pinned(_certificate, _event, pin), do: {:valid, pin}
+
+  # One request on its own connection: `{status, body}`.
+  defp request(served, method, path, opts \\ []) do
+    socket = connect(served, Keyword.get(opts, :as, served.docker))
+    body = Keyword.get(opts, :body, "")
+    body = if is_binary(body), do: body, else: Jason.encode!(body)
+
+    headers =
+      Enum.map_join(Keyword.get(opts, :headers, []), fn {k, v} -> "#{k}: #{v}\r\n" end)
+
+    :ok =
+      :ssl.send(
+        socket,
+        "#{method} #{path} HTTP/1.1\r\nhost: 127.0.0.1\r\nconnection: close\r\n#{headers}" <>
+          "content-type: application/json\r\ncontent-length: #{byte_size(body)}\r\n\r\n" <> body
+      )
+
+    response = read_all(socket, "")
+    [head, rest] = String.split(response, "\r\n\r\n", parts: 2)
+    [_, status] = Regex.run(~r/\AHTTP\/1.1 (\d+)/, head)
+    {String.to_integer(status), decode(head, rest)}
+  end
+
+  defp decode(head, rest) do
+    rest = if head =~ ~r/transfer-encoding: chunked/i, do: dechunk(rest, ""), else: rest
+
+    case Jason.decode(rest) do
+      {:ok, value} -> value
+      _ -> rest
+    end
+  end
+
+  defp dechunk(data, acc) do
+    [size, rest] = String.split(data, "\r\n", parts: 2)
+
+    case String.to_integer(size, 16) do
+      0 ->
+        acc
+
+      n ->
+        <<chunk::binary-size(n), "\r\n", rest::binary>> = rest
+        dechunk(rest, acc <> chunk)
+    end
+  end
+
+  defp read_all(socket, acc) do
+    case :ssl.recv(socket, 0, 5_000) do
+      {:ok, data} -> read_all(socket, acc <> data)
+      {:error, _} -> acc
+    end
+  end
+
+  # A raw stream: returns the socket after the engine's 101.
+  defp upgrade(served, path, protocol, extra \\ [], body \\ "{}") do
+    socket = connect(served, served.docker)
+    headers = Enum.map_join(extra, fn {k, v} -> "#{k}: #{v}\r\n" end)
+
+    framing =
+      if body == "",
+        do: "",
+        else: "content-type: application/json\r\ncontent-length: #{byte_size(body)}\r\n"
+
+    :ok =
+      :ssl.send(
+        socket,
+        "POST #{path} HTTP/1.1\r\nhost: 127.0.0.1\r\nconnection: Upgrade\r\n" <>
+          "upgrade: #{protocol}\r\n#{headers}#{framing}\r\n" <> body
+      )
+
+    {head, rest} = read_head(socket, "")
+    {socket, head, rest}
+  end
+
+  defp flush_incus do
+    receive do
+      {:incus, _, _, _, _} -> flush_incus()
+    after
+      0 -> :ok
+    end
+  end
+
+  defp read_head(socket, acc) do
+    case String.split(acc, "\r\n\r\n", parts: 2) do
+      [head, rest] ->
+        {head, rest}
+
+      [_] ->
+        {:ok, data} = :ssl.recv(socket, 0, 5_000)
+        read_head(socket, acc <> data)
+    end
+  end
+
+  defp recv_exact(socket, expected, acc) do
+    if byte_size(acc) >= byte_size(expected) do
+      acc
+    else
+      {:ok, data} = :ssl.recv(socket, 0, 5_000)
+      recv_exact(socket, expected, acc <> data)
+    end
+  end
+
+  # The half_close option of every open teals connection.
+  defp half_close_states do
+    for pid <- Process.list(),
+        {:dictionary, dictionary} <- [Process.info(pid, :dictionary)],
+        dictionary[:"$initial_call"] == {Teals.Connection, :init, 1},
+        do: :sys.get_state(pid).half_close
+  end
+
+  defp await_docker_records(context, count, deadline \\ nil) do
+    deadline = deadline || System.monotonic_time(:millisecond) + 5_000
+    :ok = :logger_std_h.filesync(Macus.Proxy.AccessLog.handler_id())
+
+    file =
+      Path.join(
+        Macus.Proxy.AccessLog.logs_dir(context.state.state_dir),
+        Macus.Proxy.AccessLog.file_name()
+      )
+
+    records =
+      case File.read(file) do
+        {:ok, text} ->
+          for line <- String.split(text, "\n", trim: true),
+              record = Jason.decode!(line),
+              record["protocol"] == "docker",
+              do: record
+
+        {:error, :enoent} ->
+          []
+      end
+
+    cond do
+      length(records) >= count ->
+        records
+
+      System.monotonic_time(:millisecond) > deadline ->
+        flunk("expected #{count} Docker records, got #{inspect(records)}")
+
+      true ->
+        Process.sleep(50)
+        await_docker_records(context, count, deadline)
+    end
+  end
+
+  @doc false
+  def forward(_event, measurements, metadata, pid), do: send(pid, {:stop, measurements, metadata})
+
+  describe "dispatch on teals" do
+    test "the locked library's Docker stop event carries every key the record reads",
+         context do
+      served = serve!(context)
+      id = "docker-access-keys"
+
+      :ok =
+        :telemetry.attach(id, Macus.Proxy.AccessLog.docker_event(), &__MODULE__.forward/4, self())
+
+      on_exit(fn -> :telemetry.detach(id) end)
+
+      assert {200, _} = request(served, "GET", "/v1.57/containers/json")
+      assert_receive {:stop, measurements, metadata}, 2_000
+
+      reads = Macus.Proxy.AccessLog.docker_reads()
+      assert reads.metadata -- Map.keys(metadata) == []
+      assert reads.measurements -- Map.keys(measurements) == []
+    end
+
+    test "ordinary Docker routes reach the engine through the Plug path", context do
+      served = serve!(context)
+
+      assert {200, "OK"} = request(served, "GET", "/_ping")
+      assert {200, [%{"Id" => "abc"}]} = request(served, "GET", "/v1.57/containers/json")
+      assert {200, %{"ApiVersion" => "1.57"}} = request(served, "GET", "/v1.57/version")
+      assert_received {:engine, "GET", "/v1.57/containers/json", _}
+    end
+
+    test "binds inside a share map to its guest path; others never reach the engine",
+         context do
+      served = serve!(context)
+      inside = Path.join(context.share, "app")
+
+      assert {201, %{"Echo" => echo}} =
+               request(served, "POST", "/v1.57/containers/create",
+                 body: %{"Image" => "busybox", "HostConfig" => %{"Binds" => ["#{inside}:/app"]}}
+               )
+
+      assert echo["HostConfig"]["Binds"] == ["/mnt/tama-shares/code/app:/app"]
+
+      for source <- [
+            Path.join(context.root, "secret"),
+            Path.join(context.share, "escape"),
+            context.share <> "/../secret"
+          ] do
+        assert {status, %{"message" => message}} =
+                 request(served, "POST", "/v1.57/containers/create",
+                   body: %{"Image" => "busybox", "HostConfig" => %{"Binds" => ["#{source}:/x"]}}
+                 )
+
+        assert status == 400
+        assert message =~ "denied bind mount source"
+      end
+
+      creates =
+        for {:engine, "POST", "/v1.57/containers/create", _} <-
+              Process.info(self(), :messages) |> elem(1),
+            do: :create
+
+      assert length(creates) == 1
+    end
+
+    test "a detached exec start stays on the Plug path; a raw route without Upgrade is refused",
+         context do
+      served = serve!(context)
+
+      assert {200, _} =
+               request(served, "POST", "/v1.57/exec/e1/start", body: %{"Detach" => true})
+
+      assert_received {:engine, "POST", "/v1.57/exec/e1/start", _}
+
+      assert {status, %{"message" => message}} =
+               request(served, "POST", "/v1.57/containers/c1/attach?stream=1&stdout=1")
+
+      assert status in 400..499
+      assert message =~ "Upgrade: tcp"
+      refute_received {:engine, "POST", "/v1.57/containers/c1/attach", _}
+    end
+
+    test "raw streams relay both ways; only raw tunnels keep TLS half-close", context do
+      served = serve!(context)
+
+      # An idle keep-alive HTTP connection.
+      http = connect(served, served.docker)
+      :ok = :ssl.send(http, "GET /_ping HTTP/1.1\r\nhost: 127.0.0.1\r\n\r\n")
+      {head, _} = read_head(http, "")
+      assert head =~ ~r/\AHTTP\/1.1 200/
+
+      {socket, head, rest} = upgrade(served, "/v1.57/exec/e1/start", "tcp")
+      assert head =~ ~r/\AHTTP\/1.1 101/
+      :ok = :ssl.send(socket, "hello")
+      assert recv_exact(socket, "out:hello", rest) == "out:hello"
+
+      # The client's close_notify ends a raw tunnel's input only (Docker's
+      # CloseWrite), so stdin EOF reaches the engine and output still
+      # arrives; ordinary HTTP ends on it. OTP's ssl:shutdown(write) sends
+      # a TCP FIN without close_notify, so the socket option is checked.
+      assert Enum.sort(half_close_states()) == [false, true]
+
+      :ssl.close(socket)
+      :ssl.close(http)
+    end
+
+    test "a BuildKit session keeps repeated method headers in order", context do
+      served = serve!(context)
+
+      {socket, head, _rest} =
+        upgrade(
+          served,
+          "/session",
+          "h2c",
+          [
+            {"X-Docker-Expose-Session-Uuid", "s1"},
+            {"X-Docker-Expose-Session-Grpc-Method", "/moby.filesync.v1.FileSync/DiffCopy"},
+            {"X-Docker-Expose-Session-Grpc-Method", "/moby.filesync.v1.Auth/Credentials"}
+          ],
+          ""
+        )
+
+      assert head =~ ~r/\AHTTP\/1.1 101/
+      assert_receive {:engine_headers, "/session", headers}, 5_000
+
+      assert for({"x-docker-expose-session-grpc-method", v} <- headers, do: v) == [
+               "/moby.filesync.v1.FileSync/DiffCopy",
+               "/moby.filesync.v1.Auth/Credentials"
+             ]
+
+      :ssl.close(socket)
+    end
+
+    test "the access log records Plug, raw and refused requests under one identity",
+         context do
+      served = serve!(context)
+      start_supervised!({Macus.Proxy.AccessLog, served.gateway})
+
+      assert {200, _} = request(served, "GET", "/v1.57/containers/json")
+      {socket, head, _rest} = upgrade(served, "/v1.57/containers/c1/attach?stream=1", "tcp")
+      assert head =~ ~r/\AHTTP\/1.1 101/
+      :ssl.close(socket)
+      assert {403, _} = request(served, "GET", "/_ping", as: served.incus)
+
+      [raw, plug, refused] =
+        await_docker_records(context, 3) |> Enum.sort_by(&{&1["status"], &1["operation"]})
+
+      fingerprint = Base.encode16(:crypto.hash(:sha256, served.docker.der), case: :lower)
+
+      assert %{
+               "protocol" => "docker",
+               "method" => "GET",
+               "operation" => "/containers/json",
+               "certificate" => ^fingerprint,
+               "admitted_as" => "docker",
+               "status" => 200,
+               "outcome" => "ok"
+             } = plug
+
+      assert %{
+               "protocol" => "docker",
+               "method" => "POST",
+               "operation" => "/containers/{name:.*}/attach",
+               "certificate" => ^fingerprint,
+               "admitted_as" => "docker",
+               "status" => 101
+             } = raw
+
+      incus = Base.encode16(:crypto.hash(:sha256, served.incus.der), case: :lower)
+
+      assert %{
+               "protocol" => "docker",
+               "method" => "GET",
+               "path" => nil,
+               "certificate" => ^incus,
+               "admitted_as" => nil,
+               "status" => 403,
+               "outcome" => "not_sent",
+               "reason" => "denied"
+             } = refused
+    end
+
+    test "removing the Docker certificate ends its open stream within 5 s", context do
+      served = serve!(context)
+      {socket, head, _rest} = upgrade(served, "/v1.57/exec/e1/start", "tcp")
+      assert head =~ ~r/\AHTTP\/1.1 101/
+
+      trust!(context.state, "docker", [])
+      started = System.monotonic_time(:millisecond)
+      assert {:error, _} = :ssl.recv(socket, 0, 6_000)
+      assert System.monotonic_time(:millisecond) - started < 5_000
+    end
+
+    test "an engine failure after the dial refreshes readiness at once", context do
+      served = serve!(context)
+      assert {200, _} = request(served, "GET", "/_ping")
+      flush_incus()
+
+      # The snapshot is fresh for 10 s, so only the invalidation re-observes.
+      assert {502, _} = request(served, "GET", "/v1.57/containers/boom/json")
+      assert_receive {:incus, "GET", "/1.0/instances/engine", _, _}, 2_000
+    end
+
+    test "a stopped engine answers 503 by name; Incus keeps serving", context do
+      served = serve!(context)
+      Agent.update(context.guest, fn _ -> "Stopped" end)
+      Macus.Docker.Readiness.invalidate()
+
+      assert {503, %{"message" => message}} = request(served, "GET", "/_ping")
+      assert message =~ "engine stopped"
+      assert {200, _} = request(served, "GET", "/1.0/certificates", as: served.incus)
+    end
+  end
+
+  describe "supervision" do
+    test "repeated Docker crashes stop Docker alone", context do
+      served = serve!(context)
+      ref = Process.monitor(served.supervisor)
+
+      for _ <- 1..5 do
+        case Process.whereis(Macus.Docker.Readiness) do
+          pid when is_pid(pid) -> Process.exit(pid, :kill)
+          nil -> :ok
+        end
+
+        Process.sleep(20)
+      end
+
+      assert_receive {:DOWN, ^ref, :process, _, _}, 2_000
+
+      assert {503, %{"message" => "docker unavailable"}} = request(served, "GET", "/_ping")
+      assert {200, _} = request(served, "GET", "/1.0/certificates", as: served.incus)
+    end
+
+    test "a bad docker.json is a named 503 and leaves Incus serving", context do
+      File.write!(State.path(context.state), "{not json")
+      served = serve!(context)
+
+      assert {503, %{"message" => message}} = request(served, "GET", "/_ping")
+      assert message =~ "docker.json"
+      assert {200, _} = request(served, "GET", "/1.0/certificates", as: served.incus)
+    end
+  end
+end

@@ -244,8 +244,11 @@ class CandidateTests(unittest.TestCase):
         """A release laid out with the payload the candidate records."""
         release = folder / "libexec/macus"
         for name in ("erts-15.2.7.12/bin", "lib/opsmaru_incus-0.2.4", "lib/tama_dex-0.1.0",
-                     "lib/exqlite-0.43.0", "lib/macus-0.1.0/priv/cassettes", "releases/0.1.0"):
+                     "lib/exqlite-0.43.0", "lib/teals-0.1.0/priv/native", "lib/macus-0.1.0/priv/cassettes",
+                     "releases/0.1.0"):
             (release / name).mkdir(parents=True)
+        nif = "libteals_nif-v0.1.0-nif-2.17-aarch64-apple-darwin.so"
+        (release / "lib/teals-0.1.0/priv/native" / nif).write_bytes(b"nif")
         for tool in ("erl", "beam.smp"):
             (release / "erts-15.2.7.12/bin" / tool).write_text("")
             (release / "erts-15.2.7.12/bin" / tool).chmod(0o755)
@@ -256,6 +259,7 @@ class CandidateTests(unittest.TestCase):
         (release / "macus-build.json").chmod(0o444)
         manifest = {"macus_version": "0.1.0", "server_release": {
             "erts": {"version": "15.2.7.12"}, "tama_dex": {"version": "0.1.0"}, "exqlite": {"version": "0.43.0"},
+            "teals": {"version": "0.1.0", "nif": {"file": nif}},
             "opsmaru_incus": {"version": "0.2.4", "cassette": {"file": cassette.name, "sha256": candidate.digest(cassette)}}}}
         return release, manifest
 
@@ -271,6 +275,7 @@ class CandidateTests(unittest.TestCase):
             "pin": lambda release: (release / "lib/macus-0.1.0/priv/cassettes/opsmaru_incus-0.2.4.tama-cassette").write_text("other"),
             "record": lambda release: (release / "macus-build.json").chmod(0o644),
             "distribution": lambda release: (release / "releases/0.1.0/env.sh").write_text("#!/bin/sh\n"),
+            "teals NIF": lambda release: (release / "lib/teals-0.1.0/priv/native/extra.so").write_text(""),
         }
         for label, change in changes.items():
             with tempfile.TemporaryDirectory() as directory, self.subTest(change=label):

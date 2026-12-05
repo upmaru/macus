@@ -1,0 +1,465 @@
+defmodule Macus.Docker.Engine do
+  @moduledoc """
+  The nested engine's lifecycle (design decision 3 of `add-docker-engine`):
+  one engine per state, instance `engine` in the Incus project
+  `macus-docker`, created from the pinned catalog image through
+  `Opsmaru.Containers.Nested.ensure/3`.
+
+  Every mutation runs through this one process, so calls for the target
+  are serialized. `ensure/2` runs only from the owner route
+  `POST /docker/engine`:
+
+  1. load the pinned catalog entry (`Macus.Docker.EngineCatalog`); without a
+     measured one Docker is `:unavailable` and no other image is used;
+  2. connect to the guest's Incus (`:runtime_not_ready` when it cannot);
+  3. create the project when it is missing, with
+     `features.images=false`, `features.profiles=false`,
+     `features.storage.volumes=true` and `features.networks=false`;
+  4. read the shares from the runtime configuration and ensure the engine
+     with `boot.autostart=true` and one disk device per share at its guest
+     mount (`Macus.Docker.Shares.devices/1`), then bring the devices of an
+     existing engine in line;
+  5. record `docker.json` and publish the observed API range to the
+     readiness cache.
+
+  An uncertain create or start is reconciled by reading the instance, never
+  replayed. An engine created from another fingerprint than the catalog's
+  is reported as `outdated` and left unchanged. Macus never deletes the
+  engine or its project and never installs anything inside it.
+
+  `observe/1` is the read-only probe the readiness cache runs.
+  """
+
+  use GenServer
+
+  alias Macus.Configuration
+  alias Macus.Docker.{EngineCatalog, Readiness, Shares, State}
+  alias Opsmaru.Containers.Docker.Capabilities
+  alias Opsmaru.Containers.Nested
+  alias Opsmaru.Containers.Nested.{Spec, Target}
+  alias Opsmaru.Incus
+  alias Opsmaru.Incus.{Connection, Context, Error, Model, Operation, RequestContext, Response}
+
+  @project "macus-docker"
+  @instance "engine"
+  @project_config %{
+    "features.images" => "false",
+    "features.profiles" => "false",
+    "features.storage.volumes" => "true",
+    "features.networks" => "false"
+  }
+  @ensure_timeout 300_000
+  @observe_timeout 5_000
+  # The snapshot's monotonic lifetime (design decision 7).
+  @ttl 10_000
+
+  @type config :: %{
+          required(:state) => Configuration.t(),
+          required(:uid) => non_neg_integer(),
+          required(:owner_key) => String.t(),
+          optional(:incus_socket) => String.t(),
+          optional(:catalog) => (-> EngineCatalog.result()),
+          optional(:shares) => (-> {:ok, [Shares.share()]} | {:error, term()}),
+          optional(:dialer) => {module(), term()},
+          optional(:readiness) => GenServer.server() | nil,
+          optional(:ensure_timeout) => pos_integer(),
+          optional(:observe_timeout) => pos_integer(),
+          optional(:ttl) => pos_integer()
+        }
+
+  def start_link(opts) do
+    {name, opts} = Keyword.pop(opts, :name, __MODULE__)
+    GenServer.start_link(__MODULE__, Keyword.fetch!(opts, :config), name: name)
+  end
+
+  @doc """
+  Ensures the engine (see the module documentation), serialized with every
+  other lifecycle call. Returns `{:ok, status}` with `project`, `instance`,
+  `minimum`, `maximum` and `outdated`, or `{:error, reason}`.
+  """
+  @spec ensure(GenServer.server(), timeout()) :: {:ok, map()} | {:error, term()}
+  def ensure(server \\ __MODULE__, timeout \\ @ensure_timeout + 5_000),
+    do: GenServer.call(server, :ensure, timeout)
+
+  @doc "The project and instance names."
+  def project, do: @project
+  def instance, do: @instance
+
+  @impl true
+  def init(config), do: {:ok, config}
+
+  @impl true
+  def handle_call(:ensure, _from, config) do
+    if readiness = Map.get(config, :readiness), do: Readiness.clear(readiness)
+    result = run_ensure(config)
+
+    with {:ok, %{snapshot: snapshot}} <- result,
+         readiness when not is_nil(readiness) <- Map.get(config, :readiness) do
+      Readiness.put(readiness, snapshot)
+    end
+
+    {:reply, strip(result), config}
+  end
+
+  defp strip({:ok, status}), do: {:ok, Map.delete(status, :snapshot)}
+  defp strip(error), do: error
+
+  defp run_ensure(config) do
+    lifetime = RequestContext.new!(timeout: Map.get(config, :ensure_timeout, @ensure_timeout))
+    Process.put({__MODULE__, :lifetime}, lifetime)
+
+    try do
+      ensure_with(config, lifetime)
+    after
+      Process.delete({__MODULE__, :lifetime})
+    end
+  end
+
+  defp ensure_with(config, lifetime) do
+    with {:ok, catalog} <- catalog(config),
+         {:ok, base} <- connect(config),
+         base = Incus.with_context(base, lifetime),
+         :ok <- ensure_project(base),
+         {:ok, shares} <- shares(config),
+         {:ok, record} <- State.load(config.state, config.uid) |> state_error(),
+         target = target(base),
+         {:ok, existing} <- existing(target),
+         spec = spec(catalog, shares),
+         {:ok, range} <-
+           Nested.ensure(target, spec, request_context: lifetime, dialer: probe_dialer(config))
+           |> nested_error(),
+         :ok <- align_devices(target, spec.devices),
+         :ok <-
+           State.write(config.state, config.uid, %{
+             enabled: true,
+             project: @project,
+             instance: @instance,
+             catalog_id: catalog.id,
+             fingerprint: fingerprint(existing, record, catalog)
+           })
+           |> write_error() do
+      {:ok,
+       %{
+         project: @project,
+         instance: @instance,
+         minimum: range.minimum,
+         maximum: range.maximum,
+         outdated: fingerprint(existing, record, catalog) != catalog.fingerprint,
+         snapshot: snapshot(config, target(connected(base)), range, shares)
+       }}
+    end
+  end
+
+  # The engine image an existing engine came from: its recorded base image,
+  # else docker.json's record. A new engine comes from the catalog's.
+  defp fingerprint(nil, _record, catalog), do: catalog.fingerprint
+
+  defp fingerprint(%{"config" => %{"volatile.base_image" => base}}, _record, _catalog)
+       when is_binary(base),
+       do: base
+
+  defp fingerprint(_existing, %{fingerprint: recorded}, _catalog) when is_binary(recorded),
+    do: recorded
+
+  defp fingerprint(_existing, _record, catalog), do: catalog.fingerprint
+
+  @doc """
+  Observes the engine without changing anything: `{:ok, snapshot}` for a
+  running, responding engine, else `{:error, state}` with `state` one of
+  `:not_set_up`, `:invalid_state`, `:runtime_not_ready`, `:engine_missing`,
+  `:engine_stopped` and `:engine_not_ready`.
+  """
+  @spec observe(config()) :: {:ok, map()} | {:error, atom()}
+  def observe(config) do
+    lifetime = RequestContext.new!(timeout: Map.get(config, :observe_timeout, @observe_timeout))
+
+    with {:ok, %{enabled: true}} <- State.load(config.state, config.uid) |> enabled(),
+         {:ok, base} <- connect(config),
+         target = target(base),
+         scoped = %{
+           target
+           | client: Incus.with_context(base, lifetime) |> Incus.project(@project)
+         },
+         :ok <- running(scoped),
+         {:ok, range} <- readiness(target, lifetime, config),
+         {:ok, shares} <- shares(config) do
+      {:ok, snapshot(config, target, range, shares)}
+    end
+  end
+
+  defp enabled({:ok, %{enabled: true} = record}), do: {:ok, record}
+  defp enabled({:ok, _}), do: {:error, :not_set_up}
+  defp enabled({:error, _}), do: {:error, :invalid_state}
+
+  defp running(target) do
+    case Incus.call(target.client, "GetInstance", %{"name" => target.instance}) do
+      {:ok, %Response{metadata: %Model{data: %{"status" => "Running"}}}} -> :ok
+      {:ok, %Response{metadata: %Model{data: %{"status" => _}}}} -> {:error, :engine_stopped}
+      {:error, %Error{http_status: 404}} -> {:error, :engine_missing}
+      _ -> {:error, :runtime_not_ready}
+    end
+  end
+
+  defp readiness(target, lifetime, config) do
+    case Nested.readiness(target, request_context: lifetime, dialer: probe_dialer(config)) do
+      {:ok, range} -> {:ok, range}
+      {:error, %Error{http_status: 404}} -> {:error, :engine_missing}
+      _ -> {:error, :engine_not_ready}
+    end
+  end
+
+  defp snapshot(config, target, range, shares) do
+    expires_at = System.monotonic_time(:millisecond) + Map.get(config, :ttl, @ttl)
+
+    %{
+      target: target,
+      dialer: dialer(config),
+      shares: shares,
+      capabilities: %Capabilities{
+        target: target,
+        minimum: range.minimum,
+        maximum: range.maximum,
+        expires_at: expires_at
+      }
+    }
+  end
+
+  # --- Backend --------------------------------------------------------------
+
+  @doc false
+  def connection(config) do
+    socket =
+      Map.get_lazy(config, :incus_socket, fn -> Configuration.incus_socket(config.state) end)
+
+    owner = {:macus, config.owner_key}
+    connection = Connection.unix!(socket, owner: owner)
+
+    context =
+      Context.new!(
+        owner: owner,
+        identity: {:macus, :docker},
+        ready?: fn -> match?({:ok, _}, File.lstat(socket)) end
+      )
+
+    {connection, context}
+  end
+
+  defp connect(config) do
+    {connection, context} = connection(config)
+
+    case Incus.connect(connection, context) do
+      {:ok, client} -> {:ok, client}
+      {:error, _} -> {:error, :runtime_not_ready}
+    end
+  rescue
+    _ -> {:error, :runtime_not_ready}
+  end
+
+  # The base client without the request context, as targets keep it.
+  defp connected(client),
+    do: %{client | connection: %{client.connection | request_context: nil}}
+
+  defp target(base),
+    do: %Target{client: base |> connected() |> Incus.project(@project), instance: @instance}
+
+  # The exec bridge dialer for the helper the pinned engine image installs.
+  defp dialer(config) do
+    Map.get_lazy(config, :dialer, fn ->
+      case catalog(config) do
+        {:ok, catalog} -> Macus.Docker.Dialer.dialer(catalog.helper_path, config[:readiness])
+        {:error, _} -> Macus.Docker.Dialer.dialer(nil, config[:readiness])
+      end
+    end)
+  end
+
+  # Lifecycle and readiness probes report their own dial failures; only
+  # client requests (the snapshot's dialer) invalidate readiness.
+  defp probe_dialer(config), do: Macus.Docker.Dialer.probe(dialer(config))
+
+  defp catalog(config) do
+    loader = Map.get(config, :catalog, &EngineCatalog.current/0)
+
+    case loader.() do
+      {:ok, %EngineCatalog{} = catalog} -> {:ok, catalog}
+      _ -> {:error, :unavailable}
+    end
+  end
+
+  defp shares(config) do
+    loader = Map.get(config, :shares, fn -> runtime_shares(config) end)
+
+    case loader.() do
+      {:ok, shares} when is_list(shares) -> {:ok, shares}
+      _ -> {:error, :runtime_not_ready}
+    end
+  end
+
+  @doc false
+  # The shares of the runtime configuration, read from the private Swift
+  # socket.
+  def runtime_shares(config) do
+    with {:ok, client} <- Macus.Runtime.Client.new(config.state, config.uid),
+         {:ok, %{status: 200, body: body}} <-
+           Macus.Runtime.Client.request(client, "GET", "/v1/runtime/config", "",
+             timeout_ms: 5_000
+           ),
+         {:ok, %{"shares" => shares}} <- Jason.decode(body) do
+      {:ok, Shares.parse(shares)}
+    else
+      _ -> {:error, :runtime_not_ready}
+    end
+  end
+
+  # Library errors as the owner route reports them: an outcome Incus did
+  # not confirm is `:uncertain` (the next ensure reads the instance), a
+  # failed operation `:operation_failed`, an instance another feature owns
+  # `:foreign_instance`; the engine's own answers pass through.
+  defp nested_error({:ok, range}), do: {:ok, range}
+  defp nested_error({:error, %Error{kind: :uncertain}}), do: {:error, :uncertain}
+  defp nested_error({:error, %Error{kind: :operation_failed}}), do: {:error, :operation_failed}
+
+  defp nested_error({:error, %Error{http_status: status}}) when status in 500..599,
+    do: {:error, :uncertain}
+
+  defp nested_error({:error, %Error{}}), do: {:error, :runtime_not_ready}
+  defp nested_error({:error, reason}), do: {:error, reason}
+
+  defp state_error({:ok, record}), do: {:ok, record}
+  defp state_error({:error, _}), do: {:error, :invalid_state}
+
+  defp write_error(:ok), do: :ok
+  defp write_error(_), do: {:error, :state_unwritable}
+
+  defp spec(catalog, shares) do
+    %Spec{
+      source: EngineCatalog.spec_source(catalog),
+      profiles: ["default"],
+      config: %{"boot.autostart" => "true"},
+      devices: Shares.devices(shares)
+    }
+  end
+
+  # --- Project --------------------------------------------------------------
+
+  defp ensure_project(base) do
+    case Incus.call(base, "GetProject", %{"name" => @project}) do
+      {:ok, %Response{}} ->
+        :ok
+
+      {:error, %Error{http_status: 404}} ->
+        create_project(base)
+
+      _ ->
+        {:error, :runtime_not_ready}
+    end
+  end
+
+  defp create_project(base) do
+    body = %{
+      "name" => @project,
+      "description" => "Macus Docker engine",
+      "config" => @project_config
+    }
+
+    case Incus.call(base, "CreateProject", %{}, body: body) do
+      {:ok, %Response{} = response} ->
+        settle(base, response, fn -> project_exists(base) end)
+
+      {:error, %Error{http_status: 409}} ->
+        :ok
+
+      # The create may have been applied: observe instead of replaying.
+      {:error, _} ->
+        project_exists(base)
+    end
+  end
+
+  defp project_exists(base) do
+    case Incus.call(base, "GetProject", %{"name" => @project}) do
+      {:ok, %Response{}} -> :ok
+      _ -> {:error, :uncertain}
+    end
+  end
+
+  # --- Engine ---------------------------------------------------------------
+
+  defp existing(%Target{} = target) do
+    case Incus.call(scoped(target), "GetInstance", %{"name" => target.instance}) do
+      {:ok, %Response{metadata: %Model{data: instance}}} -> {:ok, instance}
+      {:error, %Error{http_status: 404}} -> {:ok, nil}
+      _ -> {:error, :runtime_not_ready}
+    end
+  end
+
+  # The engine's share devices follow the configured shares: missing ones
+  # are added, changed ones replaced and removed shares' devices dropped.
+  # Other devices are left as they are.
+  defp align_devices(%Target{} = target, wanted) do
+    client = scoped(target)
+
+    with {:ok, %Response{metadata: %Model{data: instance}}} <-
+           Incus.call(client, "GetInstance", %{"name" => target.instance}) do
+      current = Map.get(instance, "devices", %{})
+
+      ours =
+        for {name, device} <- current,
+            share_device?(name),
+            into: %{},
+            do: {name, device}
+
+      if ours == wanted do
+        :ok
+      else
+        devices = current |> Map.drop(Map.keys(ours)) |> Map.merge(wanted)
+
+        case Incus.call(client, "UpdateInstance", %{"name" => target.instance},
+               body: Map.put(instance, "devices", devices)
+             ) do
+          {:ok, %Response{} = response} ->
+            settle(client, response, fn -> devices_confirmed(client, target, wanted) end)
+
+          _ ->
+            {:error, :devices_not_updated}
+        end
+      end
+    else
+      _ -> {:error, :runtime_not_ready}
+    end
+  end
+
+  # After an unconfirmed update: done only if the engine now carries
+  # exactly the wanted share devices.
+  defp devices_confirmed(client, target, wanted) do
+    case Incus.call(client, "GetInstance", %{"name" => target.instance}) do
+      {:ok, %Response{metadata: %Model{data: %{"devices" => devices}}}} when is_map(devices) ->
+        ours = for {name, device} <- devices, share_device?(name), into: %{}, do: {name, device}
+        if ours == wanted, do: :ok, else: {:error, :uncertain}
+
+      _ ->
+        {:error, :uncertain}
+    end
+  end
+
+  defp share_device?(name), do: String.starts_with?(name, "macus-share-")
+
+  # The engine client with this call's request context (the target keeps
+  # none, so the relay's stream deadline bounds streams instead).
+  defp scoped(%Target{client: client}) do
+    case Process.get({__MODULE__, :lifetime}) do
+      nil -> client
+      lifetime -> Incus.with_context(client, lifetime)
+    end
+  end
+
+  defp settle(client, %Response{type: "async"} = response, observe) do
+    with {:ok, operation} <- Operation.from_response(client, response),
+         {:ok, _} <- Operation.wait(operation, timeout: 60_000) do
+      :ok
+    else
+      {:error, %Error{kind: :operation_failed}} -> {:error, :operation_failed}
+      _ -> observe.()
+    end
+  end
+
+  defp settle(_client, %Response{}, _observe), do: :ok
+end
