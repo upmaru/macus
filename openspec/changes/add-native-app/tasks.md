@@ -5,7 +5,7 @@ Planning only. All tasks remain unchecked until implementation and their specifi
 ## 1. Project rules and package
 
 - [ ] 1.1 Update `AGENTS.md` and `openspec/config.yaml`: the runtime, services and installation stay headless and never require an application; an optional client application is allowed; cross-platform requirements stay excluded; `/live` is a public route. Verify strict OpenSpec validation passes.
-- [ ] 1.2 Add the `MacusAppCore` library and `MacusApp` executable targets and the exactly pinned SwiftTerm dependency (linked only into `MacusApp`). Verify `swift build` of `macus` links no SwiftUI, AppKit or SwiftTerm symbol, and extend `Integration/scripts/check.sh` to build and test the new targets with warnings as errors and swift-format.
+- [ ] 1.2 Add the `MacusAppCore` library and `MacusApp` executable targets and the exactly pinned SwiftTerm dependency (linked only into `MacusApp`). Verify `swift build` of `macus` links no SwiftUI, AppKit or SwiftTerm symbol, that `MacusAppCore` and `MacusApp` reference no `VZ` symbol, and extend `Integration/scripts/check.sh` to build and test the new targets with warnings as errors and swift-format.
 - [ ] 1.3 Make public in `Macus` what the app reuses: endpoint discovery, the pinning delegate, bound trust token issuance and revocation, gateway trust lookup, and, once `add-gateway-access-log` is merged, the reading and following surface of `GatewayAccessLog` (with a follow API that does not depend on the CLI's signal handling). Verify existing tests pass unchanged.
 
 ## 2. Live channel in the server
@@ -25,7 +25,7 @@ Planning only. All tasks remain unchecked until implementation and their specifi
 ## 3. Runtime state stream in the Swift daemon
 
 - [ ] 3.1 Add `GET /v1/runtime/events` to the private control API: full status on connect, one line per `RuntimeState` transition, a keep-alive comment every 30 s, at most 8 readers. Verify each transition is emitted once, the reader bound, release of a disconnected reader, and that the route is absent from the public `/runtime` API.
-- [ ] 3.2 Add the streaming read to `Macus.Runtime.Client` and the runtime observer. Verify reconnection after the daemon restarts and `unavailable` while `runtime.sock` is absent.
+- [ ] 3.2 Add the streaming read to `Macus.Runtime.Client` and the runtime observer, which adds the Incus version (`GET /1.0`) and CPU, memory and disk figures (`GET /1.0/resources`) each time the runtime becomes ready. Verify reconnection after the daemon restarts, `unavailable` while `runtime.sock` is absent, and a failed Incus read pushed as `unavailable` for those figures only.
 
 ## 4. App connection and identity
 

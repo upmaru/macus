@@ -39,7 +39,7 @@ Targets:
 - `MacusAppCore` (library): discovery, channel client, native transport, exec, log tailing, and `@Observable` view models. Depends on `Macus`. No SwiftUI or AppKit, so it is unit-testable.
 - `MacusApp` (executable): SwiftUI scenes and views, plus the SwiftTerm view. Depends on `MacusAppCore`.
 
-`Macus` and `MacusCommand` gain no dependency on either. VZ code stays in `Sources/Macus/Virtualization` and the app never calls it.
+`Macus` and `MacusCommand` gain no dependency on either. VZ code stays in `Sources/Macus/Virtualization` and the app never calls it. `MacusAppCore` depends on the whole `Macus` target, so the app binary does link Virtualization.framework; the promise is that it never uses it (no VM is created, started or configured from the app), checked by a test that the app targets reference no `VZ` symbol. Splitting a client-only library out of `Macus` so the app does not link the framework at all is left for later.
 
 ### 2. Client of the public gateway only
 
@@ -126,7 +126,7 @@ If the certificate is later removed from trust, the socket closes. The app retur
 
 A `NavigationSplitView` with three sidebar entries.
 
-- **Overview.** The `runtime` topic. Three distinct conditions: server not reachable, server up with runtime absent/stopped/booting/failed (with the failure reason), runtime ready (state, uptime, Incus version, CPUs, memory, disk, endpoint URL). No controls.
+- **Overview.** The `runtime` topic. Three distinct conditions: server not reachable, server up with runtime absent/stopped/booting/failed (with the failure reason), runtime ready (state, uptime and endpoint URL from the runtime status; Incus version from `GET /1.0` and CPUs, memory and disk from `GET /1.0/resources`). The runtime status carries no Incus or resource figures, so the `runtime` observer reads those two Incus routes once each time the runtime becomes ready and adds them to the status it pushes; a figure whose read failed is pushed as `unavailable` with the reason and shown that way, never left blank or stale. No controls.
 - **Instances.** The `instances` topic. Columns: name, project, type (container/VM), status, image. Addresses and resource use change without a lifecycle event, so they are shown in the instance detail, from its live snapshot, not in the list.
 - **Instance detail.** *Summary*, *Processes* (joins `instance:PROJECT:NAME` while visible, leaves when hidden), *Terminal*.
 - **Access log.** Decision 9.
