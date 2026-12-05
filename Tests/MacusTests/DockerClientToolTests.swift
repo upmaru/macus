@@ -51,6 +51,22 @@ struct DockerClientToolTests {
         atPath: fixture.configuration.appendingPathComponent("config.json").path))
   }
 
+  @Test func diagnosticsReadInstalledHomebrewDockerOutsidePATH() async throws {
+    let fixture = try DockerToolFixture()
+    defer { fixture.clean() }
+    let binary = fixture.prefix.appendingPathComponent("bin/docker")
+    try FileManager.default.createDirectory(
+      at: binary.deletingLastPathComponent(), withIntermediateDirectories: true)
+    try FileManager.default.copyItem(at: fixture.template, to: binary)
+
+    let observed = try await fixture.tools.observe(override: nil, timeout: 5)
+
+    #expect(observed?.executable == binary.path)
+    #expect(observed?.cliVersion.version == "29.10.0")
+    #expect(try fixture.brewCommands() == ["--prefix docker"])
+    #expect(!FileManager.default.fileExists(atPath: fixture.configuration.path))
+  }
+
   @Test func missingCLIWithoutHomebrewIsReported() async throws {
     let fixture = try DockerToolFixture()
     defer { fixture.clean() }

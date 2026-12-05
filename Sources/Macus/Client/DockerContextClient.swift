@@ -88,9 +88,9 @@ struct DockerContextClient: Sendable {
     let previous = try existing.map { try backup($0, in: stage) }
     try GatewayDocument.writeExclusive(
       try await enrollment.certificate(endpoint, timeout: tools.limit(timeout)), to: stage.ca)
-    let credential = try await stage.generate(runner: tools.runner, timeout: tools.limit(timeout))
+    let credential = try await stage.generate(runner: tools.runner) { try tools.limit(timeout) }
     let issued = try trustTokens.issueBound(
-      name: "docker-context-\(name)", addresses: [String(address.dropFirst("tcp://".count))],
+      name: "docker-context", addresses: [String(address.dropFirst("tcp://".count))],
       serverFingerprint: endpoint.fingerprint, clientFingerprint: credential.fingerprint,
       expiresAt: Date().addingTimeInterval(TimeInterval(IncusClientService.enrollmentLifetime)),
       scope: .docker)
@@ -264,7 +264,7 @@ struct DockerContextClient: Sendable {
   }
 
   static func validateName(_ name: String) throws {
-    guard name != "default", name.utf8.count <= 64,
+    guard name != "default",
       name.wholeMatch(of: /[A-Za-z0-9][A-Za-z0-9_.+-]+/) != nil
     else {
       throw RuntimeError(.invalidRequest, "--docker-context requires a valid named Docker context")

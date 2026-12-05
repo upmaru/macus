@@ -18,7 +18,7 @@ struct DockerCredentialStage: Sendable {
     directory = url
   }
 
-  func generate(runner: any LocalCommandRunner, timeout: Int) async throws -> (
+  func generate(runner: any LocalCommandRunner, timeout: () throws -> Int) async throws -> (
     identity: URLCredential, fingerprint: String
   ) {
     let result = try await runner.run(
@@ -28,7 +28,7 @@ struct DockerCredentialStage: Sendable {
         "-pkeyopt", "ec_param_enc:named_curve", "-sha384", "-keyout", key.path, "-out",
         certificate.path, "-days", "3650", "-subj", "/CN=Macus Docker",
         "-addext", "extendedKeyUsage=clientAuth",
-      ], environment: ["PATH": "/usr/bin:/bin"], timeout: timeout, input: Data())
+      ], environment: ["PATH": "/usr/bin:/bin"], timeout: try timeout(), input: Data())
     guard result.status == 0, chmod(key.path, 0o600) == 0, chmod(certificate.path, 0o600) == 0,
       try GatewayEndpoint.readPrivate(key) != nil,
       let certData = try GatewayEndpoint.readPrivate(certificate),
@@ -43,7 +43,7 @@ struct DockerCredentialStage: Sendable {
       arguments: [
         "pkcs12", "-export", "-inkey", key.path, "-in", self.certificate.path, "-passout", "stdin",
         "-certpbe", "PBE-SHA1-3DES", "-keypbe", "PBE-SHA1-3DES", "-macalg", "sha1",
-      ], environment: ["PATH": "/usr/bin:/bin"], timeout: timeout,
+      ], environment: ["PATH": "/usr/bin:/bin"], timeout: try timeout(),
       input: Data((password + "\n").utf8))
     let options: [String: Any] = [
       kSecImportExportPassphrase as String: password,

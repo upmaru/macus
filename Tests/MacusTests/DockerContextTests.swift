@@ -8,7 +8,7 @@ struct DockerContextTests {
   @Test func enrollmentPresentsGeneratedClientCertificateWithoutBearer() async throws {
     let stage = try DockerCredentialStage()
     defer { stage.cleanup() }
-    let credential = try await stage.generate(runner: ProcessCommandRunner(), timeout: 5)
+    let credential = try await stage.generate(runner: ProcessCommandRunner()) { 5 }
     let gateway = try ScriptedGateway(clientFingerprint: credential.fingerprint) { _, _, _ in
       mustJSON(200, [:])
     }
@@ -23,6 +23,24 @@ struct DockerContextTests {
     #expect(request.path == "/1.0/certificates")
     #expect(request.headers["authorization"] == nil)
     #expect(try jsonObject(request.body)["trust_token"] as? String == "fixture-bound-token")
+  }
+
+  @Test func certificateGenerationChecksTimeAgainBeforeExport() async throws {
+    let stage = try DockerCredentialStage()
+    defer { stage.cleanup() }
+    var calls = 0
+    do {
+      _ = try await stage.generate(runner: ProcessCommandRunner()) {
+        calls += 1
+        guard calls == 1 else { throw RuntimeError(.timeout, "Fixture deadline") }
+        return 5
+      }
+      Issue.record("Expected expired deadline before exporting the identity")
+    } catch let error as RuntimeError {
+      #expect(error.code == .timeout)
+    }
+    #expect(calls == 2)
+    #expect(try GatewayEndpoint.readPrivate(stage.certificate) != nil)
   }
 
   @Test func cliSetsUpDockerThenReportsStatusAndDoctor() async throws {
@@ -80,6 +98,27 @@ struct DockerContextTests {
     #expect(doctor.output.contains("1.57"))
     #expect(fixture.gateway.requests().filter { $0.method == "POST" }.count == 1)
     #expect(try fixture.contextConfiguration() == fixture.originalConfiguration)
+  }
+
+  @Test func cliAcceptsDockerContextNamesWithPlusSigns() async throws {
+    let fixture = try DockerContextFixture(name: "team+macus")
+    defer { fixture.remove() }
+    fixture.gateway.responder = { _, path, _ in
+      if path == "/runtime/status" { return mustJSON(200, publicStatus(state: "ready")) }
+      return mustJSON(200, ["minimum": "1.24", "maximum": "1.57", "outdated": false])
+    }
+    let capture = StartCapture()
+    let command = [
+      "--json", "docker", "setup", "--docker-cli", fixture.executable.path,
+      "--docker-context", fixture.name,
+    ]
+
+    #expect(await fixture.cli(command, capture) == 0, "\(capture.error)")
+    #expect(await fixture.enrollment.enrollments == 1)
+    #expect(try jsonObject(Data(capture.output.utf8))["context"] as? String == fixture.name)
+    #expect(
+      try fixture.commandLog().contains(
+        "--context team+macus version --format {{.Server.APIVersion}}"))
   }
 
   @Test func startWithDockerConnectsIncusBeforeVerifyingTheDockerContext() async throws {
@@ -262,6 +301,7 @@ struct DockerContextTests {
 }
 
 private struct DockerContextFixture {
+  let name: String
   let gateway: ScriptedGateway
   let directory: URL
   let configuration: URL
@@ -274,7 +314,8 @@ private struct DockerContextFixture {
   let enrollment: FixtureDockerEnrollment
   let originalConfiguration = Data("{\"currentContext\":\"other\"}\n".utf8)
 
-  init() throws {
+  init(name: String = "macus") throws {
+    self.name = name
     gateway = try ScriptedGateway { _, _, _ in mustJSON(200, publicStatus(state: "ready")) }
     directory = gateway.directory
     configuration = directory.appendingPathComponent("docker-conf", isDirectory: true)
@@ -284,7 +325,7 @@ private struct DockerContextFixture {
     failNextVersion = directory.appendingPathComponent("fail-next-version")
     log = directory.appendingPathComponent("docker.log")
     tls = configuration.appendingPathComponent(
-      "contexts/tls/\(GatewayDocument.sha256Hex("macus"))", isDirectory: true)
+      "contexts/tls/\(GatewayDocument.sha256Hex(name))", isDirectory: true)
     let base64 = gateway.identity.certificate.base64EncodedString(
       options: [.lineLength64Characters, .endLineWithLineFeed])
     enrollment = FixtureDockerEnrollment(
@@ -308,6 +349,7 @@ private struct DockerContextFixture {
       "FIXTURE_FAIL_NEXT_VERSION": failNextVersion.path,
       "FIXTURE_TLS": tls.path,
       "FIXTURE_LOG": log.path,
+      "FIXTURE_NAME": name,
     ]
   }
 
@@ -329,7 +371,7 @@ private struct DockerContextFixture {
     let tools = DockerClientTools(
       runner: ProcessCommandRunner(), environment: environment, homeDirectory: directory)
     return try await DockerContextClient(tools: tools, enrollment: enrollment).setup(
-      name: "macus", executable: executable.path, setDefault: setDefault,
+      name: name, executable: executable.path, setDefault: setDefault,
       endpoint: GatewayEndpoint.discover(stateDirectory: directory), directory: directory,
       timeout: 8)
   }
@@ -374,12 +416,12 @@ private struct DockerContextFixture {
     if [ "$1" = --version ]; then printf 'Docker version 29.10.0\\n'; exit 0; fi
     case "$1/$2" in
       context/ls)
-        if [ -f "$FIXTURE_ENDPOINT" ]; then printf '%s\\n' macus; fi ;;
+        if [ -f "$FIXTURE_ENDPOINT" ]; then printf '%s\\n' "$FIXTURE_NAME"; fi ;;
       context/inspect)
         endpoint=$(cat "$FIXTURE_ENDPOINT")
-        printf '{"Name":"macus","Endpoints":{"docker":{"Host":"%s","SkipTLSVerify":false}},"Storage":{"TLSPath":"%s"}}\\n' "$endpoint" "$FIXTURE_TLS" ;;
+        printf '{"Name":"%s","Endpoints":{"docker":{"Host":"%s","SkipTLSVerify":false}},"Storage":{"TLSPath":"%s"}}\\n' "$FIXTURE_NAME" "$endpoint" "$FIXTURE_TLS" ;;
       context/create|context/update)
-        [ "$3" = "--docker" ]; [ "$5" = "macus" ]
+        [ "$3" = "--docker" ]; [ "$5" = "$FIXTURE_NAME" ]
         rm -rf "$FIXTURE_TLS/docker"
         if [ "$2" = "update" ] && [ -f "$FIXTURE_FAIL_NEXT_UPDATE" ]; then
           rm "$FIXTURE_FAIL_NEXT_UPDATE"
@@ -398,7 +440,8 @@ private struct DockerContextFixture {
           esac
         done ;;
       context/use) ;;
-      --context/macus)
+      --context/*)
+        [ "$2" = "$FIXTURE_NAME" ]
         [ "$3" = version ]; [ -s "$FIXTURE_TLS/docker/key.pem" ]
         if [ -f "$FIXTURE_FAIL_NEXT_VERSION" ]; then
           rm "$FIXTURE_FAIL_NEXT_VERSION"

@@ -86,7 +86,16 @@ struct DockerClientTools: Sendable {
 
   /// Used by status and doctor. This reads versions without installing or linking anything.
   func observe(override: String?, timeout: Int) async throws -> DockerToolchain? {
-    guard let path = try discover(override: override) else { return nil }
+    let path: String
+    if let executable = try discover(override: override) {
+      path = executable
+    } else if let brew = brewExecutable(environment: environment),
+      let executable = try await brewBinary("docker", brew: brew, timeout: timeout)
+    {
+      path = executable
+    } else {
+      return nil
+    }
     let cliVersion = try await version(path, arguments: ["--version"], timeout: timeout)
     var plugins: [DockerPlugin: DockerToolVersion] = [:]
     for plugin in DockerPlugin.allCases {

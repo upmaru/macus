@@ -187,6 +187,8 @@ struct DockerAdministration: Sendable {
       } catch let error as RuntimeError {
         warnings.append(error.message)
       }
+    } else {
+      warnings.append("Docker CLI was not found.")
     }
     warnings += overrideWarnings(name: options.name, expectedAddress: expectedAddress)
     return DockerReport(
