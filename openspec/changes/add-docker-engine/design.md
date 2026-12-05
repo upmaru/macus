@@ -44,14 +44,14 @@ Two issues remain open: an intermittent stdin write stall that can leave a parti
 - Unmodified `docker`, `docker compose` and `docker buildx` (Docker driver) work against Macus at the library's pinned versions, through the same authenticated gateway as Incus.
 - Docker access is a separately revocable credential. It never widens Incus, runtime or MCP access.
 - Docker is opt-in. Enabling it never changes Incus behaviour, and a Docker failure never makes the Incus gateway unavailable.
-- Containers started with `docker run` are Incus OCI application containers that Incus tooling can list, limit, snapshot and audit. The nested engine runs only image and build work, and Compose projects (decision 12).
+- Containers started with `docker run` are Incus OCI application containers that Incus tooling can list, limit, snapshot and audit, whenever the native engine can run them. The nested engine runs image and build work, and the containers native cannot run yet, such as Compose projects (decision 12).
 - Setup follows the Incus client model: standard client commands, no hand-written client configuration, conflicts refused, isolation through environment variables.
 
 **Non-Goals:**
 
 - Forwarding Docker published ports (`-p`) to macOS. This stays in the existing future scope for transparent service exposure.
 - A shared image store with Incus without copies, native image pull, build or push, Swarm, plugins, or rootless and multi-tenant isolation between Docker clients.
-- Native support for what the library's native engine refuses (stdin attach and TTY for the main process, published ports, user networks, named volumes on native containers, restart policies other than `no`). Those creates are refused, never moved to the nested engine.
+- Native support for what the library's native engine refuses (stdin attach and TTY for the main process, published ports, user networks, named volumes on native containers, restart policies other than `no`). Those creates run in the nested engine.
 - Installing dockerd inside a running instance, or building an engine image on the user's machine.
 - Docker on a Unix socket, `DOCKER_HOST` path prefixes, or a second TCP port. See decision 1.
 - A command that removes the engine. Its project stays an ordinary Incus project that the user can inspect or delete with `incus`.
@@ -216,15 +216,16 @@ The gateway stays one Ranch listener on the same port, certificate files, trust 
 
 ### 12. Containers run natively on Incus; the nested engine keeps images and builds
 
-Containers run as Incus OCI application containers through the native engine of `opsmaru_containers` (upmaru/opsmaru-containers#11, change `add-native-oci-engine`). Docker's image work has no Incus equivalent, so the nested engine stays the image store and build engine. This replaces the earlier non-goal "a native OCI engine on Incus application containers": the owner decided on 2026-12-05 that Docker containers run directly on Incus, and that the nested engine is only for builds.
+Containers run as Incus OCI application containers through the native engine of `opsmaru_containers` (upmaru/opsmaru-containers#11, change `add-native-oci-engine`). Docker's image work has no Incus equivalent, so the nested engine stays the image store and build engine, and it also runs the containers the native engine cannot. This replaces the earlier non-goal "a native OCI engine on Incus application containers": the owner decided on 2026-12-05 that Docker containers run directly on Incus, and that the nested engine is only for builds.
 
 - **Native project.** `macus-containers`, separate from the engine's `macus-docker` as the library requires, through the same Incus connection, owner and identity. The server creates it with `features.images=true` (handed-off images live there), `features.profiles=true`, `features.storage.volumes=true` and `features.networks=false`. Its `default` profile has a root disk on the default pool with `size=1GiB` and an `eth0` NIC on the default project's bridge. The guest's ZFS pool reserves each root up front when `volume.zfs.reserve_space` is set, so the root size is bounded; a container that needs more sets `--storage-opt size=` or the owner edits the profile with `incus`.
-- **Choice.** `Macus.Docker.select_engine/2` returns `:native` for every `POST /containers/create` except one that carries the `com.docker.compose.project` label, which stays nested. A create routed to native that the native engine cannot honour is refused by the library with a Docker-shaped 400 naming each field. Macus never moves it to the nested engine.
+- **Choice: native when eligible, nested otherwise.** `Macus.Docker.select_engine/2` returns `:native` for a `POST /containers/create` that `Opsmaru.Containers.Native.eligibility/1` accepts and that carries no `com.docker.compose.project` label, and `:nested` for every other create: Compose projects, `-it`, `-p`, user networks, named volumes and anything else the native engine cannot honour. The owner chose this on 2026-12-05 so that every Docker workflow keeps working while the native engine grows. The choice is made once at create and recorded by the engine that owns the container, so later routes follow it.
 - **Images.** Pull, build, tag, push, image listing and BuildKit go to dockerd. A native create hands the image from dockerd to the native project once per image ID (skopeo and umoci in the engine image, decision 3). A scheduled `Native.prune_images/2` under the Docker supervisor removes Incus copies no native instance uses, and `Native.reap/2` removes stopped `--rm` containers whose client went away.
-- **Init shim.** Every native container runs the library's init shim. The Macus release builds it for linux/arm64 with the pinned Go toolchain from the locked package's `priv/native_init`, checks its SHA-256 against the library's list, ships it in the release and records the digest in `macus-build.json`. `Native.Target.new/3` reads it once at server start. A missing or unlisted shim leaves native containers unavailable, and creates routed to native get a Docker-shaped 503; they are not sent to nested.
+- **Init shim.** Every native container runs the library's init shim. The Macus release builds it for linux/arm64 with the pinned Go toolchain from the locked package's `priv/native_init`, checks its SHA-256 against the library's list, ships it in the release and records the digest in `macus-build.json`. `Native.Target.new/3` reads it once at server start. A missing or unlisted shim leaves the native engine unavailable, so every create runs nested and the server logs why.
 - **Creates and renames are serialized per target.** Names are unique across engines, so the Docker router serializes `POST /containers/create` and `POST /containers/{id}/rename` per target through one server process, as engine lifecycle calls are.
 - **Until the release.** Macus locks `opsmaru_containers` 0.3.0, which has no native engine. Until the release with the native engine is locked (task 3.10), every container runs nested. Hardware acceptance (task 5.3) runs only with native containers.
-- **Rejected: native when eligible, nested otherwise.** A create would land in a different engine from the next one, with different visibility and isolation, without the user asking. The library's design rejects that fallback for the same reason.
+- **Visibility.** A nested container does not appear in `incus list`. `docker inspect` and `docker ps` show both engines, and `docs/docker.md` lists what sends a create to the nested engine, so a user who wants a container on Incus knows which flags to drop.
+- **Rejected: native only, refusing the rest.** It matched the library's no-fallback default, but would break `docker run -it`, `-p` and Compose until the native engine supports them.
 
 ## Risks / Trade-offs
 
@@ -237,7 +238,7 @@ Containers run as Incus OCI application containers through the native engine of 
 - **[Native code]** → A fault in `teals`'s native code stops the whole server, not one connection.
 - **[Revoking raw streams]** → After takeover, a raw relay runs in a library-owned process that holds the connection. The task 1.2 spike found that killing the Cowboy request process did not end it. Macus needs a handle from `opsmaru_containers` before task 3.2.
 - **[CLI version drift]** → Homebrew's `docker` formula moves faster than the pins. Negotiation keeps it working within the API range, and status reports the drift. Acceptance remains pin-specific.
-- **[Native differences]** → Native containers always run under an init, keep logs inside the container's root disk, store each image a second time in Incus and refuse `-it`, `-p`, user networks and named volumes. `docs/docker.md` lists the differences the library records, and the refused fields are named in each error.
+- **[Native differences]** → Native containers always run under an init, keep logs inside the container's root disk and store each image a second time in Incus. Creates with `-it`, `-p`, user networks or named volumes run nested and do not appear in `incus list`. `docs/docker.md` lists both.
 - **[No port forwarding]** → `-p` publishes inside the engine only. Documentation says so prominently, and service exposure stays future scope.
 
 ## Migration / Rollback

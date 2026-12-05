@@ -131,7 +131,7 @@ The bind source callback SHALL accept only absolute, normalized macOS paths insi
 
 ### Requirement: Native containers
 
-Once Macus locks an `opsmaru_containers` release with the native engine, container creates SHALL run as Incus OCI application containers in the project `macus-containers`, through `select_engine/2`, except creates labelled with `com.docker.compose.project`, which SHALL run in the nested engine. A create routed to native that the native engine cannot honour SHALL be refused with a Docker-shaped error naming each field, and MUST NOT be sent to the nested engine. Images and builds SHALL stay in the nested engine. The native project SHALL be separate from the engine's project and share its Incus connection, owner and identity. The release SHALL ship the library's init shim for linux/arm64, built from the locked package and checked against the library's digest, and SHALL record its digest in `macus-build.json`. Without a verified shim, creates routed to native SHALL get a Docker-shaped 503. Container creates and renames SHALL be serialized per target. Until that release is locked, every container SHALL run in the nested engine.
+Once Macus locks an `opsmaru_containers` release with the native engine, a container create that the native engine can honour (`Native.eligibility/1`) and that carries no `com.docker.compose.project` label SHALL run as an Incus OCI application container in the project `macus-containers`, through `select_engine/2`. Every other create SHALL run in the nested engine. Images and builds SHALL stay in the nested engine. The native project SHALL be separate from the engine's project and share its Incus connection, owner and identity. The release SHALL ship the library's init shim for linux/arm64, built from the locked package and checked against the library's digest, and SHALL record its digest in `macus-build.json`. Without a verified shim, creates SHALL run in the nested engine. Container creates and renames SHALL be serialized per target. Until that release is locked, every container SHALL run in the nested engine.
 
 #### Scenario: docker run on Incus
 
@@ -146,7 +146,7 @@ Once Macus locks an `opsmaru_containers` release with the native engine, contain
 #### Scenario: Create native cannot honour
 
 - **WHEN** `docker run -it ubuntu bash` runs with the native engine available
-- **THEN** the create is refused with a Docker-shaped 400 naming the stdin and TTY fields, and nothing is created in either engine
+- **THEN** the container runs in the nested engine and the session is interactive
 
 #### Scenario: Build then run
 
@@ -205,7 +205,7 @@ Unit, protocol and fixture tests SHALL run without a VM and MUST NOT be reported
 - Compose up and down
 - a bind mount inside a share, for a native and a nested container
 - refusal outside a share
-- a native `docker run`, `exec`, `logs -f`, `stop` and `rm`, a refused native create, and a Compose project kept nested
+- a native `docker run`, `exec`, `logs -f`, `stop` and `rm`, an interactive `docker run -it` kept nested, and a Compose project kept nested
 - scope refusal in both directions, and certificate revocation ending an active stream
 - Incus, runtime and MCP behaviour on `teals`
 - engine survival across a runtime restart
