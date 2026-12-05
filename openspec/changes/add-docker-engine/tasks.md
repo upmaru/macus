@@ -45,7 +45,9 @@
 ## 2. Engine image and catalog
 
 - [ ] 2.1 Add the engine image build to the appliance image pipeline: Debian 13 arm64, Docker Engine 29.10.0 and the bridge helper from the library release. Record the Incus fingerprint, Docker version, helper digest, source revision and attestation. Verify with the pipeline's image verification. No catalog entry is written until a measured image exists.
+  - Build added on 2026-12-05 in upmaru/macus-appliance change `add-docker-engine-image` (`engine.toml`, `engine-image.yml`): Debian 13 arm64, Docker 29.10.0, containerd, Buildx, skopeo and umoci for the native OCI handoff, and the helper built from opsmaru-containers `v0.3.0` (`5dc4509`) with Go 1.25.14, which reproduced `b689ab97…` here. Open: the human-reviewed Debian lock, a dry run, and the draft release `docker-engine-29.10.0-1`.
 - [ ] 2.2 Add the engine catalog entry and its loader to the server. Verify that an absent, malformed or unmeasured entry yields `unavailable`, and that no other image is substituted.
+  - Loader added on 2026-12-05: `Macus.Docker.EngineCatalog` compiles `server/priv/docker/engine.json` into the release and returns `{:error, {:unavailable, :absent | :malformed | :unmeasured}}` without it; `spec_source/1` is the fingerprint alone. Tests cover absent, malformed (including an `alias` or `server` key) and unmeasured (placeholder digests, wrong repository, version or ID) entries. The entry itself waits for task 2.1's measured image.
 
 ## 3. Server
 
