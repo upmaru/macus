@@ -116,6 +116,7 @@ struct StartupResult: Sendable {
   var observedState: String?
   /// Reported by the runtime: the state's appliance or payload is older than the installed one.
   var upgradeAvailable: Bool? = nil
+  var docker: DockerReport? = nil
 }
 
 enum ProgressSelection: String, Sendable {

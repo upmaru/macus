@@ -96,7 +96,7 @@ final class ScriptedGateway: @unchecked Sendable {
 
   init(
     directory: URL? = nil, tlsVersion: tls_protocol_version_t = .TLSv13,
-    publish: Bool = true,
+    publish: Bool = true, clientFingerprint: String? = nil,
     responder: @escaping @Sendable (String, String, Data) -> Data
   ) throws {
     self.directory =
@@ -109,6 +109,16 @@ final class ScriptedGateway: @unchecked Sendable {
     sec_protocol_options_set_local_identity(options, sec_identity_create(identity.identity)!)
     sec_protocol_options_set_min_tls_protocol_version(options, tlsVersion)
     sec_protocol_options_set_max_tls_protocol_version(options, tlsVersion)
+    if let clientFingerprint {
+      sec_protocol_options_set_peer_authentication_required(options, true)
+      sec_protocol_options_set_verify_block(
+        options,
+        { _, peer, completion in
+          let trust = sec_trust_copy_ref(peer).takeRetainedValue()
+          let leaf = (SecTrustCopyCertificateChain(trust) as? [SecCertificate])?.first
+          completion(leaf.map(HTTPSGatewayClient.fingerprint) == clientFingerprint)
+        }, DispatchQueue(label: "macus.test.gateway.client-trust"))
+    }
     let parameters = NWParameters(tls: tls, tcp: NWProtocolTCP.Options())
     parameters.requiredLocalEndpoint = .hostPort(host: "127.0.0.1", port: .any)
     listener = try NWListener(using: parameters)
@@ -279,6 +289,11 @@ final class FakeServerProbe: ServerProbe, GatewayTransport, @unchecked Sendable 
   private var states: [String: URL] = [:]
   private var recorded: [Request] = []
   private var drops: [String: Drop] = [:]
+  var dockerEngineResponse: LocalHTTPResponse? {
+    get { lock.withLock { engineResponse } }
+    set { lock.withLock { engineResponse = newValue } }
+  }
+  private var engineResponse: LocalHTTPResponse?
 
   /// How a scripted request loses its connection: before it reaches Swift, or after Swift has
   /// accepted it (the gateway connection then breaks while Swift keeps working).
@@ -335,6 +350,9 @@ final class FakeServerProbe: ServerProbe, GatewayTransport, @unchecked Sendable 
     }
     if drop == .beforeDispatch {
       throw RuntimeError(.unavailable, "Cannot connect to the Macus server (fixture)")
+    }
+    if method == "POST", path == "/docker/engine", let dockerEngineResponse {
+      return dockerEngineResponse
     }
     let socket = directory.appendingPathComponent("runtime.sock")
     let response: LocalHTTPResponse

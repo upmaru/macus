@@ -19,7 +19,7 @@ defmodule MacusWeb.DockerEngine do
 
   import Plug.Conn
 
-  alias Macus.Docker.{Engine, Readiness, State}
+  alias Macus.Docker.{Engine, EngineCatalog, Readiness, State}
 
   @impl true
   def init(opts), do: opts
@@ -121,6 +121,14 @@ defmodule MacusWeb.DockerEngine do
 
           {:error, state} ->
             %{"state" => to_string(state), "message" => Macus.Docker.describe(state)}
+        end
+
+      engine =
+        with %{"fingerprint" => fingerprint} when is_binary(fingerprint) <- record,
+             {:ok, catalog} <- EngineCatalog.current() do
+          Map.put(engine, "outdated", fingerprint != catalog.fingerprint)
+        else
+          _ -> engine
         end
 
       send_resp(conn, 200, Jason.encode!(%{"docker" => record, "engine" => engine}))

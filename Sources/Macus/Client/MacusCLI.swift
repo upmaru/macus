@@ -152,6 +152,11 @@ public enum MacusCLI {
     Client:
       client setup [--remote NAME] [--set-default] [--incus ABSOLUTE_PATH]
 
+    Docker:
+      docker setup [--docker-cli ABSOLUTE_PATH] [--docker-context NAME] [--docker-set-default]
+      docker status [--docker-cli ABSOLUTE_PATH] [--docker-context NAME]
+      start --docker accepts the same Docker setup flags after registering the Incus client.
+
     Server administration (owner-local; never starts services or touches VM disks):
       server config show              Show the gateway listener configuration.
       server config set [--bind-address IP] [--port PORT] [--advertised-url URL]
@@ -274,7 +279,11 @@ private enum Command {
   case runtimeBackupsPrune(id: String, confirm: Bool)
   case doctor
   case clientSetup(remote: String, setDefault: Bool, incus: String?)
-  case start(remote: String, setDefault: Bool, incus: String?, progress: ProgressSelection)
+  case dockerSetup(DockerOptions)
+  case dockerStatus(DockerOptions)
+  case start(
+    remote: String, setDefault: Bool, incus: String?, progress: ProgressSelection,
+    docker: Bool, dockerOptions: DockerOptions)
   case serverConfigShow
   case serverConfigSet(GatewayConfigurationChange)
   case serverConfigReset
@@ -306,7 +315,7 @@ private func requestsJSON(_ arguments: [String]) -> Bool {
       || token == "--name" || token == "--address" || token == "--server-certificate"
       || token == "--bind-address" || token == "--port" || token == "--advertised-url"
       || token == "--certificate-file" || token == "--key-file" || token == "--lines"
-      || token == "--transport"
+      || token == "--transport" || token == "--docker-cli" || token == "--docker-context"
     {
       index += 2
       continue
@@ -322,12 +331,13 @@ private func isAbsolute(_ path: String) -> Bool {
 
 private func defaultTimeout(_ command: Command) -> Int {
   switch command {
-  case .runtimeStart, .runtimeStop, .runtimeRestart, .clientSetup, .runtimeBackupsPrune:
+  case .runtimeStart, .runtimeStop, .runtimeRestart, .clientSetup, .dockerSetup,
+    .runtimeBackupsPrune:
     MacusCLI.lifecycleTimeout
   case .runtimeUpgrade(.upgrade(dryRun: false), _), .start: MacusCLI.startTimeout
   case .runtimeUpgrade: MacusCLI.lifecycleTimeout
   case .runtimeBackups: MacusCLI.readOnlyTimeout
-  case .capabilities, .runtimeStatus, .doctor, .serverConfigShow, .serverConfigSet,
+  case .capabilities, .runtimeStatus, .doctor, .dockerStatus, .serverConfigShow, .serverConfigSet,
     .serverConfigReset, .serverTokenIssue, .serverTokenList, .serverTokenRevoke,
     .serverTrustTokenIssue, .serverTrustTokenList, .serverTrustTokenRevoke, .serverLogs:
     MacusCLI.readOnlyTimeout
@@ -348,6 +358,8 @@ private func parse(_ arguments: [String]) throws -> Invocation {
   var setDefault = false
   var remote: String?
   var incusOverride: String?
+  var startDocker = false
+  var docker = DockerOptions()
   var progress: String?
   var principal: String?
   var scopes: [String] = []
@@ -424,6 +436,26 @@ private func parse(_ arguments: [String]) throws -> Invocation {
         throw UsageError(message: "--incus requires an absolute path")
       }
       incusOverride = raw
+    case "--docker":
+      guard !startDocker else { throw UsageError(message: "Duplicate --docker") }
+      startDocker = true
+    case "--docker-cli":
+      guard docker.executable == nil else { throw UsageError(message: "Duplicate --docker-cli") }
+      let path = try value(for: "--docker-cli")
+      guard isAbsolute(path) else {
+        throw UsageError(message: "--docker-cli requires an absolute path")
+      }
+      docker.executable = path
+    case "--docker-context":
+      guard docker.context == nil else { throw UsageError(message: "Duplicate --docker-context") }
+      let context = try value(for: "--docker-context")
+      do { try DockerContextClient.validateName(context) } catch let error as RuntimeError {
+        throw UsageError(message: error.message)
+      }
+      docker.context = context
+    case "--docker-set-default":
+      guard !docker.setDefault else { throw UsageError(message: "Duplicate --docker-set-default") }
+      docker.setDefault = true
     case "--progress":
       guard progress == nil else { throw UsageError(message: "Duplicate --progress") }
       let raw = try value(for: "--progress")
@@ -559,10 +591,15 @@ private func parse(_ arguments: [String]) throws -> Invocation {
   } else if positionals == ["client", "setup"] {
     command = .clientSetup(
       remote: remote ?? MacusCLI.defaultRemoteName, setDefault: setDefault, incus: incusOverride)
+  } else if positionals == ["docker", "setup"] {
+    command = .dockerSetup(docker)
+  } else if positionals == ["docker", "status"] {
+    command = .dockerStatus(docker)
   } else if positionals == ["start"] {
     command = .start(
       remote: remote ?? MacusCLI.defaultRemoteName, setDefault: setDefault, incus: incusOverride,
-      progress: ProgressSelection(rawValue: progress ?? "auto") ?? .auto)
+      progress: ProgressSelection(rawValue: progress ?? "auto") ?? .auto,
+      docker: startDocker, dockerOptions: docker)
   } else if positionals == ["server", "config", "show"] {
     command = .serverConfigShow
   } else if positionals == ["server", "config", "set"] {
@@ -655,6 +692,16 @@ private func parse(_ arguments: [String]) throws -> Invocation {
     default:
       throw UsageError(
         message: "--remote, --set-default and --incus are only valid with start and client setup")
+    }
+  }
+  if startDocker || !docker.isEmpty {
+    switch command {
+    case .start: break
+    case .dockerSetup where !startDocker: break
+    case .dockerStatus where !startDocker && !docker.setDefault: break
+    default:
+      throw UsageError(
+        message: "Docker setup flags are only valid with start, docker setup, or docker status")
     }
   }
   if progress != nil {
@@ -794,16 +841,37 @@ private func execute(
       timeout: timeout, gateway: gateway)
     let object = clientResultObject(result)
     if json { streams.writeOutput(try jsonText(object)) } else { presentation.client(result) }
+  case .dockerSetup(let options):
+    let report = try await dockerAdministration(
+      environment: environment, runner: runner, gateway: gateway, overrides: overrides
+    ).setup(options, directory: directory, timeout: timeout)
+    if json {
+      streams.writeOutput(try jsonText(report.object))
+    } else {
+      presentation.docker(report)
+    }
+  case .dockerStatus(let options):
+    let report = try await dockerAdministration(
+      environment: environment, runner: runner, gateway: gateway, overrides: overrides
+    ).status(options, directory: directory, timeout: timeout, inspectDisabledTools: true)
+    if json {
+      streams.writeOutput(try jsonText(report.object))
+    } else {
+      presentation.docker(report)
+    }
   case .doctor:
     try await doctor(
       directory: directory, timeout: timeout, json: json, gateway: gateway, streams: streams,
-      presentation: presentation)
-  case .start(let remote, let setDefault, let incus, let progress):
+      presentation: presentation,
+      docker: dockerAdministration(
+        environment: environment, runner: runner, gateway: gateway, overrides: overrides))
+  case .start(let remote, let setDefault, let incus, let progress, let docker, let dockerOptions):
     try await runStart(
       directory: directory, remote: remote, setDefault: setDefault, incusOverride: incus,
-      progress: progress, timeout: timeout, json: json, environment: environment,
-      transport: transport, gateway: gateway, runner: runner, streams: streams,
-      overrides: overrides)
+      docker: docker, dockerOptions: dockerOptions, progress: progress, timeout: timeout,
+      json: json,
+      environment: environment, transport: transport, gateway: gateway, runner: runner,
+      streams: streams, overrides: overrides)
   case .serverConfigShow:
     try ServerAdministration.showConfiguration(
       directory: directory, json: json, streams: streams, presentation: presentation)
@@ -872,7 +940,7 @@ private func isRemoteByte(_ byte: UInt8) -> Bool {
 private func doctor(
   directory: URL, timeout: Int, json: Bool, gateway: any GatewayTransport,
   streams: MacusStreams,
-  presentation: HumanPresentation
+  presentation: HumanPresentation, docker: DockerAdministration
 ) async throws {
   let statusResponse = try await gatewayRequest(
     "GET", "/runtime/status", directory: directory, timeout: timeout, transport: gateway)
@@ -894,10 +962,22 @@ private func doctor(
   } catch {
     observations["guest"] = (error as? RuntimeError)?.message ?? error.localizedDescription
   }
+  var dockerReport: DockerReport?
+  do {
+    dockerReport = try await docker.status(
+      DockerOptions(), directory: directory, timeout: timeout, inspectDisabledTools: false)
+  } catch is CancellationError {
+    throw CancellationError()
+  } catch {
+    observations["docker"] = (error as? RuntimeError)?.message ?? error.localizedDescription
+  }
   let report: [String: Any] = [
     "capabilities": capabilities ?? NSNull(),
     "health": health ?? NSNull(),
     "status": status,
+    "docker": dockerReport?.object ?? [
+      "state": "unavailable", "message": observations["docker"] ?? "",
+    ],
   ]
   if json {
     streams.writeOutput(try jsonText(report))
@@ -907,6 +987,11 @@ private func doctor(
       directory: directory,
       error: readinessError(status: status, capabilities: capabilities, health: health),
       observations: observations)
+    if let dockerReport { presentation.docker(dockerReport) }
+    if let problem = observations["docker"] {
+      presentation.heading("\nDocker")
+      presentation.field("Diagnostic", problem)
+    }
   }
   if let error = readinessError(status: status, capabilities: capabilities, health: health) {
     if !json { throw ReportedDiagnosis() }

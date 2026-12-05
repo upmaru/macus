@@ -36,6 +36,62 @@ import Testing
   #expect(daemon.requests().filter { $0.method != "GET" }.map(\.path) == ["/v1/runtime/start"])
 }
 
+@Test func failedDockerStageKeepsIncusReadyAndFirstFailureDoesNotOptIn() async throws {
+  let pair = try PairFixture()
+  defer { pair.remove() }
+  _ = try pair.openRuntime()
+  pair.launch.register(pair.runtimeJob(loaded: true))
+  pair.launch.register(pair.serverJob(loaded: true))
+  pair.probe.serving = true
+  pair.probe.dockerEngineResponse = LocalHTTPResponse(
+    status: 503,
+    body: Data(
+      #"{"error":"unavailable","message":"No measured Docker engine image is pinned in this release."}"#
+        .utf8
+    ))
+  let arguments = [
+    "--progress", "none", "--timeout", successDeadline, "--incus", pair.tools.incus, "start",
+  ]
+  let failed = StartCapture()
+  #expect(await pair.run(arguments + ["--docker"], capture: failed) == 1)
+  #expect(failed.error.contains("No measured Docker engine image"))
+  #expect(failed.error.contains("Incus remote macus remain ready"))
+  #expect(try pair.tools.remoteAddresses()["macus"] != nil)
+  #expect(pair.probe.requests.filter { $0.path == "/docker/engine" }.count == 1)
+
+  #expect(await pair.run(arguments) == 0)
+  #expect(pair.probe.requests.filter { $0.path == "/docker/engine" }.count == 1)
+
+  // Simulate the owner route having persisted a previous successful engine ensure.
+  let record = pair.state.appendingPathComponent("server/docker.json")
+  try writePrivate(Data(#"{"schema_version":1,"enabled":true}"#.utf8), to: record)
+  #expect(await pair.run(arguments) == 1)
+  #expect(pair.probe.requests.filter { $0.path == "/docker/engine" }.count == 2)
+  #expect(try pair.tools.remoteAddresses()["macus"] != nil)
+}
+
+@Test func startReportsTheDockerCLISetupStepWhenTheEngineIsReady() async throws {
+  let pair = try PairFixture()
+  defer { pair.remove() }
+  _ = try pair.openRuntime()
+  pair.launch.register(pair.runtimeJob(loaded: true))
+  pair.launch.register(pair.serverJob(loaded: true))
+  pair.probe.serving = true
+  pair.probe.dockerEngineResponse = LocalHTTPResponse(
+    status: 200, body: Data(#"{"minimum":"1.24","maximum":"1.57","outdated":false}"#.utf8))
+  let missing = pair.state.appendingPathComponent("absent-docker").path
+  let capture = StartCapture()
+  let arguments = [
+    "--progress", "none", "--timeout", successDeadline, "--incus", pair.tools.incus,
+    "start", "--docker", "--docker-cli", missing,
+  ]
+
+  #expect(await pair.run(arguments, capture: capture) == 1)
+  #expect(capture.error.contains("Prepare Docker CLI"))
+  #expect(capture.error.contains("Incus remote macus remain ready"))
+  #expect(try pair.tools.remoteAddresses()["macus"] != nil)
+}
+
 @Test func lostGatewayDuringBootIsNotRetriedAndReadinessIsObservedThroughIt() async throws {
   let pair = try PairFixture()
   defer { pair.remove() }
