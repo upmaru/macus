@@ -401,6 +401,9 @@ defmodule MacusWeb.LiveSocketTest do
       assert {:closed, _} = LiveClient.await_close(both, 5_000)
       assert LiveClient.await_close(certificate, 200) == :open
       LiveClient.close(certificate)
+      # Both first-phase sockets hold the same certificate, so the sweep below
+      # would count either one still holding its slot.
+      wait_until(fn -> Macus.Live.Sockets.count() == 0 end)
 
       # The certificate is removed; the bearer credential is still valid.
       AuthFixtures.store!(context.state_dir, [context.record])
