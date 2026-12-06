@@ -24,10 +24,90 @@ defmodule Macus.Live do
 
   @max_sockets 32
 
-  @doc "The socket registry and the certificate revocation sweeper."
+  alias Macus.Live.{Observers, Subscription}
+
+  @doc "The socket registry, the revocation sweeper and the observers."
   @spec child_specs() :: [Supervisor.child_spec()]
   def child_specs do
-    [Macus.Live.Sockets, Macus.Live.Revocation]
+    [Macus.Live.Sockets, Macus.Live.Revocation] ++ Observers.child_specs()
+  end
+
+  @doc "The `Macus.PubSub` topic an observer of `key` from `source` broadcasts on."
+  @spec pubsub_topic(module(), term()) :: String.t()
+  def pubsub_topic(source, key), do: "live:" <> source.topic(key)
+
+  @doc """
+  Subscribes the calling process to `key` from `source`
+  (`Macus.Live.Source`), starting its observer if none runs. Returns the
+  subscription with the observer's current entry: `:pending`, `{:value,
+  value}` or `{:unavailable, reason}`. Broadcasts then arrive as messages
+  for `Macus.Live.Subscription.accept/2`, and the observer's exit as a
+  `DOWN` for `Macus.Live.Subscription.down?/2`.
+
+  `opts` reach the source's `init/2` when this call starts the observer,
+  and may set `:grace`, `:backoff` and `:max_backoff` in milliseconds.
+
+  A process holds at most one subscription to a topic: the PubSub
+  subscription and the observer's record of the subscriber are per
+  process, so ending one would end both.
+  """
+  @spec subscribe(module(), term(), keyword()) :: {:ok, Subscription.t()} | {:error, term()}
+  def subscribe(source, key, opts \\ []) do
+    topic = pubsub_topic(source, key)
+    :ok = Phoenix.PubSub.subscribe(Macus.PubSub, topic)
+
+    case attach(source, key, opts) do
+      {:ok, subscription} ->
+        {:ok, subscription}
+
+      {:error, reason} ->
+        Phoenix.PubSub.unsubscribe(Macus.PubSub, topic)
+        {:error, reason}
+    end
+  end
+
+  @doc """
+  After the observer of `subscription` exited: subscribes again, starting a
+  new observer, whose current entry starts again from `:pending`. The
+  PubSub subscription is kept.
+  """
+  @spec resubscribe(Subscription.t()) :: {:ok, Subscription.t()} | {:error, term()}
+  def resubscribe(%Subscription{} = subscription) do
+    Process.demonitor(subscription.ref, [:flush])
+    attach(subscription.source, subscription.key, subscription.opts)
+  end
+
+  @doc "Ends a subscription. The observer stops after its grace period if it was the last."
+  @spec unsubscribe(Subscription.t()) :: :ok
+  def unsubscribe(%Subscription{} = subscription) do
+    Process.demonitor(subscription.ref, [:flush])
+    Phoenix.PubSub.unsubscribe(Macus.PubSub, pubsub_topic(subscription.source, subscription.key))
+    GenServer.cast(subscription.observer, {:unsubscribe, self()})
+  end
+
+  # An observer may be stopping at the moment it is found; a few attempts
+  # find or start the next one.
+  defp attach(source, key, opts, attempts \\ 3) do
+    with {:ok, pid} <- Observers.ensure(source, key, opts) do
+      try do
+        {:ok, seq, current} = GenServer.call(pid, {:subscribe, self()})
+
+        {:ok,
+         %Subscription{
+           source: source,
+           key: key,
+           opts: opts,
+           topic: source.topic(key),
+           observer: pid,
+           ref: Process.monitor(pid),
+           seq: seq,
+           current: current
+         }}
+      catch
+        :exit, _ when attempts > 1 -> attach(source, key, opts, attempts - 1)
+        :exit, reason -> {:error, reason}
+      end
+    end
   end
 
   @doc "The most sockets open at once."
