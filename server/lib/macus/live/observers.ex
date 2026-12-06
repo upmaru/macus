@@ -33,6 +33,18 @@ defmodule Macus.Live.Observers do
   @doc "The observer of `key`, started if none runs."
   @spec ensure(module(), term(), keyword()) :: {:ok, pid()} | {:error, term()}
   def ensure(source, key, opts) do
+    # The registry drops an observer's name only after it has seen the exit,
+    # so a dead observer can still be found. Starting one then replaces it.
+    case whereis(source, key) do
+      pid when is_pid(pid) ->
+        if Process.alive?(pid), do: {:ok, pid}, else: start(source, key, opts)
+
+      nil ->
+        start(source, key, opts)
+    end
+  end
+
+  defp start(source, key, opts) do
     case DynamicSupervisor.start_child(@supervisor, {Macus.Live.Observer, {source, key, opts}}) do
       {:ok, pid} -> {:ok, pid}
       {:error, {:already_started, pid}} -> {:ok, pid}

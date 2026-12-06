@@ -27,7 +27,10 @@ defmodule Macus.Live.ObserverTest do
       send(test, {:subscribed, self(), subscription.current})
       relay(test, subscription)
     end)
-    |> tap(fn pid -> assert_receive {:subscribed, ^pid, _}, 1_000 end)
+    |> tap(fn pid ->
+      on_exit(fn -> Process.exit(pid, :kill) end)
+      assert_receive {:subscribed, ^pid, _}, 1_000
+    end)
   end
 
   defp relay(test, subscription) do
@@ -120,6 +123,32 @@ defmodule Macus.Live.ObserverTest do
     assert_receive {:DOWN, ^ref, :process, ^observer, :normal}
     # The registry drops the name once it sees the exit too.
     assert eventually(fn -> Observers.whereis(Source, context.key) == nil end)
+  end
+
+  test "an observer that no subscriber reaches stops after the grace period", context do
+    # As when the subscribing process exits while the observer starts.
+    {:ok, observer} = Observers.ensure(Source, context.key, opts(context))
+    ref = Process.monitor(observer)
+    assert_receive {:source_started, _, ^observer, _}
+    refute_receive {:source_stopped, _}, 100
+    assert_receive {:source_stopped, _}, 500
+    assert_receive {:DOWN, ^ref, :process, ^observer, :normal}
+  end
+
+  test "a slow source holds up only its own subscribers", context do
+    slow = opts(context, init: fn _ -> {:sleep, 600} end)
+    task = Task.async(fn -> Live.subscribe(Source, context.key, slow) end)
+    assert_receive {:source_started, _, _, _}
+
+    # Another key starts, and the slow key's observer is found, while it is still starting.
+    other = "#{context.key}-other"
+    on_exit(fn -> if pid = Observers.whereis(Source, other), do: Process.exit(pid, :kill) end)
+    {elapsed, {:ok, _}} = :timer.tc(fn -> Live.subscribe(Source, other, opts(context)) end)
+    assert elapsed < 300_000
+    {elapsed, {:ok, _}} = :timer.tc(fn -> Observers.ensure(Source, context.key, slow) end)
+    assert elapsed < 300_000
+
+    assert {:ok, %{current: :pending}} = Task.await(task)
   end
 
   test "a subscriber back within the grace period keeps the observer and its value", context do

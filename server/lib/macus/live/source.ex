@@ -30,7 +30,13 @@ defmodule Macus.Live.Source do
   @doc "The topic name for `key`, as clients join it."
   @callback topic(key()) :: String.t()
 
-  @doc "Starts observing `key`. `opts` come from `Macus.Live.subscribe/3`."
+  @doc """
+  Starts observing `key`. `opts` come from `Macus.Live.subscribe/3`.
+
+  Its first subscribers wait for it, up to the 5 s call timeout, so it
+  opens what it observes and returns: slow reads belong in `handle_info/2`,
+  for example after sending itself a message.
+  """
   @callback init(key(), opts :: keyword()) ::
               {:ok, state :: term()}
               | {:value, term(), state :: term()}

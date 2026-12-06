@@ -6,7 +6,10 @@ defmodule Macus.Live.Observer do
   ## Lifetime
 
   The first `Macus.Live.subscribe/3` starts the observer under
-  `Macus.Live.Observers`. It monitors its subscribers. When the last one
+  `Macus.Live.Observers`, which starts the source after the supervisor has
+  returned, so a slow source holds up only its own subscribers. It monitors
+  its subscribers, and counts as idle from the start until the first one
+  arrives. When the last one
   leaves or exits it waits `grace` (default 5 s); a subscriber that comes
   back in time keeps it running, otherwise it ends the source and stops.
 
@@ -80,8 +83,13 @@ defmodule Macus.Live.Observer do
     }
 
     Logger.info("Live observer started for #{state.topic}")
-    {:ok, start_source(state)}
+    # The supervisor is not held while the source starts, and an observer
+    # whose first subscriber never arrives stops after the grace period.
+    {:ok, schedule_idle(state), {:continue, :start_source}}
   end
+
+  @impl true
+  def handle_continue(:start_source, state), do: {:noreply, start_source(state)}
 
   @impl true
   def handle_call({:subscribe, pid}, _from, state) do

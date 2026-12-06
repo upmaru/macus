@@ -2,7 +2,8 @@ defmodule Macus.TestSupport.LiveFixtureSource do
   @moduledoc """
   A `Macus.Live.Source` driven by the test. `init/2` reports
   `{:source_started, key, observer}` to `opts[:test]`, and answers with
-  `opts[:init]` (a function of the start count, default `{:ok, state}`).
+  `opts[:init]` (a function of the start count returning `:ok`, `:raise`,
+  `{:error, reason}`, `{:value, value}` or `{:sleep, ms}`, default `:ok`).
   Sending `{:emit, result}` to the observer returns `result` from
   `handle_info/2`, where `:raise` raises and `:exit` exits. `terminate/1`
   reports `{:source_stopped, key}`.
@@ -22,10 +23,21 @@ defmodule Macus.TestSupport.LiveFixtureSource do
     state = %{key: key, test: test}
 
     case Keyword.get(opts, :init, fn _ -> :ok end).(count) do
-      :ok -> {:ok, state}
-      :raise -> raise "init failed"
-      {:error, reason} -> {:error, reason}
-      {:value, value} -> {:value, value, state}
+      :ok ->
+        {:ok, state}
+
+      :raise ->
+        raise "init failed"
+
+      {:error, reason} ->
+        {:error, reason}
+
+      {:value, value} ->
+        {:value, value, state}
+
+      {:sleep, ms} ->
+        Process.sleep(ms)
+        {:ok, state}
     end
   end
 
