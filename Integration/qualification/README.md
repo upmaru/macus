@@ -1,13 +1,15 @@
-# Opt-in ZFS compatibility qualification
+# Opt-in appliance qualification
 
-This prototype is separate from production appliance preparation. It changes only
-new disposable appliances under this checkout's ignored `.integration/` directory.
-It does not qualify production disk classification, interrupted provisioning or
-legacy preservation. See [the recorded results](../../docs/zfs-qualification.md).
+## Historical Alpine ZFS prototype
+
+These steps record the original prototype. It used disposable appliances under
+the checkout's ignored `.integration/` directory. The launch appliance uses
+exOS. See [the recorded prototype results](../../docs/zfs-qualification.md).
 
 Use an Apple Silicon Mac with native Virtualization.framework support. Nested VM
 checks additionally require supported/enabled nesting and usable guest KVM. Start
-with the signed, verified Alpine raw image from [development setup](../../docs/development.md).
+with the signed, verified Alpine raw image identified in
+[the prototype's image provenance](../../docs/testing/alpine-image.json).
 Use a verified standard Incus client; no host VM CLI is involved.
 
 Build, copy and sign a dedicated daemon, then prepare a **new** fixture:
@@ -106,34 +108,30 @@ mise exec -- openspec validate --all --strict --no-interactive
 
 ## Prebuilt draft appliances
 
-Use the Macus debug executable and the pinned inputs in [drafts](drafts). Each
-pin identifies a draft of upmaru/macus-appliance built from
-`2814fe68917380dd748b8e3a4433d76f56f04835`. The pinned archive and raw digests
-come from the independently verified appliance handoff. Use the matching
-archive downloaded with authenticated `gh release download`.
+Use the exOS release's matching `.build.json` and `.raw.tar.gz` from
+upmaru/macus-appliance. Verify the release checksums and GitHub attestation,
+then derive the debug qualification pins from the build report. Use a verified
+Macus debug executable paired with its server release and a dedicated Macus
+listener. Set `macus_debug`, `report` and `archive` to their absolute paths.
 
 ```sh
-swift build -Xswiftc -warnings-as-errors
 run=$(mktemp -d /private/tmp/macus-draft.XXXXXX)
 mkdir -m 700 "$run/client"
-install -m 755 .build/debug/macus "$run/macus"
-codesign --force --sign - --entitlements Packaging/virtualization.entitlements "$run/macus"
-
-id=alpine-3.24.2-lts-1
-# Set archive to the absolute path of the matching downloaded .raw.tar.gz.
-MACUS_QUALIFICATION_PINS="$PWD/Integration/qualification/drafts/$id.json" \
+jq '{image_format: 2, appliance_id, channel, archive_bytes, archive_sha512, raw_bytes, raw_sha256,
+     nixos_release, system_path, closure_sha256, kernel_release}' "$report" >"$run/pins.json"
+MACUS_QUALIFICATION_PINS="$run/pins.json" \
 MACUS_QUALIFICATION_ARCHIVE="$archive" INCUS_CONF="$run/client" MACUS_BREW_FALLBACK=0 \
-  "$run/macus" --state-dir "$run/state" --incus "$(command -v incus)" \
-  --json --progress plain start --remote draft
+  "$macus_debug" --state-dir "$run/state" --json start --remote draft \
+  --incus "$(command -v incus)" --progress plain
 ```
 
 Use a new run directory for each channel. A release build rejects both
 qualification variables before startup. The debug build requires a fresh state
 path and an empty sibling Incus client directory under `/private/tmp`.
 Acquisition checks the compressed archive and extracted disk against the pins.
-The NoCloud seed carries the expected image record. On first boot, record
-`stage=image state=verified`, the live kernel version, and whether a package or
-kernel-transition stage appeared in `serial.log`.
+The NoCloud seed carries the expected format 2 image record. On first boot,
+record `stage=image state=verified`, the live kernel version and the storage,
+Incus and bridge startup stages in `serial.log`.
 
 For hardware acceptance, configure dedicated read-only and writable VirtioFS
 shares on the stopped test runtime, restart it, and run

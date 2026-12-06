@@ -109,6 +109,8 @@ private let prebuilt = ApplianceCatalogEntry.current
     GuestRecordStore.catalogPackage(catalogID: prebuilt.id, catalog: prebuilt)
       == prebuilt.qualifiedPackages["incus"])
   #expect(GuestRecordStore.catalogPackage(catalogID: "alpine-3.20-old", catalog: prebuilt) == nil)
+  #expect(
+    GuestRecordStore.catalogPackage(catalogID: "alpine-3.24.2-lts-1", catalog: prebuilt) == nil)
   #expect(GuestRecordStore.catalogPackage(catalogID: nil, catalog: prebuilt) == nil)
   var upstream = prebuilt
   upstream.prebuiltIdentity = nil

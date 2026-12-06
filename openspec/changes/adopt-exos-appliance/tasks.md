@@ -16,5 +16,4 @@
 ## 3. Hardware acceptance (requires published or draft exOS images from macus-appliance)
 
 - [ ] 3.1 On Apple Silicon with isolated state, qualify the `lts` and `stable` drafts: fresh ZFS and ext4 starts, restart, Incus crash recovery, a native OCI container and a nested-engine build.
-- [ ] 3.2 Upgrade an Alpine LTS runtime to the exOS `lts` draft and confirm the pool is adopted without a forced import, then roll back.
 - [x] 3.3 Pin the qualified exOS image in the catalog in a separate change.

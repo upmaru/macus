@@ -98,9 +98,8 @@ enum DraftQualification {
       let decoder = JSONDecoder()
       decoder.keyDecodingStrategy = .convertFromSnakeCase
       let pins = try decoder.decode(DraftPins.self, from: Data(contentsOf: pinsURL))
-      try pins.validate()
-      let identity = pins.identity
-      var entry: ApplianceCatalogEntry = identity.isExos ? .current : .legacyAlpine
+      let identity = try pins.validate()
+      var entry = ApplianceCatalogEntry.current
       entry.id = pins.applianceId
       entry.archiveName = pins.applianceId + ".raw.tar.gz"
       entry.archiveURL = archive
@@ -121,7 +120,6 @@ enum DraftQualification {
 
 #if DEBUG
   private struct DraftPins: Decodable {
-    /// Absent or 1 for an Alpine draft, 2 for an exOS draft.
     let imageFormat: Int?
     let applianceId: String
     let channel: String
@@ -130,7 +128,7 @@ enum DraftQualification {
     let rawBytes: Int64
     let rawSha256: String
     let kernelRelease: String
-    // Format 1.
+    // These legacy fields distinguish mixed pins from a format 2 record.
     let alpineBranch: String?
     let lockSha256: String?
     let manifestSha256: String?
@@ -139,58 +137,30 @@ enum DraftQualification {
     let systemPath: String?
     let closureSha256: String?
 
-    var identity: PrebuiltImageIdentity {
-      if imageFormat == 2 {
-        return .exos(
-          channel: channel, nixosRelease: nixosRelease ?? "", systemPath: systemPath ?? "",
-          closureSHA256: closureSha256 ?? "", kernelRelease: kernelRelease)
-      }
-      return PrebuiltImageIdentity(
-        channel: channel, alpineBranch: alpineBranch ?? "", lockSHA256: lockSha256 ?? "",
-        manifestSHA256: manifestSha256 ?? "", kernelRelease: kernelRelease)
-    }
-
-    func validate() throws {
-      guard ["lts", "stable"].contains(channel),
+    func validate() throws -> PrebuiltImageIdentity {
+      let digest = /[a-f0-9]{64}/
+      let store = /\/nix\/store\/[0-9a-df-np-sv-z]{32}-[A-Za-z0-9+._?=-]+/
+      guard imageFormat == 2, let nixosRelease, let systemPath, let closureSha256,
+        alpineBranch == nil, lockSha256 == nil, manifestSha256 == nil,
+        ["lts", "stable"].contains(channel),
         applianceId.split(separator: "-").dropLast().last == Substring(channel),
+        applianceId.wholeMatch(of: /exos-[0-9]+\.[0-9]+-(lts|stable)-[1-9][0-9]*/) != nil,
+        nixosRelease.wholeMatch(of: /[0-9]+\.[0-9]+/) != nil,
+        applianceId.hasPrefix("exos-\(nixosRelease)-"),
+        systemPath.wholeMatch(of: store) != nil,
+        kernelRelease.wholeMatch(of: /[0-9][a-zA-Z0-9._+-]*/) != nil,
+        closureSha256.wholeMatch(of: digest) != nil,
         archiveBytes > 0, archiveBytes < 2 * 1024 * 1024 * 1024,
         rawBytes > 0, rawBytes <= 16 * 1024 * 1024 * 1024,
         archiveSha512.wholeMatch(of: /[a-f0-9]{128}/) != nil,
-        rawSha256.wholeMatch(of: /[a-f0-9]{64}/) != nil,
-        validFormat()
-      else { throw RuntimeError(.invalidConfiguration, "Invalid draft qualification pins") }
-    }
-
-    private func validFormat() -> Bool {
-      let digest = /[a-f0-9]{64}/
-      switch imageFormat ?? 1 {
-      case 1:
-        let id = /alpine-[0-9]+\.[0-9]+\.[0-9]+-(lts|stable)-[1-9][0-9]*/
-        guard let alpineBranch, let lockSha256, let manifestSha256,
-          nixosRelease == nil, systemPath == nil, closureSha256 == nil,
-          applianceId.wholeMatch(of: id) != nil,
-          alpineBranch.wholeMatch(of: /v[0-9]+\.[0-9]+/) != nil,
-          kernelRelease.wholeMatch(of: /[0-9][a-zA-Z0-9._+-]+/) != nil,
-          kernelRelease.hasSuffix("-" + channel),
-          lockSha256.wholeMatch(of: digest) != nil,
-          manifestSha256.wholeMatch(of: digest) != nil
-        else { return false }
-        return true
-      case 2:
-        let store = /\/nix\/store\/[0-9a-df-np-sv-z]{32}-[A-Za-z0-9+._?=-]+/
-        guard let nixosRelease, let systemPath, let closureSha256,
-          alpineBranch == nil, lockSha256 == nil, manifestSha256 == nil,
-          applianceId.wholeMatch(of: /exos-[0-9]+\.[0-9]+-(lts|stable)-[1-9][0-9]*/) != nil,
-          nixosRelease.wholeMatch(of: /[0-9]+\.[0-9]+/) != nil,
-          applianceId.hasPrefix("exos-\(nixosRelease)-"),
-          systemPath.wholeMatch(of: store) != nil,
-          kernelRelease.wholeMatch(of: /[0-9][a-zA-Z0-9._+-]*/) != nil,
-          closureSha256.wholeMatch(of: digest) != nil
-        else { return false }
-        return true
-      default:
-        return false
+        rawSha256.wholeMatch(of: digest) != nil
+      else {
+        throw RuntimeError(
+          .invalidConfiguration, "Draft qualification requires valid exOS format 2 pins")
       }
+      return .exos(
+        channel: channel, nixosRelease: nixosRelease, systemPath: systemPath,
+        closureSHA256: closureSha256, kernelRelease: kernelRelease)
     }
   }
 

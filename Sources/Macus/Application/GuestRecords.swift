@@ -101,11 +101,10 @@ enum GuestRecordStore {
   /// knows that entry and it is a prebuilt appliance verified against its package manifest
   /// at first boot. Anything else is unknown.
   static func catalogPackage(catalogID: String?, catalog: ApplianceCatalogEntry) -> String? {
-    let entry: ApplianceCatalogEntry = catalogID == catalog.id ? catalog : .legacyAlpine
-    guard catalogID == entry.id, entry.prebuiltIdentity != nil else {
+    guard let catalogID, catalogID == catalog.id, catalog.prebuiltIdentity != nil else {
       return nil
     }
-    return entry.qualifiedPackages["incus"]
+    return catalog.qualifiedPackages["incus"]
   }
 
   static func saveGuest(_ record: GuestRecord, paths: RuntimePaths) throws {

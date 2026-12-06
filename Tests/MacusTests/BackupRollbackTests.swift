@@ -443,7 +443,7 @@ private struct History {
 @Test func rollbackWithAnUnknownPackageRestoresTheBackupsOwnCopy() async throws {
   let fixture = try UpgradeFixture(target: packageQ)
   defer { fixture.clean() }
-  try fixture.record(package: nil, appliance: "alpine-3.20-legacy")
+  try fixture.record(package: nil)
   let old = try fixture.identities()
   let driver = UpgradeVM()
   let service = try fixture.service(driver)

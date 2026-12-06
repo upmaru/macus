@@ -205,13 +205,6 @@ enum SeedPreparation {
   }
 
   private static func writeManifest(entry: ApplianceCatalogEntry, manifest: URL) throws {
-    var source = [
-      "archive": entry.archiveName, "archive_sha512": entry.archiveSHA512,
-      "raw_sha256": entry.rawSHA256,
-    ]
-    if let upstream = entry.upstream {
-      source["upstream_signing_fingerprint"] = upstream.signerFingerprint
-    }
     let object: [String: Any] = [
       "schema_version": 1,
       "id": entry.id,
@@ -219,7 +212,11 @@ enum SeedPreparation {
       "root_disk": "root.raw",
       "sha256": entry.rawSHA256,
       "vsock_protocol": 1,
-      "source": source,
+      "source": [
+        "archive": entry.archiveName,
+        "archive_sha512": entry.archiveSHA512,
+        "raw_sha256": entry.rawSHA256,
+      ],
     ]
     try JSONSerialization.data(withJSONObject: object, options: [.sortedKeys]).write(
       to: manifest, options: .atomic)

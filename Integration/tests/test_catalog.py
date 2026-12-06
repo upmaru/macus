@@ -1,5 +1,4 @@
 import importlib.util
-import json
 import unittest
 from pathlib import Path
 
@@ -13,24 +12,19 @@ LTS = ROOT / "Integration/catalog/exos-26.05-lts-2.json"
 class CatalogTests(unittest.TestCase):
     def test_shipped_lts_matches_swift(self):
         entry = CATALOG.load_catalog([LTS])
-        legacy = json.loads(CATALOG.LEGACY_ALPINE.read_text())
-        CATALOG.validate(legacy)
         self.assertEqual(entry["channel"], "lts")
         self.assertEqual(entry["image_format"], 2)
-        self.assertEqual(legacy["image_format"], 1)
-        self.assertEqual(CATALOG.SWIFT.read_text().split(CATALOG.MARKER)[1],
-                         CATALOG.render_catalog(entry, legacy))
+        self.assertEqual(CATALOG.SWIFT.read_text().split(CATALOG.MARKER)[1], CATALOG.render(entry))
 
     def test_invalid_release_pins_are_rejected(self):
-        entry = json.loads(CATALOG.LEGACY_ALPINE.read_text())
+        entry = CATALOG.load_catalog([LTS])
         url = entry["archive_url"]
         invalid = [
             ("archive_url", url.replace("upmaru/", "another-owner/")),
             ("archive_url", url.replace(f'/{entry["id"]}/', "/wrong-tag/")),
-            ("image_format", 2),
+            ("image_format", 1),
             ("image_format", True),
             ("raw_sha256", "0" * 64),
-            ("qualified_packages", dict(entry["qualified_packages"], incus="7.0.1")),
         ]
         for field, value in invalid:
             with self.subTest(field=field, value=value), self.assertRaises(ValueError):

@@ -248,8 +248,7 @@ A fresh `macus start` downloads the published LTS image pinned in
 disk, then passes the expected format 2 image record into the NoCloud seed.
 The guest verifies the running kernel and booted Nix system before initializing
 storage and starting Incus. Existing runtimes continue to use their own disks,
-and the prior Alpine image's catalog record is retained under
-`Integration/catalog/legacy` for upgrade planning.
+and explicit upgrades acquire the pinned exOS LTS image.
 
 [macus-appliance](https://github.com/upmaru/macus-appliance) builds and stages
 separate LTS and Stable images as drafts. For each new image ID, follow the
@@ -260,31 +259,7 @@ in the catalog. Run `python3 Integration/scripts/check-catalog.py --write` to
 update the embedded entry, then verify a fresh isolated start through the
 published URL. LTS is currently the sole shipped channel.
 
-## Manual upstream Alpine preparation
-
-The upstream base is **Alpine 3.24.2 aarch64 cloud-init metal r0**, which includes ARM64 EFI and the Linux kernel/modules needed by VZ and Incus. Download the official raw archive, SHA-512 file and detached signature, plus the signing key linked from [Alpine's cloud image page](https://alpinelinux.org/cloud/). GnuPG is a preparation dependency; runtime operation needs no GnuPG or host VM tool.
-
-```sh
-mkdir -p .integration/cache
-base=https://dl-cdn.alpinelinux.org/alpine/v3.24/releases/cloud
-image=alpine-3.24.2-aarch64-cloudinit-metal-r0.raw.tar.gz
-curl -fL "$base/$image" -o ".integration/cache/$image"
-curl -fL "$base/$image.sha512" -o ".integration/cache/$image.sha512"
-curl -fL "$base/$image.asc" -o ".integration/cache/$image.asc"
-curl -fL https://alpinelinux.org/keys/tomalok.asc -o .integration/cache/tomalok.asc
-python3 Integration/scripts/verify-appliance.py \
-  --archive ".integration/cache/$image" \
-  --checksum-file ".integration/cache/$image.sha512" \
-  --signature ".integration/cache/$image.asc" \
-  --signing-key .integration/cache/tomalok.asc \
-  --output .integration/cache/verified-alpine
-python3 Integration/scripts/prepare-appliance.py \
-  --root-disk .integration/cache/verified-alpine/disk.raw \
-  --output .integration/appliance --appliance-id alpine-3.24.2-incus-v1
-.build/debug/macus serve --state-dir "$PWD/.integration/state"
-```
-
-Verification uses an isolated GnuPG keyring and pins the official cloud signer fingerprint `F26ADFADBAE702EF7AF637459DA7EF23BFFCDF22`. It refuses checksum/signature mismatches, unexpected archive members and replacement of a different existing raw image. Preparation records archive provenance and the raw SHA-256 in the manifest, and uses macOS `hdiutil` for the NoCloud ISO. Output and source must be on the same volume for the immutable raw hard link. No qcow conversion is used.
+The [Alpine acceptance records](acceptance.md#original-alpine-appliance) describe the prototype and its original workflow.
 
 Embedded guest scripts come from `Integration/guest`. Check the generated payload and catalog from the repository root.
 
@@ -292,12 +267,6 @@ Embedded guest scripts come from `Integration/guest`. Check the generated payloa
 python3 Integration/scripts/sync-guest-payload.py --check
 python3 Integration/scripts/check-catalog.py
 ```
-
-Neither command creates state or boots a VM. A partial download or corrupt cache is discarded or moved aside and rehashed before reuse. It is not booted. Runtime disks are not replaced to recover a bad cache.
-
-In another terminal, create and start the manually prepared base through the [control API](api.md) using `.integration/appliance/config.json`. Its legacy first boot waits for IPv4 DHCP, installs maintained Incus LTS (at least 7.0.1), its OpenRC/VM packages and explicit OCI dependencies from the signed Alpine v3.24 main/community repositories, initializes persistent storage and starts OpenRC services. The helper waits for Incus startup cleanup/autostart readiness on every boot; responding to `/1.0` alone is insufficient. CA installation uses the official HTTP repository with normal APK signature verification before switching all remaining package operations to HTTPS. There are no edge repositories or unsigned-package exceptions. New appliances set `images.auto_update_interval=0`; image refreshes remain explicit standard Incus operations while the selected LTS shutdown/cache behavior is verified. Existing Incus configurations are preserved. Resolved packages are recorded in `/var/log/tama-appliance-packages.txt` and private host `serial.log`. Incus manages QEMU/KVM inside Linux; the Mac invokes no VM CLI. SSH is disabled.
-
-Use a new appliance ID and a new state directory when changing the base image. Existing root/data disks are preserved; there is no automatic Debian-to-Alpine migration. A pre-provisioned appliance can omit `seed_path` (JSON null) while retaining the manifest/vsock contract. The host verifies the source and staged raw SHA-256 before boot; writable root/data disks live under `<state-dir>/runtime`.
 
 ## Start acceptance runner
 
@@ -575,7 +544,7 @@ Unit tests never boot VMs. `Integration/scripts/check.sh` runs debug/release bui
 
 ## ZFS qualification
 
-Fresh appliances provision ZFS when the data disk is blank, the data disk is at least 4 GiB, and guest MemTotal is at least 3670016 KiB. The hardware-qualified host configuration is 4096 MiB RAM. The guest check does not reject every host configuration below 4096 MiB. The current LTS image pins Alpine v3.24 `linux-lts` and `zfs-lts` at 6.18.62-r0 with ZFS userland 2.4.4-r0. The prebuilt image boots its pinned kernel directly. Legacy bootstraps from the upstream Alpine base retain the expected kernel reboot handling described in the [control API](api.md). A label alone is not a recognized ext4 appliance; repair and writable mount happen only after a read-only `noload` inspection finds the Incus layout. The appliance does not change Incus-owned workload datasets. Workload reservations are requested through Incus pool configuration. Filesystem creation-time reservations are hardware-measured; zvol refreservation remains none. Mixed workloads were measured on 8–11 GiB data disks, not at the 4 GiB guest floor. A storage failure is logged in `/var/log/tama-storage.log` and readiness stays withheld; do not format or replace the disk to clear it. See the [qualification results](zfs-qualification.md).
+Fresh appliances provision ZFS when the data disk is blank, the data disk is at least 4 GiB, and guest MemTotal is at least 3670016 KiB. The hardware-qualified host configuration is 4096 MiB RAM. The guest check does not reject every host configuration below 4096 MiB. The exOS LTS image boots Linux 6.18.65 with ZFS 2.4.4. A label alone is not a recognized ext4 appliance; repair and writable mount happen only after a read-only `noload` inspection finds the Incus layout. The appliance does not change Incus-owned workload datasets. Workload reservations are requested through Incus pool configuration. Filesystem creation-time reservations are hardware-measured; zvol refreservation remains none. Mixed workloads were measured on 8–11 GiB data disks, not at the 4 GiB guest floor. A storage failure is logged in `/var/log/tama-storage.log` and readiness stays withheld; do not format or replace the disk to clear it. See the [qualification results](zfs-qualification.md).
 
 A root without a storage identity adopts an existing pool only when its seed carries `/etc/tama-storage/adopt` (`pool_guid=` and `layout=` lines). Only an upgrade seed carries it: `SeedPreparation.prepare`, which builds the shared creation seed, never renders it, and `prepare-appliance.py` renders it only with `--adopt-pool-guid`. The GUID only selects the pool. The guest imports it by GUID from the attached disk without force, and requires the same GUID, that exact backing device, the `zfs-v1` layout marker, an Incus `database` and no `.tama-preseed-pending` or `.tama-preseed-started` marker. Only then does it write `pool-guid`, `layout` and `phase=ready` on the root and remove the record. The pool then gets the owned-pool per-boot checks, and bootstrap starts Incus on the existing database without preseed or `mark-ready`. A failed check exports the pool, writes nothing to the root and fails start with `code=storage_adoption_refused`; the record stays for inspection. A root that already has an identity ignores the record, and a record never creates, formats or converts storage. Every qualified root shares one ZFS host identity, so image verification refuses a root that carries `/etc/hostid`.
 
