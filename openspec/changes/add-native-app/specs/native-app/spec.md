@@ -32,7 +32,7 @@ The application SHALL reach the runtime and Incus only through the selected stat
 
 ### Requirement: Application gateway identity
 
-The application SHALL use its own client certificate and owner-private key for native Incus requests, distinct from any other client's. It SHALL enroll that certificate in gateway trust only after an explicit owner action in the application, using a single-use enrollment token bound to its certificate, and SHALL revoke a token it could not redeem. Before enrollment, and after its certificate is removed from trust, it SHALL make no native Incus request other than the enrollment itself, SHALL join no live topic that carries Incus data, and MUST NOT re-enroll without a new owner action.
+The application SHALL use its own client certificate and owner-private key for native Incus requests, distinct from any other client's. It SHALL enroll that certificate in gateway trust with the `incus` scope only after an explicit owner action in the application, using a single-use enrollment token bound to its certificate, and SHALL revoke a token it could not redeem. It MUST NOT issue a token of any other scope. Before enrollment, and after its certificate is removed from trust, it SHALL make no native Incus request other than the enrollment itself, SHALL join no live topic that carries Incus data, and MUST NOT re-enroll without a new owner action.
 
 #### Scenario: First connection
 
@@ -70,7 +70,12 @@ The application SHALL receive runtime state, the instance list and instance proc
 
 ### Requirement: Runtime overview
 
-The application SHALL show the runtime's state, uptime, Incus version, resources, public endpoint and failure reason as pushed on the live channel's runtime topic. It SHALL distinguish an unreachable server from a reachable server whose runtime is absent, stopped, booting or failed.
+The application SHALL show the runtime's state, uptime, Incus version, resources, public endpoint and failure reason as pushed on the live channel's runtime topic. It SHALL distinguish an unreachable server from a reachable server whose runtime is absent, stopped, starting, stopping or failed, and while a start, upgrade or rollback runs it SHALL show that operation and its phase.
+
+#### Scenario: Upgrade in progress
+
+- **WHEN** the runtime is being upgraded while the overview is visible
+- **THEN** the overview shows the upgrade and its current phase, does not present the runtime as ready or its Incus figures and instance data as current while Incus is closed to clients, even when the runtime state is still ready, and shows the outcome when the upgrade commits or rolls back
 
 #### Scenario: Runtime failed
 
@@ -131,7 +136,12 @@ The application SHALL let the owner open an interactive shell in a running insta
 
 ### Requirement: Access log view
 
-The application SHALL show the selected state's gateway access records, newest last. It SHALL read history from the owner-private log files after the same ownership validation as the CLI. While joined to the live channel's access topic it SHALL take new records from that topic; otherwise it SHALL follow the files across rotation. A record received from both SHALL be shown once. It SHALL offer filtering by path, caller, outcome and protocol. Memory used for records SHALL be bounded. Records of a newer schema version SHALL be shown from the fields the application knows.
+The application SHALL show the selected state's gateway access records, newest last. It SHALL read history from the owner-private log files after the same ownership validation as the CLI. While joined to the live channel's access topic it SHALL take new records from that topic; otherwise it SHALL follow the files across rotation. A record received from both SHALL be shown once. It SHALL offer filtering by path, caller, outcome and protocol, including Docker Engine API exchanges. Callers SHALL be named from gateway trust entries of every scope. Memory used for records SHALL be bounded. Records of a newer schema version SHALL be shown from the fields the application knows, and an unknown protocol value SHALL be shown as recorded.
+
+#### Scenario: Docker exchange
+
+- **WHEN** a Docker client uses the gateway while the access log is visible
+- **THEN** its record appears with the Docker protocol, its route and its caller named as a Docker client, and filtering by the Docker protocol shows it
 
 #### Scenario: Server stopped
 
