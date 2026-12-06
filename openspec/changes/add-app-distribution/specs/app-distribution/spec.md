@@ -1,0 +1,139 @@
+# Spec Delta
+
+## ADDED Requirements
+
+### Requirement: Two installation routes
+
+Macus SHALL be installable through the Homebrew formula, which installs the headless runtime, or through `Macus.app`, distributed as a DMG and as a Homebrew cask, which carries the native application and the same runtime built from the same commit. Either route alone SHALL provide a working runtime and its command line, and neither SHALL require the other.
+
+#### Scenario: DMG only
+
+- **WHEN** a user without Homebrew drags `Macus.app` from the DMG into Applications and sets up Macus from the application
+- **THEN** the runtime is ready and serves the gateway, with no Homebrew, source checkout or other installer involved
+
+#### Scenario: Formula only
+
+- **WHEN** a user installs only the Homebrew formula
+- **THEN** every `macus` command works and no application is installed or needed
+
+#### Scenario: Same application from the cask
+
+- **WHEN** the cask is installed
+- **THEN** it installs the same notarized `Macus.app` as the DMG, verified against the DMG's recorded SHA-256
+
+### Requirement: Signed and notarized application
+
+A published `Macus.app` and its DMG SHALL be signed with Upmaru's Developer ID Application identity with the hardened runtime and a secure timestamp, notarized and stapled. Every executable and library in the bundle, including the server release's ERTS and native libraries, SHALL be signed by the same team. The runtime executable SHALL carry `com.apple.security.virtualization`; any other entitlement SHALL be limited to what a component is shown to need. Signing and update keys MUST exist only as CI secrets, and a build signed any other way MUST NOT be published.
+
+#### Scenario: Gatekeeper on a clean Mac
+
+- **WHEN** the DMG is downloaded on a Mac that has never run Macus and the application is opened
+- **THEN** Gatekeeper accepts it without the user overriding security settings
+
+#### Scenario: Development build
+
+- **WHEN** the application is built without the release identity
+- **THEN** it is ad-hoc signed, labelled as a development build and never published
+
+### Requirement: Bundled runtime
+
+`Macus.app` SHALL contain the `macus` executable and its paired server release in a fixed layout inside the bundle, with the same build identity checks as any installation, and the executable SHALL report its own identity, not the application's. Copying the application into Applications MUST NOT register services, create state or start anything.
+
+#### Scenario: Passive copy
+
+- **WHEN** the application is copied into Applications and not opened
+- **THEN** no launchd job, state directory or process exists because of it
+
+#### Scenario: Nested identity
+
+- **WHEN** the bundled `macus` reports its build identity
+- **THEN** it reports the runtime's version and source revision, which match the bundled release's
+
+### Requirement: Runtime actions from the application
+
+The application SHALL perform runtime actions only by running its own bundled `macus`, after an explicit owner action, and SHALL offer them only for the default state and only from `/Applications` or `~/Applications`, not translocated and not on a disk image. The actions are setting up the runtime, installing an update, linking the command line tool and removing the services. The application process MUST NOT use Virtualization.framework or open the private runtime or Incus sockets, and MUST NOT run any other installation's `macus` or `incus`.
+
+#### Scenario: Running from the disk image
+
+- **WHEN** the owner opens the application directly from the mounted DMG
+- **THEN** it offers no runtime action and explains that it must be moved to Applications first
+
+#### Scenario: Setup
+
+- **WHEN** the owner chooses to set up Macus in an application in Applications and no installation serves the default state
+- **THEN** the application runs its bundled `macus start` and shows its progress, and the registered jobs name the bundled executable
+
+#### Scenario: Setup without an Incus client
+
+- **WHEN** setup runs on a Mac with no Incus command line client
+- **THEN** the runtime becomes ready without one, and the application reports that no Incus remote was configured and how to add one
+
+#### Scenario: Quit after setup
+
+- **WHEN** the application is quit after setup
+- **THEN** the runtime, the server and the instances keep running
+
+### Requirement: Application updates
+
+The application SHALL check a signed update feed over HTTPS and SHALL accept only updates signed with the release's EdDSA key and newer than itself. When its bundled runtime is registered, it MUST NOT install an update without the owner's confirmation, which SHALL state that the runtime and its instances stop. A confirmed update SHALL stop the runtime gracefully and unregister its jobs with the current bundled `macus`, keeping all data, then replace the bundle and start the runtime again with the new bundled `macus`, which registers its jobs for the new revision. An appliance upgrade, when the new runtime requires one, SHALL remain a separate confirmed action.
+
+#### Scenario: Update with a running runtime
+
+- **WHEN** an update is available while the bundled runtime runs instances and the owner confirms it
+- **THEN** the runtime stops gracefully, the new bundle replaces the old one, and the runtime starts again from the new bundle with its data unchanged
+
+#### Scenario: Update declined
+
+- **WHEN** the owner postpones an update
+- **THEN** the runtime keeps running from the current bundle and nothing is replaced
+
+#### Scenario: Appliance upgrade required
+
+- **WHEN** the new runtime refuses to boot the existing state until its appliance is upgraded
+- **THEN** the application reports it and offers `macus runtime upgrade` as its own confirmed action, without running it
+
+#### Scenario: Tampered update
+
+- **WHEN** an update's signature does not verify against the embedded key
+- **THEN** it is not installed and the current bundle is unchanged
+
+### Requirement: Command line tool link
+
+The application SHALL offer an explicit action that links its bundled `macus` into a directory on the PATH: `/usr/local/bin` after a macOS administrator prompt, or a user directory when the owner declines. It MUST NOT replace an existing file and SHALL refuse, naming it, when another `macus` resolves first on the PATH.
+
+#### Scenario: Homebrew macus present
+
+- **WHEN** the owner asks to install the command line tool while Homebrew's `macus` is on the PATH
+- **THEN** no link is created and the application names the Homebrew executable
+
+### Requirement: Coexisting installations
+
+The executable registered for a state SHALL decide which installation serves it. An application whose default state is served by another installation SHALL act only as a client of that runtime, offer no runtime action for it and name the installation that serves it. Moving a state from one installation to another SHALL be explicit and SHALL preserve state, data, gateway trust and Incus remotes.
+
+#### Scenario: Formula already serves the state
+
+- **WHEN** the application starts on a Mac where the Homebrew formula's runtime serves the default state
+- **THEN** the application connects to that runtime through the gateway and offers no setup, update restart or removal for it
+
+#### Scenario: Moved application
+
+- **WHEN** the registered jobs name an application bundle that no longer exists at that path
+- **THEN** the application reports it and offers to register this copy, which removes the stale services and starts from this copy only after the owner confirms
+
+### Requirement: Service removal from the application
+
+The application SHALL offer an explicit action that removes the services registered for its bundled runtime and its own command line link, while keeping the state directory, appliance data, gateway trust and Incus remotes. The cask's uninstall step SHALL remove services the same way, by running the bundled `macus services remove`, and MUST NOT unload jobs by label.
+
+#### Scenario: Cask uninstalled beside the formula
+
+- **WHEN** the cask is uninstalled while the formula's runtime serves the default state
+- **THEN** the formula's jobs and runtime are unchanged
+
+### Requirement: Distribution evidence
+
+The release workflow SHALL record, for each published application, the source revision, the DMG's SHA-256, the notarization submission result and the stapling and Gatekeeper checks. Publication of the DMG, the update feed or the cask SHALL happen only for a release the owner authorizes, and the cask SHALL carry the measured SHA-256. Hardware acceptance of the DMG route SHALL be opt-in, use isolated state and be recorded apart from build and notarization success.
+
+#### Scenario: Notarization fails
+
+- **WHEN** the notary service rejects a submission
+- **THEN** nothing is published and the workflow keeps the notary log
