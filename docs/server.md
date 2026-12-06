@@ -297,6 +297,12 @@ admitted from the certificate its TLS handshake proved: no certificate, or an
 a request while the engine is not ready gets a 503 that names its state
 (`docker not set up: run macus docker setup`, `engine stopped`, and so on).
 
+Eligible standalone creates run in the `macus-containers` Incus project when
+the native target is available. Compose, ineligible creates, images, and
+builds use the nested engine in `macus-docker`. The gateway routes subsequent
+container requests to the instance's owning engine. See
+[Docker on Macus](docker.md) for supported workflows.
+
 Bind mounts work only through Macus shares. A bind source must be an
 absolute, normalized path inside a share, and it maps to the same path under
 the share's guest mount, `/mnt/tama-shares/<name>/...`; symbolic links are

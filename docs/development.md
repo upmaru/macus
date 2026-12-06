@@ -12,7 +12,7 @@ Install [mise](https://mise.jdx.dev/getting-started.html), then run these comman
 ```sh
 mise trust
 mise install node npm:@fission-ai/openspec
-mise install elixir erlang
+mise install elixir erlang go
 mise exec -- openspec --version
 mise run spec:validate
 ```
@@ -20,8 +20,9 @@ mise run spec:validate
 `mise.toml` pins Node.js 26.10.0, OpenSpec 1.14.0, Elixir 1.19.5 (OTP 27 build)
 and Erlang/OTP 27.3.4.16. OpenSpec is installed through mise's npm backend
 independently of any global npm installation. CI also pins OpenSpec 1.14.0.
-Go 1.25.14 is pinned solely for official Incus reference/inventory verification;
-it is not a Macus runtime component. Use `mise install go` for those checks.
+Go 1.25.14 is pinned for the official Incus reference checks and to build
+the Linux arm64 native OCI init shim during release assembly. Run
+`mise install go` before building a source release or running those checks.
 
 Use `mise exec -- openspec ...` for planning and implementation commands, including in agent sessions and shells without mise activation:
 
@@ -58,7 +59,7 @@ mise exec -- mix test
 
 `server/mix.lock` records released dependencies, including Phoenix 1.8.17,
 Plug.Cowboy 2.9.0, Cowboy 2.21.0, Mint 1.11.0, TamaMCP 0.2.1,
-`opsmaru_incus` 0.2.11, `opsmaru_containers` 0.3.0, `teals` 0.1.0 (a rustls
+`opsmaru_incus` 0.2.11, `opsmaru_containers` 0.4.0, `teals` 0.1.0 (a rustls
 NIF, fetched precompiled through `rustler_precompiled` and checked against the
 checksums in its Hex package) and `tama_dex` 0.1.0 (which brings the exqlite
 SQLite NIF). All dependencies are released Hex packages; Hex is the only
@@ -119,8 +120,7 @@ or require central login/connectivity. Their outbound workers will share the
 existing Elixir job and preserve local runtime/data on central outage.
 
 The combined delivery target is `<prefix>/bin/macus` plus a complete
-bundled-ERTS release at `<prefix>/libexec/macus`. Only source builders require
-Elixir/Erlang. Each component has its own foreground launchd job; restarting
+bundled-ERTS release at `<prefix>/libexec/macus`. Source builders require Elixir/Erlang and Go. Each component has its own foreground launchd job; restarting
 the gateway must preserve the VM. Both carry the same Macus identity: the
 Swift executable embeds `MacusVersion` and `MacusSourceRevision` in its
 Info.plist (link with `-Xlinker -sectcreate -Xlinker __TEXT -Xlinker
@@ -151,6 +151,7 @@ all of the following hold:
 - `lib/` holds exactly the locked `opsmaru_incus` and `tama_dex`;
 - the cassette is alone in `priv/cassettes/` and matches the pin;
 - exqlite's `sqlite3_nif.so`, the SQLite NIF `tama_dex` uses, is ARM64;
+- the Linux arm64 native init shim matches the digest from the locked `opsmaru_containers` package;
 - `env.sh` turns distribution off.
 
 exqlite's precompiled NIF is verified by exqlite's own checksums, which the
@@ -200,7 +201,7 @@ VZ requires `com.apple.security.virtualization` on the daemon executable. Develo
 
 `macus` is the single command built by this SwiftPM package. `serve` runs the foreground daemon; runtime commands control the outer VM and client setup configures the standard Incus CLI. Workload commands belong to `incus`. Invocation and transport limits are in [the CLI reference](cli.md).
 
-Local source installation requires Swift and the mise-pinned Elixir/Erlang. It installs `<prefix>/bin/macus` and the paired server release at `<prefix>/libexec/macus`:
+Local source installation requires Swift and the mise-pinned Elixir/Erlang and Go toolchains. It installs `<prefix>/bin/macus` and the paired server release at `<prefix>/libexec/macus`:
 
 ```sh
 Packaging/install-local.sh --prefix /absolute/isolated/prefix

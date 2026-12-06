@@ -81,7 +81,7 @@
 
 ## 5. Documentation and verification
 
-- [ ] 5.1 Write `docs/docker.md` covering scope, the gateway `transport` setting, shares, the lack of port forwarding, pinned versions and the open upload stall. Update `README.md`, `docs/cli.md`, `docs/server.md` and `docs/api.md`.
+- [x] 5.1 Write `docs/docker.md` covering scope, the gateway `transport` setting, shares, the lack of port forwarding, pinned versions and the open upload stall. Update `README.md`, `docs/cli.md`, `docs/server.md` and `docs/api.md`.
 - [ ] 5.2 Run `Integration/scripts/check.sh` and `mise exec -- openspec validate --all --strict --no-interactive`.
 - [ ] 5.3 With explicit opt-in on isolated state, isolated `DOCKER_CONFIG` and `INCUS_CONF`, and the pinned CLI, Compose and Buildx, run hardware acceptance through the gateway. Cover version, pull, run, attached exec with stdin EOF, followed logs, BuildKit build, Compose up and down, a bind inside a share, refusal outside a share, certificate revocation, Incus, runtime and MCP behaviour on `teals` before and with Docker, and engine survival across a runtime restart. Leave unchecked until it passes on hardware.
 - [ ] 5.4 Run hardware measurement of concurrent Docker and Incus streams: a paused large download, a BuildKit build and an Incus exec running together. Record the latency of independent requests and any head-of-line delay. Leave unchecked until it is measured on hardware.

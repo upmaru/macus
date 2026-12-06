@@ -2,6 +2,14 @@
 
 The bundled `macus` client calls the [public runtime API](#public-runtime-api) over the Macus server's pinned HTTPS endpoint for `runtime`, `doctor`, setup readiness and every lifecycle, progress and health request of `macus start`, reads the control socket only to identify an already-serving daemon while `macus start` activates the services, and registers the standard Incus CLI with the server's HTTPS endpoint. See [the CLI reference](cli.md). It does not add daemon routes or implement workload operations. Behind the server, the Swift daemon serves two owner-only Unix sockets in its state directory, default `~/.tama/incus-mac`. `runtime.sock` controls the outer VM ([private runtime API](#private-runtime-api-v1)). `incus.sock` carries unmodified Incus HTTP, WebSockets, exec, events and streaming operations. They are the server's backend, not a client interface. Possession of either socket grants privileged control of the Linux appliance, so keep them owner-only. The daemon opens no TCP listener and no SSH is used; the server's HTTPS gateway, on loopback by default, is the only listener.
 
+## Docker Engine API
+
+The same gateway serves Docker's `/_ping`, versioned `/vX.Y/...`, and BuildKit
+upgrade routes `/grpc` and `/session` when the transport is `teals`. Docker
+clients authenticate with a Docker-scoped TLS client certificate. See
+[Docker client setup](cli.md#docker-client-setup) and the
+[gateway Docker routes](server.md#docker-engine-api).
+
 ## Public runtime API
 
 The Macus server (see [the Macus server](server.md)) publishes the runtime API over its authenticated HTTPS gateway at `/runtime`, with no version in the path. Each public route maps to one private route below and keeps its methods, errors, conflict rules and budget. Every request needs a Macus bearer token (`Authorization: Bearer macus.<id>.<secret>`) with the route's scope, checked before the body is read or the private socket is used. An unknown path is 404 and a known path with another method is 405 with an `Allow` header, also before any private request.
