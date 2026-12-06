@@ -342,6 +342,33 @@ defmodule MacusWeb.LiveSocketTest do
       # The bound holds in the socket process too, however the race is lost.
       assert Macus.Live.Sockets.claim(nil) == :error
     end
+
+    test "simultaneous claims never exceed the bound" do
+      live = Application.get_env(:macus, Macus.Live)
+      on_exit(fn -> Application.put_env(:macus, Macus.Live, live) end)
+      Application.put_env(:macus, Macus.Live, Keyword.put(live, :max_sockets, 4))
+      assert Macus.Live.Sockets.count() == 0
+
+      # Every claimant waits for one signal, claims, reports and stays alive
+      # holding what it claimed until the test ends.
+      test = self()
+
+      claimants =
+        for _ <- 1..24 do
+          spawn_link(fn ->
+            receive do: (:go -> send(test, {:claimed, self(), Macus.Live.Sockets.claim(nil)}))
+            receive do: (:stop -> :ok)
+          end)
+        end
+
+      Enum.each(claimants, &send(&1, :go))
+      results = for pid <- claimants, do: receive(do: ({:claimed, ^pid, result} -> result))
+
+      assert Enum.count(results, &(&1 == :ok)) == 4
+      assert Enum.count(results, &(&1 == :error)) == 20
+      assert Macus.Live.Sockets.count() == 4
+      Enum.each(claimants, &send(&1, :stop))
+    end
   end
 
   describe "revocation" do
@@ -356,6 +383,28 @@ defmodule MacusWeb.LiveSocketTest do
       assert {:closed, _} = LiveClient.await_close(bearer, 5_000)
       assert LiveClient.await_close(certificate, 200) == :open
       assert_channels!(certificate)
+    end
+
+    test "a socket admitted with both credentials closes when either is revoked", context do
+      # The bearer credential is revoked; the certificate is still trusted.
+      {:ok, both} = live(context, identity: context.incus, token: context.token)
+      {:ok, certificate} = live(context, identity: context.incus)
+      revoked = Map.put(context.record, "revoked_at", DateTime.to_iso8601(DateTime.utc_now()))
+      AuthFixtures.store!(context.state_dir, [revoked])
+      assert [_pid] = Macus.Auth.Streams.Watcher.check()
+      assert {:closed, _} = LiveClient.await_close(both, 5_000)
+      assert LiveClient.await_close(certificate, 200) == :open
+      LiveClient.close(certificate)
+
+      # The certificate is removed; the bearer credential is still valid.
+      AuthFixtures.store!(context.state_dir, [context.record])
+      {:ok, both} = live(context, identity: context.incus, token: context.token)
+      {:ok, bearer} = live(context, token: context.token)
+      trust!(context.state, %{"incus" => [context.other], "docker" => [context.docker]})
+      assert [_pid] = Macus.Live.Revocation.sweep(sweeper(context, []))
+      assert {:closed, 1008} = LiveClient.await_close(both, 5_000)
+      assert LiveClient.await_close(bearer, 200) == :open
+      assert_channels!(bearer)
     end
 
     test "a certificate trust no longer grants incus closes its socket", context do
