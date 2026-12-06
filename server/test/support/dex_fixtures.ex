@@ -47,8 +47,12 @@ defmodule Macus.TestSupport.DexFixtures do
     %{path: path, sha256: built.sha256}
   end
 
+  # The integer restarts with each VM, so the OS pid keeps a directory left
+  # by an interrupted earlier run from colliding with this one.
   def private_root! do
-    root = Path.join("/private/tmp", "mc-dex-#{System.unique_integer([:positive])}")
+    root =
+      Path.join("/private/tmp", "mc-dex-#{System.pid()}-#{System.unique_integer([:positive])}")
+
     File.mkdir!(root)
     File.chmod!(root, 0o700)
     root
