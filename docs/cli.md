@@ -150,6 +150,14 @@ Subprocesses use fixed argument arrays, preserve the relevant environment, drain
 
 Run `macus start --docker` to set up Docker after Macus connects the Incus client, or `macus docker setup` on an already running Macus state. Setup requires the gateway's `teals` transport and a measured engine image pinned in the installation. If the Docker stage fails, Macus reports the failing step and leaves the runtime and Incus remote ready.
 
+On a fresh Macus state, run `macus start` first. Download the [pinned Docker engine archive](https://github.com/upmaru/macus-appliance/releases/download/docker-engine-29.10.0-2/docker-engine-29.10.0-2.incus.tar.xz) and verify its SHA-256, `2c6644521b5184dfe1452c876f6e2aebafd816a4a4acf70700d63f1830ce82ad`. Import it into the Macus remote’s default Incus project before running `macus docker setup`:
+
+```sh
+incus image import docker-engine-29.10.0-2.incus.tar.xz macus: --project default
+```
+
+Use your selected remote name if you configured one. Docker setup selects the existing image by fingerprint and fails if that fingerprint is missing.
+
 Setup creates and verifies a Docker context named `macus`. Use `docker --context macus version` to verify it again. Select another name with `--docker-context NAME`, or change your default with `--docker-set-default`. Macus uses `DOCKER_CONFIG` when set. An explicit `--docker-cli` uses your chosen executable and skips Homebrew for Docker, Compose and Buildx. Otherwise, setup can install those official Homebrew formulae when needed. Use `macus docker status` to see the engine API range, image currency, context endpoint and installed versions. Use `macus doctor` to check reachability and detect `DOCKER_HOST` or `DOCKER_CONTEXT` overrides.
 
 The server records Docker enablement in `<state-dir>/server/docker.json` after a successful engine setup. Subsequent `macus start` runs the Docker stage for that state. Supply any custom CLI path or context name again. If the first engine setup fails, a later ordinary start skips the Docker stage. To stop that stage for a previously enabled state, move the private `docker.json` record aside. The engine and its data stay in Incus.

@@ -110,14 +110,16 @@ defmodule Macus.Docker.EngineCatalogTest do
     end
   end
 
-  test "the shipped entry, when there is one, is measured" do
-    case File.read(@shipped) do
-      {:ok, bytes} ->
-        assert {:ok, %EngineCatalog{}} = EngineCatalog.parse({:ok, bytes})
-        assert {:ok, %EngineCatalog{}} = EngineCatalog.current()
+  test "the shipped entry pins the published engine image" do
+    assert {:ok, %EngineCatalog{} = image} = EngineCatalog.current()
+    assert EngineCatalog.parse(File.read(@shipped)) == {:ok, image}
 
-      {:error, :enoent} ->
-        assert EngineCatalog.current() == {:error, {:unavailable, :absent}}
-    end
+    assert image.id == "docker-engine-29.10.0-2"
+    assert image.archive_bytes == 130_908_492
+
+    assert EngineCatalog.spec_source(image) == %{
+             "type" => "image",
+             "fingerprint" => "2c6644521b5184dfe1452c876f6e2aebafd816a4a4acf70700d63f1830ce82ad"
+           }
   end
 end

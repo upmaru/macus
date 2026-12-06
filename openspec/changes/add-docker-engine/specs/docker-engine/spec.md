@@ -74,7 +74,7 @@ The server SHALL ensure one Docker engine per state in Incus project `macus-dock
 
 #### Scenario: First setup
 
-- **WHEN** the owner route ensures the engine on a ready runtime with no `macus-docker` project
+- **WHEN** the owner route ensures the engine on a ready runtime with the pinned image in the default project and no `macus-docker` project
 - **THEN** the project and engine are created from the pinned fingerprint, the engine runs dockerd, and the observed API range is returned
 
 #### Scenario: Repeated ensure

@@ -120,6 +120,9 @@ defmodule Macus.Docker.EngineTest do
   defp route("GET", "/1.0/instances/engine/state", _body, w),
     do: {{:sync, %{"status" => w.instance["status"]}}, w}
 
+  defp route("POST", "/1.0/instances", _body, %{create_instance: :image_missing} = w),
+    do: {{:error, 404, "Image not found"}, w}
+
   defp route("POST", "/1.0/instances", body, w) do
     request = Jason.decode!(body)
 
@@ -306,6 +309,19 @@ defmodule Macus.Docker.EngineTest do
 
     assert {:error, :unavailable} = Engine.ensure(engine)
     refute_received {:incus, _, _, _, _}
+    refute_received {:engine, _, _, _}
+    assert {:ok, nil} = State.load(ctx.state, ctx.uid)
+  end
+
+  test "a missing pinned image fails setup without trying another source", ctx do
+    put_world(ctx.world, &%{&1 | project: true, create_instance: :image_missing})
+    engine = start_engine!(Map.delete(ctx.config, :catalog))
+    assert {:ok, catalog} = EngineCatalog.current()
+
+    assert {:error, :runtime_not_ready} = Engine.ensure(engine)
+    assert mutations() == [{"POST", "/1.0/instances"}]
+    assert_received {:incus_request_body, "POST", "/1.0/instances", create}
+    assert Jason.decode!(create)["source"] == EngineCatalog.spec_source(catalog)
     refute_received {:engine, _, _, _}
     assert {:ok, nil} = State.load(ctx.state, ctx.uid)
   end
