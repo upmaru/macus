@@ -9,8 +9,14 @@ context: |
   connection boundary. Swift runtime.sock and incus.sock remain private
   owner-only Unix transports with no TCP listeners. Preserve native Incus
   routes, streaming and upgrade protocols; gateway trust is distinct from
-  guest trust. Typed clients and MCP-executed operations delegate workload behavior
-  to Incus. No external host VM runtime, SSH, GUI or workload orchestration.
+  guest trust. The gateway's public routes are /runtime, native Incus /1.0,
+  /mcp and the read-only /live channel. Typed clients and MCP-executed
+  operations delegate workload behavior to Incus. No external host VM
+  runtime, SSH, workload orchestration or cross-platform requirement.
+  The runtime, services and installation stay headless and never require an
+  application; an optional native macOS client application (add-native-app)
+  may exist as a gateway client only, never using Virtualization.framework,
+  owning the VM or launchd jobs, or being a dependency of Macus or macus.
   Macus depends on the pure :opsmaru_incus library (upmaru/opsmaru-incus)
   (Hex) for the Incus client, native gateway mechanics and shared Incus
   operation descriptors;

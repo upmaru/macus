@@ -7,6 +7,13 @@ swift test --no-parallel -Xswiftc -warnings-as-errors
 LIBDISPATCH_COOPERATIVE_POOL_STRICT=1 swift test --skip-build --no-parallel --filter 'transparentRelayPreservesBinaryAndHalfClose|relayHandlesBidirectionalBackpressure'
 swift build -c release -Xswiftc -warnings-as-errors
 swift format lint --strict --recursive Package.swift Sources Tests
+# The optional macOS app (add-native-app) is its own package in App/, so nothing above resolves,
+# fetches or builds it. It uses only the public API of Macus.
+(cd App && swift build -Xswiftc -warnings-as-errors)
+(cd App && swift test --no-parallel -Xswiftc -warnings-as-errors)
+(cd App && swift build -c release -Xswiftc -warnings-as-errors)
+swift format lint --strict --recursive App/Package.swift App/Sources App/Tests
+sh Integration/scripts/check-app-boundary.sh
 sh -n Integration/guest/bootstrap.sh
 sh -n Integration/guest/storage.sh
 sh -n Integration/guest/incus-guard.sh

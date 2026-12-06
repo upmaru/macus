@@ -110,15 +110,28 @@ public struct TrustTokenStore: Sendable {
     }
   }
 
-  /// Issues a token that only the certificate with SHA-256 `clientFingerprint` can redeem, for
-  /// `macus client setup` to pass to `incus remote add`. The server refuses that token from any
-  /// other certificate without consuming it, so seeing it (on a command line) cannot enroll
-  /// another client. Returns the token without writing it anywhere; its record holds only the
-  /// verifier and the bound fingerprint. With `scope` `.docker` the certificate is enrolled for
-  /// the Docker Engine API only; a Docker token is always bound.
+  /// Issues a token with the `incus` scope that only the certificate with SHA-256
+  /// `clientFingerprint` can redeem, for a client enrolling its own certificate through the
+  /// gateway (`macus client setup` for the `incus` CLI, or the Macus app). The server refuses
+  /// that token from any other certificate without consuming it, so seeing it (on a command
+  /// line) cannot enroll another client. Returns the token without writing it anywhere; its
+  /// record holds only the verifier and the bound fingerprint. Revoke a token the client could
+  /// not redeem with `revoke(id:)`.
+  public func issueBound(
+    name: String, addresses: [String], serverFingerprint: String, clientFingerprint: String,
+    expiresAt: Date, now: Date = Date()
+  ) throws -> (summary: TrustTokenSummary, token: String) {
+    try issueBound(
+      name: name, addresses: addresses, serverFingerprint: serverFingerprint,
+      clientFingerprint: clientFingerprint, expiresAt: expiresAt, scope: .incus, now: now)
+  }
+
+  /// `issueBound` for an explicit `scope`. With `.docker` the certificate is enrolled for the
+  /// Docker Engine API only; a Docker token is always bound. Only `macus docker setup` issues
+  /// Docker tokens, so this stays internal.
   func issueBound(
     name: String, addresses: [String], serverFingerprint: String, clientFingerprint: String,
-    expiresAt: Date, scope: GatewayScope = .incus, now: Date = Date()
+    expiresAt: Date, scope: GatewayScope, now: Date = Date()
   ) throws -> (summary: TrustTokenSummary, token: String) {
     try Self.validateName(name)
     try Self.validateAddresses(addresses)

@@ -4,7 +4,7 @@
 
 ### Requirement: SwiftPM delivery
 
-The project SHALL build and test with SwiftPM and strict Swift 6 concurrency, with a package named macus, library product Macus and one minimal macus executable serving daemon and client commands. The package MAY additionally provide an optional application product for the native macOS application; user-interface code and its dependencies MUST NOT be linked into the Macus library or the macus executable. Debug/release builds, formatting and warnings-as-errors SHALL be canonical commands and SHALL cover the application targets.
+The project SHALL build and test with SwiftPM and strict Swift 6 concurrency, with a package named macus, library product Macus and one minimal macus executable serving daemon and client commands. The repository MAY additionally contain the native macOS application as a separate SwiftPM package that depends on the macus package and uses only its public API. The macus package MUST NOT depend on, resolve or build the application or its dependencies, and user-interface code and its dependencies MUST NOT be linked into the Macus library or the macus executable. Debug/release builds, tests, formatting and warnings-as-errors SHALL be canonical commands and SHALL cover the application package.
 
 #### Scenario: Clean toolchain build
 
@@ -13,8 +13,13 @@ The project SHALL build and test with SwiftPM and strict Swift 6 concurrency, wi
 
 #### Scenario: Application product
 
-- **WHEN** the application product is built
+- **WHEN** the application package is built
 - **THEN** the macus executable is unchanged and links no user-interface framework or application dependency
+
+#### Scenario: Headless resolution
+
+- **WHEN** the macus package is resolved and built for installation
+- **THEN** no application target is built and no application dependency is resolved or fetched
 
 ## ADDED Requirements
 

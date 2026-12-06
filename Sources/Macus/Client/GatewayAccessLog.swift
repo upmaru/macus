@@ -8,26 +8,30 @@ import Foundation
 /// `gateway-access.log.4` (oldest) and rotates by renaming, so a reader holding the old file
 /// open can finish it before moving to the new one. Reading contacts neither the server nor the
 /// runtime, starts nothing and writes nothing.
-struct GatewayAccessLog: Sendable {
-  static let fileName = "gateway-access.log"
+///
+/// A client that shows the log reads history with `recentLines(_:)` and follows it with a
+/// `FollowReader`, calling `poll()` whenever the log directory changes; `follow(lines:emit:)`
+/// is the CLI's own loop.
+public struct GatewayAccessLog: Sendable {
+  public static let fileName = "gateway-access.log"
   static let defaultLines = 50
   static let maxLines = 100_000
   static let followInterval: Duration = .milliseconds(250)
 
-  let stateDirectory: URL
+  public let stateDirectory: URL
 
-  init(stateDirectory: URL) {
+  public init(stateDirectory: URL) {
     self.stateDirectory = stateDirectory.standardizedFileURL
   }
 
-  var logsDirectory: URL { stateDirectory.appendingPathComponent("logs", isDirectory: true) }
-  var file: URL { logsDirectory.appendingPathComponent(Self.fileName) }
+  public var logsDirectory: URL { stateDirectory.appendingPathComponent("logs", isDirectory: true) }
+  public var file: URL { logsDirectory.appendingPathComponent(Self.fileName) }
 
   // MARK: Ownership
 
   /// Whether there is a log directory to read. Throws `invalid_configuration` when the state
   /// directory, `logs` or an existing log file is not owner-private.
-  func validate() throws -> Bool {
+  public func validate() throws -> Bool {
     let state = GatewayDocument.systemAlias(stateDirectory.path)
     var info = stat()
     guard lstat(state, &info) == 0 else {
@@ -69,7 +73,7 @@ struct GatewayAccessLog: Sendable {
   }
 
   /// The archives present, oldest first (`gateway-access.log.4` before `.0`).
-  func archives() throws -> [URL] {
+  public func archives() throws -> [URL] {
     let names = (try? FileManager.default.contentsOfDirectory(atPath: logsDirectory.path)) ?? []
     let prefix = Self.fileName + "."
     let numbers = names.compactMap { name -> Int? in
@@ -86,7 +90,7 @@ struct GatewayAccessLog: Sendable {
 
   /// The last `count` complete lines across the archives and the current file, oldest first.
   /// A trailing line without its newline is still being written and is left for later.
-  func recentLines(_ count: Int) throws -> [String] {
+  public func recentLines(_ count: Int) throws -> [String] {
     guard try validate() else { return [] }
     var collected: [String] = []
     if try validateFile(file) {
@@ -230,7 +234,11 @@ extension GatewayAccessLog {
 extension GatewayAccessLog {
   /// Tracks the open log file across rotation and truncation, and which files it has already
   /// accounted for, so that a renamed file is neither read twice nor passed over.
-  struct FollowReader {
+  ///
+  /// Call `start()`, then `recentLines(_:current:)` with its result for the history, then
+  /// `poll()` each time new lines may have been written. It decides nothing about when to read:
+  /// the CLI polls on a timer, and a client may call it from a file-system event source.
+  public struct FollowReader {
     let log: GatewayAccessLog
     var handle: FileHandle?
     var identity: LogFileIdentity?
@@ -238,10 +246,10 @@ extension GatewayAccessLog {
     /// Files whose records were already printed, or that predate the lines asked for.
     var known: Set<LogFileIdentity> = []
 
-    init(log: GatewayAccessLog) { self.log = log }
+    public init(log: GatewayAccessLog) { self.log = log }
 
     /// Opens the current file and returns its complete lines; `nil` when there is none yet.
-    mutating func start() throws -> [String]? {
+    public mutating func start() throws -> [String]? {
       guard try log.validate(), try open() else { return nil }
       return readAvailable()
     }
@@ -249,7 +257,7 @@ extension GatewayAccessLog {
     /// The last `count` lines: `current`, the held file's lines, preceded by as many archive
     /// lines as needed, newest archive first. The held file is skipped if a rotation has already
     /// renamed it into the archives, and every archive present now counts as accounted for.
-    mutating func recentLines(_ count: Int, current: [String]?) throws -> [String] {
+    public mutating func recentLines(_ count: Int, current: [String]?) throws -> [String] {
       guard try log.validate() else { return [] }
       var collected = Array((current ?? []).suffix(count))
       for url in try log.archives().reversed() {
@@ -286,7 +294,8 @@ extension GatewayAccessLog {
       }
     }
 
-    mutating func poll() throws -> [String] {
+    /// The complete lines written since the last call, oldest first, across rotation.
+    public mutating func poll() throws -> [String] {
       var lines: [String] = []
       if handle != nil {
         var info = stat()
