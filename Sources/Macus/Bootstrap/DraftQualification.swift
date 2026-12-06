@@ -99,7 +99,8 @@ enum DraftQualification {
       decoder.keyDecodingStrategy = .convertFromSnakeCase
       let pins = try decoder.decode(DraftPins.self, from: Data(contentsOf: pinsURL))
       try pins.validate()
-      var entry = ApplianceCatalogEntry.current
+      let identity = pins.identity
+      var entry: ApplianceCatalogEntry = identity.isExos ? .current : .legacyAlpine
       entry.id = pins.applianceId
       entry.archiveName = pins.applianceId + ".raw.tar.gz"
       entry.archiveURL = archive
@@ -109,7 +110,7 @@ enum DraftQualification {
       entry.rawSHA256 = pins.rawSha256
       entry.build = nil
       entry.qualifiedPackages = [:]
-      entry.prebuiltIdentity = pins.identity
+      entry.prebuiltIdentity = identity
       return (entry, DraftArchiveReader())
     #else
       throw RuntimeError(

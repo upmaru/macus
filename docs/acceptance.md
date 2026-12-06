@@ -15,6 +15,10 @@ covers local hardware acceptance for the published LTS image and the open Stable
 checks. [Published LTS adoption](zfs-qualification.md#published-lts-adoption-2026-11-10)
 covers a separate download and first boot through the shipped catalog.
 
+## Qualified exOS LTS appliance
+
+The published `exos-26.05-lts-2` runs Linux 6.18.65, ZFS 2.4.4 and Incus 7.0.2. The exact archive was checksummed and attested, then booted on Apple Silicon with disposable Macus state. A fresh ZFS disk and a recognized legacy ext4 disk both completed the CLI restart, returned to Incus ready, and kept the same OCI workload and its data. Serial logs confirmed that the Incus socket closed before storage stopped and opened after storage was ready at the next boot. The bench used Macus develop `001be8c` with debug overrides for the isolated loopback port and ext4 test disk. A nested engine build and run also passed on the restart-qualified LTS ZFS fixture during the separate engine image qualification. [Published LTS image](https://github.com/upmaru/macus-appliance/releases/tag/exos-26.05-lts-2) · [Archive attestation](https://github.com/upmaru/macus-appliance/attestations/77042371)
+
 ## Original Alpine appliance
 
 The signed native Swift process boots the verified Alpine ARM64 raw image through Apple VZ EFI, provisions signed stable-branch APK packages, starts OpenRC services and exposes Incus through Unix-to-vsock sockets. No SSH or Mac VM CLI is used. The host reports nested virtualization support, and the Linux guest exposes usable KVM.
@@ -268,7 +272,7 @@ Task 5.5 of `add-runtime-upgrade` passed [opt-in hardware acceptance](testing/ru
 
 ## Migrating runtime upgrade — 2026-11-25 UTC
 
-Task 5.4 of `add-runtime-upgrade` is [blocked](testing/runtime-upgrade-migrating-acceptance.json): no second appliance with a different Incus package exists. The catalog's only qualified entry is `alpine-3.24.2-lts-1` (Incus `7.0.1-r2`). The draft `alpine-3.24.2-stable-1`, which is unqualified, ships the same `incus-7.0.1-r2` and changes only the kernel and ZFS module, which the design classifies as reversible. The task stays open until an appliance with another Incus package is qualified.
+At the time of this Alpine run, task 5.4 of `add-runtime-upgrade` was [blocked](testing/runtime-upgrade-migrating-acceptance.json). The only qualified catalog entry was `alpine-3.24.2-lts-1` (Incus `7.0.1-r2`). The `alpine-3.24.2-stable-1` draft shipped the same Incus package and changed only the kernel and ZFS module, which the design classifies as reversible.
 
 A substitute run on the retained isolated state (`/tmp/macus-r53`) exercised the migrating path with `56a2513` installed. That state was on the develop root with its workload markers.
 

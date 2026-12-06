@@ -4,7 +4,7 @@ import Testing
 @testable import Macus
 
 @Test func seedCarriesExactPrebuiltIdentityRecord() throws {
-  var entry = ApplianceCatalogEntry.current
+  var entry = ApplianceCatalogEntry.legacyAlpine
   entry.id = "alpine-3.24.2-stable-1"
   let lock = String(repeating: "a", count: 64)
   let manifest = String(repeating: "b", count: 64)
@@ -48,7 +48,22 @@ import Testing
   #expect(!yaml.contains("rc-status"))
   #expect(yaml.contains("  - path: /usr/local/libexec/tama-bootstrap.sh\n"))
   // Alpine seeds keep their runcmd.
-  #expect((try SeedPreparation.userData(entry: .current)).contains("runcmd:"))
+  #expect((try SeedPreparation.userData(entry: .legacyAlpine)).contains("runcmd:"))
+}
+
+@Test func publishedLTSSeedUsesExosFormatTwo() throws {
+  let entry = ApplianceCatalogEntry.current
+  let identity = try #require(entry.prebuiltIdentity)
+  #expect(entry.id == "exos-26.05-lts-2")
+  #expect(identity.isExos)
+  #expect(identity.channel == "lts")
+  #expect(identity.nixosRelease == "26.05")
+  #expect(identity.kernelRelease == "6.18.65")
+  #expect(entry.upstream == nil)
+  #expect(entry.qualifiedPackages["incus"] == "7.0.2-unstable-2026-11-27")
+  let yaml = try SeedPreparation.userData(entry: entry)
+  #expect(yaml.contains("format=2\n      appliance_id=exos-26.05-lts-2\n"))
+  #expect(!yaml.contains("runcmd:"))
 }
 
 @Test func seedCarriesTheGuestRecordForHealth() throws {

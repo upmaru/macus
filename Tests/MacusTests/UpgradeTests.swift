@@ -204,7 +204,7 @@ struct UpgradeFixture {
     let handle = try FileHandle(forWritingTo: paths.dataDisk)
     try handle.write(contentsOf: Data("original-data".utf8))
     try handle.close()
-    var entry = ApplianceCatalogEntry.current
+    var entry = ApplianceCatalogEntry.legacyAlpine
     entry.id = "alpine-3.24.2-lts-2"
     let image = Data("new-root-image".utf8) + Data(repeating: 0, count: 4082)
     entry.rawBytes = Int64(image.count)
@@ -395,6 +395,24 @@ func exists(_ url: URL) -> Bool { FileManager.default.fileExists(atPath: url.pat
   defer { fixture.clean() }
   try fixture.record()
   #expect(throws: RuntimeError.self) { try fixture.plan() }
+}
+
+@Test func planUsesRetiredAlpinePackageWithPublishedExosTarget() throws {
+  let fixture = try UpgradeFixture()
+  defer { fixture.clean() }
+  _ = try GuestRecordStore.recordStorage(
+    upgradeHealth(payload: oldRevision, appliance: ApplianceCatalogEntry.legacyAlpine.id),
+    paths: fixture.paths)
+  let plan = try UpgradePlanner.plan(
+    paths: fixture.paths, catalog: .current, payloadRevision: EmbeddedGuestPayload.revision,
+    volume: TestVolume())
+  #expect(plan.fromCatalogId == "alpine-3.24.2-lts-1")
+  #expect(plan.toCatalogId == "exos-26.05-lts-2")
+  #expect(plan.recordedIncusPackage == "7.0.1-r2")
+  #expect(plan.recordedIncusPackageSource == GuestRecord.catalogSource)
+  #expect(plan.targetIncusPackage == "7.0.2-unstable-2026-11-27")
+  #expect(plan.upgradeClass == .migrating)
+  #expect(plan.dataCopy == UpgradePlan.cloneCopy)
 }
 
 @Test func planResolvesIdentityFromSerialLogAndRefusesWithoutOne() throws {

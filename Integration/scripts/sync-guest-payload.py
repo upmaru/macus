@@ -10,7 +10,6 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 GUEST = ROOT / "Integration" / "guest"
-CATALOG = ROOT / "Integration" / "catalog" / "alpine-3.24.2.json"
 OUTPUT = ROOT / "Sources" / "Macus" / "Bootstrap" / "EmbeddedGuestPayload.swift"
 FILES = (
     "bootstrap.sh",

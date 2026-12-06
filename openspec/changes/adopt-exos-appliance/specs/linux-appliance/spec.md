@@ -39,3 +39,17 @@ A seed for an exOS image SHALL carry the format 2 expected record and the guest 
 
 - **WHEN** format 2 pins also name an Alpine branch, or omit the image format
 - **THEN** draft qualification refuses them before acquiring the archive
+
+### Requirement: Published exOS LTS catalog
+
+After qualification and publication, Macus SHALL pin the measured exOS LTS release as the sole default for new runtimes and as the target for explicit upgrades. The generated catalog SHALL bind the release URL, measured archive and disk sizes and digests, package versions, build provenance and format 2 identity to the same release. Macus SHALL preserve the previously shipped Alpine LTS package pin for exact-ID lookup when planning upgrades of older states.
+
+#### Scenario: Start an existing Alpine runtime
+
+- **WHEN** an existing Alpine runtime starts after the catalog pin changes
+- **THEN** Macus boots that runtime's existing root and data disks
+
+#### Scenario: Plan an upgrade from the Alpine creation journal
+
+- **WHEN** an older state records the previous Alpine LTS catalog ID and has no recorded Incus package
+- **THEN** Macus uses that Alpine entry's package as the source and the pinned exOS LTS package as the target

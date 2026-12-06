@@ -13,7 +13,7 @@ Zack decided (2026-12-05) to move the appliance guest from Alpine Linux to [exOS
 - **No runcmd for exOS seeds.** The image starts `tama-bootstrap.service` on every boot after cloud-init, so an exOS seed omits `runcmd` and its diagnostics use `systemctl`.
 - **Bridge health** reports the Incus package version from its Nix store path on exOS. The upgrade planner uses that version according to the `add-runtime-upgrade` change.
 
-The shipped catalog still pins the published Alpine LTS image. Pinning an exOS image follows its hardware qualification in a later change.
+After hardware qualification and publication, pin exOS LTS as the sole image for new runtimes and as the target for explicit runtime upgrades. Retain the Alpine LTS catalog record for states created before the switch.
 
 ## Capabilities
 

@@ -241,20 +241,22 @@ Create `feature/<name>` from `develop` and merge completed, validated features b
 
 Use normal Git commands or a Git Flow client with these branch names. Local `gitflow.*` configuration records `main`, `develop`, `feature/`, `release/`, `hotfix/` and `support/`; the repository does not require a Git Flow CLI.
 
-## Prebuilt Alpine appliances
+## Prebuilt exOS appliances
 
 A fresh `macus start` downloads the published LTS image pinned in
-`Integration/catalog/alpine-3.24.2.json`. Macus verifies the archive and raw
-disk, then passes the expected image record into the NoCloud seed. The guest
-verifies the installed packages and running kernel offline before initializing
-storage and starting Incus. Existing runtimes continue to use their own disks.
+`Integration/catalog/exos-26.05-lts-2.json`. Macus verifies the archive and raw
+disk, then passes the expected format 2 image record into the NoCloud seed.
+The guest verifies the running kernel and booted Nix system before initializing
+storage and starting Incus. Existing runtimes continue to use their own disks,
+and the prior Alpine image's catalog record is retained under
+`Integration/catalog/legacy` for upgrade planning.
 
 [macus-appliance](https://github.com/upmaru/macus-appliance) builds and stages
 separate LTS and Stable images as drafts. For each new image ID, follow the
 [local hardware runbook](../Integration/qualification/README.md#prebuilt-draft-appliances)
 before publication. After publication, record the matching public URL, measured
-sizes, digests, upstream and build provenance, and qualified package pins in
-the catalog. Run `python3 Integration/scripts/check-catalog.py --write` to
+sizes, digests, locked Nix inputs, build provenance and qualified package pins
+in the catalog. Run `python3 Integration/scripts/check-catalog.py --write` to
 update the embedded entry, then verify a fresh isolated start through the
 published URL. LTS is currently the sole shipped channel.
 
