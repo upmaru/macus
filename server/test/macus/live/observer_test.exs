@@ -1,0 +1,283 @@
+defmodule Macus.Live.ObserverTest do
+  # The observer supervisor, registry and PubSub are the application's.
+  use ExUnit.Case, async: false
+
+  # Observer start, stop and failure are logged.
+  @moduletag capture_log: true
+
+  alias Macus.Live
+  alias Macus.Live.{Observers, Subscription}
+  alias Macus.TestSupport.LiveFixtureSource, as: Source
+
+  setup do
+    key = "k#{System.unique_integer([:positive])}"
+    on_exit(fn -> if pid = Observers.whereis(Source, key), do: Process.exit(pid, :kill) end)
+    %{key: key, starts: :counters.new(1, [])}
+  end
+
+  defp opts(context, extra \\ []),
+    do: extra ++ [test: self(), starts: context.starts, grace: 150, backoff: 40, max_backoff: 160]
+
+  # A subscriber in its own process that relays what it accepts.
+  defp subscriber(context, opts) do
+    test = self()
+
+    spawn(fn ->
+      {:ok, subscription} = Live.subscribe(Source, context.key, opts)
+      send(test, {:subscribed, self(), subscription.current})
+      relay(test, subscription)
+    end)
+    |> tap(fn pid ->
+      on_exit(fn -> Process.exit(pid, :kill) end)
+      assert_receive {:subscribed, ^pid, _}, 1_000
+    end)
+  end
+
+  defp relay(test, subscription) do
+    receive do
+      :leave ->
+        Live.unsubscribe(subscription)
+        send(test, {:left, self()})
+
+      message ->
+        case Subscription.accept(subscription, message) do
+          {:ok, subscription, entry} ->
+            send(test, {:entry, self(), entry})
+            relay(test, subscription)
+
+          :ignore ->
+            relay(test, subscription)
+        end
+    end
+  end
+
+  defp emit(subscription_or_pid, result) do
+    pid =
+      case subscription_or_pid do
+        %Subscription{observer: pid} -> pid
+        pid -> pid
+      end
+
+    send(pid, {:emit, result})
+  end
+
+  defp eventually(fun, attempts \\ 50) do
+    cond do
+      fun.() ->
+        true
+
+      attempts == 0 ->
+        false
+
+      true ->
+        Process.sleep(10)
+        eventually(fun, attempts - 1)
+    end
+  end
+
+  defp next(subscription) do
+    receive do
+      message ->
+        case Subscription.accept(subscription, message) do
+          {:ok, subscription, entry} -> {subscription, entry}
+          :ignore -> next(subscription)
+        end
+    after
+      1_000 -> flunk("no entry")
+    end
+  end
+
+  test "one observer serves every subscriber", context do
+    opts = opts(context)
+    subscribers = for _ <- 1..3, do: subscriber(context, opts)
+    {:ok, mine} = Live.subscribe(Source, context.key, opts)
+
+    assert_receive {:source_started, _, observer, _}
+    refute_receive {:source_started, _, _, _}, 100
+    assert Observers.whereis(Source, context.key) == observer
+    assert mine.current == :pending
+
+    emit(mine, {:value, %{"n" => 1}})
+    for pid <- subscribers, do: assert_receive({:entry, ^pid, {:value, %{"n" => 1}}})
+    assert {_mine, {:value, %{"n" => 1}}} = next(mine)
+
+    # An unchanged value is not pushed again.
+    emit(mine, {:value, %{"n" => 1}})
+    refute_receive {:entry, _, _}, 100
+  end
+
+  test "stops after the grace period once the last subscriber leaves", context do
+    opts = opts(context)
+    first = subscriber(context, opts)
+    second = subscriber(context, opts)
+    assert_receive {:source_started, _, observer, _}
+    ref = Process.monitor(observer)
+
+    send(first, :leave)
+    assert_receive {:left, ^first}
+    # A subscriber that exits counts as leaving.
+    Process.exit(second, :kill)
+
+    refute_receive {:source_stopped, _}, 100
+    assert_receive {:source_stopped, _}, 500
+    assert_receive {:DOWN, ^ref, :process, ^observer, :normal}
+    # The registry drops the name once it sees the exit too.
+    assert eventually(fn -> Observers.whereis(Source, context.key) == nil end)
+  end
+
+  test "an observer that no subscriber reaches stops after the grace period", context do
+    # As when the subscribing process exits while the observer starts.
+    {:ok, observer} = Observers.ensure(Source, context.key, opts(context))
+    ref = Process.monitor(observer)
+    assert_receive {:source_started, _, ^observer, _}
+    refute_receive {:source_stopped, _}, 100
+    assert_receive {:source_stopped, _}, 500
+    assert_receive {:DOWN, ^ref, :process, ^observer, :normal}
+  end
+
+  test "a slow source holds up only its own subscribers", context do
+    slow = opts(context, init: fn _ -> {:sleep, 600} end)
+    task = Task.async(fn -> Live.subscribe(Source, context.key, slow) end)
+    assert_receive {:source_started, _, _, _}
+
+    # Another key starts, and the slow key's observer is found, while it is still starting.
+    other = "#{context.key}-other"
+    on_exit(fn -> if pid = Observers.whereis(Source, other), do: Process.exit(pid, :kill) end)
+    {elapsed, {:ok, _}} = :timer.tc(fn -> Live.subscribe(Source, other, opts(context)) end)
+    assert elapsed < 300_000
+    {elapsed, {:ok, _}} = :timer.tc(fn -> Observers.ensure(Source, context.key, slow) end)
+    assert elapsed < 300_000
+
+    assert {:ok, %{current: :pending}} = Task.await(task)
+  end
+
+  test "a subscriber back within the grace period keeps the observer and its value", context do
+    opts = opts(context)
+    {:ok, subscription} = Live.subscribe(Source, context.key, opts)
+    assert_receive {:source_started, _, observer, _}
+    emit(subscription, {:value, 7})
+    {subscription, {:value, 7}} = next(subscription)
+
+    Live.unsubscribe(subscription)
+    Process.sleep(60)
+    {:ok, again} = Live.subscribe(Source, context.key, opts)
+
+    assert again.observer == observer
+    assert again.current == {:value, 7}
+    refute_receive {:source_stopped, _}, 300
+    refute_receive {:source_started, _, _, _}
+  end
+
+  test "a failed source is unavailable at once and restarted with backoff", context do
+    opts = opts(context)
+    {:ok, subscription} = Live.subscribe(Source, context.key, opts)
+    assert_receive {:source_started, _, _, _}
+    emit(subscription, {:value, 1})
+    {subscription, {:value, 1}} = next(subscription)
+
+    Enum.reduce(
+      [
+        {{:error, "incus_unreachable"}, "incus_unreachable"},
+        {:raise, "source_failed"},
+        {:exit, "source_failed"}
+      ],
+      subscription,
+      fn {result, reason}, subscription ->
+        emit(subscription, result)
+        assert_receive {:source_stopped, _}
+        {subscription, entry} = next(subscription)
+        assert entry == {:unavailable, reason}
+
+        # A new subscriber is given the failure, never the last value.
+        task = Task.async(fn -> Live.subscribe(Source, context.key, opts) end)
+        assert {:ok, %{current: {:unavailable, ^reason}}} = Task.await(task)
+
+        assert_receive {:source_started, _, _, _}, 500
+        emit(subscription, {:value, 1})
+        {subscription, {:value, 1}} = next(subscription)
+        subscription
+      end
+    )
+  end
+
+  test "repeated failures back off to the maximum and a value resets it", context do
+    opts =
+      opts(context,
+        max_backoff: 320,
+        init: fn count -> if count < 5, do: {:error, "down"}, else: :ok end
+      )
+
+    {:ok, subscription} = Live.subscribe(Source, context.key, opts)
+
+    starts =
+      for _ <- 1..6 do
+        assert_receive {:source_started, _, _, at}, 1_000
+        at
+      end
+
+    gaps = starts |> Enum.chunk_every(2, 1, :discard) |> Enum.map(fn [a, b] -> b - a end)
+    # Doubling from 40 ms and held at the 320 ms maximum, within scheduling slack.
+    for {gap, expected} <- Enum.zip(gaps, [40, 80, 160, 320, 320]) do
+      assert gap >= expected and gap < expected + 150, "gaps #{inspect(gaps)}"
+    end
+
+    assert subscription.current in [:pending, {:unavailable, "down"}]
+    emit(subscription, {:value, :up})
+    {subscription, {:value, :up}} = next(subscription)
+
+    # The next failure starts again from the first delay, not the maximum.
+    failed_at = System.monotonic_time(:millisecond)
+    emit(subscription, {:error, "down"})
+    assert_receive {:source_started, _, _, at}, 1_000
+    {_, {:unavailable, "down"}} = next(subscription)
+    assert at - failed_at >= 40 and at - failed_at < 200
+  end
+
+  test "an unavailable source keeps running and resumes with a fresh value", context do
+    {:ok, subscription} = Live.subscribe(Source, context.key, opts(context))
+    assert_receive {:source_started, _, _, _}
+    emit(subscription, {:value, :fresh})
+    {subscription, {:value, :fresh}} = next(subscription)
+
+    emit(subscription, {:unavailable, "incus_closed"})
+    {subscription, {:unavailable, "incus_closed"}} = next(subscription)
+    refute_receive {:source_stopped, _}, 100
+    refute_receive {:source_started, _, _, _}
+
+    emit(subscription, {:value, :fresh})
+    {_subscription, {:value, :fresh}} = next(subscription)
+  end
+
+  test "after the observer itself exits, nothing it said is taken as current", context do
+    opts = opts(context)
+    {:ok, subscription} = Live.subscribe(Source, context.key, opts)
+    assert_receive {:source_started, _, old, _}
+    emit(subscription, {:value, :old})
+    {subscription, {:value, :old}} = next(subscription)
+
+    Process.exit(old, :kill)
+    assert_receive {:DOWN, _, :process, ^old, :killed} = down
+    assert Subscription.down?(subscription, down)
+
+    {:ok, subscription} = Live.resubscribe(subscription)
+    assert_receive {:source_started, _, new, _}
+    assert new != old
+    assert subscription.current == :pending
+
+    # A broadcast still in flight from the old observer, however high its
+    # number, is ignored.
+    stale = {Macus.Live, subscription.topic, old, 1_000, {:value, :old}}
+    assert Subscription.accept(subscription, stale) == :ignore
+
+    emit(subscription, {:value, :new})
+    {_subscription, {:value, :new}} = next(subscription)
+  end
+
+  test "a source that fails to start is unavailable, not silent", context do
+    opts = opts(context, init: fn count -> if count == 0, do: :raise, else: :ok end)
+    {:ok, subscription} = Live.subscribe(Source, context.key, opts)
+    assert subscription.current == {:unavailable, "source_failed"}
+    assert_receive {:source_started, _, _, _}
+    assert_receive {:source_started, _, _, _}, 500
+  end
+end
