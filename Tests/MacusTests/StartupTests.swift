@@ -60,16 +60,16 @@ import Testing
 }
 
 @Test func guestObservationsIgnoreUnknownAndKeepCurrentBootSignal() {
-  #expect(GuestObservationParser.parse(line: "MACUS_OBSERVATION v2 stage=packages") == nil)
-  #expect(GuestObservationParser.parse(line: "MACUS_OBSERVATION v1 stage=mystery") == nil)
-  #expect(GuestObservationParser.parse(line: "not a marker") == nil)
-  let reboot = GuestObservationParser.parse(
+  #expect(GuestObservation.Parser.parse(line: "MACUS_OBSERVATION v2 stage=packages") == nil)
+  #expect(GuestObservation.Parser.parse(line: "MACUS_OBSERVATION v1 stage=mystery") == nil)
+  #expect(GuestObservation.Parser.parse(line: "not a marker") == nil)
+  let reboot = GuestObservation.Parser.parse(
     line: "MACUS_OBSERVATION v1 stage=kernel_transition state=expected_reboot")
   #expect(reboot?.expectsKernelReboot == true)
   #expect(
-    GuestObservationParser.parse(line: "TAMA_ZFS_KERNEL_REBOOT_REQUIRED")?.expectsKernelReboot
+    GuestObservation.Parser.parse(line: "TAMA_ZFS_KERNEL_REBOOT_REQUIRED")?.expectsKernelReboot
       == true)
-  let failed = GuestObservationParser.parse(
+  let failed = GuestObservation.Parser.parse(
     line: "MACUS_OBSERVATION v1 stage=failed code=qualified_revision_unavailable")
   #expect(failed?.failed == true)
   #expect(failed?.expectsKernelReboot == false)
@@ -388,7 +388,7 @@ private func childIsGone(_ pidFile: URL) -> Bool {
   }
   let incremental = root.appendingPathComponent("incremental.log")
   try Data(String(repeating: "x", count: 1_024).utf8).write(to: incremental)
-  let first = try GuestObservationParser.read(url: incremental, from: 0)
+  let first = try GuestObservation.Parser.read(url: incremental, from: 0)
   #expect(first.observations.isEmpty)
   #expect(first.offset == 1_024)
   let handle = try FileHandle(forWritingTo: incremental)
@@ -408,10 +408,10 @@ private func childIsGone(_ pidFile: URL) -> Bool {
 private func observations(in log: URL) throws -> [GuestObservation] {
   var offset: UInt64 = 0
   var found: [GuestObservation] = []
-  let end = try GuestObservationParser.endOffset(log)
+  let end = try GuestObservation.Parser.endOffset(log)
   var steps = 0
   while offset < end {
-    let read = try GuestObservationParser.read(url: log, from: offset)
+    let read = try GuestObservation.Parser.read(url: log, from: offset)
     if read.offset <= offset {
       Issue.record("reader did not advance at \(offset)")
       break

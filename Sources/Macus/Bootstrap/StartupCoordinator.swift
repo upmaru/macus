@@ -1,29 +1,31 @@
 import Foundation
 
-struct StartupDependencies: Sendable {
-  var transport: any LocalHTTPTransport
-  var runner: any LocalCommandRunner
-  var downloader: any ApplianceDownloader
-  var launchControl: any LaunchControl
-  /// Recognizes a serving Macus server only through its authenticated, pinned gateway.
-  var server: any ServerProbe = GatewayServerProbe()
-  /// The public `/runtime` API every lifecycle, progress and health request uses.
-  var gateway: any GatewayTransport = HTTPSGatewayClient()
-  /// This executable's package version and source revision, paired with the server release.
-  var build: BuildIdentity = .current
-  var capabilities: @Sendable () async -> HostCapabilities
-  var hasEntitlement: @Sendable () -> Bool
-  var executablePath: @Sendable () -> String
-  var now: @Sendable () -> ContinuousClock.Instant
-  var homeDirectory: URL
-  var launchAgentsDirectory: URL
-  var uid: uid_t
-  var catalog: ApplianceCatalogEntry
-  var sink: any StartupProgressSink
+extension StartupCoordinator {
+  struct Dependencies: Sendable {
+    var transport: any LocalHTTPTransport
+    var runner: any LocalCommandRunner
+    var downloader: any ApplianceDownloader
+    var launchControl: any LaunchControl
+    /// Recognizes a serving Macus server only through its authenticated, pinned gateway.
+    var server: any ServerProbe = GatewayServerProbe()
+    /// The public `/runtime` API every lifecycle, progress and health request uses.
+    var gateway: any GatewayTransport = HTTPSGatewayClient()
+    /// This executable's package version and source revision, paired with the server release.
+    var build: BuildIdentity = .current
+    var capabilities: @Sendable () async -> HostCapabilities
+    var hasEntitlement: @Sendable () -> Bool
+    var executablePath: @Sendable () -> String
+    var now: @Sendable () -> ContinuousClock.Instant
+    var homeDirectory: URL
+    var launchAgentsDirectory: URL
+    var uid: uid_t
+    var catalog: ApplianceCatalogEntry
+    var sink: any StartupProgressSink
+  }
 }
 
 struct StartupCoordinator {
-  var dependencies: StartupDependencies
+  var dependencies: Dependencies
 
   func run(_ request: StartupRequest) async throws -> StartupResult {
     let budget = StartupBudget(seconds: request.timeout, now: dependencies.now())
@@ -58,7 +60,7 @@ struct ActivatedServices: Sendable {
 private final class StartContext: @unchecked Sendable {
   var request: StartupRequest
   var budget: StartupBudget
-  var dependencies: StartupDependencies
+  var dependencies: StartupCoordinator.Dependencies
   var operationID: String
   var serviceOwnership = "launchd"
   var serviceLabel: String?
@@ -75,7 +77,7 @@ private final class StartContext: @unchecked Sendable {
   var currentStage: StartupStage = .preflight
 
   init(
-    request: StartupRequest, budget: StartupBudget, dependencies: StartupDependencies,
+    request: StartupRequest, budget: StartupBudget, dependencies: StartupCoordinator.Dependencies,
     operationID: String
   ) {
     self.request = request

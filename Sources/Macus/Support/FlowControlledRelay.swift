@@ -57,55 +57,59 @@ public enum FlowRelayProtocol {
   }
 }
 
-struct FlowProtocolViolation: Error, Equatable {
-  let reason: String
+extension FlowControlledRelay {
+  struct ProtocolViolation: Error, Equatable {
+    let reason: String
+  }
 }
 
-/// Incrementally decodes frames, validating each header before buffering its payload.
-struct FlowFrameParser {
-  private var buffer = ByteQueue()
+extension FlowControlledRelay {
+  /// Incrementally decodes frames, validating each header before buffering its payload.
+  struct FrameParser {
+    private var buffer = ByteQueue()
 
-  mutating func append(_ bytes: UnsafeRawBufferPointer) throws -> [FlowRelayProtocol.Frame] {
-    buffer.append(bytes)
-    var frames: [FlowRelayProtocol.Frame] = []
-    while buffer.count >= FlowRelayProtocol.headerSize {
-      let header = buffer.peek(FlowRelayProtocol.headerSize)
-      let type = header[0]
-      let length = Self.uint32(header, at: 1)
-      switch type {
-      case FlowRelayProtocol.dataType:
-        guard length >= 1, length <= FlowRelayProtocol.maximumPayload else {
-          throw FlowProtocolViolation(reason: "invalid data length")
+    mutating func append(_ bytes: UnsafeRawBufferPointer) throws -> [FlowRelayProtocol.Frame] {
+      buffer.append(bytes)
+      var frames: [FlowRelayProtocol.Frame] = []
+      while buffer.count >= FlowRelayProtocol.headerSize {
+        let header = buffer.peek(FlowRelayProtocol.headerSize)
+        let type = header[0]
+        let length = Self.uint32(header, at: 1)
+        switch type {
+        case FlowRelayProtocol.dataType:
+          guard length >= 1, length <= FlowRelayProtocol.maximumPayload else {
+            throw ProtocolViolation(reason: "invalid data length")
+          }
+        case FlowRelayProtocol.creditType:
+          guard length == 4 else { throw ProtocolViolation(reason: "invalid credit length") }
+        case FlowRelayProtocol.endType:
+          guard length == 0 else { throw ProtocolViolation(reason: "invalid end length") }
+        default:
+          throw ProtocolViolation(reason: "unknown frame type")
         }
-      case FlowRelayProtocol.creditType:
-        guard length == 4 else { throw FlowProtocolViolation(reason: "invalid credit length") }
-      case FlowRelayProtocol.endType:
-        guard length == 0 else { throw FlowProtocolViolation(reason: "invalid end length") }
-      default:
-        throw FlowProtocolViolation(reason: "unknown frame type")
-      }
-      guard buffer.count >= FlowRelayProtocol.headerSize + length else { break }
-      buffer.consume(FlowRelayProtocol.headerSize)
-      let payload = buffer.take(length)
-      switch type {
-      case FlowRelayProtocol.dataType:
-        frames.append(.data(payload))
-      case FlowRelayProtocol.creditType:
-        let count = Self.uint32(Array(payload), at: 0)
-        guard count >= 1, count <= FlowRelayProtocol.window else {
-          throw FlowProtocolViolation(reason: "invalid credit")
+        guard buffer.count >= FlowRelayProtocol.headerSize + length else { break }
+        buffer.consume(FlowRelayProtocol.headerSize)
+        let payload = buffer.take(length)
+        switch type {
+        case FlowRelayProtocol.dataType:
+          frames.append(.data(payload))
+        case FlowRelayProtocol.creditType:
+          let count = Self.uint32(Array(payload), at: 0)
+          guard count >= 1, count <= FlowRelayProtocol.window else {
+            throw ProtocolViolation(reason: "invalid credit")
+          }
+          frames.append(.credit(count))
+        default:
+          frames.append(.end)
         }
-        frames.append(.credit(count))
-      default:
-        frames.append(.end)
       }
+      return frames
     }
-    return frames
-  }
 
-  private static func uint32(_ bytes: [UInt8], at offset: Int) -> Int {
-    Int(bytes[offset]) << 24 | Int(bytes[offset + 1]) << 16 | Int(bytes[offset + 2]) << 8
-      | Int(bytes[offset + 3])
+    private static func uint32(_ bytes: [UInt8], at offset: Int) -> Int {
+      Int(bytes[offset]) << 24 | Int(bytes[offset + 1]) << 16 | Int(bytes[offset + 2]) << 8
+        | Int(bytes[offset + 3])
+    }
   }
 }
 
@@ -216,7 +220,7 @@ private final class FlowRelayConnection: @unchecked Sendable {
   var guestReader: ArmableSource?
   var guestWriter: ArmableSource?
 
-  var parser = FlowFrameParser()
+  var parser = FlowControlledRelay.FrameParser()
   var toClient = ByteQueue()
   var toGuest = ByteQueue()
   var readBuffer = [UInt8](repeating: 0, count: FlowRelayProtocol.maximumPayload)
@@ -332,18 +336,22 @@ private final class FlowRelayConnection: @unchecked Sendable {
   private func apply(_ frame: FlowRelayProtocol.Frame) throws {
     switch frame {
     case .data(let payload):
-      guard !endReceived else { throw FlowProtocolViolation(reason: "data after end") }
+      guard !endReceived else {
+        throw FlowControlledRelay.ProtocolViolation(reason: "data after end")
+      }
       guard toClient.count + owedCredit + payload.count <= FlowRelayProtocol.window else {
-        throw FlowProtocolViolation(reason: "window exceeded")
+        throw FlowControlledRelay.ProtocolViolation(reason: "window exceeded")
       }
       toClient.append(payload)
     case .credit(let count):
       guard sendCredit + count <= FlowRelayProtocol.window else {
-        throw FlowProtocolViolation(reason: "credit exceeds window")
+        throw FlowControlledRelay.ProtocolViolation(reason: "credit exceeds window")
       }
       sendCredit += count
     case .end:
-      guard !endReceived else { throw FlowProtocolViolation(reason: "duplicate end") }
+      guard !endReceived else {
+        throw FlowControlledRelay.ProtocolViolation(reason: "duplicate end")
+      }
       endReceived = true
     }
   }

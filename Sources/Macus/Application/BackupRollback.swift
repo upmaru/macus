@@ -1,20 +1,22 @@
 import Darwin
 import Foundation
 
-/// One `backups/<id>/` directory as rollback, the listing and prune see it.
-struct BackupEntry: Sendable, Equatable {
-  let id: String
-  /// Nil for a rolled-back or interrupted upgrade, which only holds diagnostics.
-  let record: UpgradeBackupRecord?
-  let hasRoot: Bool
-  let hasConfig: Bool
-  /// Recorded and still present: a later rollback may have moved it back into `runtime/`.
-  let hasDataCopy: Bool
-  let allocatedBytes: UInt64
+extension BackupCatalog {
+  /// One `backups/<id>/` directory as rollback, the listing and prune see it.
+  struct Entry: Sendable, Equatable {
+    let id: String
+    /// Nil for a rolled-back or interrupted upgrade, which only holds diagnostics.
+    let record: UpgradeBackupRecord?
+    let hasRoot: Bool
+    let hasConfig: Bool
+    /// Recorded and still present: a later rollback may have moved it back into `runtime/`.
+    let hasDataCopy: Bool
+    let allocatedBytes: UInt64
 
-  var status: String {
-    guard record != nil else { return BackupSummary.incomplete }
-    return hasRoot && hasConfig ? BackupSummary.available : BackupSummary.restored
+    var status: String {
+      guard record != nil else { return BackupSummary.incomplete }
+      return hasRoot && hasConfig ? BackupSummary.available : BackupSummary.restored
+    }
   }
 }
 
@@ -91,7 +93,7 @@ enum BackupCatalog {
   static let dataName = "data.raw"
 
   /// Every backup directory with a valid ID, oldest first. Other entries are ignored.
-  static func load(paths: RuntimePaths) throws -> [BackupEntry] {
+  static func load(paths: RuntimePaths) throws -> [Entry] {
     guard try PrivateFile.isOwnedDirectory(paths.backupsDirectory) else { return [] }
     let names = try FileManager.default.contentsOfDirectory(atPath: paths.backupsDirectory.path)
     return try names.filter(UpgradeID.isValid).sorted().compactMap { id in
@@ -99,7 +101,7 @@ enum BackupCatalog {
     }
   }
 
-  static func entry(_ id: String, paths: RuntimePaths) throws -> BackupEntry {
+  static func entry(_ id: String, paths: RuntimePaths) throws -> Entry {
     let directory = paths.backup(id)
     let recordURL = directory.appendingPathComponent(UpgradeJournal.backupRecordName)
     var record: UpgradeBackupRecord?
@@ -110,7 +112,7 @@ enum BackupCatalog {
     }
     let dataPresent = try FileIdentity.of(directory.appendingPathComponent(dataName)) != nil
     let hasData = record?.dataCopy == true && dataPresent
-    return BackupEntry(
+    return Entry(
       id: id, record: record,
       hasRoot: try FileIdentity.of(directory.appendingPathComponent("root.raw")) != nil,
       hasConfig: try FileIdentity.of(directory.appendingPathComponent("config.json")) != nil,
@@ -140,7 +142,7 @@ enum BackupCatalog {
   /// The pairing rules: a restored root never boots against data at another Incus package,
   /// nor against a pool other than the one it owns.
   static func decide(
-    _ entry: BackupEntry, all: [BackupEntry], currentPackage: String?, currentPool: String?
+    _ entry: Entry, all: [Entry], currentPackage: String?, currentPool: String?
   ) -> Result<RestoreDecision, RuntimeError> {
     guard let record = entry.record, entry.hasRoot, entry.hasConfig else {
       let reason =
@@ -223,7 +225,7 @@ enum BackupCatalog {
 
   /// Backups restorable now that would not be once `id` is removed.
   static func breaks(
-    pruning id: String, all: [BackupEntry], currentPackage: String?, currentPool: String?
+    pruning id: String, all: [Entry], currentPackage: String?, currentPool: String?
   ) -> [String] {
     let remaining = all.filter { $0.id != id }
     return remaining.filter { entry in
@@ -250,48 +252,52 @@ struct StateMove: Codable, Sendable, Equatable {
   var identity: FileIdentity
 }
 
-enum RollbackStep: String, Codable, Sendable, Comparable {
-  case journaled
-  case backupCreated = "backup_created"
-  case moving
-  case moved
-  case recordsRestored = "records_restored"
-  /// The undo put every file and record back; only removing the new backup remains.
-  case undone
+extension RollbackJournal {
+  enum Step: String, Codable, Sendable, Comparable {
+    case journaled
+    case backupCreated = "backup_created"
+    case moving
+    case moved
+    case recordsRestored = "records_restored"
+    /// The undo put every file and record back; only removing the new backup remains.
+    case undone
 
-  private var order: Int {
-    switch self {
-    case .journaled: 0
-    case .backupCreated: 1
-    case .moving: 2
-    case .moved: 3
-    case .recordsRestored: 4
-    case .undone: 5
+    private var order: Int {
+      switch self {
+      case .journaled: 0
+      case .backupCreated: 1
+      case .moving: 2
+      case .moved: 3
+      case .recordsRestored: 4
+      case .undone: 5
+      }
     }
-  }
 
-  static func < (lhs: Self, rhs: Self) -> Bool { lhs.order < rhs.order }
+    static func < (lhs: Self, rhs: Self) -> Bool { lhs.order < rhs.order }
+  }
 }
 
-/// `STATE/rollback.pending`. An interrupted rollback is undone at daemon start: every move is
-/// reversed by identity and the records the rollback replaced are restored.
-struct RollbackIntent: Codable, Sendable, Equatable {
-  var schemaVersion = 1
-  /// The new backup that receives the state being replaced.
-  var id: String
-  /// The backup being restored.
-  var source: String
-  var restoreData: RestoreData
-  var dataFrom: String?
-  var step: RollbackStep
-  var moves: [StateMove]
-  /// Written to `backups/<id>/backup.json` when the rollback commits.
-  var record: UpgradeBackupRecord
+extension RollbackJournal {
+  /// `STATE/rollback.pending`. An interrupted rollback is undone at daemon start: every move is
+  /// reversed by identity and the records the rollback replaced are restored.
+  struct Intent: Codable, Sendable, Equatable {
+    var schemaVersion = 1
+    /// The new backup that receives the state being replaced.
+    var id: String
+    /// The backup being restored.
+    var source: String
+    var restoreData: RestoreData
+    var dataFrom: String?
+    var step: Step
+    var moves: [StateMove]
+    /// Written to `backups/<id>/backup.json` when the rollback commits.
+    var record: UpgradeBackupRecord
+  }
 }
 
 /// A rollback checked against the state before anything stops.
 struct PreparedRollback: Sendable {
-  let entry: BackupEntry
+  let entry: BackupCatalog.Entry
   let decision: RestoreDecision
   let configuration: RuntimeConfiguration
   let current: UpgradePlanner.RecordedState
@@ -307,7 +313,7 @@ enum BackupRollback {
   ) throws -> PreparedRollback {
     if let id { try UpgradeID.validate(id) }
     let all = try BackupCatalog.load(paths: paths)
-    let selected: BackupEntry
+    let selected: BackupCatalog.Entry
     if let id {
       guard let entry = all.first(where: { $0.id == id }) else {
         throw RuntimeError(.notFound, "No backup \(id)")
@@ -354,7 +360,7 @@ enum BackupRollback {
   /// Called after the runtime stopped.
   static func intent(
     _ prepared: PreparedRollback, paths: RuntimePaths, macusPackage: String?, now: Date = Date()
-  ) throws -> RollbackIntent {
+  ) throws -> RollbackJournal.Intent {
     let id = UpgradeID.next(paths: paths, now: now)
     let source = "backups/\(prepared.entry.id)"
     let target = "backups/\(id)"
@@ -395,14 +401,14 @@ enum BackupRollback {
       poolGuid: prepared.currentPool ?? "", macusPackage: macusPackage,
       operation: UpgradeBackupRecord.rollbackOperation, restoredFrom: prepared.entry.id,
       dataFrom: prepared.decision.dataFrom, dataCopiedAt: replacesData ? createdAt : nil)
-    return RollbackIntent(
+    return RollbackJournal.Intent(
       id: id, source: prepared.entry.id, restoreData: prepared.decision.data,
       dataFrom: prepared.decision.dataFrom, step: .journaled, moves: moves, record: record)
   }
 }
 
 enum RollbackJournal {
-  static func load(paths: RuntimePaths) throws -> RollbackIntent? {
+  static func load(paths: RuntimePaths) throws -> Intent? {
     var info = stat()
     if lstat(paths.rollbackIntent.path, &info) != 0 {
       guard errno == ENOENT else { throw RuntimeError(.io, "Cannot inspect rollback.pending") }
@@ -411,7 +417,7 @@ enum RollbackJournal {
     do {
       try requireOwnedRegular(paths.rollbackIntent)
       let intent = try JSON.decoder().decode(
-        RollbackIntent.self, from: Data(contentsOf: paths.rollbackIntent))
+        Intent.self, from: Data(contentsOf: paths.rollbackIntent))
       guard intent.schemaVersion == 1, UpgradeID.isValid(intent.id),
         UpgradeID.isValid(intent.source), intent.dataFrom.map(UpgradeID.isValid) ?? true
       else { throw RuntimeError(.invalidConfiguration, "Unsupported rollback intent") }
@@ -428,7 +434,7 @@ enum RollbackJournal {
     }
   }
 
-  static func save(_ intent: RollbackIntent, paths: RuntimePaths) throws {
+  static func save(_ intent: Intent, paths: RuntimePaths) throws {
     try PrivateFile.write(
       try JSON.encoder().encode(intent), to: paths.rollbackIntent, syncDirectory: true)
   }
@@ -450,7 +456,7 @@ enum RollbackJournal {
 
   /// Copies the records aside, moves the disks, restores the selected backup's records and
   /// commits. Each step is journaled before it acts.
-  static func forward(_ intent: inout RollbackIntent, paths: RuntimePaths, hook: UpgradeHook?)
+  static func forward(_ intent: inout Intent, paths: RuntimePaths, hook: UpgradeHook?)
     throws
   {
     let target = paths.backup(intent.id)
@@ -498,7 +504,7 @@ enum RollbackJournal {
   /// the new backup, which then holds only copies of those records. A file in neither place
   /// it could be stops the undo with everything preserved. The restore is journaled before
   /// the removal, so a repeated undo never reads a partly removed backup.
-  static func undo(_ intent: RollbackIntent, paths: RuntimePaths, hook: UpgradeHook? = nil)
+  static func undo(_ intent: Intent, paths: RuntimePaths, hook: UpgradeHook? = nil)
     throws
   {
     var intent = intent
@@ -525,7 +531,7 @@ enum RollbackJournal {
   }
 
   private static func putBack(
-    _ intent: RollbackIntent, target: URL, hasTarget: Bool, paths: RuntimePaths
+    _ intent: Intent, target: URL, hasTarget: Bool, paths: RuntimePaths
   ) throws {
     for move in intent.moves.reversed() {
       let from = try resolve(move.from, paths: paths)

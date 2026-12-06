@@ -10,11 +10,13 @@ protocol DockerEnrollmentTransport: Sendable {
   ) async throws
 }
 
-struct DockerContextResult: Sendable, Equatable {
-  let name: String
-  let endpoint: String
-  let reused: Bool
-  let serverVersion: String
+extension DockerContextClient {
+  struct SetupResult: Sendable, Equatable {
+    let name: String
+    let endpoint: String
+    let reused: Bool
+    let serverVersion: String
+  }
 }
 
 struct DockerContextClient: Sendable {
@@ -25,7 +27,7 @@ struct DockerContextClient: Sendable {
   func setup(
     name: String, executable: String, setDefault: Bool, endpoint: GatewayEndpoint,
     directory: URL, timeout: Int
-  ) async throws -> DockerContextResult {
+  ) async throws -> SetupResult {
     try Self.validateName(name)
     let lock = try lockConfiguration()
     defer { close(lock) }
@@ -51,7 +53,7 @@ struct DockerContextClient: Sendable {
         trustTokens: TrustTokenStore(stateDirectory: directory), existing: existing,
         setDefault: setDefault, timeout: timeout)
     }
-    return DockerContextResult(
+    return SetupResult(
       name: name, endpoint: address, reused: reused, serverVersion: serverVersion)
   }
 

@@ -59,135 +59,141 @@ public struct UpgradeInventoryOutcome: Codable, Sendable, Equatable {
   public var current: IncusInventory
 }
 
-/// One Incus API read, returning the response's `metadata`.
-protocol IncusQuerying: Sendable {
-  func get(_ path: String) async throws -> Data
+extension IncusInventory {
+  /// One Incus API read, returning the response's `metadata`.
+  protocol Querying: Sendable {
+    func get(_ path: String) async throws -> Data
+  }
 }
 
-/// Reads the inventory through a guest stream opener. Production reads Incus over an
-/// internal relay stream; tests substitute their own source.
-protocol IncusInventorySource: Sendable {
-  /// Returns once Incus runs no background task, so a read is not taken mid-change.
-  func awaitIdle(open: @escaping @Sendable () async throws -> GuestStream) async throws
-  func read(open: @escaping @Sendable () async throws -> GuestStream) async throws
-    -> IncusInventory
+extension IncusInventory {
+  /// Reads the inventory through a guest stream opener. Production reads Incus over an
+  /// internal relay stream; tests substitute their own source.
+  protocol Source: Sendable {
+    /// Returns once Incus runs no background task, so a read is not taken mid-change.
+    func awaitIdle(open: @escaping @Sendable () async throws -> GuestStream) async throws
+    func read(open: @escaping @Sendable () async throws -> GuestStream) async throws
+      -> IncusInventory
+  }
 }
 
-extension IncusInventorySource {
+extension IncusInventory.Source {
   func awaitIdle(open: @escaping @Sendable () async throws -> GuestStream) async throws {}
 }
 
-struct RelayInventorySource: IncusInventorySource {
+struct RelayInventorySource: IncusInventory.Source {
   var timeout = 30
   func awaitIdle(open: @escaping @Sendable () async throws -> GuestStream) async throws {
-    try await IncusInventoryReader.awaitIdle(RelayIncusQuery(open: open, timeout: timeout))
+    try await IncusInventory.Reader.awaitIdle(RelayIncusQuery(open: open, timeout: timeout))
   }
   func read(open: @escaping @Sendable () async throws -> GuestStream) async throws
     -> IncusInventory
   {
-    try await IncusInventoryReader.read(RelayIncusQuery(open: open, timeout: timeout))
+    try await IncusInventory.Reader.read(RelayIncusQuery(open: open, timeout: timeout))
   }
 }
 
-enum IncusInventoryReader {
-  /// The pool bootstrap creates on `tama-data/workloads`.
-  static let pool = "default"
+extension IncusInventory {
+  enum Reader {
+    /// The pool bootstrap creates on `tama-data/workloads`.
+    static let pool = "default"
 
-  static let operationsPath = "/1.0/operations?all-projects=true&recursion=1"
+    static let operationsPath = "/1.0/operations?all-projects=true&recursion=1"
 
-  /// Polls until no task operation runs in any project. Websocket operations, such as an
-  /// exec session whose client was closed out, are not waited for.
-  static func awaitIdle(
-    _ query: any IncusQuerying, timeout: Duration = .seconds(60),
-    poll: Duration = .milliseconds(500)
-  ) async throws {
-    let deadline = ContinuousClock.now.advanced(by: timeout)
-    while true {
-      let running = try runningTasks(try await query.get(operationsPath))
-      if running.isEmpty { return }
-      guard ContinuousClock.now < deadline else {
-        throw RuntimeError(
-          .unavailable,
-          "Incus is still running \(running.count) operation(s): \(running.prefix(3).joined(separator: "; "))"
-        )
+    /// Polls until no task operation runs in any project. Websocket operations, such as an
+    /// exec session whose client was closed out, are not waited for.
+    static func awaitIdle(
+      _ query: any Querying, timeout: Duration = .seconds(60),
+      poll: Duration = .milliseconds(500)
+    ) async throws {
+      let deadline = ContinuousClock.now.advanced(by: timeout)
+      while true {
+        let running = try runningTasks(try await query.get(operationsPath))
+        if running.isEmpty { return }
+        guard ContinuousClock.now < deadline else {
+          throw RuntimeError(
+            .unavailable,
+            "Incus is still running \(running.count) operation(s): \(running.prefix(3).joined(separator: "; "))"
+          )
+        }
+        try await Task.sleep(for: poll)
       }
-      try await Task.sleep(for: poll)
     }
-  }
 
-  /// The descriptions of running task operations in an operations listing's metadata.
-  static func runningTasks(_ metadata: Data) throws -> [String] {
-    let object = try JSONSerialization.jsonObject(with: metadata, options: [.fragmentsAllowed])
-    let running = (object as? [String: Any])?["running"] as? [[String: Any]] ?? []
-    return running.filter { $0["class"] as? String == "task" }.map {
-      $0["description"] as? String ?? "task"
+    /// The descriptions of running task operations in an operations listing's metadata.
+    static func runningTasks(_ metadata: Data) throws -> [String] {
+      let object = try JSONSerialization.jsonObject(with: metadata, options: [.fragmentsAllowed])
+      let running = (object as? [String: Any])?["running"] as? [[String: Any]] ?? []
+      return running.filter { $0["class"] as? String == "task" }.map {
+        $0["description"] as? String ?? "task"
+      }
     }
-  }
 
-  static func read(_ query: any IncusQuerying) async throws -> IncusInventory {
-    let projectURLs = try decodeURLs(try await query.get("/1.0/projects"))
-    var projects: [IncusProjectInventory] = []
-    for url in projectURLs {
-      let name = try lastName(url, prefix: "/1.0/projects")
-      let scope = "project=\(queryEscape(name))"
-      let instances = try decodeURLs(try await query.get("/1.0/instances?\(scope)"))
-        .map { try lastName($0, prefix: "/1.0/instances") }
-      let volumes = try decodeURLs(
-        try await query.get("/1.0/storage-pools/\(pool)/volumes?\(scope)")
-      )
-      .map { try lastName($0, prefix: "/1.0/storage-pools/\(pool)/volumes") }
-      .filter { !$0.hasPrefix("image/") }
-      let networks = try JSON.decoder().decode(
-        [NetworkEntry].self, from: try await query.get("/1.0/networks?\(scope)&recursion=1")
-      )
-      .filter(\.managed).map(\.name)
-      let profiles = try decodeURLs(try await query.get("/1.0/profiles?\(scope)"))
-        .map { try lastName($0, prefix: "/1.0/profiles") }
-      projects.append(
-        IncusProjectInventory(
-          name: name, instances: instances.sorted(), volumes: volumes.sorted(),
-          networks: networks.sorted(), profiles: profiles.sorted()))
+    static func read(_ query: any Querying) async throws -> IncusInventory {
+      let projectURLs = try decodeURLs(try await query.get("/1.0/projects"))
+      var projects: [IncusProjectInventory] = []
+      for url in projectURLs {
+        let name = try lastName(url, prefix: "/1.0/projects")
+        let scope = "project=\(queryEscape(name))"
+        let instances = try decodeURLs(try await query.get("/1.0/instances?\(scope)"))
+          .map { try lastName($0, prefix: "/1.0/instances") }
+        let volumes = try decodeURLs(
+          try await query.get("/1.0/storage-pools/\(pool)/volumes?\(scope)")
+        )
+        .map { try lastName($0, prefix: "/1.0/storage-pools/\(pool)/volumes") }
+        .filter { !$0.hasPrefix("image/") }
+        let networks = try JSON.decoder().decode(
+          [NetworkEntry].self, from: try await query.get("/1.0/networks?\(scope)&recursion=1")
+        )
+        .filter(\.managed).map(\.name)
+        let profiles = try decodeURLs(try await query.get("/1.0/profiles?\(scope)"))
+          .map { try lastName($0, prefix: "/1.0/profiles") }
+        projects.append(
+          IncusProjectInventory(
+            name: name, instances: instances.sorted(), volumes: volumes.sorted(),
+            networks: networks.sorted(), profiles: profiles.sorted()))
+      }
+      return IncusInventory(projects: projects)
     }
-    return IncusInventory(projects: projects)
-  }
 
-  private struct NetworkEntry: Decodable {
-    let name: String
-    let managed: Bool
-  }
-
-  private static func decodeURLs(_ data: Data) throws -> [String] {
-    try JSON.decoder().decode([String].self, from: data)
-  }
-
-  /// The path below `prefix`, without its query, each component percent-decoded.
-  static func lastName(_ url: String, prefix: String) throws -> String {
-    let path = url.split(separator: "?", maxSplits: 1, omittingEmptySubsequences: false)[0]
-    guard path.hasPrefix(prefix + "/") else {
-      throw RuntimeError(.io, "Unexpected Incus URL \(url)")
+    private struct NetworkEntry: Decodable {
+      let name: String
+      let managed: Bool
     }
-    let components = path.dropFirst(prefix.count + 1).split(
-      separator: "/", omittingEmptySubsequences: false)
-    let decoded = try components.map { component -> String in
-      guard !component.isEmpty, let value = String(component).removingPercentEncoding else {
+
+    private static func decodeURLs(_ data: Data) throws -> [String] {
+      try JSON.decoder().decode([String].self, from: data)
+    }
+
+    /// The path below `prefix`, without its query, each component percent-decoded.
+    static func lastName(_ url: String, prefix: String) throws -> String {
+      let path = url.split(separator: "?", maxSplits: 1, omittingEmptySubsequences: false)[0]
+      guard path.hasPrefix(prefix + "/") else {
         throw RuntimeError(.io, "Unexpected Incus URL \(url)")
       }
-      return value
+      let components = path.dropFirst(prefix.count + 1).split(
+        separator: "/", omittingEmptySubsequences: false)
+      let decoded = try components.map { component -> String in
+        guard !component.isEmpty, let value = String(component).removingPercentEncoding else {
+          throw RuntimeError(.io, "Unexpected Incus URL \(url)")
+        }
+        return value
+      }
+      return decoded.joined(separator: "/")
     }
-    return decoded.joined(separator: "/")
-  }
 
-  static func queryEscape(_ value: String) -> String {
-    var allowed = CharacterSet.alphanumerics
-    allowed.insert(charactersIn: "-._~")
-    return value.addingPercentEncoding(withAllowedCharacters: allowed) ?? value
+    static func queryEscape(_ value: String) -> String {
+      var allowed = CharacterSet.alphanumerics
+      allowed.insert(charactersIn: "-._~")
+      return value.addingPercentEncoding(withAllowedCharacters: allowed) ?? value
+    }
   }
 }
 
 /// Incus requests over an internal relay stream: a socket pair whose far end the
 /// flow-controlled relay joins to the guest, exactly as it joins an `incus.sock` client.
 /// It works while the relay is closed to clients.
-struct RelayIncusQuery: IncusQuerying {
+struct RelayIncusQuery: IncusInventory.Querying {
   let open: @Sendable () async throws -> GuestStream
   let timeout: Int
 

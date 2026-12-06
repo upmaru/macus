@@ -111,14 +111,14 @@ import Testing
 }
 
 @Test func prebuiltObservationIsRecognized() {
-  let observed = GuestObservationParser.parse(
+  let observed = GuestObservation.Parser.parse(
     line: "MACUS_OBSERVATION v1 stage=image state=verified")
   #expect(observed?.stage == "image")
   #expect(observed?.state == "verified")
 }
 
 @Test func refusedAdoptionObservationKeepsItsCode() {
-  let observed = GuestObservationParser.parse(
+  let observed = GuestObservation.Parser.parse(
     line: "MACUS_OBSERVATION v1 stage=failed code=storage_adoption_refused")
   #expect(observed?.stage == "failed")
   #expect(observed?.code == "storage_adoption_refused")

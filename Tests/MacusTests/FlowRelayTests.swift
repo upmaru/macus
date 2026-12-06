@@ -14,7 +14,7 @@ import Testing
   ]
   let encoded = frames.reduce(into: Data()) { $0.append(FlowRelayProtocol.encode($1)) }
   for split in [1, 2, 4, 5, 6, 4096, encoded.count] {
-    var parser = FlowFrameParser()
+    var parser = FlowControlledRelay.FrameParser()
     var decoded: [FlowRelayProtocol.Frame] = []
     var offset = 0
     while offset < encoded.count {
@@ -35,16 +35,16 @@ import Testing
   [2, 0, 0, 0, 4, 0, 4, 0, 1],  // credit beyond the window
   [3, 0, 0, 0, 1],  // end with a payload
 ]) func malformedFlowFramesAreRejected(bytes: [UInt8]) {
-  var parser = FlowFrameParser()
-  #expect(throws: FlowProtocolViolation.self) {
+  var parser = FlowControlledRelay.FrameParser()
+  #expect(throws: FlowControlledRelay.ProtocolViolation.self) {
     _ = try bytes.withUnsafeBytes { try parser.append($0) }
   }
 }
 
 @Test func headerIsValidatedBeforeItsPayloadArrives() {
-  var parser = FlowFrameParser()
+  var parser = FlowControlledRelay.FrameParser()
   // A huge declared length is rejected immediately rather than buffered.
-  #expect(throws: FlowProtocolViolation.self) {
+  #expect(throws: FlowControlledRelay.ProtocolViolation.self) {
     _ = try [UInt8(1), 0xFF, 0xFF, 0xFF, 0xFF].withUnsafeBytes { try parser.append($0) }
   }
 }
@@ -82,7 +82,7 @@ final class FlowTestPeer: @unchecked Sendable {
   /// Reads frames until EOF, recording data and applying credit. Every exit records why,
   /// so a read error or protocol violation fails a close expectation instead of timing out.
   func runReader() throws {
-    var parser = FlowFrameParser()
+    var parser = FlowControlledRelay.FrameParser()
     var reason = "reader stopped"
     defer { markClosed(reason) }
     while true {

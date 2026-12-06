@@ -200,18 +200,18 @@ private func startError(_ task: Task<RuntimeStatus, Error>) async -> RuntimeErro
 }
 
 @Test func guardObservationsParseAndCopiedLogLinesDoNot() {
-  let crashed = GuestObservationParser.parse(
+  let crashed = GuestObservation.Parser.parse(
     line: "MACUS_OBSERVATION v1 stage=failed code=incus_crashed")
   #expect(crashed?.failed == true)
   #expect(crashed?.code == GuestObservation.incusCrashed)
-  let restarting = GuestObservationParser.parse(
+  let restarting = GuestObservation.Parser.parse(
     line: "MACUS_OBSERVATION v1 stage=incus state=restarting")
   #expect(restarting?.stage == "incus")
   #expect(restarting?.armsProgressGuard == true)
   #expect(restarting?.failed == false)
   #expect(
-    GuestObservationParser.parse(
+    GuestObservation.Parser.parse(
       line: "incusd| MACUS_OBSERVATION v1 stage=failed code=incus_crashed") == nil)
-  #expect(GuestObservationParser.parse(line: "incusd| TAMA_ZFS_KERNEL_REBOOT_REQUIRED") == nil)
+  #expect(GuestObservation.Parser.parse(line: "incusd| TAMA_ZFS_KERNEL_REBOOT_REQUIRED") == nil)
   #expect(readableDetail("incus_recovery") == "Restarting the guest after an Incus crash")
 }

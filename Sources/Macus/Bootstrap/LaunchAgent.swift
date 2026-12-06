@@ -25,115 +25,118 @@ protocol LaunchControl: Sendable {
   func plist(at url: URL) throws -> [String: Any]?
 }
 
-enum LaunchJobParser {
-  /// Reads authoritative identity from `launchctl print` text. A chunk boundary or disk plist is not a source.
-  static func parse(text: String, label: String) throws -> LaunchJob {
-    let lines = text.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline).map(
-      String.init)
-    let arguments = try argumentBlocks(lines, label: label)
-    let states = lines.compactMap { stateValue($0, indentation: arguments.indentation) }
-    guard states.count == 1, let state = states.first else {
-      throw ambiguous(label)
-    }
-    let loaded: Bool
-    switch state {
-    case "not running":
-      loaded = false
-    case "running", "spawn scheduled", "starting", "xpcproxy":
-      loaded = true
-    default:
-      throw ambiguous(label)
-    }
-    let programPrefix = arguments.indentation + "program = "
-    let programs = lines.filter { $0.hasPrefix(programPrefix) }.map {
-      String($0.dropFirst(programPrefix.count))
-    }
-    guard programs.count == 1, let executable = programs.first,
-      isAbsoluteExecutablePath(executable)
-    else { throw ambiguous(label) }
-    return LaunchJob(
-      label: label, loaded: loaded, executable: executable, programArguments: arguments.values,
-      environment: try environment(lines, indentation: arguments.indentation, label: label))
-  }
-
-  /// Reads the job's `environment = {` block (not the inherited or default environment). Values
-  /// keep their literal whitespace; only launchctl's indentation is removed.
-  private static func environment(_ lines: [String], indentation: String, label: String) throws
-    -> [String: String]
-  {
-    let opening = indentation + "environment = {"
-    let starts = lines.indices.filter { lines[$0] == opening }
-    guard starts.count <= 1 else { throw ambiguous(label) }
-    guard let start = starts.first else { return [:] }
-    let entryIndentation = indentation + "\t"
-    var values: [String: String] = [:]
-    var index = start + 1
-    while index < lines.count {
-      let line = lines[index]
-      if line == indentation + "}" { return values }
-      guard line.hasPrefix(entryIndentation),
-        let separator = line.range(
-          of: " => ",
-          range: line.index(line.startIndex, offsetBy: entryIndentation.count)..<line.endIndex)
-      else { throw ambiguous(label) }
-      let key = String(
-        line[line.index(line.startIndex, offsetBy: entryIndentation.count)..<separator.lowerBound])
-      guard !key.isEmpty, values[key] == nil else { throw ambiguous(label) }
-      values[key] = String(line[separator.upperBound...])
-      index += 1
-    }
-    throw ambiguous(label)
-  }
-
-  private static func stateValue(_ line: String, indentation: String) -> String? {
-    let prefix = indentation + "state = "
-    guard line.hasPrefix(prefix) else { return nil }
-    let value = String(line.dropFirst(prefix.count)).trimmingCharacters(in: .whitespaces)
-    return value.isEmpty ? nil : value
-  }
-
-  private static func argumentBlocks(_ lines: [String], label: String) throws -> (
-    values: [String], indentation: String
-  ) {
-    var blocks: [(values: [String], indentation: String)] = []
-    var index = 0
-    while index < lines.count {
-      let trimmed = lines[index].trimmingCharacters(in: .whitespaces)
-      guard trimmed == "arguments = {" else {
-        index += 1
-        continue
+extension LaunchJob {
+  enum Parser {
+    /// Reads authoritative identity from `launchctl print` text. A chunk boundary or disk plist is not a source.
+    static func parse(text: String, label: String) throws -> LaunchJob {
+      let lines = text.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline).map(
+        String.init)
+      let arguments = try argumentBlocks(lines, label: label)
+      let states = lines.compactMap { stateValue($0, indentation: arguments.indentation) }
+      guard states.count == 1, let state = states.first else {
+        throw ambiguous(label)
       }
-      let blockIndentation = String(lines[index].prefix { $0 == "\t" || $0 == " " })
-      let argumentIndentation = blockIndentation + "\t"
-      var arguments: [String] = []
-      var closed = false
-      index += 1
+      let loaded: Bool
+      switch state {
+      case "not running":
+        loaded = false
+      case "running", "spawn scheduled", "starting", "xpcproxy":
+        loaded = true
+      default:
+        throw ambiguous(label)
+      }
+      let programPrefix = arguments.indentation + "program = "
+      let programs = lines.filter { $0.hasPrefix(programPrefix) }.map {
+        String($0.dropFirst(programPrefix.count))
+      }
+      guard programs.count == 1, let executable = programs.first,
+        isAbsoluteExecutablePath(executable)
+      else { throw ambiguous(label) }
+      return LaunchJob(
+        label: label, loaded: loaded, executable: executable, programArguments: arguments.values,
+        environment: try environment(lines, indentation: arguments.indentation, label: label))
+    }
+
+    /// Reads the job's `environment = {` block (not the inherited or default environment). Values
+    /// keep their literal whitespace; only launchctl's indentation is removed.
+    private static func environment(_ lines: [String], indentation: String, label: String) throws
+      -> [String: String]
+    {
+      let opening = indentation + "environment = {"
+      let starts = lines.indices.filter { lines[$0] == opening }
+      guard starts.count <= 1 else { throw ambiguous(label) }
+      guard let start = starts.first else { return [:] }
+      let entryIndentation = indentation + "\t"
+      var values: [String: String] = [:]
+      var index = start + 1
       while index < lines.count {
         let line = lines[index]
-        if line == blockIndentation + "}" {
-          closed = true
-          break
-        }
-        guard line.hasPrefix(argumentIndentation) else { throw ambiguous(label) }
-        // Remove only launchctl's indentation; whitespace in argv is significant.
-        let argument = String(line.dropFirst(argumentIndentation.count))
-        guard !argument.isEmpty else { throw ambiguous(label) }
-        arguments.append(argument)
+        if line == indentation + "}" { return values }
+        guard line.hasPrefix(entryIndentation),
+          let separator = line.range(
+            of: " => ",
+            range: line.index(line.startIndex, offsetBy: entryIndentation.count)..<line.endIndex)
+        else { throw ambiguous(label) }
+        let key = String(
+          line[line.index(line.startIndex, offsetBy: entryIndentation.count)..<separator.lowerBound]
+        )
+        guard !key.isEmpty, values[key] == nil else { throw ambiguous(label) }
+        values[key] = String(line[separator.upperBound...])
         index += 1
       }
-      guard closed, !arguments.isEmpty else { throw ambiguous(label) }
-      blocks.append((arguments, blockIndentation))
-      index += 1
+      throw ambiguous(label)
     }
-    guard blocks.count == 1, let arguments = blocks.first else { throw ambiguous(label) }
-    return arguments
-  }
 
-  private static func ambiguous(_ label: String) -> RuntimeError {
-    RuntimeError(
-      .invalidConfiguration,
-      "launchctl did not report an unambiguous executable and state for \(label). macus start will not start or replace that service."
-    )
+    private static func stateValue(_ line: String, indentation: String) -> String? {
+      let prefix = indentation + "state = "
+      guard line.hasPrefix(prefix) else { return nil }
+      let value = String(line.dropFirst(prefix.count)).trimmingCharacters(in: .whitespaces)
+      return value.isEmpty ? nil : value
+    }
+
+    private static func argumentBlocks(_ lines: [String], label: String) throws -> (
+      values: [String], indentation: String
+    ) {
+      var blocks: [(values: [String], indentation: String)] = []
+      var index = 0
+      while index < lines.count {
+        let trimmed = lines[index].trimmingCharacters(in: .whitespaces)
+        guard trimmed == "arguments = {" else {
+          index += 1
+          continue
+        }
+        let blockIndentation = String(lines[index].prefix { $0 == "\t" || $0 == " " })
+        let argumentIndentation = blockIndentation + "\t"
+        var arguments: [String] = []
+        var closed = false
+        index += 1
+        while index < lines.count {
+          let line = lines[index]
+          if line == blockIndentation + "}" {
+            closed = true
+            break
+          }
+          guard line.hasPrefix(argumentIndentation) else { throw ambiguous(label) }
+          // Remove only launchctl's indentation; whitespace in argv is significant.
+          let argument = String(line.dropFirst(argumentIndentation.count))
+          guard !argument.isEmpty else { throw ambiguous(label) }
+          arguments.append(argument)
+          index += 1
+        }
+        guard closed, !arguments.isEmpty else { throw ambiguous(label) }
+        blocks.append((arguments, blockIndentation))
+        index += 1
+      }
+      guard blocks.count == 1, let arguments = blocks.first else { throw ambiguous(label) }
+      return arguments
+    }
+
+    private static func ambiguous(_ label: String) -> RuntimeError {
+      RuntimeError(
+        .invalidConfiguration,
+        "launchctl did not report an unambiguous executable and state for \(label). macus start will not start or replace that service."
+      )
+    }
   }
 }
 
@@ -150,7 +153,7 @@ struct ProcessLaunchControl: LaunchControl {
       environment: environment, timeout: timeout)
     guard result.status == 0 else { return nil }
     let text = String(decoding: result.stdout, as: UTF8.self)
-    return try LaunchJobParser.parse(text: text, label: label)
+    return try LaunchJob.Parser.parse(text: text, label: label)
   }
 
   func kickstart(label: String, timeout: Int) async throws {
