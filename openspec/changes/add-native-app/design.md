@@ -112,6 +112,25 @@ Not every transition starts in the actor. An unexpected guest exit and lost gues
 
 `Macus.Runtime.Client` gains a streaming read used only by the `runtime` observer. The route is private: it is not added to the public `/runtime` API.
 
+**The `runtime` topic's payload.** The runtime observer (`Macus.Live.Runtime`) holds `{"status", "incus"}`.
+- `status` is the stream's latest line, restricted to the documented keys.
+- `incus` is one of:
+  - `{"state": "closed"}` while access is closed: no figure is current and none is read;
+  - `{"state": "reading"}` while the two reads run;
+  - `{"state": "open", "version", "resources"}`. Each figure is `{"value": ...}` or `{"unavailable": reason}`, and `resources` is `{"cpus", "memory": {"total", "used"}, "disk": {"total"}}`.
+
+The reads run once each time `incus_access` becomes `"open"`, as the server's own principal through `Macus.MCP.IncusHost`. A read that finishes after access has closed again is discarded.
+
+The join reply is the value, `{"pending": true}` before the first line, or `{"unavailable": reason}`. Pushes are `status` with the value and `unavailable` with a `reason`. Every payload carries `"v": 1`.
+
+The observer treats each of these as a source failure and reconnects with backoff:
+- `runtime.sock` absent, unsafe or refusing;
+- a malformed line;
+- the end of the stream;
+- no line or keep-alive for 75 s.
+
+When a stream ends, `incus_access` is no longer known, and `"closed"` is broadcast to the Incus observers on `runtime:incus_access`.
+
 ### 6. The app's own identity, enrolled once with consent
 
 The app needs a certificate with the `incus` scope for the Incus topics and the terminal.

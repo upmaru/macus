@@ -26,10 +26,11 @@ defmodule Macus.Live do
 
   alias Macus.Live.{Observers, Subscription}
 
-  @doc "The socket registry, the revocation sweeper and the observers."
+  @doc "The socket registry, the revocation sweeper, the observers and their read tasks."
   @spec child_specs() :: [Supervisor.child_spec()]
   def child_specs do
-    [Macus.Live.Sockets, Macus.Live.Revocation] ++ Observers.child_specs()
+    [Macus.Live.Sockets, Macus.Live.Revocation] ++
+      Observers.child_specs() ++ [{Task.Supervisor, name: Macus.Live.Tasks}]
   end
 
   @doc "The `Macus.PubSub` topic an observer of `key` from `source` broadcasts on."

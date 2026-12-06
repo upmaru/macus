@@ -33,6 +33,8 @@ defmodule MacusWeb.LiveSocket do
 
   use Phoenix.Socket
 
+  channel "runtime", MacusWeb.RuntimeChannel
+
   alias Macus.Auth.{Bearer, Streams}
   alias Macus.Live.Sockets
   alias Macus.Proxy.Trust
