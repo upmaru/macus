@@ -449,12 +449,15 @@ defmodule Macus.Docker.EngineTest do
     assert {:ok, record} = State.load(ctx.state, ctx.uid)
     assert {:ok, %{target: %{native: nil}}} = Engine.observe(ctx.config)
     assert Agent.get(ctx.world, & &1.native_project) == nil
+    stop_supervised!(Engine)
 
     configured = Map.put(ctx.config, :native_template, native_template(ctx.config))
     assert {:ok, _} = configured |> start_engine!() |> Engine.ensure()
     assert {:ok, %{target: %{native: %NativeTarget{}}}} = Engine.observe(configured)
     assert State.load(ctx.state, ctx.uid) == {:ok, record}
+    stop_supervised!(Engine)
 
+    engine = start_engine!(ctx.config)
     flush()
     assert {:error, :native_shim_unavailable} = Engine.observe(ctx.config)
     assert {:error, :native_shim_unavailable} = Engine.ensure(engine)
