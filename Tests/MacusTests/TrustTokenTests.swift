@@ -1,6 +1,7 @@
 import CryptoKit
 import Darwin
 import Foundation
+import Security
 import Testing
 
 @testable import Macus
@@ -501,4 +502,114 @@ private func hex256(_ text: String) -> String {
     #expect(throws: RuntimeError.self) { try fixture.store.list() }
     #expect(throws: RuntimeError.self) { try fixture.store.revoke(id: summary.id) }
   }
+}
+
+@Test func publicBoundTokensAlwaysCarryTheIncusScope() throws {
+  let fixture = try TrustFixture()
+  defer { fixture.remove() }
+  let now = Date(timeIntervalSince1970: 1_800_000_000)
+  let issued = try fixture.store.issueBound(
+    name: "macus-app", addresses: ["127.0.0.1:8443"], serverFingerprint: gatewayFingerprint,
+    clientFingerprint: String(repeating: "a", count: 64), expiresAt: now.addingTimeInterval(300),
+    now: now)
+
+  #expect(issued.summary.scope == .incus)
+  let records = try fixture.records()
+  #expect(records.count == 1)
+  #expect(records[0]["scopes"] == nil)
+  #expect(records[0]["client_fingerprint"] as? String == String(repeating: "a", count: 64))
+}
+
+@Test func gatewayTrustEntriesSpanBothScopeFiles() throws {
+  let fixture = try TrustFixture()
+  defer { fixture.remove() }
+  #expect(try GatewayTrust.entries(stateDirectory: fixture.state).isEmpty)
+
+  try FileManager.default.createDirectory(
+    at: fixture.gatewayDirectory, withIntermediateDirectories: true)
+  _ = chmod(fixture.gatewayDirectory.path, 0o700)
+  let incus = String(repeating: "1", count: 64)
+  let docker = String(repeating: "2", count: 64)
+  func write(_ name: String, _ records: [[String: Any]]) throws {
+    try writePrivate(
+      JSONSerialization.data(withJSONObject: ["schema_version": 1, "certificates": records]),
+      to: fixture.gatewayDirectory.appendingPathComponent(name))
+  }
+  try write(
+    "trusted-certificates.json",
+    [
+      [
+        "fingerprint": incus, "name": "incus-remote-macus", "type": "client",
+        "certificate": gatewayPEM, "description": "", "created_at": "2026-12-06T10:00:00Z",
+      ]
+    ])
+  try write(
+    "trusted-docker-certificates.json",
+    [
+      [
+        "fingerprint": docker, "name": "macus-docker", "type": "client", "certificate": gatewayPEM,
+        "description": "Docker Engine API only (docker scope)",
+        "created_at": "2026-12-06T10:05:00+00:00",
+      ]
+    ])
+
+  let entries = try GatewayTrust.entries(stateDirectory: fixture.state)
+  #expect(entries.map(\.fingerprint) == [incus, docker])
+  #expect(entries.map(\.scope) == [.incus, .docker])
+  #expect(entries[0].createdAt == "2026-12-06T10:00:00Z")
+  #expect(entries[1].createdAt == "2026-12-06T10:05:00+00:00")
+  #expect(
+    try GatewayTrust.entry(fingerprint: docker, stateDirectory: fixture.state)?.scope == .docker)
+  #expect(
+    try GatewayTrust.entry(
+      fingerprint: String(repeating: "3", count: 64), stateDirectory: fixture.state) == nil)
+
+  // A certificate under both scopes makes the server trust nothing, so reading refuses too.
+  let complete: [String: Any] = [
+    "fingerprint": incus, "name": "x", "type": "client", "certificate": gatewayPEM,
+    "description": "", "created_at": "2026-12-06T10:00:00Z",
+  ]
+  try write("trusted-docker-certificates.json", [complete])
+  #expect(throws: RuntimeError.self) { try GatewayTrust.entries(stateDirectory: fixture.state) }
+
+  // So does any record the server would refuse: a missing field, another type, a restriction,
+  // projects or a creation time that is not UTC.
+  let other = String(repeating: "4", count: 64)
+  for broken: [String: Any] in [
+    complete.filter { $0.key != "certificate" },
+    complete.filter { $0.key != "created_at" },
+    complete.merging(["type": "token"]) { $1 },
+    complete.merging(["restricted": true]) { $1 },
+    complete.merging(["projects": ["default"]]) { $1 },
+    complete.merging(["created_at": "2026-12-06T10:00:00+07:00"]) { $1 },
+    complete.merging(["name": String(repeating: "n", count: 256)]) { $1 },
+  ] {
+    try write("trusted-docker-certificates.json", [broken.merging(["fingerprint": other]) { $1 }])
+    #expect(throws: RuntimeError.self) { try GatewayTrust.entries(stateDirectory: fixture.state) }
+  }
+  // An explicit unrestricted, project-free record is accepted.
+  try write(
+    "trusted-docker-certificates.json",
+    [complete.merging(["fingerprint": other, "restricted": false, "projects": []]) { $1 }])
+  #expect(try GatewayTrust.entries(stateDirectory: fixture.state).count == 2)
+
+  // An unsafe trust file is refused, not read.
+  try write("trusted-docker-certificates.json", [])
+  _ = chmod(
+    fixture.gatewayDirectory.appendingPathComponent("trusted-certificates.json").path, 0o644)
+  #expect(throws: RuntimeError.self) { try GatewayTrust.entries(stateDirectory: fixture.state) }
+}
+
+@Test func gatewayPinAcceptsOnlyThePinnedLeaf() throws {
+  let certificate = try #require(pemCertificate(gatewayPEM))
+  var trust: SecTrust?
+  #expect(
+    SecTrustCreateWithCertificates(certificate, SecPolicyCreateBasicX509(), &trust) == errSecSuccess
+  )
+  let serverTrust = try #require(trust)
+
+  #expect(GatewayPin.fingerprint(certificate) == gatewayFingerprint)
+  let accepted = try #require(GatewayPin(fingerprint: gatewayFingerprint).accept(serverTrust))
+  #expect(accepted.leaf == SecCertificateCopyData(certificate) as Data)
+  #expect(GatewayPin(fingerprint: String(repeating: "0", count: 64)).accept(serverTrust) == nil)
 }

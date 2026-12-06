@@ -17,7 +17,9 @@ public struct GatewayEndpoint: Sendable, Equatable {
   public let url: URL
   /// Lowercase hex SHA-256 of the server's leaf certificate (DER).
   public let fingerprint: String
-  let token: String
+  /// The local CLI's bearer credential (`macus.ID.SECRET`). A secret: send it only to this
+  /// endpoint over a pinned connection, never in a URL, and never log or display it.
+  public let token: String
 
   public static func discover(stateDirectory: URL) throws -> GatewayEndpoint {
     let directory = stateDirectory.standardizedFileURL
@@ -239,36 +241,130 @@ public struct HTTPSGatewayClient: GatewayTransport, DockerEnrollmentTransport {
       request.setValue("application/json", forHTTPHeaderField: "Content-Type")
     }
 
+    let exchange = PinnedExchange(
+      pin: GatewayPin(endpoint), server: endpoint.url.absoluteString,
+      limit: Self.maximumResponseBody, clientIdentity: clientIdentity)
+    let session = URLSession(
+      configuration: Self.sessionConfiguration(timeout: TimeInterval(timeout)), delegate: exchange,
+      delegateQueue: nil)
+    defer { session.invalidateAndCancel() }
+    let response = try await exchange.run(session.dataTask(with: request), timeout: timeout)
+    return (response, exchange.certificate)
+  }
+
+  /// The session settings every gateway connection uses: ephemeral, TLS 1.3 or later, no proxy,
+  /// cache, cookies, stored credentials or waiting for connectivity, and one connection to the
+  /// host. `timeout` bounds each request and the whole resource; a long-lived stream such as a
+  /// WebSocket raises `timeoutIntervalForResource` itself.
+  public static func sessionConfiguration(timeout: TimeInterval) -> URLSessionConfiguration {
     let configuration = URLSessionConfiguration.ephemeral
     configuration.connectionProxyDictionary = [:]
     configuration.tlsMinimumSupportedProtocolVersion = .TLSv13
-    configuration.timeoutIntervalForRequest = TimeInterval(timeout)
-    configuration.timeoutIntervalForResource = TimeInterval(timeout)
+    configuration.timeoutIntervalForRequest = timeout
+    configuration.timeoutIntervalForResource = timeout
     configuration.waitsForConnectivity = false
     configuration.urlCache = nil
     configuration.httpCookieStorage = nil
     configuration.httpShouldSetCookies = false
     configuration.urlCredentialStorage = nil
     configuration.httpMaximumConnectionsPerHost = 1
-
-    let exchange = PinnedExchange(
-      fingerprint: endpoint.fingerprint, server: endpoint.url.absoluteString,
-      limit: Self.maximumResponseBody, clientIdentity: clientIdentity)
-    let session = URLSession(configuration: configuration, delegate: exchange, delegateQueue: nil)
-    defer { session.invalidateAndCancel() }
-    let response = try await exchange.run(session.dataTask(with: request), timeout: timeout)
-    return (response, exchange.certificate)
+    return configuration
   }
 
   /// Lowercase hex SHA-256 of a certificate's DER bytes.
   static func fingerprint(_ certificate: SecCertificate) -> String {
+    GatewayPin.fingerprint(certificate)
+  }
+}
+
+/// The one server certificate a gateway connection accepts: the leaf whose SHA-256 the server
+/// published in `endpoint.json`. System trust is never consulted.
+public struct GatewayPin: Sendable, Equatable {
+  /// Lowercase hex SHA-256 of the accepted leaf certificate (DER).
+  public let fingerprint: String
+
+  public init(fingerprint: String) { self.fingerprint = fingerprint }
+
+  public init(_ endpoint: GatewayEndpoint) { fingerprint = endpoint.fingerprint }
+
+  /// The credential that accepts the server, with its leaf certificate's DER, when `trust`
+  /// presents exactly the pinned leaf; `nil` otherwise, and the challenge must then be cancelled
+  /// so that nothing is sent.
+  public func accept(_ trust: SecTrust) -> (credential: URLCredential, leaf: Data)? {
+    guard let chain = SecTrustCopyCertificateChain(trust) as? [SecCertificate],
+      let leaf = chain.first, Self.fingerprint(leaf) == fingerprint
+    else { return nil }
+    return (URLCredential(trust: trust), SecCertificateCopyData(leaf) as Data)
+  }
+
+  /// Lowercase hex SHA-256 of a certificate's DER bytes.
+  public static func fingerprint(_ certificate: SecCertificate) -> String {
     SHA256.hash(data: SecCertificateCopyData(certificate) as Data)
       .map { String(format: "%02x", $0) }.joined()
   }
 }
 
+/// A session delegate for any task to a Macus gateway, including WebSocket tasks: it accepts only
+/// the pinned server certificate, answers a client-certificate request with `clientIdentity`
+/// once, and refuses redirects. Use it with `HTTPSGatewayClient.sessionConfiguration(timeout:)`.
+///
+/// When the server presents another certificate the challenge is cancelled before any request
+/// bytes, so no credential is sent, and `refusedServer` becomes true.
+public final class PinnedGatewayDelegate: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
+  private let pin: GatewayPin
+  private let clientIdentity: URLCredential?
+  private let lock = NSLock()
+  private var refused = false
+  private var leaf: Data?
+
+  public init(pin: GatewayPin, clientIdentity: URLCredential? = nil) {
+    self.pin = pin
+    self.clientIdentity = clientIdentity
+  }
+
+  /// Whether a server presented a certificate other than the pinned one.
+  public var refusedServer: Bool { lock.withLock { refused } }
+
+  /// The DER of the pinned leaf certificate, once a server has presented it.
+  public var serverCertificate: Data? { lock.withLock { leaf } }
+
+  public func urlSession(
+    _ session: URLSession, task: URLSessionTask, didReceive challenge: URLAuthenticationChallenge,
+    completionHandler:
+      @escaping @Sendable (URLSession.AuthChallengeDisposition, URLCredential?) -> Void
+  ) {
+    switch challenge.protectionSpace.authenticationMethod {
+    case NSURLAuthenticationMethodServerTrust:
+      guard let trust = challenge.protectionSpace.serverTrust, let accepted = pin.accept(trust)
+      else {
+        lock.withLock { refused = true }
+        completionHandler(.cancelAuthenticationChallenge, nil)
+        return
+      }
+      lock.withLock { leaf = accepted.leaf }
+      completionHandler(.useCredential, accepted.credential)
+    case NSURLAuthenticationMethodClientCertificate:
+      if let clientIdentity, challenge.previousFailureCount == 0 {
+        completionHandler(.useCredential, clientIdentity)
+      } else {
+        completionHandler(.performDefaultHandling, nil)
+      }
+    default:
+      completionHandler(.cancelAuthenticationChallenge, nil)
+    }
+  }
+
+  public func urlSession(
+    _ session: URLSession, task: URLSessionTask,
+    willPerformHTTPRedirection response: HTTPURLResponse, newRequest request: URLRequest,
+    completionHandler: @escaping @Sendable (URLRequest?) -> Void
+  ) {
+    completionHandler(nil)
+  }
+}
+
 private final class PinnedExchange: NSObject, URLSessionDataDelegate, @unchecked Sendable {
-  private let fingerprint: String
+  private let pin: GatewayPin
   private let server: String
   private let limit: Int
   private let clientIdentity: URLCredential?
@@ -282,8 +378,8 @@ private final class PinnedExchange: NSObject, URLSessionDataDelegate, @unchecked
 
   var certificate: Data? { lock.withLock { leaf } }
 
-  init(fingerprint: String, server: String, limit: Int, clientIdentity: URLCredential?) {
-    self.fingerprint = fingerprint
+  init(pin: GatewayPin, server: String, limit: Int, clientIdentity: URLCredential?) {
+    self.pin = pin
     self.server = server
     self.limit = limit
     self.clientIdentity = clientIdentity
@@ -325,9 +421,7 @@ private final class PinnedExchange: NSObject, URLSessionDataDelegate, @unchecked
   ) {
     switch challenge.protectionSpace.authenticationMethod {
     case NSURLAuthenticationMethodServerTrust:
-      guard let trust = challenge.protectionSpace.serverTrust,
-        let chain = SecTrustCopyCertificateChain(trust) as? [SecCertificate],
-        let leaf = chain.first, HTTPSGatewayClient.fingerprint(leaf) == fingerprint
+      guard let trust = challenge.protectionSpace.serverTrust, let accepted = pin.accept(trust)
       else {
         fail(
           RuntimeError(
@@ -337,8 +431,8 @@ private final class PinnedExchange: NSObject, URLSessionDataDelegate, @unchecked
         completionHandler(.cancelAuthenticationChallenge, nil)
         return
       }
-      lock.withLock { self.leaf = SecCertificateCopyData(leaf) as Data }
-      completionHandler(.useCredential, URLCredential(trust: trust))
+      lock.withLock { self.leaf = accepted.leaf }
+      completionHandler(.useCredential, accepted.credential)
     case NSURLAuthenticationMethodClientCertificate:
       if let clientIdentity, challenge.previousFailureCount == 0 {
         completionHandler(.useCredential, clientIdentity)

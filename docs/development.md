@@ -559,7 +559,17 @@ A fatal listener failure exits the entire guest helper so OpenRC can restart it;
 
 Swift tests run with explicit `--no-parallel` so unrelated subprocess fixture startup does not consume another test's short deadline on CI. Concurrency and cancellation tests still launch their own concurrent work and keep their original timing assertions.
 
-Unit tests never boot VMs. `Integration/scripts/check.sh` runs debug/release builds, Swift tests, strict formatting, shell syntax, Python compilation and guest-listener regression tests. GitHub Actions runs these and pinned OpenSpec strict validation on the `xcode-27` macOS ARM64 runner. Hardware acceptance stays opt-in on a physical supported Mac with the virtualization entitlement; hosted CI success does not establish hardware acceptance.
+The optional native macOS app (add-native-app) is a separate SwiftPM package in `App/` that depends on this one by path, so the commands above, the Homebrew formula and `install-local.sh` never resolve or build it. Build and test it from that directory:
+
+```sh
+cd App
+swift build -Xswiftc -warnings-as-errors
+swift test --no-parallel -Xswiftc -warnings-as-errors
+```
+
+`check.sh` builds, tests and lints it too, and `Integration/scripts/check-app-boundary.sh` checks that `macus` links no UI framework and that the app's targets reference no Virtualization.framework symbol.
+
+Unit tests never boot VMs. `Integration/scripts/check.sh` runs debug/release builds of both packages, Swift tests, strict formatting, shell syntax, Python compilation and guest-listener regression tests. GitHub Actions runs these and pinned OpenSpec strict validation on the `xcode-27` macOS ARM64 runner. Hardware acceptance stays opt-in on a physical supported Mac with the virtualization entitlement; hosted CI success does not establish hardware acceptance.
 
 ## ZFS qualification
 

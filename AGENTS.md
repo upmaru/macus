@@ -1,6 +1,8 @@
 # Project instructions
 
-Use SwiftPM with strict Swift 6 concurrency and native swift-format. Keep the executable small and VZ code inside Sources/Macus/Virtualization. Use OpenSpec for substantial behavior changes; validate planning before implementation and keep hardware acceptance distinct from unit test success. Never implement workload operations Incus already provides, wrap a host VM CLI, or introduce cross-platform/GUI requirements.
+Use SwiftPM with strict Swift 6 concurrency and native swift-format. Keep the executable small and VZ code inside Sources/Macus/Virtualization. Use OpenSpec for substantial behavior changes; validate planning before implementation and keep hardware acceptance distinct from unit test success. Never implement workload operations Incus already provides, wrap a host VM CLI, or introduce cross-platform requirements.
+
+The runtime, services and installation stay headless and never require an application. An optional native macOS client application (`MacusApp`, with its logic in `MacusAppCore`) is allowed. It is a client of the public gateway only: it never uses Virtualization.framework, owns the VM or a launchd job, opens the private sockets or runs `macus`/`incus`, and apart from its own enrollment and the owner's input to an instance terminal it changes nothing. Neither `Macus` nor `macus` may depend on it or on UI frameworks. The gateway's public routes are `/runtime`, native Incus `/1.0`, `/mcp` and the read-only `/live` channel.
 
 Canonical checks: Integration/scripts/check.sh and `openspec validate --all --strict --no-interactive`. Hardware acceptance is explicit and opt-in; use only isolated state directories. Preserve Incus data on failures. Use feature/ branches, exclude .integration/build artifacts from commits, and do not publish a formula with fake checksums.
 

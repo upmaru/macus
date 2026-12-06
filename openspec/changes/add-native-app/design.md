@@ -28,22 +28,24 @@ The runtime status (`RuntimeProgress`) carries a `state` (`absent`, `stopped`, `
 
 ## Decisions
 
-### 1. SwiftUI, in this SwiftPM package
+### 1. SwiftUI, in its own SwiftPM package in this repository
 
 | Option | Verdict |
 | --- | --- |
-| **SwiftUI app as SwiftPM targets in this package** | Chosen. Reuses `GatewayEndpoint`, the pinning code, trust stores and the log reader directly; one toolchain, one `check.sh`, strict Swift 6 concurrency throughout. |
+| **SwiftUI app as a second SwiftPM package, `App/`, depending on this one by path** | Chosen. Reuses `GatewayEndpoint`, the pinning code, trust stores and the log reader through `Macus`'s public API; one toolchain, one `check.sh`, strict Swift 6 concurrency throughout. |
+| SwiftUI app as targets in the root package | Rejected at implementation (task 1.2). The Homebrew formula and `install-local.sh` run `swift build -c release` for every product, so they would compile the app; and SwiftPM resolves every dependency of a package whatever product is built, so even `--product macus` would fetch the app's dependencies for a headless install. |
 | Xcode project in or beside the repository | Rejected. Adds a second build system the canonical checks do not cover. SwiftPM cannot produce a bundle, but a short script can (decision 10). |
 | Web UI served by Phoenix (LiveView) | Rejected. Adds HTML, session auth and assets to the gateway; cannot read the log when the server is stopped; is not what was asked for. The live channel in decision 3 would serve one later. |
 | Tauri/Electron | Rejected. A second runtime and none of the Swift reuse. |
 | Terminal UI in `macus` | Rejected. Grows the executable that is meant to stay small. |
 
-Targets:
+Targets of `App/Package.swift` (package `macus-app`, depending on `.package(name: "macus", path: "..")`):
 
 - `MacusAppCore` (library): discovery, channel client, native transport, exec, log tailing, and `@Observable` view models. Depends on `Macus`. No SwiftUI or AppKit, so it is unit-testable.
 - `MacusApp` (executable): SwiftUI scenes and views, plus the SwiftTerm view. Depends on `MacusAppCore`.
+- `MacusAppCoreTests`: imports `Macus` without `@testable`, so the app's tests prove that what it uses is public.
 
-`Macus` and `MacusCommand` gain no dependency on either. VZ code stays in `Sources/Macus/Virtualization` and the app never calls it. `MacusAppCore` depends on the whole `Macus` target, so the app binary does link Virtualization.framework; the promise is that it never uses it (no VM is created, started or configured from the app), checked by a test that the app targets reference no `VZ` symbol. Splitting a client-only library out of `Macus` so the app does not link the framework at all is left for later.
+The root package gains no target or dependency, and `Integration/scripts/check-app-boundary.sh` checks that it names no app target or UI dependency, that its `Package.resolved` pins no app dependency and that `macus` links no UI framework or SwiftTerm symbol. VZ code stays in `Sources/Macus/Virtualization` and the app never calls it. `MacusAppCore` depends on the whole `Macus` target, so the app binary does link Virtualization.framework; the promise is that it never uses it (no VM is created, started or configured from the app), checked by a test that the app targets reference no `VZ` symbol. Splitting a client-only library out of `Macus` so the app does not link the framework at all is left for later.
 
 ### 2. Client of the public gateway only
 
@@ -173,7 +175,7 @@ For the files it uses the reader `add-gateway-access-log` adds for `macus server
 
 ### 10. Building and delivering
 
-`swift build -c release --product MacusApp` produces a plain executable. `Packaging/app/build-app.sh` assembles `Macus.app` (executable, `Info.plist` with bundle identifier `com.upmaru.macus.app` and `LSMinimumSystemVersion` 15.0, icon), then ad-hoc signs it. No entitlements are needed: the app is not sandboxed (it must read the state directory) and uses no VZ.
+`swift build -c release --product MacusApp` in `App/` produces a plain executable. `Packaging/app/build-app.sh` assembles `Macus.app` (executable, `Info.plist` with bundle identifier `com.upmaru.macus.app` and `LSMinimumSystemVersion` 15.0, icon), then ad-hoc signs it. No entitlements are needed: the app is not sandboxed (it must read the state directory) and uses no VZ.
 
 The Homebrew formula keeps installing only `macus` and the server release. Installing or removing the app never touches state, launchd jobs or gateway trust; removing its trust entry is done by the owner with a standard Incus client (`incus config trust remove`), which the gateway serves from its own trust store.
 
@@ -199,7 +201,7 @@ The live channel ships with the server release whether or not anyone builds the 
 - **Revocation needs its own sweep.** A Phoenix socket is not covered by native grant rechecks or by `Macus.Docker.Revocation`. Mitigation: `Macus.Live.Revocation`, modelled on the Docker sweeper and tested the same way (removed, expired, rescoped and unreadable store).
 - **Concurrent work in the server.** `add-docker-engine` is still open. Its gateway work (dispatch, transports, scopes) is done, and its remaining server tasks (the engine catalog loader, the engine project and the init shim) do not touch the handler chain, but both changes edit `server/` at the same time. Mitigation: the server phase of this change starts from the current `develop`, and task 2.1 is rerun if the gateway handler chain changes before this change merges.
 - **Coupling to an unarchived change.** The `id` key and the Swift reader belong to `add-gateway-access-log`. Mitigation: the key is implemented there; task 2.9 confirms it is merged before the topic is built.
-- **SwiftTerm is a new dependency.** Pinned exactly, linked only into `MacusApp`.
+- **SwiftTerm is a new dependency.** Pinned exactly, linked only into `MacusApp`, and only in the `App/` package. SwiftTerm 1.21 compiles a Metal shader, which on Xcode 26 and later needs the separately installed Metal Toolchain component (`xcodebuild -downloadComponent MetalToolchain`). It is therefore added with the terminal (task 6.4), not with the targets, and from then on development machines and CI need that component to run `check.sh`.
 - **Ad-hoc signing.** Gatekeeper will not open a copied build without the owner's override. Documented; the supported path in this change is building locally.
 - **Rule reversal invites scope growth.** The `native-app` spec states the read-only boundary as a requirement, so a workload or lifecycle control needs its own change.
 
