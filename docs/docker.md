@@ -26,8 +26,11 @@ incus list macus: --project macus-containers
 
 Compose stays on the nested engine. Standalone creates with options such as
 `-it`, `-p`, an explicit `--platform`, user-defined networks, or named volumes
-also use the nested engine. When the verified native init shim is unavailable, new containers use the
-nested engine. Existing containers stay in the engine that created them.
+also use the nested engine. Existing containers stay in the engine that
+created them. A state without a Macus-owned native project can use the
+nested engine if the verified shim is unavailable. If the state already
+has a Macus-owned native project, restore the matching Macus installation
+to recover Docker access and preserve cross-engine container names.
 
 Image pulls, tags, pushes, and builds go to the nested engine in the
 `macus-docker` project. When a native container needs an image, Macus hands a

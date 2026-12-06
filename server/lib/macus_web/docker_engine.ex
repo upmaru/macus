@@ -83,13 +83,8 @@ defmodule MacusWeb.DockerEngine do
         {:error, :runtime_not_ready} ->
           error(conn, 503, "runtime_not_ready", "The runtime is not ready; run macus start.")
 
-        {:error, :native_engine_not_ready} ->
-          error(
-            conn,
-            503,
-            "native_engine_not_ready",
-            Macus.Docker.describe(:native_engine_not_ready)
-          )
+        {:error, reason} when reason in [:native_engine_not_ready, :native_shim_unavailable] ->
+          error(conn, 503, Atom.to_string(reason), Macus.Docker.describe(reason))
 
         {:error, :uncertain} ->
           error(

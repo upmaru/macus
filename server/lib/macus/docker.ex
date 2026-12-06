@@ -184,6 +184,9 @@ defmodule Macus.Docker do
   def describe(:native_engine_not_ready),
     do: "native Docker project not ready: run macus docker setup"
 
+  def describe(:native_shim_unavailable),
+    do: "native Docker init shim unavailable: repair or reinstall the Macus package"
+
   def describe(:invalid_state), do: "docker state is unreadable: check server/docker.json"
   def describe(:unavailable), do: "docker unavailable"
   def describe(_state), do: "docker unavailable"

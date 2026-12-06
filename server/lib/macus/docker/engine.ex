@@ -169,7 +169,8 @@ defmodule Macus.Docker.Engine do
   Observes the engine without changing anything: `{:ok, snapshot}` for a
   running, responding engine, else `{:error, state}` with `state` one of
   `:not_set_up`, `:invalid_state`, `:runtime_not_ready`, `:engine_missing`,
-  `:engine_stopped`, `:engine_not_ready` and `:native_engine_not_ready`.
+  `:engine_stopped`, `:engine_not_ready`, `:native_engine_not_ready` and
+  `:native_shim_unavailable`.
   """
   @spec observe(config()) :: {:ok, map()} | {:error, atom()}
   def observe(config) do

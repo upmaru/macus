@@ -437,6 +437,38 @@ defmodule Macus.Docker.EngineTest do
     assert {:ok, %{target: %{native: nil}}} = Engine.observe(ctx.config)
   end
 
+  test "a missing shim permits nested fallback only after confirming project ownership", ctx do
+    engine = start_engine!(ctx.config)
+
+    put_world(ctx.world, &%{&1 | native_project: :unavailable})
+    assert {:error, :native_engine_not_ready} = Engine.ensure(engine)
+    assert State.load(ctx.state, ctx.uid) == {:ok, nil}
+
+    put_world(ctx.world, &%{&1 | native_project: nil})
+    assert {:ok, _} = Engine.ensure(engine)
+    assert {:ok, record} = State.load(ctx.state, ctx.uid)
+    assert {:ok, %{target: %{native: nil}}} = Engine.observe(ctx.config)
+    assert Agent.get(ctx.world, & &1.native_project) == nil
+
+    configured = Map.put(ctx.config, :native_template, native_template(ctx.config))
+    assert {:ok, _} = configured |> start_engine!() |> Engine.ensure()
+    assert {:ok, %{target: %{native: %NativeTarget{}}}} = Engine.observe(configured)
+    assert State.load(ctx.state, ctx.uid) == {:ok, record}
+
+    flush()
+    assert {:error, :native_shim_unavailable} = Engine.observe(ctx.config)
+    assert {:error, :native_shim_unavailable} = Engine.ensure(engine)
+    assert mutations() == []
+    assert State.load(ctx.state, ctx.uid) == {:ok, record}
+
+    put_world(ctx.world, fn w ->
+      project = put_in(w.native_project, ["config", "features.images"], "false")
+      %{w | native_project: project}
+    end)
+
+    assert {:error, :native_shim_unavailable} = Engine.observe(ctx.config)
+  end
+
   test "an ambiguous native project read or incomplete owned profile refuses readiness", ctx do
     config = Map.put(ctx.config, :native_template, native_template(ctx.config))
     engine = start_engine!(config)

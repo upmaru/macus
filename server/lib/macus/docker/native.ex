@@ -39,7 +39,7 @@ defmodule Macus.Docker.Native do
     end
   end
 
-  def ensure(_base, nil), do: {:ok, nil}
+  def ensure(base, nil), do: without_shim(base)
 
   def ensure(base, %Target{} = template) do
     client = Incus.project(base, @project)
@@ -65,7 +65,7 @@ defmodule Macus.Docker.Native do
     end
   end
 
-  def observe(_base, nil), do: {:ok, nil}
+  def observe(base, nil), do: without_shim(base)
 
   def observe(base, %Target{} = template) do
     client = Incus.project(base, @project)
@@ -79,6 +79,17 @@ defmodule Macus.Docker.Native do
       {:error, reason} when reason in [:project_missing, :project_foreign] -> {:ok, nil}
       # Never skip cross-engine checks when an owned project might already
       # hold native containers, even when its profile cannot be read.
+      _ -> {:error, :native_engine_not_ready}
+    end
+  end
+
+  # A nested-only target would skip the native names. Check ownership even
+  # when no native target can be constructed from the installed shim.
+  defp without_shim(base) do
+    case project(base) do
+      {:error, reason} when reason in [:project_missing, :project_foreign] -> {:ok, nil}
+      :ok -> {:error, :native_shim_unavailable}
+      {:error, :project_not_configured} -> {:error, :native_shim_unavailable}
       _ -> {:error, :native_engine_not_ready}
     end
   end
