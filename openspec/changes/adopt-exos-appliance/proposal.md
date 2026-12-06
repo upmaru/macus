@@ -13,7 +13,7 @@ Zack decided (2026-12-05) to move the appliance guest from Alpine Linux to [exOS
 - **No runcmd for exOS seeds.** The image starts `tama-bootstrap.service` on every boot after cloud-init, so an exOS seed omits `runcmd` and its diagnostics use `systemctl`.
 - **Bridge health** reports the Incus package version from its Nix store path on exOS. The upgrade planner uses that version according to the `add-runtime-upgrade` change.
 
-The shipped catalog still pins the published Alpine LTS image. Pinning an exOS image follows its hardware qualification in a later change.
+After hardware qualification and publication, ship exOS LTS as the only launch image and the target for explicit runtime upgrades. Use exOS format 2 for new hardware qualifications.
 
 ## Capabilities
 
@@ -24,5 +24,5 @@ The shipped catalog still pins the published Alpine LTS image. Pinning an exOS i
 ## Impact
 
 - `Integration/guest/*`, the embedded payload and the catalog's payload revision, `DraftQualification.swift`, `SeedPreparation.swift` and tests.
-- Existing Alpine appliances keep their behaviour; the payload revision changes as with any helper change.
-- Hardware acceptance on Apple Silicon is still required for both exOS channels, including an Alpine-to-exOS runtime upgrade that adopts the existing pool.
+- Historical Alpine helper fixtures cover the earlier format 1 behavior. The payload revision changes as with any helper change.
+- Hardware acceptance on Apple Silicon is recorded by exOS channel. The initial deployment uses LTS.

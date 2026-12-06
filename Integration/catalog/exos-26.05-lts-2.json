@@ -1,0 +1,49 @@
+{
+  "schema_version": 2,
+  "id": "exos-26.05-lts-2",
+  "channel": "lts",
+  "architecture": "arm64",
+  "archive_name": "exos-26.05-lts-2.raw.tar.gz",
+  "archive_url": "https://github.com/upmaru/macus-appliance/releases/download/exos-26.05-lts-2/exos-26.05-lts-2.raw.tar.gz",
+  "archive_sha256": "03a98e9e1faf1a1bf0a9b90c1cb2b5863bd49efdbe4fd6d7cbc5e84ebaab298a",
+  "archive_sha512": "ec97f7b9d23c5464e5d1b6723aef4420b72a02f55d3116bb91839378b7d2b68224a9d42928e42a87d22dab033af8d35803ba34b7695860eae7c389ff2f7905b5",
+  "archive_bytes": 1011861864,
+  "member_name": "disk.raw",
+  "raw_bytes": 4277616640,
+  "raw_sha256": "64cb1ca078b3bd73c12f3158d8c5c989b3b71a5f5b9ea0af62cc7e4fd1fdb9f8",
+  "image_format": 2,
+  "nixos_release": "26.05",
+  "system_path": "/nix/store/0x9wh3hr350l6wjcfkbxmfp1zqvky9fj-nixos-system-tama-incus-26.05.20261129.9aa1957",
+  "closure_sha256": "4dbc9812ecfe8760b084290583aa717f3a0bd1c2f7cb3111bde368b22fa0127b",
+  "kernel_release": "6.18.65",
+  "qualified_packages": {
+    "incus": "7.0.2-unstable-2026-11-27",
+    "zfs": "2.4.4"
+  },
+  "flake_lock_sha256": "595bcb9e0de745c2dfba0de269510f7d94981c27e9cc1ddae629c007a4bf797a",
+  "inputs": {
+    "exos": {
+      "type": "github",
+      "owner": "upmaru",
+      "repo": "exos",
+      "rev": "cf2053ce81cb7b78b47d76d7eb5eb3ab47bf560b",
+      "narHash": "sha256-ohpKrYdt9xx+oA/By+Vtd3PNw8mqZt6pId7EJvcDJuY="
+    },
+    "nixpkgs": {
+      "type": "github",
+      "owner": "NixOS",
+      "repo": "nixpkgs",
+      "rev": "9aa1957a97793db1ac0df0b9f6a9d1da286a24f9",
+      "narHash": "sha256-n1a5xx+EsopmJXtW7iCKm/ZdWxndx4FJT8ZFpGbvkXo="
+    }
+  },
+  "build": {
+    "commit": "a3199928ec446baa464856f2af273f451a1d658c",
+    "workflow_run_url": "https://github.com/upmaru/macus-appliance/actions/runs/47628198234",
+    "attestation_url": "https://github.com/upmaru/macus-appliance/attestations/77042371"
+  },
+  "catalog_version": 2,
+  "manifest_version": 1,
+  "helper_version": 1,
+  "guest_payload_revision": "51d357dda660c5d9d7698ca9e7c8a98b85dcf20d50fb7cfd082fe8b2bb916db5"
+}
