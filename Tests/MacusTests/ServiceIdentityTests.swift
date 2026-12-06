@@ -34,7 +34,7 @@ import Testing
     \t}
     }
     """
-  let job = try LaunchJobParser.parse(text: text, label: "com.upmaru.macus.server")
+  let job = try LaunchJob.Parser.parse(text: text, label: "com.upmaru.macus.server")
   #expect(job.programArguments.last == "start")
   // Only the job's own block; launchctl indentation removed, the trailing space kept.
   #expect(job.environment["MACUS_STATE_DIR"] == "/tmp/a b ")
@@ -44,11 +44,11 @@ import Testing
   let duplicated = text.replacingOccurrences(
     of: "\t\tMACUS_SERVE => 1", with: "\t\tMACUS_SERVE => 1\n\t\tMACUS_SERVE => 0")
   #expect(throws: RuntimeError.self) {
-    _ = try LaunchJobParser.parse(text: duplicated, label: "com.upmaru.macus.server")
+    _ = try LaunchJob.Parser.parse(text: duplicated, label: "com.upmaru.macus.server")
   }
   let malformed = text.replacingOccurrences(of: "MACUS_SERVE => 1", with: "MACUS_SERVE = 1")
   #expect(throws: RuntimeError.self) {
-    _ = try LaunchJobParser.parse(text: malformed, label: "com.upmaru.macus.server")
+    _ = try LaunchJob.Parser.parse(text: malformed, label: "com.upmaru.macus.server")
   }
 
   // Expected variables must match; another selected state never does.

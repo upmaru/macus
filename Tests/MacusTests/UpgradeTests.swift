@@ -123,7 +123,7 @@ func upgradeHealth(
 
 /// Inventories in the order the upgrade reads them; once the script is used up, every read
 /// returns `standard`.
-actor FakeInventory: IncusInventorySource {
+actor FakeInventory: IncusInventory.Source {
   static let standard = IncusInventory(projects: [
     IncusProjectInventory(
       name: "default", instances: ["web"], volumes: ["custom/data"], networks: ["incusbr0"],

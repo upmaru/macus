@@ -84,7 +84,7 @@ public enum MacusCLI {
       return 130
     } catch is ReportedDiagnosis {
       return 1
-    } catch is FollowInterrupted {
+    } catch is GatewayAccessLog.FollowInterrupted {
       return 130
     } catch let error as RuntimeError {
       emit(

@@ -328,7 +328,7 @@ private func waitFor(_ condition: () -> Bool) async {
   await waitFor { capture.outputLines.count >= 7 }
 
   task.cancel()
-  await #expect(throws: FollowInterrupted.self) { try await task.value }
+  await #expect(throws: GatewayAccessLog.FollowInterrupted.self) { try await task.value }
   #expect(capture.outputLines == (2...8).map { record($0) })
 }
 
@@ -338,7 +338,7 @@ private func waitFor(_ condition: () -> Bool) async {
   try fixture.write([record(1)], to: fixture.archive(0))
   try fixture.write((2...4).map { record($0) })
 
-  var reader = FollowReader(log: GatewayAccessLog(stateDirectory: fixture.state))
+  var reader = GatewayAccessLog.FollowReader(log: GatewayAccessLog(stateDirectory: fixture.state))
   let current = try reader.start()
   // The held file becomes an archive before the archives are read.
   try fixture.rotate()
@@ -354,7 +354,7 @@ private func waitFor(_ condition: () -> Bool) async {
   defer { fixture.remove() }
   try fixture.write([record(1)])
 
-  var reader = FollowReader(log: GatewayAccessLog(stateDirectory: fixture.state))
+  var reader = GatewayAccessLog.FollowReader(log: GatewayAccessLog(stateDirectory: fixture.state))
   let current = try reader.start()
   #expect(try reader.recentLines(10, current: current) == [record(1)])
 
@@ -376,7 +376,7 @@ private func waitFor(_ condition: () -> Bool) async {
   try fixture.write([record(1), record(2)], to: fixture.archive(0))
   try fixture.write([record(3)])
 
-  var reader = FollowReader(log: GatewayAccessLog(stateDirectory: fixture.state))
+  var reader = GatewayAccessLog.FollowReader(log: GatewayAccessLog(stateDirectory: fixture.state))
   let current = try reader.start()
   // Only one line was asked for; the archive is still accounted for.
   #expect(try reader.recentLines(1, current: current) == [record(3)])

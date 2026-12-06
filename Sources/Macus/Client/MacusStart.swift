@@ -30,9 +30,9 @@ func startupDependencies(
   gateway: any GatewayTransport, runner: any LocalCommandRunner, overrides: StartupOverrides,
   launchctl: URL?, downloader: (any ApplianceDownloader)?, catalog: ApplianceCatalogEntry?,
   sink: any StartupProgressSink
-) -> StartupDependencies {
+) -> StartupCoordinator.Dependencies {
   let home = overrides.homeDirectory ?? URL(fileURLWithPath: NSHomeDirectory(), isDirectory: true)
-  return StartupDependencies(
+  return StartupCoordinator.Dependencies(
     transport: transport,
     runner: overrides.runner ?? runner,
     downloader: overrides.downloader ?? downloader ?? URLSessionApplianceDownloader(),

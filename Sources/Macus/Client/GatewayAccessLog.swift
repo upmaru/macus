@@ -211,173 +211,180 @@ struct GatewayAccessLog: Sendable {
   }
 }
 
-/// `--follow` ended by an interrupt; the command exits 130 without an error message.
-struct FollowInterrupted: Error, Sendable {}
+extension GatewayAccessLog {
+  /// `--follow` ended by an interrupt; the command exits 130 without an error message.
+  struct FollowInterrupted: Error, Sendable {}
 
-/// A file's identity across renames.
-struct LogFileIdentity: Hashable, Sendable {
-  let device: dev_t
-  let inode: ino_t
+  /// A file's identity across renames.
+  struct LogFileIdentity: Hashable, Sendable {
+    let device: dev_t
+    let inode: ino_t
 
-  init(_ info: stat) {
-    device = info.st_dev
-    inode = info.st_ino
+    init(_ info: stat) {
+      device = info.st_dev
+      inode = info.st_ino
+    }
   }
 }
 
-/// Tracks the open log file across rotation and truncation, and which files it has already
-/// accounted for, so that a renamed file is neither read twice nor passed over.
-struct FollowReader {
-  let log: GatewayAccessLog
-  var handle: FileHandle?
-  var identity: LogFileIdentity?
-  var remainder = Data()
-  /// Files whose records were already printed, or that predate the lines asked for.
-  var known: Set<LogFileIdentity> = []
+extension GatewayAccessLog {
+  /// Tracks the open log file across rotation and truncation, and which files it has already
+  /// accounted for, so that a renamed file is neither read twice nor passed over.
+  struct FollowReader {
+    let log: GatewayAccessLog
+    var handle: FileHandle?
+    var identity: LogFileIdentity?
+    var remainder = Data()
+    /// Files whose records were already printed, or that predate the lines asked for.
+    var known: Set<LogFileIdentity> = []
 
-  init(log: GatewayAccessLog) { self.log = log }
+    init(log: GatewayAccessLog) { self.log = log }
 
-  /// Opens the current file and returns its complete lines; `nil` when there is none yet.
-  mutating func start() throws -> [String]? {
-    guard try log.validate(), try open() else { return nil }
-    return readAvailable()
-  }
-
-  /// The last `count` lines: `current`, the held file's lines, preceded by as many archive
-  /// lines as needed, newest archive first. The held file is skipped if a rotation has already
-  /// renamed it into the archives, and every archive present now counts as accounted for.
-  mutating func recentLines(_ count: Int, current: [String]?) throws -> [String] {
-    guard try log.validate() else { return [] }
-    var collected = Array((current ?? []).suffix(count))
-    for url in try log.archives().reversed() {
-      guard let archive = try openArchive(url) else { continue }
-      defer { try? archive.handle.close() }
-      guard known.insert(archive.identity).inserted, collected.count < count else { continue }
-      let lines = GatewayAccessLog.completeLines(Self.readToEnd(archive.handle)).lines
-      collected = Array(lines.suffix(count - collected.count)) + collected
+    /// Opens the current file and returns its complete lines; `nil` when there is none yet.
+    mutating func start() throws -> [String]? {
+      guard try log.validate(), try open() else { return nil }
+      return readAvailable()
     }
-    return collected
-  }
 
-  mutating func open() throws -> Bool {
-    guard try log.validateFile(log.file) else { return false }
-    do {
-      let handle = try FileHandle(forReadingFrom: log.file)
+    /// The last `count` lines: `current`, the held file's lines, preceded by as many archive
+    /// lines as needed, newest archive first. The held file is skipped if a rotation has already
+    /// renamed it into the archives, and every archive present now counts as accounted for.
+    mutating func recentLines(_ count: Int, current: [String]?) throws -> [String] {
+      guard try log.validate() else { return [] }
+      var collected = Array((current ?? []).suffix(count))
+      for url in try log.archives().reversed() {
+        guard let archive = try openArchive(url) else { continue }
+        defer { try? archive.handle.close() }
+        guard known.insert(archive.identity).inserted, collected.count < count else { continue }
+        let lines = GatewayAccessLog.completeLines(Self.readToEnd(archive.handle)).lines
+        collected = Array(lines.suffix(count - collected.count)) + collected
+      }
+      return collected
+    }
+
+    mutating func open() throws -> Bool {
+      guard try log.validateFile(log.file) else { return false }
+      do {
+        let handle = try FileHandle(forReadingFrom: log.file)
+        var info = stat()
+        guard fstat(handle.fileDescriptor, &info) == 0, info.st_mode & S_IFMT == S_IFREG,
+          info.st_uid == getuid()
+        else {
+          try? handle.close()
+          throw RuntimeError(
+            .invalidConfiguration, "\(GatewayAccessLog.fileName) changed while opening")
+        }
+        self.handle = handle
+        identity = LogFileIdentity(info)
+        known.insert(LogFileIdentity(info))
+        remainder = Data()
+        return true
+      } catch let error as RuntimeError {
+        throw error
+      } catch {
+        throw RuntimeError(.io, "Cannot read \(GatewayAccessLog.fileName)")
+      }
+    }
+
+    mutating func poll() throws -> [String] {
+      var lines: [String] = []
+      if handle != nil {
+        var info = stat()
+        let present = lstat(log.file.path, &info) == 0
+        if present, LogFileIdentity(info) == identity {
+          if let handle, let offset = try? handle.offset(), UInt64(info.st_size) < offset {
+            // Truncated in place: start again from the beginning.
+            try? handle.seek(toOffset: 0)
+            remainder = Data()
+          }
+          return readAvailable()
+        }
+        // Renamed or removed: finish it before anything newer.
+        lines += readAvailable()
+        try? handle?.close()
+        handle = nil
+        identity = nil
+        remainder = Data()
+      }
+      guard (try? log.validate()) == true else { return lines }
+      // Files rotated into the archives without ever being the held file come first, oldest
+      // first. Looking again after opening the current file catches a rotation in between.
+      lines += try unreadArchives()
+      if try open() {
+        lines += try unreadArchives()
+        lines += readAvailable()
+      }
+      return lines
+    }
+
+    /// The lines of every archive not accounted for yet, oldest first. Identities of files that
+    /// are gone are forgotten, so a reused inode is not mistaken for a file already read.
+    private mutating func unreadArchives() throws -> [String] {
+      var lines: [String] = []
+      var present: Set<LogFileIdentity> = []
+      for url in try log.archives() {
+        guard let archive = try openArchive(url) else { continue }
+        defer { try? archive.handle.close() }
+        present.insert(archive.identity)
+        guard known.insert(archive.identity).inserted else { continue }
+        lines += GatewayAccessLog.completeLines(Self.readToEnd(archive.handle)).lines
+      }
+      if let identity { present.insert(identity) }
+      known.formIntersection(present)
+      return lines
+    }
+
+    /// Opens one archive and identifies the file actually opened, so a rename between listing
+    /// and opening cannot pass one file off as another. `nil` when it is gone.
+    private func openArchive(_ url: URL) throws -> (handle: FileHandle, identity: LogFileIdentity)?
+    {
+      guard try log.validateFile(url), let handle = try? FileHandle(forReadingFrom: url) else {
+        return nil
+      }
       var info = stat()
       guard fstat(handle.fileDescriptor, &info) == 0, info.st_mode & S_IFMT == S_IFREG,
         info.st_uid == getuid()
       else {
         try? handle.close()
-        throw RuntimeError(
-          .invalidConfiguration, "\(GatewayAccessLog.fileName) changed while opening")
+        return nil
       }
-      self.handle = handle
-      identity = LogFileIdentity(info)
-      known.insert(LogFileIdentity(info))
-      remainder = Data()
-      return true
-    } catch let error as RuntimeError {
-      throw error
-    } catch {
-      throw RuntimeError(.io, "Cannot read \(GatewayAccessLog.fileName)")
+      return (handle, LogFileIdentity(info))
     }
-  }
 
-  mutating func poll() throws -> [String] {
-    var lines: [String] = []
-    if handle != nil {
-      var info = stat()
-      let present = lstat(log.file.path, &info) == 0
-      if present, LogFileIdentity(info) == identity {
-        if let handle, let offset = try? handle.offset(), UInt64(info.st_size) < offset {
-          // Truncated in place: start again from the beginning.
-          try? handle.seek(toOffset: 0)
-          remainder = Data()
-        }
-        return readAvailable()
-      }
-      // Renamed or removed: finish it before anything newer.
-      lines += readAvailable()
-      try? handle?.close()
-      handle = nil
-      identity = nil
-      remainder = Data()
+    private static func readToEnd(_ handle: FileHandle) -> Data {
+      (try? handle.readToEnd()) ?? Data()
     }
-    guard (try? log.validate()) == true else { return lines }
-    // Files rotated into the archives without ever being the held file come first, oldest
-    // first. Looking again after opening the current file catches a rotation in between.
-    lines += try unreadArchives()
-    if try open() {
-      lines += try unreadArchives()
-      lines += readAvailable()
-    }
-    return lines
-  }
 
-  /// The lines of every archive not accounted for yet, oldest first. Identities of files that
-  /// are gone are forgotten, so a reused inode is not mistaken for a file already read.
-  private mutating func unreadArchives() throws -> [String] {
-    var lines: [String] = []
-    var present: Set<LogFileIdentity> = []
-    for url in try log.archives() {
-      guard let archive = try openArchive(url) else { continue }
-      defer { try? archive.handle.close() }
-      present.insert(archive.identity)
-      guard known.insert(archive.identity).inserted else { continue }
-      lines += GatewayAccessLog.completeLines(Self.readToEnd(archive.handle)).lines
+    private mutating func readAvailable() -> [String] {
+      guard let handle, let data = try? handle.readToEnd(), !data.isEmpty else { return [] }
+      let split = GatewayAccessLog.completeLines(remainder + data)
+      remainder = split.remainder
+      return split.lines
     }
-    if let identity { present.insert(identity) }
-    known.formIntersection(present)
-    return lines
-  }
-
-  /// Opens one archive and identifies the file actually opened, so a rename between listing
-  /// and opening cannot pass one file off as another. `nil` when it is gone.
-  private func openArchive(_ url: URL) throws -> (handle: FileHandle, identity: LogFileIdentity)? {
-    guard try log.validateFile(url), let handle = try? FileHandle(forReadingFrom: url) else {
-      return nil
-    }
-    var info = stat()
-    guard fstat(handle.fileDescriptor, &info) == 0, info.st_mode & S_IFMT == S_IFREG,
-      info.st_uid == getuid()
-    else {
-      try? handle.close()
-      return nil
-    }
-    return (handle, LogFileIdentity(info))
-  }
-
-  private static func readToEnd(_ handle: FileHandle) -> Data {
-    (try? handle.readToEnd()) ?? Data()
-  }
-
-  private mutating func readAvailable() -> [String] {
-    guard let handle, let data = try? handle.readToEnd(), !data.isEmpty else { return [] }
-    let split = GatewayAccessLog.completeLines(remainder + data)
-    remainder = split.remainder
-    return split.lines
   }
 }
 
-/// Cancels a follow task on SIGINT or SIGTERM.
-final class FollowSignals: @unchecked Sendable {
-  private var sources: [DispatchSourceSignal] = []
+extension GatewayAccessLog {
+  /// Cancels a follow task on SIGINT or SIGTERM.
+  final class FollowSignals: @unchecked Sendable {
+    private var sources: [DispatchSourceSignal] = []
 
-  init(cancel: @escaping @Sendable () -> Void) {
-    for number in [SIGINT, SIGTERM] {
-      signal(number, SIG_IGN)
-      let source = DispatchSource.makeSignalSource(signal: number, queue: .main)
-      source.setEventHandler { cancel() }
-      source.resume()
-      sources.append(source)
+    init(cancel: @escaping @Sendable () -> Void) {
+      for number in [SIGINT, SIGTERM] {
+        signal(number, SIG_IGN)
+        let source = DispatchSource.makeSignalSource(signal: number, queue: .main)
+        source.setEventHandler { cancel() }
+        source.resume()
+        sources.append(source)
+      }
     }
-  }
 
-  func cancel() {
-    for source in sources { source.cancel() }
-    sources.removeAll()
-    signal(SIGINT, SIG_DFL)
-    signal(SIGTERM, SIG_DFL)
+    func cancel() {
+      for source in sources { source.cancel() }
+      sources.removeAll()
+      signal(SIGINT, SIG_DFL)
+      signal(SIGTERM, SIG_DFL)
+    }
   }
 }
 
@@ -404,7 +411,7 @@ extension ServerAdministration {
       return
     }
     let task = Task { try await log.follow(lines: count, emit: emit, interval: interval) }
-    let signals = installSignals ? FollowSignals(cancel: { task.cancel() }) : nil
+    let signals = installSignals ? GatewayAccessLog.FollowSignals(cancel: { task.cancel() }) : nil
     defer { signals?.cancel() }
     try await withTaskCancellationHandler {
       _ = try await task.value

@@ -425,8 +425,8 @@ private func plistRequest(_ state: URL) -> StartupRequest {
 
 private func plistDependencies(
   home: URL, state: URL, agents: URL, launch: RecordingLaunch, timeout: Int
-) -> StartupDependencies {
-  StartupDependencies(
+) -> StartupCoordinator.Dependencies {
+  StartupCoordinator.Dependencies(
     transport: UnusedProbeTransport(),
     runner: BudgetRunner(delayMilliseconds: 1, mode: .incus),
     downloader: UnusedProbeDownloader(),
@@ -702,19 +702,19 @@ private final class BudgetRunner: LocalCommandRunner, @unchecked Sendable {
     \t}
     }
     """
-  let job = try LaunchJobParser.parse(text: stopped, label: "com.upmaru.macus.abc")
+  let job = try LaunchJob.Parser.parse(text: stopped, label: "com.upmaru.macus.abc")
   #expect(job.loaded == false)
   #expect(job.programArguments == ["/usr/bin/true", "serve", "--state-dir", "/tmp/my state"])
   let running = stopped.replacingOccurrences(of: "state = not running", with: "state = running")
-  #expect(try LaunchJobParser.parse(text: running, label: "com.upmaru.macus.abc").loaded)
+  #expect(try LaunchJob.Parser.parse(text: running, label: "com.upmaru.macus.abc").loaded)
   let starting = stopped.replacingOccurrences(
     of: "state = not running", with: "state = spawn scheduled")
-  #expect(try LaunchJobParser.parse(text: starting, label: "com.upmaru.macus.abc").loaded)
+  #expect(try LaunchJob.Parser.parse(text: starting, label: "com.upmaru.macus.abc").loaded)
   #expect(throws: RuntimeError.self) {
-    try LaunchJobParser.parse(text: "state = running\n", label: "com.upmaru.macus.abc")
+    try LaunchJob.Parser.parse(text: "state = running\n", label: "com.upmaru.macus.abc")
   }
   #expect(throws: RuntimeError.self) {
-    try LaunchJobParser.parse(
+    try LaunchJob.Parser.parse(
       text: "state = waiting\narguments = {\n\t/usr/bin/true\n}\n", label: "com.upmaru.macus.abc")
   }
 }
@@ -725,7 +725,7 @@ private final class BudgetRunner: LocalCommandRunner, @unchecked Sendable {
     " leading space", "\tleading tab", "trailing tab\t", "}", " ",
     "state = not running", "program = /different/macus",
   ]
-  let job = try LaunchJobParser.parse(
+  let job = try LaunchJob.Parser.parse(
     text: launchctlPrint(label: "com.upmaru.macus.abc", state: "running", arguments: arguments),
     label: "com.upmaru.macus.abc")
   #expect(job.programArguments == arguments)

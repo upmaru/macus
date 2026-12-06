@@ -1,53 +1,57 @@
 import Darwin
 import Foundation
 
-/// The step an upgrade reached. Each step is journaled before it acts, so recovery knows the
-/// most an interrupted upgrade could have done.
-enum UpgradeStep: String, Codable, Sendable, Comparable {
-  case journaled
-  case backupCreated = "backup_created"
-  case dataCopied = "data_copied"
-  case rootPrepared = "root_prepared"
-  case swapping
-  case swapped
-  case booting
-  case verified
+extension UpgradeJournal {
+  /// The step an upgrade reached. Each step is journaled before it acts, so recovery knows the
+  /// most an interrupted upgrade could have done.
+  enum Step: String, Codable, Sendable, Comparable {
+    case journaled
+    case backupCreated = "backup_created"
+    case dataCopied = "data_copied"
+    case rootPrepared = "root_prepared"
+    case swapping
+    case swapped
+    case booting
+    case verified
 
-  private var order: Int {
-    switch self {
-    case .journaled: 0
-    case .backupCreated: 1
-    case .dataCopied: 2
-    case .rootPrepared: 3
-    case .swapping: 4
-    case .swapped: 5
-    case .booting: 6
-    case .verified: 7
+    private var order: Int {
+      switch self {
+      case .journaled: 0
+      case .backupCreated: 1
+      case .dataCopied: 2
+      case .rootPrepared: 3
+      case .swapping: 4
+      case .swapped: 5
+      case .booting: 6
+      case .verified: 7
+      }
     }
-  }
 
-  static func < (lhs: Self, rhs: Self) -> Bool { lhs.order < rhs.order }
+    static func < (lhs: Self, rhs: Self) -> Bool { lhs.order < rhs.order }
+  }
 }
 
-/// `STATE/upgrade.pending`: durable intent written before any disk moves. The file
-/// identities say, for every path, whether it holds an old file, a new one or nothing.
-struct UpgradeIntent: Codable, Sendable, Equatable {
-  var schemaVersion = 1
-  var backupId: String
-  var stagingId: String
-  var upgradeClass: UpgradeClass
-  var step: UpgradeStep
-  var fromCatalogId: String?
-  var toCatalogId: String
-  var poolGuid: String
-  var root: FileIdentity
-  var efi: FileIdentity?
-  var seed: FileIdentity?
-  var data: FileIdentity
-  var stagedRoot: FileIdentity
-  var stagedSeed: FileIdentity
-  /// The data disk copy in the backup, once it is complete.
-  var dataCopy: FileIdentity?
+extension UpgradeJournal {
+  /// `STATE/upgrade.pending`: durable intent written before any disk moves. The file
+  /// identities say, for every path, whether it holds an old file, a new one or nothing.
+  struct Intent: Codable, Sendable, Equatable {
+    var schemaVersion = 1
+    var backupId: String
+    var stagingId: String
+    var upgradeClass: UpgradeClass
+    var step: Step
+    var fromCatalogId: String?
+    var toCatalogId: String
+    var poolGuid: String
+    var root: FileIdentity
+    var efi: FileIdentity?
+    var seed: FileIdentity?
+    var data: FileIdentity
+    var stagedRoot: FileIdentity
+    var stagedSeed: FileIdentity
+    /// The data disk copy in the backup, once it is complete.
+    var dataCopy: FileIdentity?
+  }
 }
 
 /// `backups/<id>/backup.json`, written when an upgrade or an explicit rollback commits. The
@@ -99,7 +103,7 @@ enum UpgradeJournal {
   static let storageIdentityName = "storage-identity.json"
   static let disks = ["root.raw", "efi.bin", "seed.iso"]
 
-  static func load(paths: RuntimePaths) throws -> UpgradeIntent? {
+  static func load(paths: RuntimePaths) throws -> Intent? {
     var info = stat()
     if lstat(paths.upgradeIntent.path, &info) != 0 {
       guard errno == ENOENT else { throw RuntimeError(.io, "Cannot inspect upgrade.pending") }
@@ -108,7 +112,7 @@ enum UpgradeJournal {
     do {
       try requireOwnedRegular(paths.upgradeIntent)
       let intent = try JSON.decoder().decode(
-        UpgradeIntent.self, from: Data(contentsOf: paths.upgradeIntent))
+        Intent.self, from: Data(contentsOf: paths.upgradeIntent))
       guard intent.schemaVersion == 1, UpgradeID.isValid(intent.backupId),
         UpgradeID.isValid(intent.stagingId)
       else { throw RuntimeError(.invalidConfiguration, "Unsupported upgrade intent") }
@@ -121,7 +125,7 @@ enum UpgradeJournal {
     }
   }
 
-  static func save(_ intent: UpgradeIntent, paths: RuntimePaths) throws {
+  static func save(_ intent: Intent, paths: RuntimePaths) throws {
     try PrivateFile.write(
       try JSON.encoder().encode(intent), to: paths.upgradeIntent, syncDirectory: true)
   }
@@ -129,7 +133,7 @@ enum UpgradeJournal {
   // MARK: Forward steps
 
   /// Creates the backup and copies the records beside it. Nothing in `runtime/` moves.
-  static func createBackup(_ intent: inout UpgradeIntent, paths: RuntimePaths, hook: UpgradeHook?)
+  static func createBackup(_ intent: inout Intent, paths: RuntimePaths, hook: UpgradeHook?)
     throws
   {
     intent.step = .backupCreated
@@ -166,7 +170,7 @@ enum UpgradeJournal {
   /// method actually used: a failed clone falls back to a full copy.
   @discardableResult
   static func copyData(
-    _ intent: inout UpgradeIntent, paths: RuntimePaths, method: String,
+    _ intent: inout Intent, paths: RuntimePaths, method: String,
     volume: any UpgradeVolume, hook: UpgradeHook?
   ) throws -> String {
     var used = method
@@ -211,7 +215,7 @@ enum UpgradeJournal {
   /// into `runtime/`, then saves the new configuration. Every rename is checked against the
   /// journaled identities first.
   static func swap(
-    _ intent: inout UpgradeIntent, paths: RuntimePaths, staged: StagedUpgrade,
+    _ intent: inout Intent, paths: RuntimePaths, staged: StagedUpgrade,
     configuration: RuntimeConfiguration, store: StateStore, hook: UpgradeHook?
   ) throws {
     intent.step = .swapping
@@ -246,7 +250,7 @@ enum UpgradeJournal {
 
   /// Writes the backup record and only then removes the staging directory and the intent.
   static func commit(
-    _ intent: UpgradeIntent, record: UpgradeBackupRecord, paths: RuntimePaths,
+    _ intent: Intent, record: UpgradeBackupRecord, paths: RuntimePaths,
     hook: UpgradeHook?
   ) throws {
     let backup = paths.backup(intent.backupId)
@@ -266,7 +270,7 @@ enum UpgradeJournal {
   /// data disk copy too. New files are moved into `backups/<id>/failed/`, never deleted. Each
   /// path is resolved by identity, so a rollback interrupted part way can run again. A file
   /// that is in neither place it could be stops rollback with everything preserved.
-  static func rollback(_ intent: UpgradeIntent, paths: RuntimePaths, hook: UpgradeHook? = nil)
+  static func rollback(_ intent: Intent, paths: RuntimePaths, hook: UpgradeHook? = nil)
     throws
   {
     let backup = paths.backup(intent.backupId)
@@ -335,7 +339,7 @@ enum UpgradeJournal {
   }
 
   private static func restoreData(
-    _ intent: UpgradeIntent, paths: RuntimePaths, backup: URL,
+    _ intent: Intent, paths: RuntimePaths, backup: URL,
     setAside: (URL, String) throws -> Void
   ) throws {
     let current = try FileIdentity.of(paths.dataDisk)
@@ -368,7 +372,7 @@ enum UpgradeJournal {
     try PrivateFile.sync(paths.runtimeDirectory)
   }
 
-  private static func removeStaging(_ intent: UpgradeIntent, paths: RuntimePaths) throws {
+  private static func removeStaging(_ intent: Intent, paths: RuntimePaths) throws {
     let staging = paths.staging(intent.stagingId)
     if try PrivateFile.isOwnedDirectory(staging) {
       try FileManager.default.removeItem(at: staging)

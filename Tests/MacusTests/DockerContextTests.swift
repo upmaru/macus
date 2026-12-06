@@ -367,7 +367,7 @@ private struct DockerContextFixture {
       to: directory.appendingPathComponent("server/docker.json"))
   }
 
-  func setup(setDefault: Bool = false) async throws -> DockerContextResult {
+  func setup(setDefault: Bool = false) async throws -> DockerContextClient.SetupResult {
     let tools = DockerClientTools(
       runner: ProcessCommandRunner(), environment: environment, homeDirectory: directory)
     return try await DockerContextClient(tools: tools, enrollment: enrollment).setup(

@@ -26,7 +26,7 @@ public actor RuntimeService {
   /// Test seam: called at labelled points of an upgrade and its rollback.
   private let upgradeHook: UpgradeHook?
   /// Reads the Incus inventory before and after an upgrade.
-  private let inventorySource: any IncusInventorySource
+  private let inventorySource: any IncusInventory.Source
   /// The operation progress reports while a mutation runs, when it is not a plain start.
   private var operation: String?
   /// Set while an upgrade reads its inventory baseline and replaces the root, so no client
@@ -39,7 +39,7 @@ public actor RuntimeService {
   private var recoveryError: String?
   /// A failed upgrade whose new root could not be stopped. Every mutation is refused except an
   /// explicit forced stop, which rolls the upgrade back once the guest is down.
-  private var unstoppedUpgrade: UpgradeIntent?
+  private var unstoppedUpgrade: UpgradeJournal.Intent?
 
   public init(driver: any VirtualMachineDriver, store: StateStore) throws {
     try self.init(driver: driver, store: store, stallLimit: .seconds(300))
@@ -51,7 +51,7 @@ public actor RuntimeService {
     payloadRevision: String = EmbeddedGuestPayload.revision,
     macusPackage: String? = BuildIdentity.current.version,
     volume: any UpgradeVolume = HostVolume(), upgradeHook: UpgradeHook? = nil,
-    inventory: any IncusInventorySource = RelayInventorySource()
+    inventory: any IncusInventory.Source = RelayInventorySource()
   ) throws {
     self.driver = driver
     self.store = store
@@ -99,7 +99,7 @@ public actor RuntimeService {
     }
   }
 
-  static func rolledBackAtStart(_ intent: UpgradeIntent) -> String {
+  static func rolledBackAtStart(_ intent: UpgradeJournal.Intent) -> String {
     let data =
       intent.upgradeClass == .migrating && intent.step >= .booting ? ", data disk" : ""
     return
@@ -324,7 +324,7 @@ public actor RuntimeService {
     let backupId =
       UpgradeID.sortsAfterBackups(stagingID, paths: paths)
       ? stagingID : UpgradeID.next(paths: paths)
-    var intent = UpgradeIntent(
+    var intent = UpgradeJournal.Intent(
       backupId: backupId, stagingId: stagingID, upgradeClass: upgradeClass, step: .journaled,
       fromCatalogId: plan.fromCatalogId, toCatalogId: catalog.id, poolGuid: storage.poolGuid,
       root: try Self.identity(paths.rootDisk), efi: try FileIdentity.of(paths.efiStore),
@@ -475,7 +475,9 @@ public actor RuntimeService {
   /// Stops the new root (graceful, then forced: every qualified root shares one host identity,
   /// so the previous root imports a pool the new one left imported) and restores the
   /// previous state. Returns the error to report.
-  private func rollBackUpgrade(_ intent: UpgradeIntent, value: RuntimeConfiguration, reason: Error)
+  private func rollBackUpgrade(
+    _ intent: UpgradeJournal.Intent, value: RuntimeConfiguration, reason: Error
+  )
     async -> RuntimeError
   {
     bootPhase = "rolling_back"
@@ -648,7 +650,8 @@ public actor RuntimeService {
   }
 
   /// The explicit forced stop of a failed upgrade's new root, then the rollback it waited for.
-  private func finishUnstoppedUpgrade(_ intent: UpgradeIntent) async throws -> RuntimeStatus {
+  private func finishUnstoppedUpgrade(_ intent: UpgradeJournal.Intent) async throws -> RuntimeStatus
+  {
     mutationActive = true
     defer { mutationActive = false }
     if await driver.isRunning() { try await driver.forceStop() }
@@ -867,7 +870,7 @@ public actor RuntimeService {
       var restarted = false
       var sawReboot = false
       var recoveredIncus = false
-      var offset = try GuestObservationParser.endOffset(store.paths.serialLog)
+      var offset = try GuestObservation.Parser.endOffset(store.paths.serialLog)
       var attemptOffset = offset
       var progress = BootProgressGuard(limit: stallLimit, size: offset)
       try Task.checkCancellation()
@@ -882,7 +885,7 @@ public actor RuntimeService {
         guard generation == operationGeneration, state == .starting else {
           throw CancellationError()
         }
-        let read = try GuestObservationParser.read(url: store.paths.serialLog, from: offset)
+        let read = try GuestObservation.Parser.read(url: store.paths.serialLog, from: offset)
         offset = read.offset
         if let phase = read.observations.last?.stage { bootPhase = phase }
         if read.observations.contains(where: { $0.expectsKernelReboot }) {
@@ -899,7 +902,7 @@ public actor RuntimeService {
           try await shutDownForIncusRecovery(
             value, deadline: deadline, operationGeneration: operationGeneration)
           sawReboot = false
-          attemptOffset = try GuestObservationParser.endOffset(store.paths.serialLog)
+          attemptOffset = try GuestObservation.Parser.endOffset(store.paths.serialLog)
           offset = attemptOffset
           progress = BootProgressGuard(limit: stallLimit, size: offset)
           try await driver.start(configuration: value, paths: store.paths)
@@ -917,13 +920,13 @@ public actor RuntimeService {
               throw CancellationError()
             }
             guard ContinuousClock.now < deadline else { break }
-            let end = try GuestObservationParser.endOffset(store.paths.serialLog)
+            let end = try GuestObservation.Parser.endOffset(store.paths.serialLog)
             if offset < attemptOffset { offset = attemptOffset }
             if offset >= end {
               try await Task.sleep(for: .milliseconds(50))
               continue
             }
-            let again = try GuestObservationParser.read(url: store.paths.serialLog, from: offset)
+            let again = try GuestObservation.Parser.read(url: store.paths.serialLog, from: offset)
             if again.offset <= offset {
               try await Task.sleep(for: .milliseconds(50))
               continue
@@ -952,7 +955,7 @@ public actor RuntimeService {
             restarted = true
             sawReboot = false
             bootPhase = "expected_reboot"
-            attemptOffset = try GuestObservationParser.endOffset(store.paths.serialLog)
+            attemptOffset = try GuestObservation.Parser.endOffset(store.paths.serialLog)
             offset = attemptOffset
             try await driver.start(configuration: value, paths: store.paths)
             startedAt = Date()
@@ -973,7 +976,7 @@ public actor RuntimeService {
           return health
         }
         progress.observe(
-          read.observations, size: try GuestObservationParser.endOffset(store.paths.serialLog))
+          read.observations, size: try GuestObservation.Parser.endOffset(store.paths.serialLog))
         if progress.stalled() { throw Self.stalled(phase: bootPhase, after: stallLimit) }
         try await Task.sleep(for: .milliseconds(500))
       }

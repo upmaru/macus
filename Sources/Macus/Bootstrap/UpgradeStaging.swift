@@ -56,21 +56,23 @@ enum UpgradeID {
   }
 }
 
-/// What the client staged, written last so a partial staging directory has no record.
-struct UpgradeStagingRecord: Codable, Sendable, Equatable {
-  var schemaVersion = 1
-  var id: String
-  var catalogId: String
-  var payloadRevision: String
-  var rawSha256: String
-  var upgradeClass: UpgradeClass
-  var poolGuid: String
-  var layout: String
+extension UpgradeStaging {
+  /// What the client staged, written last so a partial staging directory has no record.
+  struct Record: Codable, Sendable, Equatable {
+    var schemaVersion = 1
+    var id: String
+    var catalogId: String
+    var payloadRevision: String
+    var rawSha256: String
+    var upgradeClass: UpgradeClass
+    var poolGuid: String
+    var layout: String
+  }
 }
 
 /// A staged upgrade the daemon has verified: every path is inside the state directory.
 struct StagedUpgrade: Sendable {
-  let record: UpgradeStagingRecord
+  let record: UpgradeStaging.Record
   let directory: URL
   let root: URL
   let seed: URL
@@ -112,7 +114,7 @@ enum UpgradeStaging {
       _ = try await SeedPreparation.prepareUpgradeSeed(
         entry: entry, adoption: adoption, directory: directory, runner: runner,
         timeout: timeout, environment: environment)
-      let record = UpgradeStagingRecord(
+      let record = Record(
         id: id, catalogId: entry.id, payloadRevision: plan.toPayloadRevision,
         rawSha256: entry.rawSHA256, upgradeClass: upgradeClass, poolGuid: storage.poolGuid,
         layout: storage.layout)
@@ -147,7 +149,7 @@ enum UpgradeStaging {
     let recordURL = directory.appendingPathComponent(recordName)
     try requireOwnedRegular(recordURL)
     let record = try JSON.decoder().decode(
-      UpgradeStagingRecord.self, from: Data(contentsOf: recordURL))
+      Record.self, from: Data(contentsOf: recordURL))
     guard let upgradeClass = plan.upgradeClass, let storage = plan.storage else {
       throw RuntimeError(.conflict, "Nothing to upgrade")
     }

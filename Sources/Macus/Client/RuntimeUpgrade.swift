@@ -85,7 +85,7 @@ private struct UpgradeSession {
   let action: RuntimeUpgradeAction
   let directory: URL
   let budget: StartupBudget
-  let dependencies: StartupDependencies
+  let dependencies: StartupCoordinator.Dependencies
   let json: Bool
   let environment: [String: String]
   let streams: MacusStreams

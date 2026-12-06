@@ -129,7 +129,7 @@ private func without(instance name: String) -> IncusInventory {
     fixture, before: before, identities: identities, id: id, migratedAside: false)
 }
 
-private struct CannedIncus: IncusQuerying {
+private struct CannedIncus: IncusInventory.Querying {
   let responses: [String: String]
   func get(_ path: String) async throws -> Data {
     guard let response = responses[path] else { throw RuntimeError(.notFound, path) }
@@ -152,7 +152,7 @@ private struct CannedIncus: IncusQuerying {
     "/1.0/networks?project=team%20a&recursion=1": "[]",
     "/1.0/profiles?project=team%20a": #"["/1.0/profiles/default?project=team%20a"]"#,
   ])
-  let inventory = try await IncusInventoryReader.read(incus)
+  let inventory = try await IncusInventory.Reader.read(incus)
   #expect(
     inventory
       == IncusInventory(projects: [
@@ -185,7 +185,7 @@ private func flowGuest(response: String) throws -> (
   let guest = try SocketDescriptor(pair[1])
   let served = Task {
     try await SocketIO.run { () throws -> String in
-      var parser = FlowFrameParser()
+      var parser = FlowControlledRelay.FrameParser()
       var request = Data()
       var answered = false
       while true {
@@ -786,14 +786,14 @@ private final class ServiceBox: @unchecked Sendable {
 }
 
 /// Operations listings, one per poll; the last one repeats.
-private final class OperationsScript: IncusQuerying, @unchecked Sendable {
+private final class OperationsScript: IncusInventory.Querying, @unchecked Sendable {
   private let lock = NSLock()
   private var responses: [String]
   private var count = 0
   init(_ responses: [String]) { self.responses = responses }
   var calls: Int { lock.withLock { count } }
   func get(_ path: String) async throws -> Data {
-    #expect(path == IncusInventoryReader.operationsPath)
+    #expect(path == IncusInventory.Reader.operationsPath)
     return lock.withLock {
       count += 1
       return Data((responses.count > 1 ? responses.removeFirst() : responses[0]).utf8)
@@ -806,12 +806,12 @@ private final class OperationsScript: IncusQuerying, @unchecked Sendable {
   let exec =
     #"{"running":[{"class":"websocket","description":"Executing command"}],"success":[{"class":"task"}]}"#
   let script = OperationsScript([task, task, exec])
-  try await IncusInventoryReader.awaitIdle(script, timeout: .seconds(5), poll: .milliseconds(1))
+  try await IncusInventory.Reader.awaitIdle(script, timeout: .seconds(5), poll: .milliseconds(1))
   #expect(script.calls == 3)
-  #expect(try IncusInventoryReader.runningTasks(Data("null".utf8)).isEmpty)
+  #expect(try IncusInventory.Reader.runningTasks(Data("null".utf8)).isEmpty)
   let stuck = OperationsScript([task])
   let error = await #expect(throws: RuntimeError.self) {
-    try await IncusInventoryReader.awaitIdle(
+    try await IncusInventory.Reader.awaitIdle(
       stuck, timeout: .milliseconds(20), poll: .milliseconds(1))
   }
   #expect(error?.message.contains("Deleting instance") == true)
