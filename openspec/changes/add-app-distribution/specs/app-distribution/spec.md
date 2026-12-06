@@ -75,12 +75,17 @@ The application SHALL perform runtime actions only by running its own bundled `m
 
 ### Requirement: Application updates
 
-The application SHALL check a signed update feed over HTTPS and SHALL accept only updates signed with the release's EdDSA key and newer than itself. When its bundled runtime is registered, it MUST NOT install an update without the owner's confirmation, which SHALL state that the runtime and its instances stop. A confirmed update SHALL stop the runtime gracefully and unregister its jobs with the current bundled `macus`, keeping all data, then replace the bundle and start the runtime again with the new bundled `macus`, which registers its jobs for the new revision. An appliance upgrade, when the new runtime requires one, SHALL remain a separate confirmed action.
+The application SHALL check a signed update feed over HTTPS and SHALL accept only updates signed with the release's EdDSA key and newer than itself. When its bundled runtime is registered, it MUST NOT install an update without the owner's confirmation, which SHALL state that the runtime and its instances stop. A confirmed update SHALL stop the runtime gracefully and unregister its jobs with the current bundled `macus`, keeping all data, then replace the bundle and start the runtime again with the new bundled `macus`, which registers its jobs for the new revision. The restart SHALL make the same Incus client choice as setup, so a runtime set up without an Incus client restarts without one. An appliance upgrade, when the new runtime requires one, SHALL remain a separate confirmed action.
 
 #### Scenario: Update with a running runtime
 
 - **WHEN** an update is available while the bundled runtime runs instances and the owner confirms it
 - **THEN** the runtime stops gracefully, the new bundle replaces the old one, and the runtime starts again from the new bundle with its data unchanged
+
+#### Scenario: Update without an Incus client
+
+- **WHEN** a confirmed update runs on a Mac with no Incus client and no Homebrew, where the runtime was set up without a client
+- **THEN** the runtime starts again from the new bundle without a client instead of failing preflight
 
 #### Scenario: Update declined
 
@@ -117,8 +122,13 @@ The executable registered for a state SHALL decide which installation serves it.
 
 #### Scenario: Moved application
 
-- **WHEN** the registered jobs name an application bundle that no longer exists at that path
-- **THEN** the application reports it and offers to register this copy, which removes the stale services and starts from this copy only after the owner confirms
+- **WHEN** the registered jobs name a `macus` inside an application bundle path where no file exists
+- **THEN** the application reports it and offers to register this copy. After the owner confirms, it removes the stale services with `macus services remove --stale`, which stops a still-running runtime gracefully first, and then sets up from this copy
+
+#### Scenario: Another live copy
+
+- **WHEN** the registered jobs name a `macus` in another copy of `Macus.app` that still exists
+- **THEN** the application names that copy, offers no runtime action, and says to remove the services from it
 
 ### Requirement: Service removal from the application
 

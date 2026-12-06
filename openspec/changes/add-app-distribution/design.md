@@ -93,7 +93,7 @@ Downloading may happen in the background. Installing does not happen silently wh
 
 1. runs the current bundled `macus services remove`, which stops the runtime gracefully (instances stop with it, which the confirmation says) and unregisters both jobs, keeping all data. This is the stop-and-unload half of the documented Homebrew upgrade sequence: `start` reuses a registered job rather than rewriting its plist, so the old registration must go first;
 2. lets Sparkle replace the bundle and relaunch the app;
-3. the new app finds no registration, remembers that the update interrupted a running runtime, and runs the new bundled `macus start`, which registers both jobs for the new revision;
+3. the new app finds no registration, remembers that the update interrupted a running runtime, and runs the new bundled `macus start` with the same client choice as Set Up: `--without-client` when no Incus client is on the PATH. This registers both jobs for the new revision. A Mac set up without a client therefore restarts without one, rather than failing preflight;
 4. if `start` reports that the state needs an appliance upgrade, the app says so and offers `macus runtime upgrade` as a separate confirmed action.
 
 If the relaunched app cannot start the runtime, it reports the failed stage like any failed setup; the state is untouched and Set Up retries.
@@ -112,11 +112,14 @@ The executable registered for a state decides who serves it, as `start` already 
 - If the formula's `macus start` meets the app's registration, it refuses as today ("Actual executable conflict") and names the app's path.
 - Moving the runtime from one installation to the other is explicit: `macus services remove` with the old one, then `start` with the new one. Data, trust and remotes are kept.
 
-**A moved app.** When the jobs name a path under an `.app` that no longer exists, or another copy of `Macus.app`, the app offers "Use this copy", which runs `services remove` with that registration's label and path checks, then `start`. A copy that was simply renamed or moved by the owner is the common case.
+**A moved app.** The app can run only its own bundled `macus`, and `services remove` refuses jobs that name another executable, so a stale registration needs its own checked path:
+
+- **The registered executable no longer exists** (the owner moved or renamed the app, the common case): the app offers "Use this copy", which runs `macus services remove --stale`, then Set Up. `--stale` accepts only jobs of the selected state's own labels whose plists name a `macus` inside an `.app` bundle path where no file exists. It stops the runtime gracefully through the state's control socket first, because a daemon started before the move may still be running from the moved file. Then it unloads and deletes the plists, keeping all data. It refuses when the named executable exists.
+- **The registered executable exists** (another copy of `Macus.app`, or Homebrew): it is another installation. The app names it and says to remove its services from that installation (its own app action, or its `macus services remove`). It never removes another live installation's jobs.
 
 ### 9. Removal
 
-`macus services remove [--state-dir]` stops the runtime gracefully, unloads both jobs and deletes their plists, but only when the registered jobs name this executable; otherwise it refuses and names the registered executable. It never deletes the state directory, appliance data, gateway trust or Incus remotes, and it does not remove the command line link (the app does that).
+`macus services remove [--state-dir] [--stale]` stops the runtime gracefully, unloads both jobs and deletes their plists, but only when the registered jobs name this executable, or, with `--stale`, an application-bundle executable that no longer exists (decision 8). Otherwise it refuses and names the registered executable. It never deletes the state directory, appliance data, gateway trust or Incus remotes, and it does not remove the command line link (the app does that).
 
 - The app's "Remove Macus services" runs it, then removes a command line link that points into this bundle.
 - The cask's `uninstall` stanza runs the bundled `macus services remove` before the app is deleted, instead of `launchctl` by label, because the label is the same for every installation and a label-based unload would stop a Homebrew runtime.
