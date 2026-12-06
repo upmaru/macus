@@ -41,7 +41,7 @@ Every binding Macus's code makes into the shared library, the library
 requirement or evidence class whose evidence backs it, and the
 library MFAs Macus's compiled code calls under it. The call set is
 read out of the compiled modules, so aliases, imports, pipes and
-multi-line calls all count: every one of the `27`
+multi-line calls all count: every one of the `29`
 calls is covered by exactly one entry, an entry never lists an MFA no
 Macus code calls, and a binding with no library evidence fails
 `mix macus.incus.evidence --check`.
@@ -59,7 +59,8 @@ Macus code calls, and a binding with no library evidence fails
 | private gateway relay (Macus.Proxy, Macus.Proxy.Host, MacusWeb.Router) | relay class; the gateway-transfer record | `Opsmaru.Incus.Connection.project/2`, `Opsmaru.Incus.Gateway.Plug.init/0`, `Opsmaru.Incus.Gateway.new!/1`, `Opsmaru.Incus.raw_query/5` |
 | Docker engine project, lifecycle and readiness (Macus.Docker.Engine) | `GetInstance` | `Opsmaru.Incus.Operation.from_response/2`, `Opsmaru.Incus.Operation.wait/2`, `Opsmaru.Incus.RequestContext.new!/1`, `Opsmaru.Incus.call/3`, `Opsmaru.Incus.call/4`, `Opsmaru.Incus.project/2`, `Opsmaru.Incus.with_context/2` |
 | runtime observer's Incus figures (Macus.Live.Runtime: GET /1.0 and GetServerResources) | `GetServerResources` | `Opsmaru.Incus.Model.encode/1` |
-| server information, readiness and extension checks (Opsmaru.Incus.has_extension?/2) | `helper:connect` | _consumer tests only_ |
+| server information, readiness and extension checks (Opsmaru.Incus.has_extension?/2) | `helper:connect` | `Opsmaru.Incus.has_extension?/2` |
+| native Docker default profile update (Macus.Docker.Native) | `UpdateProfile` | `Opsmaru.Incus.Model.writable/1` |
 | typed method calls with member selection (Opsmaru.Incus.call/4) | `GetInstance` | _consumer tests only_ |
 | instance file reads (Opsmaru.Incus.Files.read/4) | `helper:read` | _consumer tests only_ |
 | instance file creates (Opsmaru.Incus.Files.create/5) | `helper:create` | _consumer tests only_ |

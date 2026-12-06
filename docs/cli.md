@@ -162,6 +162,9 @@ Setup creates and verifies a Docker context named `macus`. Use `docker --context
 
 The server records Docker enablement in `<state-dir>/server/docker.json` after a successful engine setup. Subsequent `macus start` runs the Docker stage for that state. Supply any custom CLI path or context name again. If the first engine setup fails, a later ordinary start skips the Docker stage. To stop that stage for a previously enabled state, move the private `docker.json` record aside. The engine and its data stay in Incus.
 
+See [Docker on Macus](docker.md) for native and nested container placement,
+explicit shares, and published port behavior.
+
 ## Transport limits
 
 `runtime`, `doctor` and the readiness check in `client setup` use only the published HTTPS server. The client reads `<state-dir>/server/endpoint.json` and its own credential `<state-dir>/server/local-cli.token`, both 0600 regular files owned by the current user in the 0700 `server` directory, opened without following links and with safe ancestry; it creates and repairs nothing. The endpoint must be schema version 1 with an `https` base URL (no user information, path, query or fragment) and a lowercase SHA-256 `certificate_fingerprint`. Owner requests send `Authorization: Bearer` with that credential to a `/runtime/*` path or `/docker/engine`, require TLS 1.3 and the exact leaf certificate the metadata records (checked before any request byte is sent), and use no proxy, cache, cookies, stored credentials or redirects. A missing endpoint or credential, a refused connection or a rejected credential is `unavailable` and asks for `macus start`; the client never falls back to `runtime.sock`. Responses are limited to 16 MiB and the selected timeout is one deadline for the whole exchange.

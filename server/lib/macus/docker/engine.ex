@@ -33,7 +33,7 @@ defmodule Macus.Docker.Engine do
   use GenServer
 
   alias Macus.Configuration
-  alias Macus.Docker.{EngineCatalog, Readiness, Shares, State}
+  alias Macus.Docker.{EngineCatalog, Native, Readiness, Shares, State}
   alias Opsmaru.Containers.Docker.Capabilities
   alias Opsmaru.Containers.Nested
   alias Opsmaru.Containers.Nested.{Spec, Target}
@@ -62,6 +62,7 @@ defmodule Macus.Docker.Engine do
           optional(:shares) => (-> {:ok, [Shares.share()]} | {:error, term()}),
           optional(:dialer) => {module(), term()},
           optional(:readiness) => GenServer.server() | nil,
+          optional(:native_template) => Opsmaru.Containers.Native.Target.t() | nil,
           optional(:ensure_timeout) => pos_integer(),
           optional(:observe_timeout) => pos_integer(),
           optional(:ttl) => pos_integer()
@@ -129,6 +130,7 @@ defmodule Macus.Docker.Engine do
            Nested.ensure(target, spec, request_context: lifetime, dialer: probe_dialer(config))
            |> nested_error(),
          :ok <- align_devices(target, spec.devices),
+         {:ok, native} <- Native.ensure(base, config[:native_template]),
          :ok <-
            State.write(config.state, config.uid, %{
              enabled: true,
@@ -145,7 +147,7 @@ defmodule Macus.Docker.Engine do
          minimum: range.minimum,
          maximum: range.maximum,
          outdated: fingerprint(existing, record, catalog) != catalog.fingerprint,
-         snapshot: snapshot(config, target(connected(base)), range, shares)
+         snapshot: snapshot(config, %{target | native: native}, range, shares)
        }}
     end
   end
@@ -167,7 +169,8 @@ defmodule Macus.Docker.Engine do
   Observes the engine without changing anything: `{:ok, snapshot}` for a
   running, responding engine, else `{:error, state}` with `state` one of
   `:not_set_up`, `:invalid_state`, `:runtime_not_ready`, `:engine_missing`,
-  `:engine_stopped` and `:engine_not_ready`.
+  `:engine_stopped`, `:engine_not_ready`, `:native_engine_not_ready` and
+  `:native_shim_unavailable`.
   """
   @spec observe(config()) :: {:ok, map()} | {:error, atom()}
   def observe(config) do
@@ -182,8 +185,10 @@ defmodule Macus.Docker.Engine do
          },
          :ok <- running(scoped),
          {:ok, range} <- readiness(target, lifetime, config),
-         {:ok, shares} <- shares(config) do
-      {:ok, snapshot(config, target, range, shares)}
+         {:ok, shares} <- shares(config),
+         {:ok, native} <-
+           Native.observe(Incus.with_context(base, lifetime), config[:native_template]) do
+      {:ok, snapshot(config, %{target | native: native}, range, shares)}
     end
   end
 

@@ -25,7 +25,12 @@ defmodule Macus.MixProject do
       macus: [
         include_erts: true,
         include_executables_for: [:unix],
-        steps: [:assemble, &Macus.Release.bundle_cassette/1, &Macus.Release.write_manifest/1]
+        steps: [
+          :assemble,
+          &Macus.Release.bundle_cassette/1,
+          &Macus.Release.bundle_native_init/1,
+          &Macus.Release.write_manifest/1
+        ]
       ]
     ]
   end

@@ -37,7 +37,7 @@ jobs:
       - uses: Homebrew/actions/setup-homebrew@e99025eb970cfa124b8284a35463d87426917478 # 2026.09.28.1
       - uses: jdx/mise-action@f5be966e4a917d54244728e6a5fdcd1d93a35e6c # v5.2.6
         with:
-          install_args: erlang elixir
+          install_args: erlang elixir go
           cache: true
       - name: Elixir toolchain
         run: |

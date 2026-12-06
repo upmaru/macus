@@ -15,7 +15,7 @@ Checks:
   * no `erl`, `elixir` or `mix` is reachable on the server's PATH;
   * boot: the gateway publishes its endpoint, serves TLS 1.3 with the
     published certificate, and refuses an unauthenticated runtime request;
-  * the Docker engine catalog on disk matches the compiled pin;
+  * the Docker engine catalog and Linux ARM64 native shim match their compiled pins;
   * the pinned cassette is imported and the local runtime cassette loads;
   * the server's only listener is the gateway port. No Erlang distribution
     flag is passed, even when the environment asks for distribution, and no
@@ -156,6 +156,19 @@ def run(release, keep):
         check(os.path.isfile(teals_nif) and digest(teals_nif) == teals["nif"]["sha256"],
               "the teals NIF differs from the manifest")
 
+        shim = manifest["opsmaru_containers"]["init_shim"]
+        shim_file = os.path.join(target, "lib", "macus-" + manifest["version"],
+                                 "priv", "native_init", "init-linux-arm64")
+        check(shim["file"] == "native_init/init-linux-arm64" and shim["target"] == "linux/arm64",
+              "the manifest does not name the Linux ARM64 native init shim")
+        check(not os.path.islink(shim_file) and os.path.isfile(shim_file)
+              and os.access(shim_file, os.X_OK) and digest(shim_file) == shim["sha256"],
+              "the bundled native init shim differs from the manifest")
+        with open(shim_file, "rb") as handle:
+            header = handle.read(20)
+        check(header[:7] == b"\x7fELF\x02\x01\x01" and header[16:20] == b"\x02\x00\xb7\x00",
+              "the native init shim is not a Linux ARM64 ELF executable")
+
         home = os.path.join(root, "home")
         state = os.path.join(root, "state")
         os.makedirs(home, mode=0o700)
@@ -202,6 +215,14 @@ def run(release, keep):
         )
         check(catalog.returncode == 0, "the shipped Docker engine catalog differs from its compiled pin: "
               + catalog.stderr)
+
+        shim_probe = subprocess.run(
+            [launcher, "eval", "IO.puts(Macus.NativeInit.path()); IO.puts(Macus.NativeInit.sha256())"],
+            env=environment, cwd=home, capture_output=True, text=True, timeout=30,
+        )
+        check(shim_probe.returncode == 0 and shim_probe.stdout.splitlines() == [shim_file, shim["sha256"]],
+              "the native init shim differs from the runtime path or library's listed digest: "
+              + shim_probe.stderr)
 
         log = open(os.path.join(root, "server.log"), "wb")
         server = subprocess.Popen(
@@ -289,6 +310,7 @@ def run(release, keep):
             "cassette_sha256": library["cassette"]["sha256"],
             "exqlite_nif_sha256": manifest["exqlite"]["nif_sha256"],
             "teals_nif_sha256": teals["nif"]["sha256"],
+            "native_init_sha256": shim["sha256"],
             "listeners": bound,
             "macho_files": len(machos),
             "shutdown_status": status,

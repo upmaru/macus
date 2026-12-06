@@ -6,7 +6,7 @@ Requires Apple Silicon, macOS 15+ and Swift 6.4. SwiftPM builds one library (`Ma
 
 **Development status:** Installation is currently from source. Local prebuilt Homebrew candidates are documented in [Homebrew packaging](Packaging/homebrew/README.md). For a new runtime, `macus start` downloads and verifies the pinned exOS LTS appliance. To replace the root of an existing ZFS appliance, use `macus runtime upgrade`. Hardware results and distribution status are recorded in [the acceptance record](docs/acceptance.md).
 
-**Transition:** `macus start` runs the Swift runtime service and the Elixir Macus server together. `Packaging/install-local.sh` installs both from source: the Swift executable at `<prefix>/bin/macus` and the paired server release at `<prefix>/libexec/macus`. A source build needs Swift, the mise-pinned Elixir/Erlang and a signed-in GitHub CLI: the release build downloads the opsmaru_incus tama-dex cassette for the locked library version from its GitHub Release and verifies its `.sha256` sidecar and attestation before building ([details](docs/development.md#macus-command)). Homebrew candidates package the same release as a checksummed resource ([candidate documentation](Packaging/homebrew/README.md), including [artifact provenance](Packaging/homebrew/README.md#artifact-provenance)); publication of the shared tap formula remains open in the [add-homebrew-tap change](openspec/changes/add-homebrew-tap/tasks.md). An installation without a paired release makes `macus start` stop with `invalid_configuration` and reinstall guidance before it downloads, activates or boots anything.
+**Transition:** `macus start` runs the Swift runtime service and the Elixir Macus server together. `Packaging/install-local.sh` installs both from source: the Swift executable at `<prefix>/bin/macus` and the paired server release at `<prefix>/libexec/macus`. A source build needs Swift, the mise-pinned Elixir/Erlang and Go toolchains, and a signed-in GitHub CLI: the release build downloads the opsmaru_incus tama-dex cassette for the locked library version from its GitHub Release and verifies its `.sha256` sidecar and attestation before building ([details](docs/development.md#macus-command)). Homebrew candidates package the same release as a checksummed resource ([candidate documentation](Packaging/homebrew/README.md), including [artifact provenance](Packaging/homebrew/README.md#artifact-provenance)); publication of the shared tap formula remains open in the [add-homebrew-tap change](openspec/changes/add-homebrew-tap/tasks.md). An installation without a paired release makes `macus start` stop with `invalid_configuration` and reinstall guidance before it downloads, activates or boots anything.
 
 Macus runs two per-user services. The Swift runtime service owns the VM and serves two private Unix sockets in the selected state directory (default `~/.tama/incus-mac`): `runtime.sock` for outer VM lifecycle and `incus.sock` for transparent Incus traffic over vsock. The Macus server publishes the one client endpoint, a pinned TLS 1.3 HTTPS gateway on `127.0.0.1:8443` by default. It carries the runtime API at `/runtime`, native Incus at `/1.0` and MCP at `/mcp`, and it reaches the private sockets only after authenticating the caller. The `macus` CLI and the standard Incus client both use that endpoint. Normal use needs no GUI or SSH. Instance/image/profile/project/network/storage/migration operations belong to Incus. See [the Macus server](docs/server.md).
 
@@ -25,6 +25,13 @@ Homebrew must already be installed if `incus` is not on `PATH`. Start installs t
 `--json --progress none` writes one result object to stdout, including both services and the server endpoint. Closing the terminal does not stop a launchd-owned service. If start reuses a foreground `macus serve`, it says so: closing that terminal still stops the daemon.
 
 `serve`, `runtime`, `doctor` and `client setup` remain explicit lower-level commands. They do not download an appliance or activate a service, except `runtime upgrade`.
+
+## Use Docker
+
+Follow [Docker client setup](docs/cli.md#docker-client-setup) to import the
+pinned engine image and enroll the `macus` Docker context. Eligible standalone
+containers run directly on Incus. Compose, image operations, and builds use the
+nested engine. See [Docker on Macus](docs/docker.md) for routing and share support.
 
 ## Upgrade the appliance
 
@@ -47,7 +54,7 @@ Rollback restores the latest (or a named) backup and leaves the runtime stopped.
 
 ## Test a fresh installation
 
-Use a clean supported Mac or a new macOS account to exercise first-use prerequisites. The walkthrough also works alongside an existing installation when it uses a separate prefix, state directory and Incus client configuration. Each new test starts with a new short test root. This is opt-in hardware acceptance: `macus start` boots a real Linux VM. Keep the test root and its logs on failure. The installer needs the mise-pinned Elixir/Erlang (from `mise install`) and a signed-in GitHub CLI for the cassette download and attestation; run `brew install gh` and `gh auth login` first if `gh` is missing.
+Use a clean supported Mac or a new macOS account to exercise first-use prerequisites. The walkthrough also works alongside an existing installation when it uses a separate prefix, state directory and Incus client configuration. Each new test starts with a new short test root. This is opt-in hardware acceptance: `macus start` boots a real Linux VM. Keep the test root and its logs on failure. The installer needs the mise-pinned Elixir/Erlang and Go toolchains (from `mise install`) and a signed-in GitHub CLI for the cassette download and attestation; run `brew install gh` and `gh auth login` first if `gh` is missing.
 
 ```sh
 export MACUS_TEST_ROOT="$(mktemp -d /private/tmp/macus-fresh.XXXXXX)"

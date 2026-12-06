@@ -34,7 +34,8 @@ defmodule Macus.Docker do
   @behaviour Opsmaru.Containers.Host
 
   alias Macus.Docker.{Peer, Readiness, Shares}
-  alias Opsmaru.Containers.Context
+  alias Opsmaru.Containers.{Context, Native}
+  alias Opsmaru.Containers.Nested.Target
 
   @registry Macus.Docker.Relays
   @versioned ~r/\A\/v[0-9]+\.[0-9]+(\/|\z)/
@@ -135,6 +136,31 @@ defmodule Macus.Docker do
   def authorize(_context, _request), do: :deny
 
   @impl true
+  def select_engine(
+        %Context{target: %Target{native: %Native.Target{}}},
+        %{route: %{"path" => "/containers/create"}, body: body} = request
+      )
+      when is_map(body) do
+    with false <- compose?(body),
+         false <- Map.has_key?(URI.decode_query(Map.get(request, :query, "")), "platform"),
+         :ok <- Native.eligibility(body) do
+      :native
+    else
+      _ -> :nested
+    end
+  end
+
+  def select_engine(_context, _request), do: :nested
+
+  # The library and dockerd match body field names case-insensitively.
+  defp compose?(body) do
+    Enum.any?(body, fn {field, value} ->
+      is_binary(field) and String.downcase(field) == "labels" and is_map(value) and
+        Map.has_key?(value, "com.docker.compose.project")
+    end)
+  end
+
+  @impl true
   def map_bind_source(%Context{identity: %Peer{}}, source) do
     case Readiness.current() do
       {:ok, %{shares: shares}, _fresh?} -> Shares.map_source(shares, source)
@@ -154,6 +180,13 @@ defmodule Macus.Docker do
   def describe(:engine_missing), do: "engine missing: run macus docker setup"
   def describe(:engine_stopped), do: "engine stopped: run macus docker setup to start it"
   def describe(:engine_not_ready), do: "engine not ready"
+
+  def describe(:native_engine_not_ready),
+    do: "native Docker project not ready: run macus docker setup"
+
+  def describe(:native_shim_unavailable),
+    do: "native Docker init shim unavailable: repair or reinstall the Macus package"
+
   def describe(:invalid_state), do: "docker state is unreadable: check server/docker.json"
   def describe(:unavailable), do: "docker unavailable"
   def describe(_state), do: "docker unavailable"

@@ -40,7 +40,7 @@ defmodule Macus.Build do
 
   # The release bundles these Hex packages; each is recorded by its locked
   # version and outer checksum.
-  @bundled [:opsmaru_incus, :tama_dex, :exqlite, :teals]
+  @bundled [:opsmaru_incus, :opsmaru_containers, :tama_dex, :exqlite, :teals]
 
   @locked Map.new(@bundled, fn name ->
             case Map.fetch(locked, name) do
@@ -90,7 +90,7 @@ defmodule Macus.Build do
   end
 
   @doc "The locked version and outer Hex checksum of a bundled package."
-  @spec locked(:opsmaru_incus | :tama_dex | :exqlite) :: %{
+  @spec locked(:opsmaru_incus | :opsmaru_containers | :tama_dex | :exqlite | :teals) :: %{
           version: String.t(),
           checksum: String.t()
         }
@@ -105,13 +105,15 @@ defmodule Macus.Build do
   compares. It also records what `Macus.Release` verified in the assembled
   release, given as `bundle`: the cassette's file and SHA-256, the locked
   `tama_dex` and `exqlite` packages with the SHA-256 of exqlite's NIF, the
-  locked `teals` with its NIF's file name and SHA-256, the bundled ERTS
+  locked `teals` with its NIF's file name and SHA-256, the locked
+  `opsmaru_containers` with the Linux native init shim, the bundled ERTS
   version and target, and that distribution is off.
   """
   @spec manifest(%{
           cassette_sha256: String.t(),
           nif_sha256: String.t(),
           teals_nif: %{file: String.t(), sha256: String.t()},
+          native_init: %{file: String.t(), sha256: String.t(), target: String.t()},
           erts: String.t(),
           target: String.t()
         }) :: map()
@@ -120,6 +122,7 @@ defmodule Macus.Build do
     tama_dex = locked(:tama_dex)
     exqlite = locked(:exqlite)
     teals = locked(:teals)
+    containers = locked(:opsmaru_containers)
 
     %{
       "schema_version" => 1,
@@ -131,6 +134,15 @@ defmodule Macus.Build do
         "cassette" => %{
           "file" => cassette_file(),
           "sha256" => bundle.cassette_sha256
+        }
+      },
+      "opsmaru_containers" => %{
+        "version" => containers.version,
+        "checksum" => containers.checksum,
+        "init_shim" => %{
+          "file" => bundle.native_init.file,
+          "target" => bundle.native_init.target,
+          "sha256" => bundle.native_init.sha256
         }
       },
       "tama_dex" => %{"version" => tama_dex.version, "checksum" => tama_dex.checksum},

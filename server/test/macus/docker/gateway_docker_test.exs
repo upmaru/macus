@@ -3,14 +3,16 @@ defmodule Macus.Docker.GatewayDockerTest do
   use ExUnit.Case, async: false
 
   alias Macus.{Build, Configuration, Gateway}
-  alias Macus.Docker.State
+  alias Macus.Docker.{Readiness, State}
   alias Macus.Proxy.Trust
   alias Macus.TestSupport.{FakeEngine, IncusBackend, TLSIdentity}
+  alias Opsmaru.Containers.Native.{Target, Translate}
+  alias Opsmaru.Incus
 
   @revision String.duplicate("ab12", 10)
   @fingerprint String.duplicate("a1", 32)
 
-  setup do
+  setup test do
     n = System.unique_integer([:positive])
     root = Path.join(System.tmp_dir!(), "macus-gwdocker-#{n}")
     File.mkdir_p!(root)
@@ -34,7 +36,7 @@ defmodule Macus.Docker.GatewayDockerTest do
 
     IncusBackend.start!(socket, self(),
       extensions: ["certificate_update", "instances", "projects"],
-      script: &guest(guest, &1)
+      script: &guest(guest, test[:native_project], &1)
     )
 
     engine = FakeEngine.start!(self())
@@ -72,7 +74,7 @@ defmodule Macus.Docker.GatewayDockerTest do
   defp restore(key, value), do: Application.put_env(:macus, key, value)
 
   # The guest: the engine instance in macus-docker, in the Agent's status.
-  defp guest(status, %{method: "GET", path: "/1.0/instances/engine" <> rest}) do
+  defp guest(status, _native_project, %{method: "GET", path: "/1.0/instances/engine" <> rest}) do
     current = Agent.get(status, & &1)
 
     case rest do
@@ -82,7 +84,25 @@ defmodule Macus.Docker.GatewayDockerTest do
     end
   end
 
-  defp guest(_status, _request), do: nil
+  defp guest(_status, _native_project, %{method: "GET", path: "/1.0/instances", qs: qs}) do
+    if URI.decode_query(qs)["project"] == "macus-containers", do: {:sync, []}
+  end
+
+  defp guest(_status, :owned, %{method: "GET", path: "/1.0/projects/macus-containers"}) do
+    {:sync,
+     %{
+       "name" => "macus-containers",
+       "config" => %{
+         "features.images" => "true",
+         "features.profiles" => "true",
+         "features.storage.volumes" => "true",
+         "features.networks" => "false",
+         "user.macus.docker.native" => "true"
+       }
+     }}
+  end
+
+  defp guest(_status, _native_project, _request), do: nil
 
   defp instance(status) do
     %{
@@ -389,6 +409,97 @@ defmodule Macus.Docker.GatewayDockerTest do
             do: :create
 
       assert length(creates) == 1
+    end
+
+    @tag native_project: :owned
+    test "a missing native shim blocks nested create and rename when Macus owns the project",
+         context do
+      served = serve!(context)
+      message = "native Docker init shim unavailable: repair or reinstall the Macus package"
+
+      assert {503, %{"message" => ^message}} =
+               request(served, "POST", "/v1.57/containers/create?name=web",
+                 body: %{"Image" => "busybox"}
+               )
+
+      assert {503, %{"message" => ^message}} =
+               request(served, "POST", "/v1.57/containers/other/rename?name=web")
+
+      refute_received {:engine, "POST", "/v1.57/containers/create", _}
+      refute_received {:engine, "POST", "/v1.57/containers/other/rename", _}
+    end
+
+    test "the native path maps share binds while Compose and explicit platform requests go nested",
+         context do
+      served = serve!(context)
+      assert {:ok, snapshot} = Readiness.check()
+
+      native = %Target{
+        client: Incus.project(snapshot.target.client, "macus-containers"),
+        init: %{
+          "aarch64" => %{
+            path: "/private/tmp/macus-gateway-fixture-shim",
+            sha256: Target.digests()["aarch64"]
+          }
+        }
+      }
+
+      target = %{snapshot.target | native: native}
+
+      :ok =
+        Readiness.put(Readiness, %{
+          snapshot
+          | target: target,
+            capabilities: %{snapshot.capabilities | target: target}
+        })
+
+      assert {:ok, peer} = Macus.Docker.admit(served.docker.der)
+      assert {:ok, docker_context} = Macus.Docker.context(%{host_peer: peer})
+
+      inside = Path.join(context.share, "app")
+      body = %{"Image" => "busybox", "HostConfig" => %{"Binds" => ["#{inside}:/app:ro"]}}
+
+      assert {:ok,
+              %{
+                binds: %{
+                  "bind0" => %{
+                    "source" => "/mnt/tama-shares/code/app",
+                    "path" => "/app",
+                    "readonly" => "true"
+                  }
+                }
+              }} =
+               Translate.prepare(body, &Macus.Docker.map_bind_source(docker_context, &1))
+
+      assert {404, %{"message" => "page not found"}} =
+               request(served, "POST", "/v1.57/containers/create", body: body)
+
+      # The selected native adapter takes the image from dockerd. This
+      # fixture intentionally has no image, so it stops before handoff.
+      assert_received {:engine, "GET", "/v1.57/images/busybox/json", _}
+      refute_received {:engine, "POST", "/v1.57/containers/create", _}
+
+      forbidden = Path.join(context.root, "secret")
+      body = %{"Image" => "busybox", "HostConfig" => %{"Binds" => ["#{forbidden}:/app"]}}
+
+      assert {400, %{"message" => message}} =
+               request(served, "POST", "/v1.57/containers/create", body: body)
+
+      assert message =~ "bind source path"
+      refute_received {:engine, "GET", "/v1.57/images/busybox/json", _}
+
+      assert {201, %{"Id" => "def"}} =
+               request(served, "POST", "/v1.57/containers/create",
+                 body: %{
+                   "Image" => "busybox",
+                   "Labels" => %{"com.docker.compose.project" => "demo"}
+                 }
+               )
+
+      assert {201, %{"Id" => "def"}} =
+               request(served, "POST", "/v1.57/containers/create?platform=linux%2Famd64",
+                 body: %{"Image" => "busybox"}
+               )
     end
 
     test "a detached exec start stays on the Plug path; a raw route without Upgrade is refused",
