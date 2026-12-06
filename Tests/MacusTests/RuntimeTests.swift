@@ -33,8 +33,17 @@ actor FakeVM: VirtualMachineDriver {
   }
   var healthCalls = 0
   var stopHandler: (@Sendable () async -> Void)?
+  /// While set, a health check waits, as a guest connection still opening does; cancelling
+  /// the caller ends it with `CancellationError`.
+  var holdHealth = false
+  var healthWaiting = false
   func health() async throws -> GuestHealth {
     healthCalls += 1
+    if holdHealth {
+      healthWaiting = true
+      defer { healthWaiting = false }
+      while holdHealth { try await Task.sleep(for: .milliseconds(5)) }
+    }
     guard healthy, running else { throw RuntimeError(.unavailable, "Guest not healthy") }
     return GuestHealth(incusVersion: "test", apiExtensions: ["instance_oci"], kvm: kvm)
   }
@@ -45,6 +54,7 @@ actor FakeVM: VirtualMachineDriver {
     await stopHandler?()
   }
   func setHealthy(_ value: Bool) { healthy = value }
+  func setHoldHealth(_ value: Bool) { holdHealth = value }
   func setRunning(_ value: Bool) { running = value }
   func setShutdownWorks(_ value: Bool) { shutdownWorks = value }
 }

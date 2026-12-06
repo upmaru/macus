@@ -141,6 +141,48 @@ private func runtime(_ driver: FakeVM, _ fixture: Fixture, refresh: Duration = .
   #expect(await driver.healthCalls == after)
 }
 
+@Test func theLastReaderLeavingDuringAHealthCheckLeavesAHealthyRuntimeReady() async throws {
+  let fixture = try Fixture()
+  defer { fixture.clean() }
+  let driver = FakeVM()
+  let service = try runtime(driver, fixture, refresh: .milliseconds(20))
+  _ = try await service.start()
+
+  let (_, reader) = collect(try await service.openEvents())
+  await driver.setHoldHealth(true)
+  #expect(await eventually { await driver.healthWaiting })
+  // The reader leaves while the refresh waits on health: the check is cancelled.
+  reader.cancel()
+  #expect(await eventually { await service.eventReaderCount == 0 })
+  #expect(await eventually { await !driver.healthWaiting })
+
+  await driver.setHoldHealth(false)
+  let status = await service.status()
+  #expect(status.state == .ready)
+  #expect(status.lastError == nil)
+}
+
+@Test func aReaderJoiningWhileAPublishIsQueuedGetsTheStatusOnce() async throws {
+  let fixture = try Fixture()
+  defer { fixture.clean() }
+  let service = try runtime(FakeVM(), fixture)
+  let (first, firstReader) = collect(try await service.openEvents())
+  defer { firstReader.cancel() }
+  #expect(await eventually { await first.count == 1 })
+
+  let (joined, joinedReader) = collect(
+    try await service.openEventsWhilePublishQueued(lastError: "queued"))
+  defer { joinedReader.cancel() }
+  // The reader already here gets the change; the new one gets it once, as its first line.
+  #expect(await eventually { await first.count == 2 })
+  #expect(await eventually { await joined.count == 1 })
+  try await Task.sleep(for: .milliseconds(100))
+  #expect(await joined.count == 1)
+  #expect(await joined.last?.progress.lastError == "queued")
+  #expect(await first.last?.progress.lastError == "queued")
+  #expect(await first.count == 2)
+}
+
 @Test func readersAreBoundedAndOneLeavingFreesItsPlace() async throws {
   let fixture = try Fixture()
   defer { fixture.clean() }

@@ -719,8 +719,10 @@ public actor RuntimeService {
       bufferingPolicy: .bufferingNewest(16))
     nextEventReader += 1
     let id = nextEventReader
+    // A change whose publish is still queued goes to the readers already here first, so the
+    // new reader's first line is not sent to it again when that publish runs.
+    if eventReaders.isEmpty { lastPublished = event().published } else { publish() }
     let current = event()
-    if eventReaders.isEmpty { lastPublished = current.published }
     eventReaders[id] = continuation
     continuation.onTermination = { _ in Task { await self.closeEvents(id) } }
     continuation.yield(current)
@@ -747,6 +749,17 @@ public actor RuntimeService {
   }
 
   var eventReaderCount: Int { eventReaders.count }
+
+  #if DEBUG
+    /// Test seam: records `message` as the last error and opens a reader in the same actor
+    /// turn, so the reader joins while that change's publish is still queued.
+    func openEventsWhilePublishQueued(lastError message: String) throws -> AsyncStream<
+      RuntimeEvent
+    > {
+      lastError = message
+      return try openEvents()
+    }
+  #endif
 
   private func changed() {
     guard !eventReaders.isEmpty, !publishQueued else { return }
@@ -1142,7 +1155,11 @@ public actor RuntimeService {
     guard state == .ready, !mutationActive else { return }
     let observedGeneration = generation
     let running = await driver.isRunning()
-    guard state == .ready, !mutationActive, generation == observedGeneration else { return }
+    // A cancelled caller, such as the events refresh when its last reader leaves, observed
+    // nothing: a health check that ends in cancellation does not fail the runtime.
+    guard state == .ready, !mutationActive, generation == observedGeneration,
+      !Task.isCancelled
+    else { return }
     if !running {
       state = .failed
       lastError = "Guest exited unexpectedly"
@@ -1150,7 +1167,9 @@ public actor RuntimeService {
       startedAt = nil
     } else {
       let live = try? await driver.health()
-      guard state == .ready, !mutationActive, generation == observedGeneration else { return }
+      guard state == .ready, !mutationActive, generation == observedGeneration,
+        !Task.isCancelled
+      else { return }
       if let live, live.protocolVersion == 1, live.servesFlowRelay {
         // A guest can report a field later than its first ready, such as its Incus package.
         if live != guestHealth { recordReady(live) }
