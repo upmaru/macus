@@ -76,7 +76,12 @@ The live channel MUST NOT accept any client event that changes runtime, gateway,
 
 ### Requirement: Shared bounded observation
 
-The server SHALL observe each source once regardless of the number of subscribers, SHALL start observing a source only when its topic has a subscriber and SHALL stop within a bounded grace period after its last subscriber leaves. Instance processes SHALL be read by one fixed command per watched instance, into which no client-supplied text is placed. Connections, client frame size, snapshot size and the number of instances watched at once SHALL be bounded, and observation MUST NOT delay relayed gateway traffic. When a source cannot be observed, its topic SHALL report that it is unavailable and why, and MUST NOT present the last value as current.
+The server SHALL observe each source once regardless of the number of subscribers, SHALL start observing a source only when its topic has a subscriber and SHALL stop within a bounded grace period after its last subscriber leaves. Instance processes SHALL be read by one fixed command per watched instance, into which no client-supplied text is placed. Connections, client frame size, snapshot size and the number of instances watched at once SHALL be bounded, and observation MUST NOT delay relayed gateway traffic. When a source cannot be observed, its topic SHALL report that it is unavailable and why, and MUST NOT present the last value as current. Topics that carry Incus data SHALL decide availability from the runtime's reported Incus access, not from its state, and SHALL report themselves unavailable while Incus is closed to clients.
+
+#### Scenario: Upgrade closes Incus
+
+- **WHEN** an upgrade closes Incus to clients while the runtime state is still ready and clients are joined to the instances topic and an instance topic
+- **THEN** both topics report that Incus is closed, no further instance data is pushed as current, and both resume with fresh data when Incus opens again
 
 #### Scenario: Two subscribers
 

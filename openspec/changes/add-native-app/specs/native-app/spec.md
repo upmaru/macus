@@ -75,7 +75,7 @@ The application SHALL show the runtime's state, uptime, Incus version, resources
 #### Scenario: Upgrade in progress
 
 - **WHEN** the runtime is being upgraded while the overview is visible
-- **THEN** the overview shows the upgrade and its current phase, does not present the runtime as ready, and shows the outcome when the upgrade commits or rolls back
+- **THEN** the overview shows the upgrade and its current phase, does not present the runtime as ready or its Incus figures and instance data as current while Incus is closed to clients, even when the runtime state is still ready, and shows the outcome when the upgrade commits or rolls back
 
 #### Scenario: Runtime failed
 
