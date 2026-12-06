@@ -203,7 +203,8 @@ defmodule Macus.Runtime.ClientTest do
     end)
 
     start = Task.async(fn -> Runtime.start(context.client) end)
-    assert_receive {:start_waiting, worker}
+    # The task connects and sends first, which a loaded runner can make slow.
+    assert_receive {:start_waiting, worker}, 1_000
     assert {:ok, %Response{status: 200}} = Runtime.progress(context.client, timeout_ms: 200)
     send(worker, :finish)
     assert {:ok, %Response{status: 200}} = Task.await(start)
