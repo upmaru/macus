@@ -2,6 +2,8 @@ defmodule Macus.Docker.EngineTest do
   # Each test has its own Incus socket, engine listener and state directory.
   use ExUnit.Case, async: true
 
+  import ExUnit.CaptureLog
+
   alias Macus.Configuration
   alias Macus.Docker.{Engine, EngineCatalog, Maintenance, Native, Readiness, State}
   alias Macus.TestSupport.{FakeEngine, IncusBackend}
@@ -97,6 +99,7 @@ defmodule Macus.Docker.EngineTest do
       native_profile: @native_profile,
       native_profile_etag: ~s("macus-native-profile"),
       profile_update: :ok,
+      maintenance_error: false,
       create_instance: :ok,
       update_devices: :ok,
       ops: 0
@@ -111,9 +114,13 @@ defmodule Macus.Docker.EngineTest do
     end
   end
 
-  defp incus(_world, %{method: "GET", path: path, qs: qs})
+  defp incus(world, %{method: "GET", path: path, qs: qs})
        when path in ["/1.0/instances", "/1.0/images"] do
-    if URI.decode_query(qs)["project"] == "macus-containers", do: {:sync, []}
+    if URI.decode_query(qs)["project"] == "macus-containers" do
+      if Agent.get(world, & &1.maintenance_error),
+        do: {:error, 500, "fixture backend details must stay private"},
+        else: {:sync, []}
+    end
   end
 
   defp incus(world, %{method: method, path: path, body: body}) do
@@ -402,6 +409,31 @@ defmodule Macus.Docker.EngineTest do
     assert URI.decode_query(instances_query)["project"] == "macus-containers"
     assert_receive {:incus, "GET", "/1.0/images", images_query, _}, 1_000
     assert URI.decode_query(images_query)["project"] == "macus-containers"
+  end
+
+  test "maintenance reports separate native failures without logging backend details", ctx do
+    readiness = :native_maintenance_log_readiness
+    start_supervised!({Readiness, name: readiness, observe: fn -> {:error, :unavailable} end})
+
+    config =
+      ctx.config
+      |> Map.put(:readiness, readiness)
+      |> Map.put(:native_template, native_template(ctx.config))
+
+    assert {:ok, _} = config |> start_engine!() |> Engine.ensure()
+    put_world(ctx.world, &%{&1 | maintenance_error: true})
+    maintenance = start_supervised!({Maintenance, readiness: readiness})
+
+    log =
+      capture_log(fn ->
+        send(maintenance, :maintain)
+        assert_receive {:incus, "GET", "/1.0/images", _, _}, 1_000
+        assert :sys.get_state(maintenance) == readiness
+      end)
+
+    assert log =~ "stopped container cleanup failed (native, HTTP 500)"
+    assert log =~ "unused image cleanup failed (native, HTTP 500)"
+    refute log =~ "fixture backend details must stay private"
   end
 
   test "profile retries a rejected ETag and preserves a root size changed by the owner", ctx do
