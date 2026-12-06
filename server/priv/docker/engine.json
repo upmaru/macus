@@ -1,0 +1,23 @@
+{
+  "schema_version": 1,
+  "id": "docker-engine-29.10.0-2",
+  "architecture": "aarch64",
+  "incus_fingerprint": "2c6644521b5184dfe1452c876f6e2aebafd816a4a4acf70700d63f1830ce82ad",
+  "archive_name": "docker-engine-29.10.0-2.incus.tar.xz",
+  "archive_url": "https://github.com/upmaru/macus-appliance/releases/download/docker-engine-29.10.0-2/docker-engine-29.10.0-2.incus.tar.xz",
+  "archive_bytes": 130908492,
+  "debian_suite": "trixie",
+  "docker_version": "29.10.0",
+  "helper": {
+    "repository": "upmaru/opsmaru-containers",
+    "commit": "5dc45090297dc700664477acf5d04fa7217df55e",
+    "sha256": "b689ab9763aeff61206d020469a724b37596e1b221780b2c99a3c29f42610253",
+    "install_path": "/usr/local/libexec/opsmaru/exec-socket-bridge"
+  },
+  "lock_sha256": "e3840e9b0af45e9d85cd641f8f98cd9cb60beaf82362c40e4610b11d38c1fb6d",
+  "build": {
+    "commit": "a3199928ec446baa464856f2af273f451a1d658c",
+    "workflow_run_url": "https://github.com/upmaru/macus-appliance/actions/runs/47628199339",
+    "attestation_url": "https://github.com/upmaru/macus-appliance/attestations/77040856"
+  }
+}

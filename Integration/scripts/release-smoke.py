@@ -15,6 +15,7 @@ Checks:
   * no `erl`, `elixir` or `mix` is reachable on the server's PATH;
   * boot: the gateway publishes its endpoint, serves TLS 1.3 with the
     published certificate, and refuses an unauthenticated runtime request;
+  * the Docker engine catalog on disk matches the compiled pin;
   * the pinned cassette is imported and the local runtime cassette loads;
   * the server's only listener is the gateway port. No Erlang distribution
     flag is passed, even when the environment asks for distribution, and no
@@ -192,9 +193,19 @@ def run(release, keep):
         for tool in ("erl", "elixir", "mix", "iex"):
             check(shutil.which(tool, path=SYSTEM_PATH) is None, "%s is on the system PATH" % tool)
 
+        launcher = os.path.join(target, "bin", "macus")
+        catalog = subprocess.run(
+            [launcher, "eval", 'path = Path.join(to_string(:code.priv_dir(:macus)), "docker/engine.json"); '
+             '{:ok, catalog} = Macus.Docker.EngineCatalog.current(); '
+             '{:ok, ^catalog} = Macus.Docker.EngineCatalog.parse(File.read(path))'],
+            env=environment, cwd=home, capture_output=True, text=True, timeout=30,
+        )
+        check(catalog.returncode == 0, "the shipped Docker engine catalog differs from its compiled pin: "
+              + catalog.stderr)
+
         log = open(os.path.join(root, "server.log"), "wb")
         server = subprocess.Popen(
-            [os.path.join(target, "bin", "macus"), "start"],
+            [launcher, "start"],
             env=environment, cwd=home, stdout=log, stderr=subprocess.STDOUT,
         )
         endpoint_path = os.path.join(state, "server", "endpoint.json")
