@@ -119,6 +119,8 @@ defmodule Macus.Incus.Evidence do
        {Opsmaru.Incus.Operation, :wait, 2},
        {Opsmaru.Incus.RequestContext, :new!, 1}
      ]},
+    {"runtime observer's Incus figures (Macus.Live.Runtime: GET /1.0 and GetServerResources)",
+     "GetServerResources", [{Opsmaru.Incus.Model, :encode, 1}]},
     {"server information, readiness and extension checks (Opsmaru.Incus.has_extension?/2)",
      "helper:connect", []},
     {"typed method calls with member selection (Opsmaru.Incus.call/4)", "GetInstance", []},

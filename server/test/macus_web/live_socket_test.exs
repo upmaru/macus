@@ -377,6 +377,29 @@ defmodule MacusWeb.LiveSocketTest do
     end
   end
 
+  describe "runtime topic" do
+    test "a runtime.read bearer joins through the listener; a certificate alone is refused",
+         context do
+      on_exit(fn ->
+        if pid = Macus.Live.Observers.whereis(Macus.Live.Runtime, :runtime),
+          do: Process.exit(pid, :kill)
+      end)
+
+      {:ok, bearer} = live(context, token: context.token)
+      # No runtime.sock here: the join succeeds and says why nothing is current.
+      {bearer, "ok", %{"v" => 1, "unavailable" => "runtime_unavailable"}} =
+        LiveClient.call(bearer, "runtime", "phx_join")
+
+      {:ok, certificate} = live(context, identity: context.incus)
+
+      {_certificate, "error", %{"reason" => "unauthorized"}} =
+        LiveClient.call(certificate, "runtime", "phx_join")
+
+      LiveClient.close(bearer)
+      LiveClient.close(certificate)
+    end
+  end
+
   describe "revocation" do
     test "a revoked bearer credential closes its socket and leaves others open", context do
       {:ok, bearer} = live(context, token: context.token)
