@@ -207,7 +207,8 @@ test "$(plutil -extract version raw -o - "$manifest")" = \
 test "$(plutil -extract opsmaru_incus.version raw -o - "$manifest")" = "$locked"
 test "$(plutil -extract opsmaru_incus.cassette.sha256 raw -o - "$manifest")" = \
   "$(cut -d ' ' -f 1 "$cassettes/$name.sha256")"
-shim="$prefix/libexec/macus/lib/macus-$(plutil -extract version raw -o - "$manifest")/priv/native_init/init-linux-arm64"
+shim_path="lib/macus-$(plutil -extract version raw -o - "$manifest")/priv/native_init/init-linux-arm64"
+shim="$prefix/libexec/macus/$shim_path"
 test -x "$shim"
 test "$(shasum -a 256 "$shim" | cut -d ' ' -f 1)" = \
   "$(plutil -extract opsmaru_containers.init_shim.sha256 raw -o - "$manifest")"
@@ -243,11 +244,11 @@ chmod 444 "$work/tampered/macus-build.json"
 refused "$work/empty" "pinned opsmaru_incus $locked cassette" --prefix "$work/empty" --release "$work/tampered"
 
 tampered
-rm -f "$work/tampered"/lib/macus-*/priv/native_init/init-linux-arm64
+rm -f "$work/tampered/$shim_path"
 chmod 444 "$work/tampered/macus-build.json"
 refused "$work/empty" 'recorded Linux ARM64 native init shim' --prefix "$work/empty" --release "$work/tampered"
 tampered
-printf 'changed' >> "$work/tampered"/lib/macus-*/priv/native_init/init-linux-arm64
+printf 'changed' >> "$work/tampered/$shim_path"
 chmod 444 "$work/tampered/macus-build.json"
 refused "$work/empty" 'recorded Linux ARM64 native init shim' --prefix "$work/empty" --release "$work/tampered"
 
