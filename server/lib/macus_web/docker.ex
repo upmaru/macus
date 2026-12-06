@@ -17,6 +17,7 @@ defmodule MacusWeb.Docker do
 
   import Plug.Conn
 
+  alias Macus.Docker.Mutations
   alias Opsmaru.Containers.Docker
 
   @impl true
@@ -40,38 +41,67 @@ defmodule MacusWeb.Docker do
         _ -> nil
       end
 
-    case Macus.Docker.admit(der, Keyword.get(opts, :admit, [])) do
-      {:ok, peer} ->
-        Macus.Proxy.AccessLog.put_docker_peer(peer.fingerprint)
+    admit_options = Keyword.get(opts, :admit, [])
+    admission = Macus.Docker.admit(der, admit_options)
+    options = plug_options()
 
-        conn
-        |> put_private(:opsmaru_containers_peer, peer)
-        |> Docker.Plug.call(plug_options())
-        |> halt()
+    case admission do
+      {:ok, _peer} ->
+        if Mutations.route?(conn.method, conn.request_path) do
+          case Mutations.run(options.stream, fn remaining ->
+                 # Read readiness and trust again after waiting for another
+                 # mutation. In particular, do not admit a revoked peer.
+                 admission = Macus.Docker.admit(der, admit_options)
+                 respond(conn, admission, der, started, %{options | stream: remaining})
+               end) do
+            {:ok, result} ->
+              result
 
-      {:error, status, message} ->
-        %{port: port} = get_peer_data(conn)
+            :busy ->
+              refuse(conn, 503, "Docker engine is busy", der, started)
+          end
+        else
+          respond(conn, admission, der, started, options)
+        end
 
-        conn =
-          conn
-          |> put_resp_content_type("application/json")
-          |> send_resp(status, Jason.encode!(%{message: message}))
-          |> halt()
-
-        Macus.Gateway.DockerHandler.refused(
-          conn.method,
-          conn.remote_ip,
-          port,
-          der,
-          status,
-          started
-        )
-
-        conn
-
-      :not_served ->
-        conn
+      result ->
+        respond(conn, result, der, started, options)
     end
+  end
+
+  defp respond(conn, {:ok, peer}, _der, _started, options) do
+    Macus.Proxy.AccessLog.put_docker_peer(peer.fingerprint)
+
+    conn
+    |> put_private(:opsmaru_containers_peer, peer)
+    |> Docker.Plug.call(options)
+    |> halt()
+  end
+
+  defp respond(conn, {:error, status, message}, der, started, _options),
+    do: refuse(conn, status, message, der, started)
+
+  defp respond(conn, :not_served, _der, _started, _options), do: conn
+
+  defp refuse(conn, status, message, der, started) do
+    %{port: port} = get_peer_data(conn)
+
+    conn =
+      conn
+      |> put_resp_content_type("application/json")
+      |> send_resp(status, Jason.encode!(%{message: message}))
+      |> halt()
+
+    Macus.Gateway.DockerHandler.refused(
+      conn.method,
+      conn.remote_ip,
+      port,
+      der,
+      status,
+      started
+    )
+
+    conn
   end
 
   defp plug_options do

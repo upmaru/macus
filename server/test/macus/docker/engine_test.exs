@@ -3,12 +3,23 @@ defmodule Macus.Docker.EngineTest do
   use ExUnit.Case, async: true
 
   alias Macus.Configuration
-  alias Macus.Docker.{Engine, EngineCatalog, Readiness, State}
+  alias Macus.Docker.{Engine, EngineCatalog, Maintenance, Native, Readiness, State}
   alias Macus.TestSupport.{FakeEngine, IncusBackend}
+  alias Opsmaru.Containers.Context, as: DockerContext
+  alias Opsmaru.Containers.Native.Target, as: NativeTarget
+  alias Opsmaru.Incus
+  alias Opsmaru.Incus.Server
 
   @fingerprint String.duplicate("a1", 32)
   @old String.duplicate("0f", 32)
   @marker "user.opsmaru.containers.role"
+  @native_marker "user.macus.docker.native"
+  @native_profile %{
+    "name" => "default",
+    "description" => "A Macus profile",
+    "config" => %{"user.untouched" => "preserve"},
+    "devices" => %{}
+  }
 
   setup do
     n = System.unique_integer([:positive])
@@ -29,7 +40,7 @@ defmodule Macus.Docker.EngineTest do
     world = start_supervised!({Agent, fn -> world() end})
 
     IncusBackend.start!(socket, self(),
-      extensions: ["certificate_update", "instances", "projects"],
+      extensions: ["certificate_update", "instances", "projects", "instance_oci"],
       script: &incus(world, &1)
     )
 
@@ -82,6 +93,10 @@ defmodule Macus.Docker.EngineTest do
       instance: nil,
       created_project: nil,
       create_project: :ok,
+      native_project: nil,
+      native_profile: @native_profile,
+      native_profile_etag: ~s("macus-native-profile"),
+      profile_update: :ok,
       create_instance: :ok,
       update_devices: :ok,
       ops: 0
@@ -90,8 +105,47 @@ defmodule Macus.Docker.EngineTest do
 
   defp put_world(world, fun), do: Agent.update(world, fun)
 
+  defp incus(world, %{path: "/1.0/profiles/default", qs: qs} = request) do
+    if URI.decode_query(qs)["project"] == "macus-containers" do
+      Agent.get_and_update(world, fn w -> profile_request(request, w) end)
+    end
+  end
+
+  defp incus(_world, %{method: "GET", path: path, qs: qs})
+       when path in ["/1.0/instances", "/1.0/images"] do
+    if URI.decode_query(qs)["project"] == "macus-containers", do: {:sync, []}
+  end
+
   defp incus(world, %{method: method, path: path, body: body}) do
     Agent.get_and_update(world, fn w -> route(method, path, body, w) end)
+  end
+
+  defp profile_request(%{method: "GET"}, w),
+    do: {{:sync, 200, w.native_profile, %{"etag" => w.native_profile_etag}}, w}
+
+  defp profile_request(%{method: "PUT", headers: headers, body: body}, w) do
+    if headers["if-match"] == w.native_profile_etag do
+      case w.profile_update do
+        :raced ->
+          root = %{"type" => "disk", "path" => "/", "pool" => "default", "size" => "3GiB"}
+          devices = Map.put(w.native_profile["devices"], "root", root)
+          profile = Map.put(w.native_profile, "devices", devices)
+
+          {{:error, 412, "Profile concurrently edited"},
+           %{w | profile_update: :lost, native_profile: profile, native_profile_etag: ~s("other")}}
+
+        outcome ->
+          profile = Map.merge(w.native_profile, Jason.decode!(body))
+          w = %{w | native_profile: profile}
+
+          case outcome do
+            :lost -> {{:error, 500, "connection lost"}, w}
+            :ok -> {{:sync, %{}}, w}
+          end
+      end
+    else
+      {{:error, 412, "missing or stale ETag"}, w}
+    end
   end
 
   defp route("GET", "/1.0/projects/macus-docker", _body, %{project: true} = w),
@@ -100,12 +154,28 @@ defmodule Macus.Docker.EngineTest do
   defp route("GET", "/1.0/projects/macus-docker", _body, w),
     do: {{:error, 404, "Project not found"}, w}
 
-  defp route("POST", "/1.0/projects", body, w) do
-    w = %{w | project: true, created_project: Jason.decode!(body)}
+  defp route("GET", "/1.0/projects/macus-containers", _body, %{native_project: project} = w)
+       when is_map(project),
+       do: {{:sync, project}, w}
 
-    case w.create_project do
-      :lost -> {{:error, 500, "connection lost"}, w}
-      :ok -> {{:sync, %{}}, w}
+  defp route("GET", "/1.0/projects/macus-containers", _body, %{native_project: :unavailable} = w),
+    do: {{:error, 500, "Project read unavailable"}, w}
+
+  defp route("GET", "/1.0/projects/macus-containers", _body, w),
+    do: {{:error, 404, "Project not found"}, w}
+
+  defp route("POST", "/1.0/projects", body, w) do
+    project = Jason.decode!(body)
+
+    if project["name"] == "macus-containers" do
+      {{:sync, %{}}, %{w | native_project: project}}
+    else
+      w = %{w | project: true, created_project: project}
+
+      case w.create_project do
+        :lost -> {{:error, 500, "connection lost"}, w}
+        :ok -> {{:sync, %{}}, w}
+      end
     end
   end
 
@@ -282,6 +352,174 @@ defmodule Macus.Docker.EngineTest do
               catalog_id: "docker-engine-29.10.0-1",
               fingerprint: @fingerprint
             }} = State.load(ctx.state, ctx.uid)
+  end
+
+  test "ensure builds the isolated native target and schedules its scoped maintenance", ctx do
+    readiness = :native_wiring_test_readiness
+    start_supervised!({Readiness, name: readiness, observe: fn -> {:error, :unavailable} end})
+
+    config =
+      ctx.config
+      |> Map.put(:readiness, readiness)
+      |> Map.put(:native_template, native_template(ctx.config))
+
+    engine = start_engine!(config)
+    assert {:ok, _} = Engine.ensure(engine)
+
+    assert {:ok, %{target: %{client: nested, native: %NativeTarget{client: native}}}, true} =
+             Readiness.current(readiness)
+
+    assert nested.connection.project == "macus-docker"
+    assert native.connection.project == "macus-containers"
+    assert nested.connection.address == native.connection.address
+    assert nested.context == native.context
+    assert native.connection.request_context == nil
+
+    world = Agent.get(ctx.world, & &1)
+
+    assert world.native_project["config"] == %{
+             "features.images" => "true",
+             "features.profiles" => "true",
+             "features.storage.volumes" => "true",
+             "features.networks" => "false",
+             @native_marker => "true"
+           }
+
+    assert world.native_profile["config"] == @native_profile["config"]
+
+    assert world.native_profile["devices"] == %{
+             "root" => %{"type" => "disk", "path" => "/", "pool" => "default", "size" => "1GiB"},
+             "eth0" => %{"type" => "nic", "network" => "incusbr0"}
+           }
+
+    flush()
+    assert {:ok, %{target: %{native: %NativeTarget{}}}} = Engine.observe(config)
+    assert mutations() == []
+
+    maintenance = start_supervised!({Maintenance, readiness: readiness})
+    send(maintenance, :maintain)
+    assert_receive {:incus, "GET", "/1.0/instances", instances_query, _}, 1_000
+    assert URI.decode_query(instances_query)["project"] == "macus-containers"
+    assert_receive {:incus, "GET", "/1.0/images", images_query, _}, 1_000
+    assert URI.decode_query(images_query)["project"] == "macus-containers"
+  end
+
+  test "profile retries a rejected ETag and preserves a root size changed by the owner", ctx do
+    put_world(ctx.world, &%{&1 | profile_update: :raced})
+    config = Map.put(ctx.config, :native_template, native_template(ctx.config))
+    engine = start_engine!(config)
+
+    assert {:ok, _} = Engine.ensure(engine)
+    assert {:ok, %{target: %{native: %NativeTarget{}}}} = Engine.observe(config)
+
+    profile = Agent.get(ctx.world, & &1.native_profile)
+    assert profile["devices"]["root"]["size"] == "3GiB"
+    assert profile["devices"]["eth0"]["network"] == "incusbr0"
+    assert profile["config"] == @native_profile["config"]
+  end
+
+  test "an unowned native project or an unverified shim leaves Docker nested", ctx do
+    put_world(
+      ctx.world,
+      &%{&1 | native_project: %{"name" => "macus-containers", "config" => %{}}}
+    )
+
+    config = Map.put(ctx.config, :native_template, native_template(ctx.config))
+
+    assert {:ok, _} = config |> start_engine!() |> Engine.ensure()
+    assert {:ok, %{target: %{native: nil}}} = Engine.observe(config)
+    refute_received {:incus, "PUT", "/1.0/profiles/default", _, _}
+
+    path = Path.join(System.tmp_dir!(), "macus-bad-shim-#{System.unique_integer([:positive])}")
+    File.write!(path, "unverified")
+    on_exit(fn -> File.rm(path) end)
+    assert Native.prepare(ctx.config, path) == nil
+    assert {:ok, %{target: %{native: nil}}} = Engine.observe(ctx.config)
+  end
+
+  test "an ambiguous native project read or incomplete owned profile refuses readiness", ctx do
+    config = Map.put(ctx.config, :native_template, native_template(ctx.config))
+    engine = start_engine!(config)
+    put_world(ctx.world, &%{&1 | native_project: :unavailable})
+
+    assert {:error, :native_engine_not_ready} = Engine.ensure(engine)
+    assert State.load(ctx.state, ctx.uid) == {:ok, nil}
+
+    put_world(ctx.world, &%{&1 | native_project: nil})
+    assert {:ok, _} = Engine.ensure(engine)
+    assert {:ok, record} = State.load(ctx.state, ctx.uid)
+    assert {:ok, %{target: %{native: %NativeTarget{}}}} = Engine.observe(config)
+
+    project = Agent.get(ctx.world, & &1.native_project)
+    put_world(ctx.world, &%{&1 | native_project: :unavailable})
+    flush()
+    assert {:error, :native_engine_not_ready} = Engine.observe(config)
+    assert mutations() == []
+
+    put_world(ctx.world, &%{&1 | native_project: project, native_profile: @native_profile})
+    flush()
+    assert {:error, :native_engine_not_ready} = Engine.observe(config)
+    assert mutations() == []
+
+    incompatible =
+      put_in(@native_profile, ["devices"], %{
+        "root" => nil,
+        "eth0" => %{"type" => "nic", "network" => "incusbr0"}
+      })
+
+    put_world(ctx.world, &%{&1 | native_profile: incompatible})
+    assert {:error, :native_engine_not_ready} = Engine.observe(config)
+    assert mutations() == []
+    assert State.load(ctx.state, ctx.uid) == {:ok, record}
+  end
+
+  test "only eligible non-Compose creates without a platform override select native", ctx do
+    config = Map.put(ctx.config, :native_template, native_template(ctx.config))
+    assert {:ok, _} = config |> start_engine!() |> Engine.ensure()
+    assert {:ok, %{target: target, dialer: dialer}} = Engine.observe(config)
+    context = %DockerContext{identity: :fixture, target: target, dialer: dialer}
+    base = %{"Image" => "alpine:3.22"}
+    request = %{route: %{"path" => "/containers/create"}, body: base, query: "name=web"}
+
+    assert Macus.Docker.select_engine(context, request) == :native
+
+    for options <- [
+          %{"Labels" => %{"com.docker.compose.project" => "demo"}},
+          %{"labels" => %{"com.docker.compose.project" => ""}},
+          %{"AttachStdin" => true, "Tty" => true, "OpenStdin" => true},
+          %{"HostConfig" => %{"PortBindings" => %{"80/tcp" => [%{"HostPort" => "8080"}]}}},
+          %{"HostConfig" => %{"NetworkMode" => "project_default"}}
+        ] do
+      assert Macus.Docker.select_engine(context, %{request | body: Map.merge(base, options)}) ==
+               :nested
+    end
+
+    # The CLI translates DOCKER_DEFAULT_PLATFORM into a create query.
+    assert Macus.Docker.select_engine(context, %{
+             request
+             | query: "name=web&platform=linux%2Famd64"
+           }) ==
+             :nested
+
+    assert Macus.Docker.select_engine(context, %{request | route: %{"path" => "/networks/create"}}) ==
+             :nested
+
+    assert Macus.Docker.select_engine(%{context | target: %{target | native: nil}}, request) ==
+             :nested
+  end
+
+  defp native_template(config) do
+    {connection, context} = Engine.connection(config)
+
+    %NativeTarget{
+      client: %Incus{connection: connection, context: context, server: %Server{}},
+      init: %{
+        "aarch64" => %{
+          path: "/private/tmp/macus-fixture-native-init",
+          sha256: NativeTarget.digests()["aarch64"]
+        }
+      }
+    }
   end
 
   test "a repeat ensure changes nothing", ctx do

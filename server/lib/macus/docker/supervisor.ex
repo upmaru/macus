@@ -38,6 +38,9 @@ defmodule Macus.Docker.Supervisor do
       }
       |> Map.merge(Map.new(Keyword.take(env, [:incus_socket, :catalog, :shares, :dialer, :ttl])))
 
+    native = Macus.Docker.Native.prepare(config, Macus.NativeInit.path())
+    config = Map.put(config, :native_template, native)
+
     children = [
       {Registry, keys: :duplicate, name: Macus.Docker.registry()},
       {Macus.Docker.Readiness,
@@ -45,6 +48,8 @@ defmodule Macus.Docker.Supervisor do
       {Macus.Docker.Engine, config: config},
       {Macus.Docker.Revocation, registry: Macus.Docker.registry()}
     ]
+
+    children = if native, do: children ++ [Macus.Docker.Maintenance], else: children
 
     Supervisor.init(children, strategy: :one_for_one, max_restarts: 3, max_seconds: 5)
   end
