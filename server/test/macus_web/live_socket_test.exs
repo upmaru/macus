@@ -14,6 +14,9 @@ defmodule MacusWeb.LiveSocketTest do
   @revision String.duplicate("ab12", 10)
 
   setup context do
+    # Sockets of the previous test close asynchronously once its client
+    # connections are gone; every test starts with none open.
+    wait_until(fn -> Macus.Live.Sockets.count() == 0 end)
     root = DexFixtures.private_root!()
     on_exit(fn -> File.rm_rf!(root) end)
     {state_dir, uid} = AuthFixtures.state!(root)
@@ -331,8 +334,11 @@ defmodule MacusWeb.LiveSocketTest do
       on_exit(fn -> Application.put_env(:macus, Macus.Live, live) end)
       Application.put_env(:macus, Macus.Live, Keyword.put(live, :max_sockets, 2))
 
+      # Each socket holds its slot once its heartbeat is answered.
       {:ok, first} = live(context, token: context.token)
-      {:ok, _second} = live(context, identity: context.incus)
+      first = assert_channels!(first)
+      {:ok, second} = live(context, identity: context.incus)
+      assert_channels!(second)
       assert {:error, 403} = live(context, identity: context.incus, token: context.token)
 
       LiveClient.close(first)
@@ -462,7 +468,10 @@ defmodule MacusWeb.LiveSocketTest do
     end
 
     test "a socket that does not close is killed after the grace period", context do
-      {:ok, _ws} = live(context, identity: context.incus)
+      # The 101 comes before the socket process claims its slot; a heartbeat
+      # answered means it has.
+      {:ok, ws} = live(context, identity: context.incus)
+      assert_channels!(ws)
       [{pid, _}] = Macus.Live.Sockets.entries()
       :erlang.suspend_process(pid)
 
