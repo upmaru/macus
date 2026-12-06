@@ -20,6 +20,7 @@ defmodule Macus.Application do
           ] ++
             access_log_children(gateway) ++
             Macus.Auth.Streams.child_specs() ++
+            Macus.Live.child_specs() ++
             Macus.Proxy.child_specs() ++
             Macus.Incus.child_specs(gateway) ++
             dex_children(gateway) ++

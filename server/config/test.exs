@@ -18,3 +18,6 @@ config :phoenix,
 
 # Streams of revoked credentials close only when a test checks.
 config :macus, Macus.Auth.Streams, interval_ms: :manual
+
+# Live sockets of revoked certificates close only when a test sweeps.
+config :macus, Macus.Live, revocation_interval: :manual
