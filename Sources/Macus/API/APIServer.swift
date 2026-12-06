@@ -4,7 +4,10 @@ import Foundation
 public final class APIServer {
   private let control: UnixListener
   private let incus: UnixListener
-  public init(service: RuntimeService, paths: RuntimePaths) throws {
+  public convenience init(service: RuntimeService, paths: RuntimePaths) throws {
+    try self.init(service: service, paths: paths, eventsKeepAlive: .seconds(30))
+  }
+  init(service: RuntimeService, paths: RuntimePaths, eventsKeepAlive: Duration) throws {
     let routes = RuntimeRoutes(service: service)
     control = try UnixListener(path: paths.controlSocket) { socket in
       socket.timeout(seconds: 15)
@@ -12,6 +15,11 @@ public final class APIServer {
       do { request = try await SocketIO.run { try HTTPRequest.read(from: socket) } } catch {
         let response = HTTPResponse.error(error)
         _ = try? await SocketIO.run { try response.write(to: socket) }
+        return
+      }
+      if request.method == "GET", request.path == RuntimeEventsResponse.path {
+        await RuntimeEventsResponse.serve(
+          request, on: socket, service: service, keepAlive: eventsKeepAlive)
         return
       }
       let response = await routes.handle(request)

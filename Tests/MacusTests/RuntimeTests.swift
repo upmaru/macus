@@ -31,9 +31,18 @@ actor FakeVM: VirtualMachineDriver {
   func openStream(port: UInt32) async throws -> GuestStream {
     throw RuntimeError(.unavailable, "No stream in fake")
   }
+  var healthCalls = 0
+  var stopHandler: (@Sendable () async -> Void)?
   func health() async throws -> GuestHealth {
+    healthCalls += 1
     guard healthy, running else { throw RuntimeError(.unavailable, "Guest not healthy") }
     return GuestHealth(incusVersion: "test", apiExtensions: ["instance_oci"], kvm: kvm)
+  }
+  func onGuestStop(_ handler: @escaping @Sendable () async -> Void) async { stopHandler = handler }
+  /// The guest powers off on its own, as VZ reports through its delegate.
+  func stopOnItsOwn() async {
+    running = false
+    await stopHandler?()
   }
   func setHealthy(_ value: Bool) { healthy = value }
   func setRunning(_ value: Bool) { running = value }

@@ -11,7 +11,11 @@ public final class VirtualMachineController: NSObject, VirtualMachineDriver,
   private var activity: (any NSObjectProtocol)?
   private var connections: [UUID: VZVirtioSocketConnection] = [:]
   private let logger = Logger(subsystem: "com.upmaru.macus", category: "virtualization")
+  private var stopHandler: (@Sendable () async -> Void)?
   public override init() { super.init() }
+  public func onGuestStop(_ handler: @escaping @Sendable () async -> Void) async {
+    stopHandler = handler
+  }
   public func capabilities() async -> HostCapabilities { CapabilityDetector.detect() }
   public func start(configuration: RuntimeConfiguration, paths: RuntimePaths) async throws {
     guard machine == nil || machine?.state == .stopped || machine?.state == .error else {
@@ -123,12 +127,14 @@ public final class VirtualMachineController: NSObject, VirtualMachineDriver,
     closeConnections()
     machine = nil
     logger.info("Guest stopped")
+    if let stopHandler { Task { await stopHandler() } }
   }
   public func virtualMachine(_ virtualMachine: VZVirtualMachine, didStopWithError error: Error) {
     guard machine === virtualMachine else { return }
     closeConnections()
     machine = nil
     logger.error("Guest failed: \(error.localizedDescription, privacy: .public)")
+    if let stopHandler { Task { await stopHandler() } }
   }
   private func endActivity() {
     if let activity { ProcessInfo.processInfo.endActivity(activity) }

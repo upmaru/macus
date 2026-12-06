@@ -5,15 +5,16 @@ public actor RuntimeService {
   private let driver: any VirtualMachineDriver
   private let store: StateStore
   private var configuration: RuntimeConfiguration?
-  private var state: RuntimeState
-  private var lastError: String?
-  private var guestHealth: GuestHealth?
-  private var mutationActive = false
+  // Every field the events stream publishes queues a publish when it changes (`changed()`).
+  private var state: RuntimeState { didSet { changed() } }
+  private var lastError: String? { didSet { changed() } }
+  private var guestHealth: GuestHealth? { didSet { changed() } }
+  private var mutationActive = false { didSet { changed() } }
   private var generation: UInt64 = 0
   private var startingTask: Task<RuntimeStatus, Error>?
   private var startedAt: Date?
   private let logger = Logger(subsystem: "com.upmaru.macus", category: "runtime")
-  private var bootPhase: String?
+  private var bootPhase: String? { didSet { changed() } }
   private var bootExpectedReboot = false
   private var bootStartedAt: ContinuousClock.Instant?
   private let stallLimit: Duration
@@ -28,10 +29,10 @@ public actor RuntimeService {
   /// Reads the Incus inventory before and after an upgrade.
   private let inventorySource: any IncusInventory.Source
   /// The operation progress reports while a mutation runs, when it is not a plain start.
-  private var operation: String?
+  private var operation: String? { didSet { changed() } }
   /// Set while an upgrade reads its inventory baseline and replaces the root, so no client
   /// request changes what the comparison expects. Open client streams are tracked to be ended.
-  private var clientsClosed = false
+  private var clientsClosed = false { didSet { changed() } }
   private var clientStreams: [Int: SocketDescriptor] = [:]
   private var nextClientStream = 0
   /// Set when an interrupted upgrade could not be rolled back at daemon start: every
@@ -40,6 +41,17 @@ public actor RuntimeService {
   /// A failed upgrade whose new root could not be stopped. Every mutation is refused except an
   /// explicit forced stop, which rolls the upgrade back once the guest is down.
   private var unstoppedUpgrade: UpgradeJournal.Intent?
+  /// Readers of the events stream, the last line they were sent, and whether a publish is
+  /// queued. A publish runs as its own job on this actor, so the assignments one step makes
+  /// before it next suspends are sent as one line.
+  private var eventReaders: [Int: AsyncStream<RuntimeEvent>.Continuation] = [:]
+  private var nextEventReader = 0
+  private var lastPublished: RuntimeEvent.Published?
+  private var publishQueued = false
+  /// While a reader is connected, guest health is checked this often without a client read.
+  private let eventRefreshInterval: Duration
+  private var eventRefresh: Task<Void, Never>?
+  static let maximumEventReaders = 8
 
   public init(driver: any VirtualMachineDriver, store: StateStore) throws {
     try self.init(driver: driver, store: store, stallLimit: .seconds(300))
@@ -51,9 +63,11 @@ public actor RuntimeService {
     payloadRevision: String = EmbeddedGuestPayload.revision,
     macusPackage: String? = BuildIdentity.current.version,
     volume: any UpgradeVolume = HostVolume(), upgradeHook: UpgradeHook? = nil,
-    inventory: any IncusInventory.Source = RelayInventorySource()
+    inventory: any IncusInventory.Source = RelayInventorySource(),
+    eventRefreshInterval: Duration = .seconds(5)
   ) throws {
     self.driver = driver
+    self.eventRefreshInterval = eventRefreshInterval
     self.store = store
     self.stallLimit = stallLimit
     self.catalog = catalog
@@ -681,6 +695,81 @@ public actor RuntimeService {
       "The failed upgrade's new root was stopped and the previous root and configuration were restored; diagnostics are in backups/\(intent.backupId)/failed."
     return snapshot()
   }
+
+  // MARK: Events stream
+
+  /// `"open"` exactly when `openIncusStream()` would admit a client.
+  private var incusAccess: String {
+    state == .ready && guestHealth != nil && !clientsClosed ? "open" : "closed"
+  }
+
+  private func event() -> RuntimeEvent {
+    RuntimeEvent(progress: progress(), incusAccess: incusAccess)
+  }
+
+  /// Opens a reader of the events stream: the current status first, then one status for each
+  /// change of state, operation, phase, last error or Incus access. At most
+  /// `maximumEventReaders` are open at once; ending the iteration releases the reader.
+  public func openEvents() throws -> AsyncStream<RuntimeEvent> {
+    guard eventReaders.count < Self.maximumEventReaders else {
+      throw RuntimeError(.unavailable, "Too many runtime event readers")
+    }
+    // Statuses are whole, so a reader that falls behind needs only the latest ones.
+    let (stream, continuation) = AsyncStream<RuntimeEvent>.makeStream(
+      bufferingPolicy: .bufferingNewest(16))
+    nextEventReader += 1
+    let id = nextEventReader
+    let current = event()
+    if eventReaders.isEmpty { lastPublished = current.published }
+    eventReaders[id] = continuation
+    continuation.onTermination = { _ in Task { await self.closeEvents(id) } }
+    continuation.yield(current)
+    if eventRefresh == nil {
+      let interval = eventRefreshInterval
+      eventRefresh = Task {
+        while !Task.isCancelled {
+          try? await Task.sleep(for: interval)
+          guard !Task.isCancelled else { return }
+          await self.refresh()
+        }
+      }
+    }
+    return stream
+  }
+
+  private func closeEvents(_ id: Int) {
+    eventReaders[id] = nil
+    if eventReaders.isEmpty {
+      eventRefresh?.cancel()
+      eventRefresh = nil
+      lastPublished = nil
+    }
+  }
+
+  var eventReaderCount: Int { eventReaders.count }
+
+  private func changed() {
+    guard !eventReaders.isEmpty, !publishQueued else { return }
+    publishQueued = true
+    Task { self.publish() }
+  }
+
+  private func publish() {
+    publishQueued = false
+    let current = event()
+    guard current.published != lastPublished else { return }
+    lastPublished = current.published
+    for reader in eventReaders.values { reader.yield(current) }
+  }
+
+  /// Routes the driver's stop callbacks here, so a guest that stops on its own is reported
+  /// without a client read.
+  public func observeGuestStops() async {
+    await driver.onGuestStop { [weak self] in await self?.guestStopped() }
+  }
+
+  /// The transition a status read would make for a guest that stopped.
+  func guestStopped() async { await refresh() }
 
   public func openIncusStream() async throws -> GuestStream {
     guard state == .ready else { throw RuntimeError(.unavailable, "Incus is not ready") }

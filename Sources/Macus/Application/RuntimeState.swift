@@ -17,6 +17,43 @@ public struct RuntimeProgress: Codable, Sendable {
   public let lastError: String?
 }
 
+/// One line of the private `GET /v1/runtime/events` stream: the progress object plus whether
+/// Incus is open to clients. `incusAccess` is `"open"` only when the runtime is ready, guest
+/// health is known and no upgrade has closed client access; consumers decide whether Incus
+/// data can be current from it alone.
+public struct RuntimeEvent: Codable, Sendable {
+  public let progress: RuntimeProgress
+  public let incusAccess: String
+  private enum CodingKeys: String, CodingKey { case incusAccess }
+  public init(progress: RuntimeProgress, incusAccess: String) {
+    self.progress = progress
+    self.incusAccess = incusAccess
+  }
+  public init(from decoder: any Decoder) throws {
+    progress = try RuntimeProgress(from: decoder)
+    incusAccess = try decoder.container(keyedBy: CodingKeys.self).decode(
+      String.self, forKey: .incusAccess)
+  }
+  public func encode(to encoder: any Encoder) throws {
+    try progress.encode(to: encoder)
+    var container = encoder.container(keyedBy: CodingKeys.self)
+    try container.encode(incusAccess, forKey: .incusAccess)
+  }
+  /// The fields whose change is sent; elapsed time alone is not.
+  var published: Published {
+    Published(
+      state: progress.state, operation: progress.operation, phase: progress.phase,
+      lastError: progress.lastError, incusAccess: incusAccess)
+  }
+  struct Published: Equatable {
+    let state: RuntimeState
+    let operation: String?
+    let phase: String?
+    let lastError: String?
+    let incusAccess: String
+  }
+}
+
 public struct RuntimeStatus: Codable, Sendable {
   public let apiVersion: Int = 1
   public let state: RuntimeState

@@ -24,6 +24,7 @@ public enum Daemon {
         VirtualMachineController()
       }
     let service = try RuntimeService(driver: driver, store: StateStore(paths: paths))
+    await service.observeGuestStops()
     let server = try APIServer(service: service, paths: paths)
     let logger = Logger(subsystem: "com.upmaru.macus", category: "daemon")
     let presentation = HumanPresentation(streams: streams, environment: environment)

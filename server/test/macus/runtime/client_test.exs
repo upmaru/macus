@@ -81,6 +81,8 @@ defmodule Macus.Runtime.ClientTest do
 
     for {method, path, body, opts} <- [
           {"POST", "/1.0/instances", "", []},
+          # The events stream is read only by the runtime observer, never by a request.
+          {"GET", "/v1/runtime/events", "", []},
           {"GET", "/v1/runtime/status\r\nX: injected", "", []},
           {"POST", "/v1/runtime/create", :binary.copy("x", 1_048_577), []},
           {"GET", "/v1/runtime/status", "", [timeout_ms: 0]},
