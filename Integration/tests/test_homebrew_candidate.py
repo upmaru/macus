@@ -2,6 +2,7 @@
 import argparse
 import contextlib
 import io
+import hashlib
 import importlib.util
 import json
 import os
@@ -17,7 +18,22 @@ candidate = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(candidate)
 
 LOCK = ('%{\n  "opsmaru_incus": {:hex, :opsmaru_incus, "0.2.4", "' + "1" * 64 + '", [:mix], '
-        '[{:mint, "~> 1.6", [hex: :mint, repo: "hexpm", optional: false]}], "hexpm", "' + "2" * 64 + '"},\n}\n')
+        '[{:mint, "~> 1.6", [hex: :mint, repo: "hexpm", optional: false]}], "hexpm", "' + "2" * 64 + '"},\n'
+        '  "opsmaru_containers": {:hex, :opsmaru_containers, "0.4.0", "' + "4" * 64 + '", [:mix], '
+        '[], "hexpm", "' + "5" * 64 + '"},\n}\n')
+SHIM = b"\x7fELF\x02\x01\x01" + bytes(9) + b"\x02\x00\xb7\x00"
+CONTAINERS = {"version": "0.4.0", "checksum": "5" * 64, "init_shim": {
+    "file": "native_init/init-linux-arm64", "target": "linux/arm64", "sha256": hashlib.sha256(SHIM).hexdigest(),
+}}
+
+
+def write_shim(release):
+    shim = release / "lib/macus-0.1.0/priv" / CONTAINERS["init_shim"]["file"]
+    shim.parent.mkdir(parents=True, exist_ok=True)
+    shim.write_bytes(SHIM)
+    shim.chmod(0o755)
+    return shim
+
 
 
 class CandidateTests(unittest.TestCase):
@@ -44,6 +60,7 @@ class CandidateTests(unittest.TestCase):
             commit = candidate.run(["git", "rev-parse", "HEAD"], cwd=repo)
             release = root / "server-build/libexec/macus"
             (release / f"lib/opsmaru_incus-{library}").mkdir(parents=True)
+            write_shim(release)
             (release / "bin").mkdir()
             (release / "bin/macus").write_text("#!/bin/sh\necho macus 0.1.0\n")
             (release / "macus-build.json").write_text(json.dumps({
@@ -51,6 +68,7 @@ class CandidateTests(unittest.TestCase):
                 "opsmaru_incus": {"version": library, "checksum": "2" * 64,
                                   "cassette": {"file": f"opsmaru_incus-{library}.tama-cassette",
                                                "sha256": "3" * 64}},
+                "opsmaru_containers": CONTAINERS,
                 "erts": {"version": "15.2.7.12", "target": "aarch64-apple-darwin"},
                 "distribution": "none"}))
             return release
@@ -86,6 +104,7 @@ class CandidateTests(unittest.TestCase):
             # The library is recorded by its own version and checksum, not the Macus commit.
             self.assertEqual(release["opsmaru_incus"]["version"], "0.2.4")
             self.assertEqual(release["opsmaru_incus"]["checksum"], "2" * 64)
+            self.assertEqual(release["opsmaru_containers"], CONTAINERS)
             self.assertFalse((root / "server-build").exists())
             names = candidate.run(["tar", "-tzf", str(archive)]).splitlines()
             self.assertIn(f"macus-server-{data['version']}/macus-build.json", names)
@@ -119,8 +138,10 @@ class CandidateTests(unittest.TestCase):
             prefix = Path(directory) / "keg"
             release = prefix / "libexec/macus"
             (release / "lib/opsmaru_incus-0.2.4").mkdir(parents=True)
+            (release / "lib/opsmaru_containers-0.4.0").mkdir()
             record = {"schema_version": 1, "version": "0.1.0", "revision": data["source_commit"],
-                      "opsmaru_incus": data["server_release"]["opsmaru_incus"]}
+                      "opsmaru_incus": data["server_release"]["opsmaru_incus"],
+                      "opsmaru_containers": CONTAINERS}
             (release / "macus-build.json").write_text(json.dumps(record))
             identity = ("0.1.0", data["source_commit"])
 
@@ -245,8 +266,9 @@ class CandidateTests(unittest.TestCase):
         release = folder / "libexec/macus"
         for name in ("erts-15.2.7.12/bin", "lib/opsmaru_incus-0.2.4", "lib/tama_dex-0.1.0",
                      "lib/exqlite-0.43.0", "lib/teals-0.1.0/priv/native", "lib/macus-0.1.0/priv/cassettes",
-                     "releases/0.1.0"):
+                     "lib/opsmaru_containers-0.4.0", "releases/0.1.0"):
             (release / name).mkdir(parents=True)
+        write_shim(release)
         nif = "libteals_nif-v0.1.0-nif-2.17-aarch64-apple-darwin.so"
         (release / "lib/teals-0.1.0/priv/native" / nif).write_bytes(b"nif")
         for tool in ("erl", "beam.smp"):
@@ -260,6 +282,7 @@ class CandidateTests(unittest.TestCase):
         manifest = {"macus_version": "0.1.0", "server_release": {
             "erts": {"version": "15.2.7.12"}, "tama_dex": {"version": "0.1.0"}, "exqlite": {"version": "0.43.0"},
             "teals": {"version": "0.1.0", "nif": {"file": nif}},
+            "opsmaru_containers": CONTAINERS,
             "opsmaru_incus": {"version": "0.2.4", "cassette": {"file": cassette.name, "sha256": candidate.digest(cassette)}}}}
         return release, manifest
 
@@ -267,7 +290,11 @@ class CandidateTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             release, manifest = self.bundled(Path(directory))
             candidate.release_contents(release, manifest)
+        shim_file = Path("lib/macus-0.1.0/priv/native_init/init-linux-arm64")
         changes = {
+            "missing shim": lambda release: (release / shim_file).unlink(),
+            "unlisted shim": lambda release: (release / shim_file).write_bytes(SHIM + b"changed"),
+            "extra shim": lambda release: (release / shim_file.with_name("other")).write_bytes(SHIM),
             "ERTS": lambda release: (release / "erts-15.2.7.11").mkdir(),
             "launcher": lambda release: (release / "erts-15.2.7.12/bin/beam.smp").chmod(0o644),
             "library": lambda release: (release / "lib/tama_dex-0.0.9").mkdir(),

@@ -207,6 +207,11 @@ test "$(plutil -extract version raw -o - "$manifest")" = \
 test "$(plutil -extract opsmaru_incus.version raw -o - "$manifest")" = "$locked"
 test "$(plutil -extract opsmaru_incus.cassette.sha256 raw -o - "$manifest")" = \
   "$(cut -d ' ' -f 1 "$cassettes/$name.sha256")"
+shim="$prefix/libexec/macus/lib/macus-$(plutil -extract version raw -o - "$manifest")/priv/native_init/init-linux-arm64"
+test -x "$shim"
+test "$(shasum -a 256 "$shim" | cut -d ' ' -f 1)" = \
+  "$(plutil -extract opsmaru_containers.init_shim.sha256 raw -o - "$manifest")"
+test "$(plutil -extract opsmaru_containers.init_shim.target raw -o - "$manifest")" = linux/arm64
 test -x "$prefix/libexec/macus/bin/macus"
 ls -d "$prefix"/libexec/macus/erts-* >/dev/null
 test -z "$(ls -A "$prefix/libexec" | grep -v '^macus$' || true)"
@@ -236,6 +241,15 @@ tampered
 rm -f "$work/tampered"/lib/macus-*/priv/cassettes/*
 chmod 444 "$work/tampered/macus-build.json"
 refused "$work/empty" "pinned opsmaru_incus $locked cassette" --prefix "$work/empty" --release "$work/tampered"
+
+tampered
+rm -f "$work/tampered"/lib/macus-*/priv/native_init/init-linux-arm64
+chmod 444 "$work/tampered/macus-build.json"
+refused "$work/empty" 'recorded Linux ARM64 native init shim' --prefix "$work/empty" --release "$work/tampered"
+tampered
+printf 'changed' >> "$work/tampered"/lib/macus-*/priv/native_init/init-linux-arm64
+chmod 444 "$work/tampered/macus-build.json"
+refused "$work/empty" 'recorded Linux ARM64 native init shim' --prefix "$work/empty" --release "$work/tampered"
 
 # A refused reinstall leaves the existing installation as it was.
 installed_before=$(shasum -a 256 "$prefix/bin/macus" "$manifest")

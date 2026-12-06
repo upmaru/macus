@@ -29,10 +29,29 @@ defmodule Macus.Release do
       an ARM64 Mach-O. `rustler_precompiled` fetched it at compile time
       from the teals GitHub release and checked it against the checksums
       in the Hex package, which the locked package checksum covers;
+    * the Linux ARM64 native init shim is built from the locked
+      `opsmaru_containers` sources and matches the library's SHA-256;
     * `releases/<vsn>/env.sh` turns Erlang distribution off
       (`rel/env.sh.eex`).
   """
 
+  alias Macus.NativeInit
+
+  @go_version "go1.25.14"
+  @go_env [
+    {"CGO_ENABLED", "0"},
+    {"GOOS", "linux"},
+    {"GOARCH", "arm64"},
+    {"GOARM64", "v8.0"},
+    {"GO111MODULE", "on"},
+    {"GOEXPERIMENT", ""},
+    {"GOTOOLCHAIN", "local"},
+    {"GOROOT", nil},
+    {"GOENV", "off"},
+    {"GOWORK", "off"},
+    {"GOFLAGS", ""},
+    {"GOPROXY", "off"}
+  ]
   @manifest "macus-build.json"
   @distribution "export RELEASE_DISTRIBUTION=none"
   @target "aarch64-apple-darwin"
@@ -76,6 +95,58 @@ defmodule Macus.Release do
     end
   end
 
+  @doc "Builds the native guest shim from the locked Hex package in the assembled release."
+  @spec bundle_native_init(Mix.Release.t()) :: Mix.Release.t()
+  def bundle_native_init(%{path: path} = release) do
+    %{version: version} = Macus.Build.locked(:opsmaru_containers)
+    source = Path.join([path, "lib", "opsmaru_containers-#{version}", "priv", "native_init"])
+
+    with :ok <- library(path, :opsmaru_containers),
+         {:ok, file} <- native_init_path(path),
+         :ok <- File.mkdir_p(Path.dirname(file)),
+         :ok <- build_native_init(source, file),
+         {:ok, _record} <- native_init(path, NativeInit.sha256()) do
+      release
+    else
+      {:error, reason} -> Mix.raise("Could not bundle the native init shim: #{reason}")
+    end
+  end
+
+  defp build_native_init(source, file) do
+    args = ["build", "-trimpath", "-buildvcs=false", "-ldflags=-s -w -buildid=", "-o", file, "."]
+
+    with {:ok, go} <- pinned_go(),
+         :ok <- go_version(go) do
+      case System.cmd(go, args, cd: source, env: @go_env, stderr_to_stdout: true) do
+        {_, 0} -> :ok
+        {output, status} -> {:error, "Go exited #{status}: #{String.trim(output)}"}
+      end
+    end
+  end
+
+  defp pinned_go do
+    executable =
+      if mise = System.find_executable("mise") do
+        case System.cmd(mise, ["where", "go"], stderr_to_stdout: true) do
+          {directory, 0} -> Path.join([String.trim(directory), "bin", "go"])
+          _ -> nil
+        end
+      else
+        System.find_executable("go")
+      end
+
+    if executable && File.regular?(executable),
+      do: {:ok, executable},
+      else: {:error, "Go #{@go_version} is required. Run 'mise install go'."}
+  end
+
+  defp go_version(go) do
+    case System.cmd(go, ["version"], env: @go_env, stderr_to_stdout: true) do
+      {"go version #{@go_version} " <> _, 0} -> :ok
+      _ -> {:error, "Go must be version #{@go_version}"}
+    end
+  end
+
   @doc "Release step: verifies the release, then writes the build manifest (0444)."
   @spec write_manifest(Mix.Release.t() | map(), keyword()) :: Mix.Release.t() | map()
   def write_manifest(%{path: path} = release, opts \\ []) do
@@ -96,7 +167,8 @@ defmodule Macus.Release do
   @doc """
   Verifies the assembled release at `path`. Returns what the manifest
   records, or `{:error, message}`. `:architecture` overrides the build
-  host's `system_architecture` (for tests).
+  host's `system_architecture` and `:native_init_sha256` overrides the listed
+  digest for synthetic test fixtures.
   """
   @spec verify(String.t(), keyword()) ::
           {:ok,
@@ -104,6 +176,7 @@ defmodule Macus.Release do
              cassette_sha256: String.t(),
              nif_sha256: String.t(),
              teals_nif: %{file: String.t(), sha256: String.t()},
+             native_init: %{file: String.t(), sha256: String.t(), target: String.t()},
              erts: String.t(),
              target: String.t()
            }}
@@ -114,6 +187,8 @@ defmodule Macus.Release do
         to_string(:erlang.system_info(:system_architecture))
       end)
 
+    native_init_sha256 = Keyword.get_lazy(opts, :native_init_sha256, &NativeInit.sha256/0)
+
     with :ok <- target(architecture),
          :ok <- revision(),
          {:ok, erts} <- erts(path),
@@ -123,12 +198,15 @@ defmodule Macus.Release do
          {:ok, nif} <- nif(path),
          :ok <- library(path, :teals),
          {:ok, teals_nif} <- teals_nif(path),
+         :ok <- library(path, :opsmaru_containers),
+         {:ok, native_init} <- native_init(path, native_init_sha256),
          :ok <- distribution(path) do
       {:ok,
        %{
          cassette_sha256: cassette,
          nif_sha256: nif,
          teals_nif: teals_nif,
+         native_init: native_init,
          erts: erts,
          target: @target
        }}
@@ -223,6 +301,43 @@ defmodule Macus.Release do
       _ ->
         {:error,
          "teals #{version}'s priv/native must hold only its #{@target} NIF (libteals_nif-v#{version}-nif-*-#{@target}.so)"}
+    end
+  end
+
+  defp native_init_path(path) do
+    case matching(Path.join(path, "lib"), "macus-") do
+      {:ok, [app]} -> {:ok, Path.join([path, "lib", app, "priv", NativeInit.relative_path()])}
+      _ -> {:error, "lib/ must hold exactly one Macus server application"}
+    end
+  end
+
+  defp native_init(path, expected) do
+    with {:ok, file} <- native_init_path(path),
+         name = Path.basename(file),
+         {:ok, %File.Stat{type: :directory}} <- File.lstat(Path.dirname(file)),
+         {:ok, [^name]} <- File.ls(Path.dirname(file)),
+         {:ok, %File.Stat{type: :regular, mode: mode}} <- File.lstat(file),
+         true <- Bitwise.band(mode, 0o111) != 0 do
+      verify_init_file(file, expected)
+    else
+      _ ->
+        {:error,
+         "it must bundle only the executable native init shim #{NativeInit.relative_path()}"}
+    end
+  end
+
+  defp verify_init_file(file, expected) do
+    case File.open(file, [:read, :binary], &IO.binread(&1, 20)) do
+      {:ok, <<0x7F, "ELF", 2, 1, 1, _::binary-9, 2::little-16, 183::little-16>>} ->
+        if sha256(file) == expected do
+          {:ok,
+           %{file: NativeInit.relative_path(), sha256: expected, target: NativeInit.target()}}
+        else
+          {:error, "the native init shim SHA-256 is not listed by the locked opsmaru_containers"}
+        end
+
+      _ ->
+        {:error, "the native init shim must be a Linux ARM64 ELF executable"}
     end
   end
 

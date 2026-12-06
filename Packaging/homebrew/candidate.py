@@ -150,13 +150,14 @@ def load(root):
     return root, data
 
 
-def locked_opsmaru_incus(lock):
+def locked_library(lock, name):
     """The locked version and outer (last) checksum, as Macus.Build reads them."""
+    entry = rf'\s*"{name}": \{{:hex, :{name}, "([^"]+)", .*"([0-9a-f]{{64}})"\}},?$'
     for line in lock.splitlines():
-        found = re.match(r'\s*"opsmaru_incus": \{:hex, :opsmaru_incus, "([^"]+)", .*"([0-9a-f]{64})"\},?$', line)
+        found = re.match(entry, line)
         if found:
             return {"version": found.group(1), "checksum": found.group(2)}
-    raise ValueError("server/mix.lock does not lock opsmaru_incus from Hex")
+    raise ValueError(f"server/mix.lock does not lock {name} from Hex")
 
 
 def build_release(repo, root, cassette):
@@ -173,9 +174,11 @@ def server_record(release, commit, macus_version, locked):
     record = json.loads((release / "macus-build.json").read_text())
     if record.get("schema_version") != 1 or (record.get("version"), record.get("revision")) != (macus_version, commit):
         raise ValueError(f"The server release is not Macus {macus_version} ({commit})")
-    library = record.get("opsmaru_incus", {})
-    if {"version": library.get("version"), "checksum": library.get("checksum")} != locked:
-        raise ValueError(f"The server release does not bundle the locked opsmaru_incus {locked['version']}")
+    for name, expected in locked.items():
+        library = record.get(name, {})
+        if {"version": library.get("version"), "checksum": library.get("checksum")} != expected:
+            raise ValueError(f"The server release does not bundle the locked {name} {expected['version']}")
+    verify_native_init(release, macus_version, record["opsmaru_containers"].get("init_shim", {}))
     if record.get("distribution") != "none":
         raise ValueError("The server release does not keep distribution off")
     return record
@@ -201,7 +204,8 @@ def prepare(output, repo=ROOT, stamp=None, cassette=None):
     if not found:
         raise ValueError("server/mix.exs records no package version")
     macus_version = found.group(1)
-    locked = locked_opsmaru_incus(run(["git", "show", f"{commit}:server/mix.lock"], cwd=repo))
+    lock = run(["git", "show", f"{commit}:server/mix.lock"], cwd=repo)
+    locked = {name: locked_library(lock, name) for name in ("opsmaru_incus", "opsmaru_containers")}
     # The release from this commit, archived as the formula's server-release resource.
     built = build_release(repo, root, cassette)
     record = server_record(built, commit, macus_version, locked)
@@ -216,7 +220,8 @@ def prepare(output, repo=ROOT, stamp=None, cassette=None):
                 "source_file": source.name, "source_url": source.as_uri(),
                 "source_sha256": digest(source),
                 "server_release": {"file": release.name, "url": release.as_uri(), "sha256": digest(release),
-                                   "opsmaru_incus": record["opsmaru_incus"], "tama_dex": record.get("tama_dex"),
+                                   "opsmaru_incus": record["opsmaru_incus"],
+                                   "opsmaru_containers": record["opsmaru_containers"], "tama_dex": record.get("tama_dex"),
                                    "exqlite": record.get("exqlite"), "teals": record.get("teals"),
                                    "erts": record.get("erts")},
                 "bottle_root": root.as_uri(),
@@ -277,9 +282,10 @@ def verify_package(prefix, manifest, opt=None):
     record = json.loads((release / "macus-build.json").read_text())
     if (record.get("version"), record.get("revision")) != identity:
         raise ValueError("The installed server release is not the candidate's Macus build")
-    expected = manifest["server_release"]["opsmaru_incus"]
-    if record.get("opsmaru_incus") != expected or not (release / f"lib/opsmaru_incus-{expected['version']}").is_dir():
-        raise ValueError("The installed server release does not bundle the recorded opsmaru_incus")
+    for name in ("opsmaru_incus", "opsmaru_containers"):
+        expected = manifest["server_release"][name]
+        if record.get(name) != expected or not (release / f"lib/{name}-{expected['version']}").is_dir():
+            raise ValueError(f"The installed server release does not bundle the recorded {name}")
     launcher = (opt or prefix) / "libexec/macus/bin/macus"
     if run([str(launcher), "version"], cwd=release) != f"macus {manifest['macus_version']}":
         raise ValueError("The installed server release launcher failed")
@@ -294,13 +300,14 @@ def release_contents(release, manifest):
             os.access(release / erts[0] / "bin" / tool, os.X_OK) for tool in ("erl", "beam.smp")):
         raise ValueError("The installed server release does not bundle exactly the recorded ERTS")
     libraries = sorted(entry.name for entry in (release / "lib").iterdir())
-    for name in ("opsmaru_incus", "tama_dex", "exqlite", "teals"):
+    for name in ("opsmaru_incus", "opsmaru_containers", "tama_dex", "exqlite", "teals"):
         if [entry for entry in libraries if entry.startswith(name + "-")] != [f"{name}-{recorded[name]['version']}"]:
             raise ValueError(f"The installed server release does not bundle exactly the locked {name}")
     # teals' NIF by name: Homebrew may relink and re-sign it (`verify_payload` checks its content).
     native = release / f"lib/teals-{recorded['teals']['version']}/priv/native"
     if not native.is_dir() or sorted(entry.name for entry in native.iterdir()) != [recorded["teals"]["nif"]["file"]]:
         raise ValueError("The installed server release does not bundle only the recorded teals NIF")
+    verify_native_init(release, manifest["macus_version"], recorded["opsmaru_containers"]["init_shim"])
     cassette = recorded["opsmaru_incus"]["cassette"]
     folder = release / f"lib/macus-{manifest['macus_version']}/priv/cassettes"
     if (sorted(entry.name for entry in folder.iterdir()) != [cassette["file"]]
@@ -311,6 +318,24 @@ def release_contents(release, manifest):
     env = release / f"releases/{manifest['macus_version']}/env.sh"
     if "export RELEASE_DISTRIBUTION=none" not in env.read_text().splitlines():
         raise ValueError("The installed server release does not keep distribution off")
+
+
+def verify_native_init(release, version, record):
+    """The Linux guest binary is never a candidate for Mach-O relinking."""
+    priv = release / f"lib/macus-{version}/priv"
+    folder = priv / "native_init"
+    shim = folder / "init-linux-arm64"
+    mismatch = "The server release does not bundle the recorded Linux ARM64 native init shim"
+    if (record.get("file") != "native_init/init-linux-arm64" or record.get("target") != "linux/arm64"
+            or folder.is_symlink() or not folder.is_dir()
+            or {entry.name for entry in folder.iterdir()} != {shim.name}
+            or shim.is_symlink() or not shim.is_file() or not os.access(shim, os.X_OK)):
+        raise ValueError(mismatch)
+    with shim.open("rb") as handle:
+        header = handle.read(20)
+    if (header[:7] != b"\x7fELF\x02\x01\x01" or header[16:20] != b"\x02\x00\xb7\x00"
+            or digest(shim) != record.get("sha256")):
+        raise ValueError(mismatch)
 
 
 def macho_files(root):

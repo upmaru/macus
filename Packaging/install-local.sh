@@ -3,8 +3,9 @@
 #   prefix/bin/macus           the entitled Swift executable
 #   prefix/libexec/macus/      the matching bundled-ERTS server release
 # Both are built, staged and verified before anything in the prefix changes.
-# Requires Swift, and Elixir/Erlang (through mise when available) unless
-# --release names an already assembled release. A release built here bundles
+# Requires Swift and, unless using a prebuilt release, pinned Elixir/Erlang
+# and Go (through mise when available).
+# A release built here bundles
 # the opsmaru_incus cassette for the version server/mix.lock locks: it is
 # downloaded from that upmaru/opsmaru-incus GitHub Release (or taken from
 # --cassette, beside its .sha256), and its hash and attestation are verified
@@ -102,6 +103,12 @@ locked=$(sed -n 's/.*"opsmaru_incus": {:hex, :opsmaru_incus, "\([^"]*\)".*/\1/p'
 if ! printf '%s' "$locked" | grep -Eq '^[0-9A-Za-z.+_-]{1,64}$'; then
   fail "server/mix.lock does not lock opsmaru_incus from Hex"
 fi
+containers_lock=$(sed -nE 's/^ *"opsmaru_containers": \{:hex, :opsmaru_containers, "([0-9A-Za-z.+_-]{1,64})", .*"([0-9a-f]{64})"\},?$/\1:\2/p' server/mix.lock)
+if [ -z "$containers_lock" ]; then
+  fail "server/mix.lock does not lock opsmaru_containers from Hex"
+fi
+containers_version=${containers_lock%:*}
+containers_checksum=${containers_lock#*:}
 cassette_name="opsmaru_incus-$locked.tama-cassette"
 
 sha256() {
@@ -194,7 +201,7 @@ if [ -z "$release" ]; then
   elif command -v mix >/dev/null 2>&1; then
     set -- mix
   else
-    fail "Building the Macus server release requires Elixir and Erlang; run 'mise install' (see docs/development.md) or pass --release"
+    fail "Building the Macus server release requires Elixir, Erlang and pinned Go. Run 'mise install' (see docs/development.md) or pass --release."
   fi
 elif [ -L "$release" ] || [ ! -d "$release" ]; then
   fail "Refusing --release $release: it is not a release directory"
@@ -301,6 +308,24 @@ verify_release() {
      { [ -n "$pin" ] && [ "$recorded" != "$pin" ]; }; then
     fail "Refusing a server release that does not bundle the pinned opsmaru_incus $locked cassette: $dir"
   fi
+  if [ "$(field opsmaru_containers.version "$manifest")" != "$containers_version" ] ||
+     [ "$(field opsmaru_containers.checksum "$manifest")" != "$containers_checksum" ] ||
+     [ "$(cd "$dir/lib" && ls -d opsmaru_containers-* 2>/dev/null)" != "opsmaru_containers-$containers_version" ] ||
+     [ ! -f "$dir/lib/opsmaru_containers-$containers_version/ebin/opsmaru_containers.app" ]; then
+    fail "Refusing a server release that does not bundle the pinned opsmaru_containers $containers_version: $dir"
+  fi
+  shim_dir="$dir/lib/macus-$version/priv/native_init"
+  shim="$shim_dir/init-linux-arm64"
+  shim_sha256=$(field opsmaru_containers.init_shim.sha256 "$manifest")
+  if [ "$(field opsmaru_containers.init_shim.file "$manifest")" != native_init/init-linux-arm64 ] ||
+     [ "$(field opsmaru_containers.init_shim.target "$manifest")" != linux/arm64 ] ||
+     [ -L "$shim_dir" ] || [ ! -d "$shim_dir" ] || [ "$(ls -A "$shim_dir")" != init-linux-arm64 ] ||
+     [ -L "$shim" ] || [ ! -f "$shim" ] || [ ! -x "$shim" ] ||
+     [ "$(od -An -tx1 -N7 "$shim" | tr -d '[:space:]')" != 7f454c46020101 ] ||
+     [ "$(od -An -tx1 -j16 -N4 "$shim" | tr -d '[:space:]')" != 0200b700 ] ||
+     [ "$(sha256 "$shim")" != "$shim_sha256" ]; then
+    fail "Refusing a server release without its recorded Linux ARM64 native init shim: $dir"
+  fi
   erts=$(cd "$dir" && ls -d erts-* 2>/dev/null || true)
   if [ "$(printf '%s\n' "$erts" | grep -c .)" -ne 1 ] || [ ! -x "$dir/$erts/bin/erl" ] ||
      [ -L "$dir/bin/macus" ] || [ ! -x "$dir/bin/macus" ]; then
@@ -356,5 +381,5 @@ if [ -n "$old_executable" ]; then
 fi
 
 echo "Installed macus $version ($revision) into $prefix/bin and its server release into $prefix/libexec/macus"
-echo "Local source installation requires Swift and Elixir/Erlang. These ad-hoc signatures are not notarized."
+echo "Local source installation requires Swift, Elixir/Erlang and pinned Go. These ad-hoc signatures are not notarized."
 echo "Runtime state was not modified. Launchd installation remains explicit."

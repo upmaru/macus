@@ -9,6 +9,7 @@ defmodule Macus.ReleaseTest do
   @arm64 <<0xCF, 0xFA, 0xED, 0xFE, 0x0C, 0x00, 0x00, 0x01>> <> :binary.copy(<<0>>, 24)
   @x86_64 <<0xCF, 0xFA, 0xED, 0xFE, 0x07, 0x00, 0x00, 0x01>> <> :binary.copy(<<0>>, 24)
   @cassette "fixture cassette bytes"
+  @native_init <<0x7F, "ELF", 2, 1, 1, 0::72, 2::little-16, 183::little-16, "fixture shim">>
 
   setup do
     previous = Application.get_env(:macus, Macus.Build)
@@ -34,11 +35,13 @@ defmodule Macus.ReleaseTest do
     lib = Path.join(dir, "lib")
     write(Path.join([dir, "erts-15.2.7.12", "bin", "beam.smp"]), @arm64)
 
-    for name <- [:opsmaru_incus, :tama_dex, :teals] do
+    for name <- [:opsmaru_incus, :opsmaru_containers, :tama_dex, :teals] do
       write(Path.join([lib, "#{name}-#{Macus.Build.locked(name).version}", "ebin", "x"]), "")
     end
 
     write(teals_nif_path(dir), @arm64)
+    write(native_init_path(dir), @native_init)
+    File.chmod!(native_init_path(dir), 0o755)
 
     write(
       Path.join([lib, "macus-0.1.0", "priv", "cassettes", Macus.Build.cassette_file()]),
@@ -75,6 +78,9 @@ defmodule Macus.ReleaseTest do
 
   defp teals_nif_path(dir), do: Path.join(teals_native(dir), teals_nif_name())
 
+  defp native_init_path(dir),
+    do: Path.join([dir, "lib", "macus-0.1.0", "priv", Macus.NativeInit.relative_path()])
+
   defp cassette_path(dir),
     do: Path.join([dir, "lib", "macus-0.1.0", "priv", "cassettes", Macus.Build.cassette_file()])
 
@@ -85,7 +91,8 @@ defmodule Macus.ReleaseTest do
 
   defp sha256(data), do: :crypto.hash(:sha256, data) |> Base.encode16(case: :lower)
 
-  defp verify(dir), do: Macus.Release.verify(dir, architecture: @arch)
+  defp verify_opts, do: [architecture: @arch, native_init_sha256: sha256(@native_init)]
+  defp verify(dir), do: Macus.Release.verify(dir, verify_opts())
 
   test "a complete release is verified and the manifest records it", ctx do
     assert {:ok, bundle} = verify(ctx.dir)
@@ -94,6 +101,11 @@ defmodule Macus.ReleaseTest do
              cassette_sha256: ctx.pin,
              nif_sha256: sha256(@arm64),
              teals_nif: %{file: teals_nif_name(), sha256: sha256(@arm64)},
+             native_init: %{
+               file: "native_init/init-linux-arm64",
+               target: "linux/arm64",
+               sha256: sha256(@native_init)
+             },
              erts: "15.2.7.12",
              target: "aarch64-apple-darwin"
            }
@@ -102,6 +114,7 @@ defmodule Macus.ReleaseTest do
     tama_dex = Macus.Build.locked(:tama_dex)
     exqlite = Macus.Build.locked(:exqlite)
     teals = Macus.Build.locked(:teals)
+    containers = Macus.Build.locked(:opsmaru_containers)
 
     assert Macus.Build.manifest(bundle) == %{
              "schema_version" => 1,
@@ -111,6 +124,15 @@ defmodule Macus.ReleaseTest do
                "version" => identity.opsmaru_incus.version,
                "checksum" => identity.opsmaru_incus.checksum,
                "cassette" => %{"file" => Macus.Build.cassette_file(), "sha256" => ctx.pin}
+             },
+             "opsmaru_containers" => %{
+               "version" => containers.version,
+               "checksum" => containers.checksum,
+               "init_shim" => %{
+                 "file" => "native_init/init-linux-arm64",
+                 "target" => "linux/arm64",
+                 "sha256" => sha256(@native_init)
+               }
              },
              "tama_dex" => %{"version" => tama_dex.version, "checksum" => tama_dex.checksum},
              "exqlite" => %{
@@ -128,7 +150,7 @@ defmodule Macus.ReleaseTest do
            }
 
     # Recorded versions are the loaded, locked dependencies.
-    for name <- [:opsmaru_incus, :tama_dex, :exqlite, :teals] do
+    for name <- [:opsmaru_incus, :opsmaru_containers, :tama_dex, :exqlite, :teals] do
       assert Macus.Build.locked(name).version == to_string(Application.spec(name, :vsn))
     end
   end
@@ -140,12 +162,52 @@ defmodule Macus.ReleaseTest do
 
     release = %{path: ctx.dir}
 
-    assert Macus.Release.write_manifest(release, architecture: @arch) == release
+    assert Macus.Release.write_manifest(release, verify_opts()) == release
 
     file = Path.join(ctx.dir, "macus-build.json")
     {:ok, bundle} = verify(ctx.dir)
     assert Jason.decode!(File.read!(file)) == Macus.Build.manifest(bundle)
     assert File.stat!(file).mode |> Bitwise.band(0o777) == 0o444
+  end
+
+  test "the release refuses a missing, extra, linked or non-executable init shim", ctx do
+    path = native_init_path(ctx.dir)
+    File.chmod!(path, 0o644)
+    assert {:error, message} = verify(ctx.dir)
+    assert message =~ "executable native init shim"
+
+    File.rm!(path)
+    assert {:error, message} = verify(ctx.dir)
+    assert message =~ "executable native init shim"
+
+    elsewhere = Path.join(ctx.dir, "shim")
+    write(elsewhere, @native_init)
+    File.chmod!(elsewhere, 0o755)
+    File.ln_s!(elsewhere, path)
+    assert {:error, message} = verify(ctx.dir)
+    assert message =~ "executable native init shim"
+
+    File.rm!(path)
+    File.cp!(elsewhere, path)
+    File.chmod!(path, 0o755)
+    write(Path.join(Path.dirname(path), "extra"), "")
+    assert {:error, message} = verify(ctx.dir)
+    assert message =~ "executable native init shim"
+  end
+
+  test "the init shim requires Linux ARM64 and the digest listed by the library", ctx do
+    path = native_init_path(ctx.dir)
+    File.write!(path, @arm64)
+    assert {:error, message} = verify(ctx.dir)
+    assert message =~ "Linux ARM64 ELF executable"
+
+    File.write!(path, @native_init <> "changed")
+    assert {:error, message} = verify(ctx.dir)
+    assert message =~ "SHA-256 is not listed"
+
+    File.write!(path, @native_init)
+    assert {:error, message} = Macus.Release.verify(ctx.dir, architecture: @arch)
+    assert message =~ "SHA-256 is not listed"
   end
 
   test "a build without a valid source revision assembles no manifest", ctx do
@@ -155,7 +217,7 @@ defmodule Macus.ReleaseTest do
       assert message =~ "MACUS_SOURCE_REVISION"
 
       assert_raise Mix.Error, ~r/MACUS_SOURCE_REVISION/, fn ->
-        Macus.Release.write_manifest(%{path: ctx.dir}, architecture: @arch)
+        Macus.Release.write_manifest(%{path: ctx.dir}, verify_opts())
       end
 
       refute File.exists?(Path.join(ctx.dir, "macus-build.json"))
@@ -358,6 +420,7 @@ defmodule Macus.ReleaseTest do
     assert config[:steps] == [
              :assemble,
              &Macus.Release.bundle_cassette/1,
+             &Macus.Release.bundle_native_init/1,
              &Macus.Release.write_manifest/1
            ]
   end
