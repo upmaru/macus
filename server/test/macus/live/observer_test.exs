@@ -152,7 +152,8 @@ defmodule Macus.Live.ObserverTest do
   end
 
   test "a subscriber back within the grace period keeps the observer and its value", context do
-    opts = opts(context)
+    # A grace period no slow runner overruns between leaving and coming back.
+    opts = opts(context, grace: 2_000)
     {:ok, subscription} = Live.subscribe(Source, context.key, opts)
     assert_receive {:source_started, _, observer, _}
     emit(subscription, {:value, 7})
