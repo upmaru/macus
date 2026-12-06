@@ -17,6 +17,7 @@ import Testing
     + "lock_sha256=\(lock)\nmanifest_sha256=\(manifest)\nkernel_release=7.1.5-0-stable\n"
   #expect(identity.record(id: entry.id) == expected)
   let yaml = try SeedPreparation.userData(entry: entry)
+  #expect(yaml.contains("runcmd:"))
   #expect(
     yaml.contains(
       "  - path: /etc/macus-appliance-expected\n    permissions: \"0600\"\n    content: |\n"
@@ -47,8 +48,20 @@ import Testing
   #expect(!yaml.contains("runcmd:"))
   #expect(!yaml.contains("rc-status"))
   #expect(yaml.contains("  - path: /usr/local/libexec/tama-bootstrap.sh\n"))
-  // Alpine seeds keep their runcmd.
-  #expect((try SeedPreparation.userData(entry: .current)).contains("runcmd:"))
+}
+
+@Test func publishedLTSSeedUsesExosFormatTwo() throws {
+  let entry = ApplianceCatalogEntry.current
+  let identity = try #require(entry.prebuiltIdentity)
+  #expect(entry.id == "exos-26.05-lts-2")
+  #expect(identity.isExos)
+  #expect(identity.channel == "lts")
+  #expect(identity.nixosRelease == "26.05")
+  #expect(identity.kernelRelease == "6.18.65")
+  #expect(entry.qualifiedPackages["incus"] == "7.0.2-unstable-2026-11-27")
+  let yaml = try SeedPreparation.userData(entry: entry)
+  #expect(yaml.contains("format=2\n      appliance_id=exos-26.05-lts-2\n"))
+  #expect(!yaml.contains("runcmd:"))
 }
 
 @Test func seedCarriesTheGuestRecordForHealth() throws {
@@ -125,6 +138,17 @@ import Testing
 }
 
 #if DEBUG
+  private func exosDraftPins() -> [String: Any] {
+    [
+      "image_format": 2, "appliance_id": "exos-26.05-lts-1", "channel": "lts",
+      "nixos_release": "26.05",
+      "system_path": "/nix/store/0123456789abcdfghijklmnpqrsvwxyz-nixos-system-tama-incus-26.05",
+      "closure_sha256": String(repeating: "c", count: 64), "kernel_release": "6.18.65",
+      "archive_bytes": 1000, "archive_sha512": String(repeating: "a", count: 128),
+      "raw_bytes": 4_000_000_000, "raw_sha256": String(repeating: "b", count: 64),
+    ]
+  }
+
   @Test func draftLoaderAcceptsFreshSiblingPathsAndRejectsExistingState() throws {
     let root = URL(fileURLWithPath: "/private/tmp/macus-draft-\(UUID().uuidString.prefix(8))")
     defer { try? FileManager.default.removeItem(at: root) }
@@ -133,9 +157,8 @@ import Testing
     let state = root.appendingPathComponent("state", isDirectory: true)
     let archive = root.appendingPathComponent("archive")
     try Data().write(to: archive)
-    let pins = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
-      .deletingLastPathComponent().deletingLastPathComponent()
-      .appendingPathComponent("Integration/qualification/drafts/alpine-3.24.2-lts-1.json")
+    let pins = root.appendingPathComponent("exos.json")
+    try JSONSerialization.data(withJSONObject: exosDraftPins()).write(to: pins)
     let env = [
       "MACUS_QUALIFICATION_PINS": pins.path,
       "MACUS_QUALIFICATION_ARCHIVE": archive.path,
@@ -143,7 +166,7 @@ import Testing
     ]
     let loaded = try DraftQualification.load(environment: env, state: state)
     let draft = try #require(loaded)
-    #expect(draft.catalog.id == "alpine-3.24.2-lts-1")
+    #expect(draft.catalog.id == "exos-26.05-lts-1")
     #expect(draft.catalog.prebuiltIdentity?.channel == "lts")
     try FileManager.default.createDirectory(at: state, withIntermediateDirectories: false)
     #expect(throws: RuntimeError.self) {
@@ -158,14 +181,7 @@ import Testing
     try FileManager.default.createDirectory(at: client, withIntermediateDirectories: true)
     let archive = root.appendingPathComponent("archive")
     try Data().write(to: archive)
-    let system = "/nix/store/0123456789abcdfghijklmnpqrsvwxyz-nixos-system-tama-incus-26.05"
-    let base: [String: Any] = [
-      "image_format": 2, "appliance_id": "exos-26.05-lts-1", "channel": "lts",
-      "nixos_release": "26.05", "system_path": system,
-      "closure_sha256": String(repeating: "c", count: 64), "kernel_release": "6.18.65",
-      "archive_bytes": 1000, "archive_sha512": String(repeating: "a", count: 128),
-      "raw_bytes": 4_000_000_000, "raw_sha256": String(repeating: "b", count: 64),
-    ]
+    let base = exosDraftPins()
     func load(_ pins: [String: Any], name: String) throws -> ApplianceCatalogEntry? {
       let path = root.appendingPathComponent(name)
       try JSONSerialization.data(withJSONObject: pins).write(to: path)
@@ -179,7 +195,7 @@ import Testing
     let entry = try #require(try load(base, name: "good.json"))
     #expect(entry.id == "exos-26.05-lts-1")
     #expect(entry.prebuiltIdentity?.isExos == true)
-    #expect(entry.prebuiltIdentity?.systemPath == system)
+    #expect(entry.prebuiltIdentity?.systemPath == base["system_path"] as? String)
     var bad: [[String: Any]] = []
     for (key, value) in [
       ("appliance_id", "exos-26.05-stable-1"), ("appliance_id", "exos-25.11-lts-1"),
@@ -192,6 +208,13 @@ import Testing
     var unformatted = base
     unformatted.removeValue(forKey: "image_format")
     bad.append(unformatted)
+    let legacy = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+      .deletingLastPathComponent().deletingLastPathComponent()
+      .appendingPathComponent("Integration/qualification/drafts/alpine-3.24.2-lts-1.json")
+    var legacyPins = try #require(
+      try JSONSerialization.jsonObject(with: Data(contentsOf: legacy)) as? [String: Any])
+    legacyPins["image_format"] = 1
+    bad.append(legacyPins)
     for (index, pins) in bad.enumerated() {
       #expect(throws: RuntimeError.self) { try load(pins, name: "bad-\(index).json") }
     }

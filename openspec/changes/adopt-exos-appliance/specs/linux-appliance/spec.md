@@ -4,7 +4,7 @@
 
 ### Requirement: exOS appliance provisioning
 
-Macus SHALL provision exOS (NixOS) appliance images built by upmaru/macus-appliance with image record format 2 alongside Alpine images. On an exOS root the guest helpers SHALL run under systemd from the units the image carries, and SHALL NOT install packages, register services or change the image's baked configuration. The bootstrap SHALL verify the image before it writes `/var/lib/tama-guest/enabled`, and only then start persistent storage, Incus through the bounded guard, and the vsock bridge, in that order. Provisioning observations SHALL be the same lines on both bases.
+Macus SHALL provision exOS (NixOS) appliance images built by upmaru/macus-appliance with image record format 2. The guest helpers SHALL run under systemd from the units the image carries, and SHALL NOT install packages, register services or change the image's baked configuration. The bootstrap SHALL verify the image before it writes `/var/lib/tama-guest/enabled`, and only then start persistent storage, Incus through the bounded guard, and the vsock bridge, in that order. Provisioning SHALL use the existing Macus observation protocol.
 
 #### Scenario: Verification precedes storage
 
@@ -28,7 +28,7 @@ Macus SHALL provision exOS (NixOS) appliance images built by upmaru/macus-applia
 
 ### Requirement: exOS seed and draft qualification
 
-A seed for an exOS image SHALL carry the format 2 expected record and the guest helpers, and SHALL NOT carry a `runcmd`. Draft qualification SHALL accept pins with `image_format: 2`, an `exos-<NixOS release>-<channel>-<n>` ID, `nixos_release`, `system_path`, `closure_sha256` and `kernel_release`, and SHALL reject pins that mix format 1 and format 2 fields or whose ID names another channel or NixOS release.
+A seed for an exOS image SHALL carry the format 2 expected record and the guest helpers, and SHALL NOT carry a `runcmd`. Draft qualification SHALL accept pins with `image_format: 2`, an `exos-<NixOS release>-<channel>-<n>` ID, `nixos_release`, `system_path`, `closure_sha256` and `kernel_release`, and SHALL reject other formats, mixed fields or IDs naming another channel or NixOS release.
 
 #### Scenario: exOS draft pins
 
@@ -39,3 +39,17 @@ A seed for an exOS image SHALL carry the format 2 expected record and the guest 
 
 - **WHEN** format 2 pins also name an Alpine branch, or omit the image format
 - **THEN** draft qualification refuses them before acquiring the archive
+
+### Requirement: Published exOS LTS catalog
+
+After qualification and publication, Macus SHALL ship only the measured exOS LTS release in its appliance catalog. The generated entry SHALL bind the release URL, measured archive and disk sizes and digests, package versions, build provenance and format 2 identity to the same release.
+
+#### Scenario: Start a new runtime
+
+- **WHEN** `macus start` provisions an absent runtime
+- **THEN** Macus acquires the pinned exOS LTS release and renders the expected format 2 record
+
+#### Scenario: An earlier appliance format is proposed for the catalog
+
+- **WHEN** an entry supplies a format 1 image
+- **THEN** the shipped-catalog check refuses it

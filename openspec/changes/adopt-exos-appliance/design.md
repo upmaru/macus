@@ -35,6 +35,10 @@ ZFS on NixOS requires a host ID, and NixOS writes `/etc/hostid` at activation. T
 
 `tama-bootstrap.service` already runs the helper on every boot. Running it from `runcmd` too would start two bootstraps at once on first boot.
 
+### 6. Pin the public LTS image after qualification
+
+Render the published exOS LTS catalog entry with the same format 2 identity used in draft qualification. Validate its measured archive and disk pins, Nix closure identity, locked inputs, exact Incus and ZFS versions, and build provenance. The catalog and debug qualification accept exOS format 2. Earlier Alpine work is documented in the hardware evidence.
+
 ## Risks
 
 - The unit and storage ordering has only fixture evidence until hardware acceptance.

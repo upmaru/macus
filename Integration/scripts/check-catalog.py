@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
-"""Validate the reviewable image pins and synchronize the embedded Swift entry."""
+"""Validate the reviewable exOS pins and synchronize the embedded Swift entry."""
 
 import argparse
 import json
 import re
+from datetime import date
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -27,43 +28,57 @@ def valid_digest(value, length):
 def validate(entry):
     image_id = entry["id"]
     channel = entry["channel"]
-    versions = {"schema_version": 2, "catalog_version": 2, "image_format": 1,
+    versions = {"schema_version": 2, "catalog_version": 2, "image_format": 2,
                 "manifest_version": 1, "helper_version": 1}
     for field, expected in versions.items():
         require(type(entry[field]) is int and entry[field] == expected, f"Unsupported {field}")
     require(entry["architecture"] == "arm64" and entry["member_name"] == "disk.raw", "Invalid archive layout")
-    require(channel in ("lts", "stable")
-            and re.fullmatch(rf"alpine-\d+\.\d+\.\d+-{channel}-[1-9]\d*", image_id), "Invalid appliance ID or channel")
+    require(channel in ("lts", "stable"), "Invalid appliance channel")
     archive = f"{image_id}.raw.tar.gz"
     require(entry["archive_name"] == archive
             and entry["archive_url"] == f"{RELEASE}/releases/download/{image_id}/{archive}",
             "Catalog URL must point to the matching macus-appliance release asset")
     for field, maximum in (("archive_bytes", 2**31 - 1), ("raw_bytes", 16 * 2**30)):
         require(type(entry[field]) is int and 0 < entry[field] <= maximum, f"Invalid measured {field}")
-    require(re.fullmatch(r"v\d+\.\d+", entry["alpine_branch"])
-            and re.fullmatch(rf"\d[0-9A-Za-z._+-]+-{channel}", entry["kernel_release"]),
-            "Invalid Alpine branch or kernel release")
-    for field, length in (("archive_sha512", 128), ("raw_sha256", 64), ("lock_sha256", 64),
-                          ("manifest_sha256", 64), ("guest_payload_revision", 64)):
+    for field, length in (("archive_sha512", 128), ("raw_sha256", 64), ("guest_payload_revision", 64)):
         require(valid_digest(entry[field], length), f"Invalid {field}")
-    packages = entry["qualified_packages"]
-    required_packages = {"incus", "zfs", "zfs-libs", "zfs-openrc", f"linux-{channel}", f"zfs-{channel}"}
-    require(required_packages <= packages.keys()
-            and all(re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9+_.-]*", name)
-                    and isinstance(version, str)
-                    and re.fullmatch(r"[0-9][A-Za-z0-9._+~-]*-r\d+", version)
-                    for name, version in packages.items()),
-            "Qualified packages must record exact revisions")
-    upstream, build = entry["upstream"], entry["build"]
-    require(upstream["signer_fingerprint"] == "F26ADFADBAE702EF7AF637459DA7EF23BFFCDF22"
-            and upstream["signing_key_url"] == "https://alpinelinux.org/keys/tomalok.asc"
-            and re.fullmatch(r"alpine-[a-zA-Z0-9._-]+\.raw\.tar\.gz", upstream["archive_name"])
-            and valid_digest(upstream["archive_sha512"], 128)
-            and valid_digest(upstream["raw_sha256"], 64), "Invalid upstream provenance")
+    build = entry["build"]
     require(valid_digest(build["commit"], 40)
             and re.fullmatch(rf"{re.escape(RELEASE)}/actions/runs/\d+", build["workflow_run_url"])
             and re.fullmatch(rf"{re.escape(RELEASE)}/attestations/\d+", build["attestation_url"]),
             "Invalid build provenance")
+    validate_exos(entry)
+
+
+def validate_exos(entry):
+    require(not {"alpine_branch", "lock_sha256", "manifest_sha256", "upstream"}.intersection(entry),
+            "exOS entries cannot carry Alpine fields")
+    release, channel = entry["nixos_release"], entry["channel"]
+    require(re.fullmatch(r"[0-9]+\.[0-9]+", release)
+            and re.fullmatch(rf"exos-{re.escape(release)}-{channel}-[1-9][0-9]*", entry["id"]),
+            "Invalid exOS appliance ID, NixOS release, or channel")
+    require(re.fullmatch(r"/nix/store/[0-9a-df-np-sv-z]{32}-[A-Za-z0-9+._?=-]+", entry["system_path"])
+            and re.fullmatch(r"[0-9][0-9A-Za-z._+-]*", entry["kernel_release"]),
+            "Invalid exOS system path or kernel release")
+    for field in ("archive_sha256", "closure_sha256", "flake_lock_sha256"):
+        require(valid_digest(entry[field], 64), f"Invalid {field}")
+
+    packages = entry["qualified_packages"]
+    version = r"[0-9]+\.[0-9]+\.[0-9]+"
+    incus = re.fullmatch(rf"{version}(?:-unstable-([0-9]{{4}}-[0-9]{{2}}-[0-9]{{2}}))?", packages["incus"])
+    require(packages.keys() == {"incus", "zfs"} and incus and re.fullmatch(version, packages["zfs"]),
+            "exOS catalog must pin exact Incus and ZFS versions")
+    if incus[1]:
+        date.fromisoformat(incus[1])
+
+    inputs = entry["inputs"]
+    require(inputs.keys() == {"exos", "nixpkgs"}, "exOS catalog must pin exos and nixpkgs inputs")
+    for name, owner in (("exos", "upmaru"), ("nixpkgs", "NixOS")):
+        locked = inputs[name]
+        require(locked["type"] == "github" and locked["owner"] == owner and locked["repo"] == name
+                and valid_digest(locked["rev"], 40)
+                and re.fullmatch(r"sha256-[A-Za-z0-9+/]{43}=", locked["narHash"]),
+                f"Invalid locked {name} input")
 
 
 def load_catalog(files):
@@ -82,7 +97,7 @@ def load_catalog(files):
 
 
 def render(entry):
-    upstream, build = entry["upstream"], entry["build"]
+    build = entry["build"]
     packages = "".join(f'      "{name}": "{version}",\n'
                        for name, version in sorted(entry["qualified_packages"].items()))
     return f'''  static let current = ApplianceCatalogEntry(
@@ -100,13 +115,6 @@ def render(entry):
     memberName: "{entry["member_name"]}",
     rawBytes: {entry["raw_bytes"]:_},
     rawSHA256: "{entry["raw_sha256"]}",
-    upstream: Upstream(
-      archiveName: "{upstream["archive_name"]}",
-      archiveSHA512:
-        "{upstream["archive_sha512"]}",
-      rawSHA256: "{upstream["raw_sha256"]}",
-      signerFingerprint: "{upstream["signer_fingerprint"]}",
-      signingKeyURL: URL(string: "{upstream["signing_key_url"]}")!),
     build: Build(
       commit: "{build["commit"]}",
       workflowRunURL: URL(
@@ -119,12 +127,12 @@ def render(entry):
     qualifiedPackages: [
 {packages}    ],
     guestPayloadRevision: EmbeddedGuestPayload.revision,
-    prebuiltIdentity: PrebuiltImageIdentity(
-      imageFormat: {entry["image_format"]},
+    prebuiltIdentity: .exos(
       channel: "{entry["channel"]}",
-      alpineBranch: "{entry["alpine_branch"]}",
-      lockSHA256: "{entry["lock_sha256"]}",
-      manifestSHA256: "{entry["manifest_sha256"]}",
+      nixosRelease: "{entry["nixos_release"]}",
+      systemPath:
+        "{entry["system_path"]}",
+      closureSHA256: "{entry["closure_sha256"]}",
       kernelRelease: "{entry["kernel_release"]}"))
 }}
 '''
@@ -147,7 +155,7 @@ def main():
             SWIFT.write_text(expected)
         else:
             require(current == expected, "Embedded catalog is out of sync. Run check-catalog.py --write")
-    except (ValueError, KeyError, TypeError) as error:
+    except (ValueError, KeyError, TypeError, OSError) as error:
         parser.error(str(error))
     print("catalog provenance matches embedded payload")
 
