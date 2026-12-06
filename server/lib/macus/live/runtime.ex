@@ -10,7 +10,8 @@ defmodule Macus.Live.Runtime do
 
   `status` is the daemon's latest line: the runtime progress fields plus
   `incus_access`. A line arrives only when one of them changes, so the
-  observer pushes only then.
+  observer pushes only then. Lines that arrive together are pushed one at a
+  time, in order, so no phase is skipped.
 
   `incus` holds the Incus figures, which the runtime status does not carry.
   Each time `incus_access` becomes `"open"` the source reads `GET /1.0` and
@@ -24,8 +25,8 @@ defmodule Macus.Live.Runtime do
       each figure being `%{"value" => value}` or `%{"unavailable" =>
       reason}`, so a failed read is reported for its figure only.
 
-  Nothing is read while access is closed, and a read that finishes after
-  access has closed again is discarded.
+  Nothing is read while access is closed: a read still running when access
+  closes, or when the source ends, is cancelled.
 
   ## Incus access for other observers
 
@@ -75,10 +76,11 @@ defmodule Macus.Live.Runtime do
          timer: schedule(stall),
          seen: now(),
          status: nil,
+         queue: [],
+         draining: false,
          access: nil,
          incus: %{"state" => "closed"},
-         read: nil,
-         generation: 0
+         read: nil
        }}
     else
       {:error, %Error{code: code}} -> {:error, reason(code)}
@@ -93,36 +95,30 @@ defmodule Macus.Live.Runtime do
       else: {:noreply, %{state | timer: schedule(state.stall)}}
   end
 
-  def handle_info({ref, figures}, %{read: {ref, generation}} = state) do
+  def handle_info({ref, figures}, %{read: %Task{ref: ref}} = state) do
     Process.demonitor(ref, [:flush])
-    state = %{state | read: nil}
-
-    if generation == state.generation,
-      do: value(%{state | incus: Map.put(figures, "state", "open")}),
-      else: {:noreply, state}
+    value(%{state | read: nil, incus: Map.put(figures, "state", "open")})
   end
 
-  def handle_info({:DOWN, ref, :process, _pid, _reason}, %{read: {ref, generation}} = state) do
-    state = %{state | read: nil}
+  def handle_info({:DOWN, ref, :process, _pid, _reason}, %{read: %Task{ref: ref}} = state) do
     failed = %{"unavailable" => "incus_read_failed"}
 
-    if generation == state.generation,
-      do:
-        value(%{state | incus: %{"state" => "open", "version" => failed, "resources" => failed}}),
-      else: {:noreply, state}
+    value(%{
+      state
+      | read: nil,
+        incus: %{"state" => "open", "version" => failed, "resources" => failed}
+    })
   end
+
+  def handle_info({__MODULE__, :next}, state), do: next(%{state | draining: false})
 
   def handle_info(message, state) do
     case Client.event_message(state.stream, message) do
       :unknown ->
         {:noreply, state}
 
-      {:ok, stream, []} ->
-        {:noreply, %{state | stream: stream, seen: now()}}
-
       {:ok, stream, statuses} ->
-        state = Enum.reduce(statuses, %{state | stream: stream, seen: now()}, &apply_status/2)
-        value(state)
+        next(%{state | stream: stream, seen: now(), queue: state.queue ++ statuses})
 
       {:error, code} ->
         {:error, stream_reason(code), %{state | stream: nil}}
@@ -133,9 +129,28 @@ defmodule Macus.Live.Runtime do
   def terminate(state) do
     if state.stream, do: Client.close_events(state.stream)
     if state.timer, do: Process.cancel_timer(state.timer)
+    cancel_read(state)
     # Access is no longer known once this stream is gone.
     if state.access == "open", do: broadcast("closed")
     :ok
+  end
+
+  # One queued line per message, so each is pushed as its own value. Lines
+  # arriving meanwhile join the queue behind the ones already there.
+  defp next(%{queue: []} = state), do: {:noreply, state}
+
+  defp next(%{queue: [status | rest]} = state) do
+    state = apply_status(status, %{state | queue: rest})
+
+    state =
+      if rest != [] and not state.draining do
+        send(self(), {__MODULE__, :next})
+        %{state | draining: true}
+      else
+        state
+      end
+
+    value(state)
   end
 
   defp apply_status(%{"incus_access" => access} = status, state) do
@@ -147,23 +162,19 @@ defmodule Macus.Live.Runtime do
 
       access == "open" ->
         broadcast(access)
-        generation = state.generation + 1
         task = Task.Supervisor.async_nolink(Macus.Live.Tasks, &read_incus/0)
-
-        %{
-          state
-          | access: access,
-            generation: generation,
-            read: {task.ref, generation},
-            incus: %{"state" => "reading"}
-        }
+        %{state | access: access, read: task, incus: %{"state" => "reading"}}
 
       true ->
         broadcast(access)
         # A read still running is for access that has ended.
-        %{state | access: access, generation: state.generation + 1, incus: %{"state" => "closed"}}
+        cancel_read(state)
+        %{state | access: access, read: nil, incus: %{"state" => "closed"}}
     end
   end
+
+  defp cancel_read(%{read: %Task{} = task}), do: Task.shutdown(task, :brutal_kill)
+  defp cancel_read(_state), do: nil
 
   defp value(%{status: nil} = state), do: {:noreply, state}
 

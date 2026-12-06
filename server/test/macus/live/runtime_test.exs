@@ -51,17 +51,26 @@ defmodule Macus.Live.RuntimeTest do
     end)
 
     {:ok, resources} = Agent.start_link(fn -> {:sync, @resources} end)
+    # How long GET /1.0 takes, in ms.
+    {:ok, delay} = Agent.start_link(fn -> 0 end)
 
     IncusBackend.start!(Macus.Configuration.incus_socket(state), self(),
       extensions: ["resources"],
       script: fn
-        %{path: "/1.0/resources"} -> Agent.get(resources, & &1)
-        _ -> nil
+        %{path: "/1.0/resources"} ->
+          Agent.get(resources, & &1)
+
+        %{path: "/1.0"} ->
+          Process.sleep(Agent.get(delay, & &1))
+          nil
+
+        _ ->
+          nil
       end
     )
 
     Phoenix.PubSub.subscribe(Macus.PubSub, Source.access_topic())
-    %{sock: Macus.Configuration.runtime_socket(state), resources: resources}
+    %{sock: Macus.Configuration.runtime_socket(state), resources: resources, delay: delay}
   end
 
   def ready?, do: true
@@ -264,6 +273,57 @@ defmodule Macus.Live.RuntimeTest do
     end)
 
     refute_incus_read()
+  end
+
+  test "lines that arrive together are each pushed, in order", context do
+    daemon = daemon(context)
+    {:ok, subscription} = subscribe()
+    connected(daemon)
+
+    lines = [
+      %{"state" => "starting", "phase" => "booting", "operation" => "start"},
+      %{"state" => "starting", "phase" => "verifying", "operation" => "start"},
+      @ready
+    ]
+
+    RuntimeEventsFixture.raw(
+      daemon,
+      Enum.map_join(lines, &(Jason.encode!(RuntimeEventsFixture.line(&1)) <> "\n"))
+    )
+
+    {subscription, {:value, %{"status" => %{"phase" => "booting"}}}} = next(subscription)
+    {subscription, {:value, %{"status" => %{"phase" => "verifying"}}}} = next(subscription)
+
+    {subscription, {:value, %{"status" => %{"phase" => "ready"}, "incus" => reading}}} =
+      next(subscription)
+
+    assert reading == %{"state" => "reading"}
+    {_subscription, {:value, %{"incus" => incus}}} = next(subscription)
+    assert incus == figures()
+  end
+
+  test "a read still running when access closes, or when the stream ends, is cancelled",
+       context do
+    Agent.update(context.delay, fn _ -> 300 end)
+    daemon = daemon(context)
+    {:ok, subscription} = subscribe()
+    connected(daemon)
+
+    status(daemon, @ready)
+    {subscription, {:value, %{"incus" => %{"state" => "reading"}}}} = next(subscription)
+    assert_receive {:incus_request_body, "GET", "/1.0", _}
+    status(daemon, Map.put(@ready, "incus_access", "closed"))
+    {subscription, {:value, %{"incus" => %{"state" => "closed"}}}} = next(subscription)
+    quiet(subscription, 600)
+    refute_received {:incus_request_body, _, "/1.0/resources", _}
+
+    status(daemon, @ready)
+    {subscription, {:value, %{"incus" => %{"state" => "reading"}}}} = next(subscription)
+    assert_receive {:incus_request_body, "GET", "/1.0", _}
+    RuntimeEventsFixture.drop(daemon)
+    {subscription, {:unavailable, "runtime_stream_closed"}} = next(subscription)
+    quiet(subscription, 600)
+    refute_received {:incus_request_body, _, "/1.0/resources", _}
   end
 
   test "a failed Incus read is unavailable for that figure only", context do

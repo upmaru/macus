@@ -119,7 +119,7 @@ Not every transition starts in the actor. An unexpected guest exit and lost gues
   - `{"state": "reading"}` while the two reads run;
   - `{"state": "open", "version", "resources"}`. Each figure is `{"value": ...}` or `{"unavailable": reason}`, and `resources` is `{"cpus", "memory": {"total", "used"}, "disk": {"total"}}`.
 
-The reads run once each time `incus_access` becomes `"open"`, as the server's own principal through `Macus.MCP.IncusHost`. A read that finishes after access has closed again is discarded.
+The reads run once each time `incus_access` becomes `"open"`, as the server's own principal through `Macus.MCP.IncusHost`. A read still running when access closes, or when the stream ends, is cancelled. Status lines that arrive together are pushed one at a time, in order.
 
 The join reply is the value, `{"pending": true}` before the first line, or `{"unavailable": reason}`. Pushes are `status` with the value and `unavailable` with a `reason`. Every payload carries `"v": 1`.
 
