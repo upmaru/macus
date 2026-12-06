@@ -120,7 +120,7 @@ func writeFakeIncus(to path: String) throws {
             return
         if gateway:
             entries = document("trusted-certificates.json", "certificates")
-            entries.append({"fingerprint": value, "name": name, "type": "client"})
+            entries.append({"fingerprint": value, "name": name, "type": "client", "certificate": "", "description": "", "created_at": "2026-01-01T00:00:00Z"})
             private_write(os.path.join(gateway, "server", "trusted-certificates.json"), {"schema_version": 1, "certificates": entries})
         else:
             state["trusted"].append(value)

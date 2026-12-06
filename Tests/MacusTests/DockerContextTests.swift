@@ -479,7 +479,10 @@ private actor FixtureDockerEnrollment: DockerEnrollmentTransport {
     let issued = try TrustTokenStore(stateDirectory: directory).list()
     #expect(issued.last?.scope == .docker)
     let payload = Data(
-      "{\"schema_version\":1,\"certificates\":[{\"fingerprint\":\"\(fingerprint)\"}]}".utf8)
+      """
+      {"schema_version":1,"certificates":[{"fingerprint":"\(fingerprint)","name":"macus-docker",\
+      "type":"client","certificate":"","description":"","created_at":"2026-01-01T00:00:00Z"}]}
+      """.utf8)
     try GatewayDocument.writeExclusive(
       payload,
       to: directory.appendingPathComponent("server/trusted-docker-certificates.json"))

@@ -17,7 +17,21 @@ public struct GatewayTrust: Sendable {
       stateDirectory: stateDirectory.standardizedFileURL,
       name: scope == .docker ? "trusted-docker-certificates" : "trusted-certificates",
       label: "gateway trust store", collection: "certificates", maxRecords: Self.maxEntries,
-      isRecord: { GatewayDocument.isHex64($0["fingerprint"]) }, idKey: "fingerprint")
+      isRecord: Self.isRecord, idKey: "fingerprint")
+  }
+
+  /// The server's record check (`Macus.Proxy.Trust.entry?/1`): every field present, a `client`
+  /// type, a UTC creation time, bounded strings and no restriction or project. A store with any
+  /// other record is malformed, and the server then trusts no certificate at all.
+  @Sendable static func isRecord(_ record: [String: Any]) -> Bool {
+    func text(_ key: String, max: Int) -> Bool {
+      (record[key] as? String).map { $0.utf8.count <= max } ?? false
+    }
+    return GatewayDocument.isHex64(record["fingerprint"]) && text("name", max: 255)
+      && record["type"] as? String == "client" && text("certificate", max: 65_536)
+      && text("description", max: 4_096) && GatewayDocument.isTimestamp(record["created_at"])
+      && (record["restricted"] == nil || record["restricted"] as? Bool == false)
+      && (record["projects"] == nil || (record["projects"] as? [Any])?.isEmpty == true)
   }
 
   /// Whether the gateway trusts the certificate with SHA-256 `fingerprint`. An absent store
@@ -35,13 +49,14 @@ extension GatewayTrust {
     public let name: String
     public let scope: GatewayScope
     public let description: String
-    /// ISO 8601, as the server wrote it; `nil` for a record without one.
-    public let createdAt: String?
+    /// ISO 8601 UTC, as the server wrote it.
+    public let createdAt: String
   }
 
   /// Every certificate in both trust files, `incus` first, each with its scope. Absent files
-  /// trust nothing. A file that is unsafe or malformed is refused, and so is a fingerprint in
-  /// both files, because the server then trusts no certificate at all.
+  /// trust nothing. A file that is unsafe or holds a record the server would refuse is refused,
+  /// and so is a fingerprint in both files, because the server then trusts no certificate at all.
+  /// A caller therefore never sees a list of callers the gateway does not actually accept.
   public static func entries(stateDirectory: URL) throws -> [Entry] {
     var entries: [Entry] = []
     var seen = Set<String>()
@@ -49,7 +64,10 @@ extension GatewayTrust {
       for record in try GatewayTrust(stateDirectory: stateDirectory, scope: scope).document
         .existingRecords()
       {
-        guard let fingerprint = record["fingerprint"] as? String else { continue }
+        guard let fingerprint = record["fingerprint"] as? String,
+          let name = record["name"] as? String, let description = record["description"] as? String,
+          let createdAt = record["created_at"] as? String
+        else { continue }
         guard seen.insert(fingerprint).inserted else {
           throw RuntimeError(
             .invalidConfiguration,
@@ -58,9 +76,8 @@ extension GatewayTrust {
         }
         entries.append(
           Entry(
-            fingerprint: fingerprint, name: jsonString(record["name"]) ?? "", scope: scope,
-            description: jsonString(record["description"]) ?? "",
-            createdAt: jsonString(record["created_at"])))
+            fingerprint: fingerprint, name: name, scope: scope, description: description,
+            createdAt: createdAt))
       }
     }
     return entries
