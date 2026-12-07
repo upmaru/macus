@@ -41,7 +41,7 @@ Every binding Macus's code makes into the shared library, the library
 requirement or evidence class whose evidence backs it, and the
 library MFAs Macus's compiled code calls under it. The call set is
 read out of the compiled modules, so aliases, imports, pipes and
-multi-line calls all count: every one of the `32`
+multi-line calls all count: every one of the `38`
 calls is covered by exactly one entry, an entry never lists an MFA no
 Macus code calls, and a binding with no library evidence fails
 `mix macus.incus.evidence --check`.
@@ -70,6 +70,7 @@ Macus code calls, and a binding with no library evidence fails
 | image import byte streams (Opsmaru.Incus.Transfer.upload/4) | `stream:S05` | _consumer tests only_ |
 | event subscriptions (Opsmaru.Incus.Events; Macus.Live.Instances's lifecycle subscription) | `stream:S03` | `Opsmaru.Incus.Events.close/1`, `Opsmaru.Incus.Events.next/2`, `Opsmaru.Incus.Events.subscribe/2` |
 | console sessions (Opsmaru.Incus.Session) | `stream:S02` | _consumer tests only_ |
+| instance observer's one noninteractive exec of the fixed snapshot script (Macus.Live.Instance: ExecInstance, stdout frames, the end signal and exit status) | `stream:S01` | `Opsmaru.Incus.Session.close/1`, `Opsmaru.Incus.Session.close_input/1`, `Opsmaru.Incus.Session.exec/3`, `Opsmaru.Incus.Session.exit_status/1`, `Opsmaru.Incus.Session.output/3`, `Opsmaru.Incus.Session.signal/2` |
 | NBD raw channels (Opsmaru.Incus.nbd/2 and Opsmaru.Incus.RawChannel) | `helper:nbd` | _consumer tests only_ |
 ## Library operations Macus does not expose
 
