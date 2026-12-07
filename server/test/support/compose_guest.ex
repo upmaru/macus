@@ -4,6 +4,7 @@ defmodule Macus.TestSupport.ComposeGuest do
 
   alias Macus.Docker.{Engine, Native, Readiness}
   alias Macus.{Build, NativeInit, Release}
+  alias Macus.TestSupport.IncusBackend
   alias Opsmaru.Containers.Native.Images
 
   @workload "macus-containers"
@@ -11,6 +12,7 @@ defmodule Macus.TestSupport.ComposeGuest do
   @project "/1.0/projects/" <> @workload
   @etag ~s("compose-guest")
   @instance_operation "compose-instance-create"
+  @exec_operation IncusBackend.exec_ok()
   @image_id "sha256:" <> String.duplicate("ab", 32)
   @image_fingerprint String.duplicate("cd", 32)
   @bridge %{
@@ -170,12 +172,26 @@ defmodule Macus.TestSupport.ComposeGuest do
 
   defp respond({"POST", "/1.0/instances", @workload}, req, world) do
     {_, world} = create(world, :containers, req, %{"status" => "Stopped"})
-    {{:async, operation("Running", 103)}, world}
+    {{:async, operation(@instance_operation, "Running", 103, "task", %{})}, world}
   end
 
   defp respond({"GET", "/1.0/operations/" <> operation, @workload}, _, world)
        when operation in [@instance_operation, @instance_operation <> "/wait"],
-       do: {{:sync, operation("Success", 200)}, world}
+       do: {{:sync, operation(@instance_operation, "Success", 200, "task", %{})}, world}
+
+  defp respond({"POST", "/1.0/instances/engine/exec", "macus-docker"}, req, world) do
+    %{"command" => ["sh", "-c", "quiet fixture"], "interactive" => false} =
+      Jason.decode!(req.body)
+
+    metadata = %{"fds" => %{"0" => "s0", "1" => "s1", "2" => "s2", "control" => "sc"}}
+    {{:async, operation(@exec_operation, "Running", 103, "websocket", metadata)}, world}
+  end
+
+  defp respond({"GET", "/1.0/operations/" <> operation, "macus-docker"}, _, world)
+       when operation in [@exec_operation, @exec_operation <> "/wait"],
+       do:
+         {{:sync, operation(@exec_operation, "Success", 200, "websocket", %{"return" => 0})},
+          world}
 
   defp respond({"POST", @pool <> "/volumes/custom", @workload}, req, world),
     do: create(world, :volumes, req, %{"project" => @workload, "used_by" => []})
@@ -225,14 +241,14 @@ defmodule Macus.TestSupport.ComposeGuest do
 
   defp update(_, world, _), do: {{:error, 412, "stale fixture ETag"}, world}
 
-  defp operation(status, code) do
+  defp operation(id, status, code, class, metadata) do
     %{
-      "id" => @instance_operation,
-      "class" => "task",
+      "id" => id,
+      "class" => class,
       "status" => status,
       "status_code" => code,
       "resources" => %{},
-      "metadata" => %{},
+      "metadata" => metadata,
       "err" => ""
     }
   end

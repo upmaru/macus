@@ -6,6 +6,8 @@ defmodule Macus.Docker.GatewayDockerTest do
   alias Macus.Docker.{Readiness, State}
   alias Macus.Proxy.Trust
   alias Macus.TestSupport.{AuthFixtures, ComposeGuest, FakeEngine, IncusBackend, TLSIdentity}
+  alias Opsmaru.Containers.Context, as: DockerContext
+  alias Opsmaru.Containers.Native.Incus, as: NativeBackend
   alias Opsmaru.Containers.Native.{Target, Translate}
   alias Opsmaru.Incus
 
@@ -45,6 +47,7 @@ defmodule Macus.Docker.GatewayDockerTest do
       end
 
     IncusBackend.start!(socket, self(),
+      exec_output_delay: test[:exec_output_delay] || 0,
       extensions:
         if(compose,
           do: ComposeGuest.extensions(),
@@ -535,6 +538,62 @@ defmodule Macus.Docker.GatewayDockerTest do
                request(served, "POST", "/v1.57/containers/create?platform=linux%2Famd64",
                  body: %{"Image" => "busybox"}
                )
+    end
+
+    @tag compose: true, exec_output_delay: 6_100
+    test "only a qualified container create gets a request-local timeout for quiet engine exec",
+         context do
+      served = serve!(context)
+      assert {:ok, snapshot} = Readiness.check()
+      assert {:ok, peer} = Macus.Docker.admit(served.docker.der)
+      original = snapshot.target.client.connection
+      assert original.timeout == 5_000
+      assert original.stream_timeout == 60_000
+
+      create = %{host_peer: peer, method: "POST", route: %{"path" => "/containers/create"}}
+
+      for unchanged <- [
+            %{host_peer: peer, method: "POST", path: "/v1.57/containers/create"},
+            %{create | method: "GET"},
+            %{create | route: %{"path" => "/volumes/create"}}
+          ] do
+        assert {:ok, context} = Macus.Docker.context(unchanged)
+        assert context.target == snapshot.target
+        assert context.capabilities == snapshot.capabilities
+      end
+
+      assert {:ok, create_context} = Macus.Docker.context(create)
+
+      assert create_context.target.client.connection == %{
+               original
+               | timeout: original.stream_timeout
+             }
+
+      assert create_context.capabilities == %{
+               snapshot.capabilities
+               | target: create_context.target
+             }
+
+      assert {:ok, _range} = DockerContext.range(create_context)
+      assert {:ok, ^snapshot, true} = Readiness.current()
+
+      deadline = System.monotonic_time(:millisecond) + 12_000
+
+      assert {:ok, %{status: 0, stdout: "hello world\n", stderr: "warn\n"}} =
+               NativeBackend.exec(
+                 create_context.target.client,
+                 create_context.target.instance,
+                 ["sh", "-c", "quiet fixture"],
+                 deadline
+               )
+
+      target = %{snapshot.target | native: nil}
+      capabilities = %{snapshot.capabilities | target: target}
+
+      assert :ok =
+               Readiness.put(Readiness, %{snapshot | target: target, capabilities: capabilities})
+
+      assert {:ok, %{target: ^target, capabilities: ^capabilities}} = Macus.Docker.context(create)
     end
 
     @tag compose: true

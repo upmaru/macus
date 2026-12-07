@@ -35,7 +35,9 @@ defmodule Macus.Docker do
 
   alias Macus.Docker.{Peer, Readiness, Shares}
   alias Opsmaru.Containers.{Context, Native}
+  alias Opsmaru.Containers.Docker.Capabilities
   alias Opsmaru.Containers.Nested.Target
+  alias Opsmaru.Incus
 
   @registry Macus.Docker.Relays
   @versioned ~r/\A\/v[0-9]+\.[0-9]+(\/|\z)/
@@ -112,18 +114,19 @@ defmodule Macus.Docker do
   # --- Host -----------------------------------------------------------------
 
   @impl true
-  def context(%{host_peer: %Peer{} = peer}) do
+  def context(%{host_peer: %Peer{} = peer} = request) do
     case Readiness.current() do
       {:ok, snapshot, fresh?} ->
         placements = Map.get(snapshot, :compose_placements, %{})
+        {target, capabilities} = request_target(request, snapshot)
 
         {:ok,
          %Context{
            identity: peer,
-           target: snapshot.target,
+           target: target,
            dialer: snapshot.dialer,
            compose_placements: if(map_size(placements) > 0, do: placements),
-           capabilities: snapshot.capabilities,
+           capabilities: capabilities,
            ready?: fresh?
          }}
 
@@ -133,6 +136,24 @@ defmodule Macus.Docker do
   end
 
   def context(_request), do: {:error, :unauthenticated}
+
+  # A cold image handoff can be quiet until conversion exits. The pinned
+  # Incus client also bounds each exec channel read by its connection timeout.
+  # Let the finite exec lifetime govern those reads without changing readiness.
+  defp request_target(
+         %{method: "POST", route: %{"path" => "/containers/create"}},
+         %{
+           target: %Target{client: %Incus{} = client, native: %Native.Target{}} = target,
+           capabilities: %Capabilities{target: target} = capabilities
+         }
+       ) do
+    connection = %{client.connection | timeout: client.connection.stream_timeout}
+    target = %{target | client: %{client | connection: connection}}
+    {target, %{capabilities | target: target}}
+  end
+
+  defp request_target(_, %{target: target, capabilities: capabilities}),
+    do: {target, capabilities}
 
   @impl true
   def authorize(%Context{identity: %Peer{}}, _request), do: :allow

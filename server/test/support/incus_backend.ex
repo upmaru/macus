@@ -14,7 +14,8 @@ defmodule Macus.TestSupport.IncusBackend do
   `Handler`) or `nil` for the built-in ones, and `events: :quiet`, which
   opens `/1.0/events` without its initial event. An events WebSocket
   reports `{:incus_ws, pid, "/1.0/events"}`; send that pid `{:event, map}`
-  to write an event, or `:close` to close it. Returns `%{ref, connections}`;
+  to write an event, or `:close` to close it. `:exec_output_delay` delays
+  the successful exec fixture's output frames. Returns `%{ref, connections}`;
   `open_connections/1` counts backend connections still open. Outside a test
   process (the standalone fixture of task 10.2), pass `on_exit: false`; the
   socket then lives until the VM exits.
@@ -30,6 +31,7 @@ defmodule Macus.TestSupport.IncusBackend do
       extensions: Keyword.get(opts, :extensions, ["certificate_update", "instances"]),
       script: Keyword.get(opts, :script),
       events: Keyword.get(opts, :events, :initial),
+      exec_output_delay: Keyword.get(opts, :exec_output_delay, 0),
       channels: :ets.new(__MODULE__, [:set, :public])
     }
 
@@ -375,7 +377,12 @@ defmodule Macus.TestSupport.IncusBackend do
           _ -> []
         end
 
-      {frames, state}
+      if operation == @exec_ok and state.exec_output_delay > 0 and frames != [] do
+        Process.send_after(self(), {:exec_output, frames}, state.exec_output_delay)
+        {[], state}
+      else
+        {frames, state}
+      end
     end
 
     def websocket_init(state) do
@@ -437,6 +444,7 @@ defmodule Macus.TestSupport.IncusBackend do
 
     def websocket_info(:close, state), do: {[{:close, 1000, "done"}], state}
 
+    def websocket_info({:exec_output, frames}, state), do: {frames, state}
     def websocket_info(:eof, state), do: {[{:text, ""}], state}
     def websocket_info(_message, state), do: {[], state}
 
