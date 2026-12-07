@@ -143,7 +143,8 @@ defmodule Macus.Docker.Native do
 
   defp compose_shim?(%{sha256: digest} = shim) do
     Target.mounts_supported?(shim) and Target.attach_supported?(digest) and
-      Target.generated_files?(shim) and Target.healthchecks?(shim) and Target.restart_policies?(shim)
+      Target.generated_files?(shim) and Target.healthchecks?(shim) and
+      Target.restart_policies?(shim)
   end
 
   defp compose_target(base, native, shim, gateway) do
