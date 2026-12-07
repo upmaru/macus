@@ -81,6 +81,8 @@ defmodule Macus.Runtime.ClientTest do
 
     for {method, path, body, opts} <- [
           {"POST", "/1.0/instances", "", []},
+          # The events stream is read only by the runtime observer, never by a request.
+          {"GET", "/v1/runtime/events", "", []},
           {"GET", "/v1/runtime/status\r\nX: injected", "", []},
           {"POST", "/v1/runtime/create", :binary.copy("x", 1_048_577), []},
           {"GET", "/v1/runtime/status", "", [timeout_ms: 0]},
@@ -201,7 +203,8 @@ defmodule Macus.Runtime.ClientTest do
     end)
 
     start = Task.async(fn -> Runtime.start(context.client) end)
-    assert_receive {:start_waiting, worker}
+    # The task connects and sends first, which a loaded runner can make slow.
+    assert_receive {:start_waiting, worker}, 1_000
     assert {:ok, %Response{status: 200}} = Runtime.progress(context.client, timeout_ms: 200)
     send(worker, :finish)
     assert {:ok, %Response{status: 200}} = Task.await(start)

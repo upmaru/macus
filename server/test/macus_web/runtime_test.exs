@@ -214,6 +214,9 @@ defmodule MacusWeb.RuntimeTest do
 
     assert {404, _, _} = call(:get, "/runtime/incus.sock", read)
     assert {404, _, _} = call(:get, "/runtime/status/extra", read)
+    # The private events stream has no public route.
+    assert {404, _, _} = call(:get, "/runtime/events", read)
+    assert {404, _, _} = call(:get, "/runtime/v1/runtime/events", read)
     assert {405, _, conn} = call(:post, "/runtime/status", read)
     assert Plug.Conn.get_resp_header(conn, "allow") == ["GET"]
     assert {405, _, conn} = call(:get, "/runtime", read)
