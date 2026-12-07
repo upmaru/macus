@@ -258,19 +258,31 @@ defmodule Macus.Live.Instances do
 
   @doc false
   def read(observer, tag, stream_ms) do
+    # The reader is not linked to the observer: it ends itself, and with it
+    # its subscription, when the observer exits, even without `terminate`.
+    watch = Process.monitor(observer)
+
     with {:ok, client} <- Live.incus_client(@principal, stream_timeout: stream_ms),
          {:ok, channel} <- Events.subscribe(client, all_projects: true, types: ["lifecycle"]),
          {:ok, instances} <- list(client) do
       send(observer, {__MODULE__, tag, :listed, client, instances})
       # Renewed a little before the stream's own lifetime ends it.
       renew_at = now() + stream_ms - min(div(stream_ms, 10), 60_000)
-      events(channel, observer, tag, renew_at)
+      events(channel, {observer, watch}, tag, renew_at)
     else
       _ -> exit({:shutdown, :failed})
     end
   end
 
-  defp events(channel, observer, tag, renew_at) do
+  defp events(channel, {observer, watch} = owner, tag, renew_at) do
+    receive do
+      {:DOWN, ^watch, :process, _, _} ->
+        Events.close(channel)
+        exit({:shutdown, :observer_down})
+    after
+      0 -> :ok
+    end
+
     remaining = renew_at - now()
 
     if remaining <= 0 do
@@ -278,17 +290,17 @@ defmodule Macus.Live.Instances do
       exit({:shutdown, :renew})
     end
 
-    case Events.next(channel, min(remaining, 5_000)) do
+    case Events.next(channel, min(remaining, 1_000)) do
       {:ok, %Model{data: event}} ->
         case keys(event) do
           [] -> :ok
           keys -> send(observer, {__MODULE__, tag, :changed, keys})
         end
 
-        events(channel, observer, tag, renew_at)
+        events(channel, owner, tag, renew_at)
 
       {:error, %Error{kind: :deadline}} ->
-        events(channel, observer, tag, renew_at)
+        events(channel, owner, tag, renew_at)
 
       {:error, %Error{kind: :overflow}} ->
         exit({:shutdown, :overflow})

@@ -443,6 +443,16 @@ defmodule Macus.Live.InstancesTest do
     Live.unsubscribe(runtime)
   end
 
+  test "the reader ends its subscription when the observer is killed without terminating",
+       context do
+    {_subscription, _ws, _} = open(context)
+    observer = Observers.whereis(Source, :instances)
+    ref = Process.monitor(observer)
+    Process.exit(observer, :kill)
+    assert_receive {:DOWN, ^ref, _, _, _}
+    assert_receive {:incus_ws_closed, _}, 2_000
+  end
+
   describe "keys/1" do
     test "names the instance an event is about, its project and a renamed one's old name" do
       assert Source.keys(lifecycle("instance-started", "/1.0/instances/c1")) == [
