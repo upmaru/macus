@@ -159,10 +159,25 @@ defmodule Macus.Live.Instances do
 
   def handle_info({:DOWN, _, :process, _, _} = message, state) do
     if Subscription.down?(state.runtime, message) do
-      # The runtime observer exited: access is no longer known.
+      # The runtime observer exited: what was read under it is no longer
+      # current. Follow the replacement's access from what it holds now: it
+      # may already be open (another subscriber restarted it first), and a
+      # status it already broadcast is not delivered again.
       case Live.resubscribe(state.runtime) do
-        {:ok, runtime} -> access(%{state | runtime: runtime, access: nil}, "closed")
-        {:error, _} -> {:error, "runtime_unavailable", state}
+        {:ok, runtime} ->
+          state = stop(%{state | runtime: runtime, access: nil, suspect: false})
+
+          state =
+            case access_of(runtime.current) do
+              "open" -> start_reader(%{state | access: "open"})
+              access -> %{state | access: access}
+            end
+
+          # Unavailable until the fresh list arrives.
+          {:unavailable, @closed, state}
+
+        {:error, _} ->
+          {:error, "runtime_unavailable", state}
       end
     else
       {:noreply, state}

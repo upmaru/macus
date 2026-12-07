@@ -408,6 +408,41 @@ defmodule Macus.Live.InstancesTest do
     assert_receive {:incus_ws_closed, _}, 1_000
   end
 
+  test "a runtime observer restarted and opened by another subscriber first is followed",
+       context do
+    {subscription, _ws, _} = open(context)
+    observer = Observers.whereis(Source, :instances)
+
+    # The instances observer sees the runtime observer's exit only after
+    # another subscriber has started a new one and it has read `open`.
+    :sys.suspend(observer)
+    runtime_pid = Observers.whereis(Macus.Live.Runtime, :runtime)
+    ref = Process.monitor(runtime_pid)
+    Process.exit(runtime_pid, :kill)
+    assert_receive {:DOWN, ^ref, _, _, _}
+    wait(fn -> RuntimeEventsFixture.streams(context.daemon) == 0 end)
+
+    {:ok, runtime} = Live.subscribe(Macus.Live.Runtime, :runtime)
+    connected(context.daemon)
+    RuntimeEventsFixture.status(context.daemon, @open)
+    observer_pid = runtime.observer
+
+    # Its last broadcast: open, with its own Incus reads finished.
+    assert_receive {Macus.Live, _, ^observer_pid, _,
+                    {:value,
+                     %{"status" => %{"incus_access" => "open"}, "incus" => %{"state" => "open"}}}},
+                   2_000
+
+    flush_incus()
+    :sys.resume(observer)
+
+    # Unavailable while it lists afresh under the new observer, then current.
+    {subscription, {:unavailable, "incus_closed"}} = next(subscription)
+    _ws = events_socket()
+    {_subscription, {:value, _}} = next(subscription)
+    Live.unsubscribe(runtime)
+  end
+
   describe "keys/1" do
     test "names the instance an event is about, its project and a renamed one's old name" do
       assert Source.keys(lifecycle("instance-started", "/1.0/instances/c1")) == [
