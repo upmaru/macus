@@ -73,6 +73,8 @@
 - [x] 3.10 Take the `opsmaru_containers` release with the native engine (upmaru/opsmaru-containers#11) from Hex and verify its checksum in the lockfile. Create the `macus-containers` project and its default profile with the engine (design decision 12), build `Native.Target` into the context's target, implement `select_engine/2` (native when `Native.eligibility/1` accepts the create and it has no Compose label, nested otherwise), serialize creates and renames per target, and schedule `Native.reap/2` and `Native.prune_images/2` under the Docker supervisor. Verify tests for the choice, an ineligible create (`-it`, `-p`, Compose) going nested, an unavailable shim (nested without an owned project, Docker 503 with an owned or unobservable project), serialized creates, and native binds mapped to guest share paths.
 - [x] 3.11 Build the init shim for linux/arm64 in the release from the locked package's `priv/native_init` with the pinned Go toolchain, check it against the library's digest, ship it in the release and record its SHA-256 in `macus-build.json`. Verify release-audit tests for a missing, unlisted and correct shim.
 
+- [x] 3.12 Persist optional exact-project Compose placement in the owner-local Docker record, validate it before engine ensure, and preserve valid schema-1 records and current nested routing. Verify legacy, valid and malformed placement using local fixtures.
+
 ## 4. Client
 
 - [x] 4.1 Add Docker CLI discovery and Homebrew installation, reusing the Incus client rules, plus the Compose and Buildx plugin links. Verify fixture-process tests for present, missing with Homebrew, missing without Homebrew, an explicit `--docker-cli` with missing plugins (no Homebrew run, plugins reported), and an existing plugin left untouched.

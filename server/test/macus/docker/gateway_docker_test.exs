@@ -5,7 +5,7 @@ defmodule Macus.Docker.GatewayDockerTest do
   alias Macus.{Build, Configuration, Gateway}
   alias Macus.Docker.{Readiness, State}
   alias Macus.Proxy.Trust
-  alias Macus.TestSupport.{FakeEngine, IncusBackend, TLSIdentity}
+  alias Macus.TestSupport.{AuthFixtures, FakeEngine, IncusBackend, TLSIdentity}
   alias Opsmaru.Containers.Native.{Target, Translate}
   alias Opsmaru.Incus
 
@@ -429,8 +429,12 @@ defmodule Macus.Docker.GatewayDockerTest do
       refute_received {:engine, "POST", "/v1.57/containers/other/rename", _}
     end
 
-    test "the native path maps share binds while Compose and explicit platform requests go nested",
+    test "native shares work and saved Compose placement leaves routing nested",
          context do
+      assert {:ok, record} = State.load(context.state, context.uid)
+      record = Map.put(record, :compose_placements, %{"demo" => :native})
+      assert :ok = State.write(context.state, context.uid, record)
+
       served = serve!(context)
       assert {:ok, snapshot} = Readiness.check()
 
@@ -500,6 +504,30 @@ defmodule Macus.Docker.GatewayDockerTest do
                request(served, "POST", "/v1.57/containers/create?platform=linux%2Famd64",
                  body: %{"Image" => "busybox"}
                )
+    end
+
+    test "the Docker status API keeps owner-local placement private", context do
+      assert {:ok, record} = State.load(context.state, context.uid)
+      record = Map.put(record, :compose_placements, %{"demo" => :native})
+      assert :ok = State.write(context.state, context.uid, record)
+
+      AuthFixtures.configure!(context.state.state_dir, context.uid)
+      {token, credential} = AuthFixtures.token!(["runtime.read"])
+      AuthFixtures.store!(context.state.state_dir, [credential])
+      served = serve!(context)
+
+      assert {200, %{"docker" => docker}} =
+               request(served, "GET", "/docker/engine",
+                 headers: [{"authorization", "Bearer " <> token}]
+               )
+
+      assert docker == %{
+               "enabled" => true,
+               "project" => "macus-docker",
+               "instance" => "engine",
+               "catalog_id" => "docker-engine-29.10.0-1",
+               "fingerprint" => @fingerprint
+             }
     end
 
     test "a detached exec start stays on the Plug path; a raw route without Upgrade is refused",

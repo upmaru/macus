@@ -15,14 +15,20 @@ defmodule Macus.Docker.State do
   successful ensure. `macus start` reads `enabled` to decide whether to run
   its Docker stage. A missing file means Docker is not set up; an unsafe or
   malformed one is an error, never rewritten from scratch by a read.
+  The optional `compose_placements` object stores owner-local placement by
+  exact Compose project name. An absent field stays absent on ensure.
   """
 
+  alias Jason.OrderedObject
   alias Macus.{Configuration, PrivatePath}
 
   @file_name "docker.json"
   @max_bytes 65_536
 
+  @type placements :: %{optional(String.t()) => :native | :nested}
+
   @type t :: %{
+          optional(:compose_placements) => placements(),
           enabled: boolean(),
           project: String.t(),
           instance: String.t(),
@@ -49,7 +55,7 @@ defmodule Macus.Docker.State do
       :ok ->
         with {:ok, %File.Stat{size: size}} when size <= @max_bytes <- File.stat(path),
              {:ok, bytes} <- File.read(path),
-             {:ok, document} <- Jason.decode(bytes),
+             {:ok, document} <- Jason.decode(bytes, objects: :ordered_objects),
              {:ok, record} <- parse(document) do
           {:ok, record}
         else
@@ -58,34 +64,70 @@ defmodule Macus.Docker.State do
     end
   end
 
-  defp parse(
-         %{
+  defp parse(%OrderedObject{values: fields}) do
+    with %{
            "schema_version" => 1,
            "enabled" => enabled,
            "project" => project,
            "instance" => instance
          } = document
-       )
-       when is_boolean(enabled) and is_binary(project) and is_binary(instance) do
-    catalog_id = Map.get(document, "catalog_id")
-    fingerprint = Map.get(document, "fingerprint")
-
-    if (is_nil(catalog_id) or is_binary(catalog_id)) and
-         (is_nil(fingerprint) or is_binary(fingerprint)) do
+         when is_boolean(enabled) and is_binary(project) and is_binary(instance) <-
+           Map.new(fields),
+         catalog_id when is_nil(catalog_id) or is_binary(catalog_id) <-
+           Map.get(document, "catalog_id"),
+         fingerprint when is_nil(fingerprint) or is_binary(fingerprint) <-
+           Map.get(document, "fingerprint"),
+         {:ok, record} <- read_placements(fields) do
       {:ok,
-       %{
+       Map.merge(record, %{
          enabled: enabled,
          project: project,
          instance: instance,
          catalog_id: catalog_id,
          fingerprint: fingerprint
-       }}
+       })}
     else
-      :error
+      _ -> :error
     end
   end
 
   defp parse(_document), do: :error
+
+  # Read the ordered objects before converting them to maps, so a second
+  # placement field or project key cannot override the first.
+  defp read_placements(fields) do
+    case for({"compose_placements", value} <- fields, do: value) do
+      [] ->
+        {:ok, %{}}
+
+      [%OrderedObject{values: entries}] ->
+        with {:ok, placements} <- Enum.reduce_while(entries, {:ok, %{}}, &decode_placement/2) do
+          {:ok, %{compose_placements: placements}}
+        end
+
+      _ ->
+        :error
+    end
+  end
+
+  defp decode_placement({project, value}, {:ok, placements}) do
+    with true <- valid_project?(project),
+         false <- Map.has_key?(placements, project),
+         {:ok, engine} <- placement_engine(value) do
+      {:cont, {:ok, Map.put(placements, project, engine)}}
+    else
+      _ -> {:halt, :error}
+    end
+  end
+
+  defp placement_engine("native"), do: {:ok, :native}
+  defp placement_engine("nested"), do: {:ok, :nested}
+  defp placement_engine(_), do: :error
+
+  defp valid_project?(project) do
+    is_binary(project) and String.valid?(project) and
+      Regex.match?(~r/\A[a-z0-9][a-z0-9_-]*\z/, project)
+  end
 
   @doc "Replaces the record atomically."
   @spec write(Configuration.t(), non_neg_integer(), t()) :: :ok | {:error, :unwritable}
@@ -99,10 +141,29 @@ defmodule Macus.Docker.State do
       "fingerprint" => record.fingerprint
     }
 
-    with :ok <- PrivatePath.private_dir(Configuration.gateway_dir(state), uid) do
-      PrivatePath.replace(path(state), Jason.encode_to_iodata!(document) ++ ["\n"])
+    with {:ok, document} <- put_placements(document, Map.fetch(record, :compose_placements)),
+         {:ok, bytes} <- Jason.encode_to_iodata(document),
+         data = [bytes, "\n"],
+         true <- IO.iodata_length(data) <= @max_bytes,
+         :ok <- PrivatePath.private_dir(Configuration.gateway_dir(state), uid) do
+      PrivatePath.replace(path(state), data)
     else
       _ -> {:error, :unwritable}
     end
   end
+
+  defp put_placements(document, :error), do: {:ok, document}
+
+  defp put_placements(document, {:ok, placements})
+       when is_map(placements) and not is_struct(placements) do
+    if Enum.all?(placements, fn {project, engine} ->
+         valid_project?(project) and engine in [:native, :nested]
+       end) do
+      {:ok, Map.put(document, "compose_placements", placements)}
+    else
+      :error
+    end
+  end
+
+  defp put_placements(_document, _placements), do: :error
 end

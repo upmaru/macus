@@ -118,11 +118,11 @@ defmodule Macus.Docker.Engine do
 
   defp ensure_with(config, lifetime) do
     with {:ok, catalog} <- catalog(config),
+         {:ok, record} <- State.load(config.state, config.uid) |> state_error(),
          {:ok, base} <- connect(config),
          base = Incus.with_context(base, lifetime),
          :ok <- ensure_project(base),
          {:ok, shares} <- shares(config),
-         {:ok, record} <- State.load(config.state, config.uid) |> state_error(),
          target = target(base),
          {:ok, existing} <- existing(target),
          spec = spec(catalog, shares),
@@ -131,14 +131,16 @@ defmodule Macus.Docker.Engine do
            |> nested_error(),
          :ok <- align_devices(target, spec.devices),
          {:ok, native} <- Native.ensure(base, config[:native_template]),
+         fingerprint = fingerprint(existing, record, catalog),
+         ensured = %{
+           enabled: true,
+           project: @project,
+           instance: @instance,
+           catalog_id: catalog.id,
+           fingerprint: fingerprint
+         },
          :ok <-
-           State.write(config.state, config.uid, %{
-             enabled: true,
-             project: @project,
-             instance: @instance,
-             catalog_id: catalog.id,
-             fingerprint: fingerprint(existing, record, catalog)
-           })
+           State.write(config.state, config.uid, Map.merge(record || %{}, ensured))
            |> write_error() do
       {:ok,
        %{
@@ -146,7 +148,7 @@ defmodule Macus.Docker.Engine do
          instance: @instance,
          minimum: range.minimum,
          maximum: range.maximum,
-         outdated: fingerprint(existing, record, catalog) != catalog.fingerprint,
+         outdated: fingerprint != catalog.fingerprint,
          snapshot: snapshot(config, %{target | native: native}, range, shares)
        }}
     end
