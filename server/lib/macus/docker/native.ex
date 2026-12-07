@@ -141,21 +141,9 @@ defmodule Macus.Docker.Native do
 
   defp same_workload?(_, _), do: false
 
-  # The current Hex pin predates these capability queries. A package without
-  # all of them cannot open this lane, even with a valid standalone shim.
   defp compose_shim?(%{sha256: digest} = shim) do
-    Enum.all?(
-      [
-        mounts_supported?: shim,
-        attach_supported?: digest,
-        generated_files?: shim,
-        healthchecks?: shim,
-        restart_policies?: shim
-      ],
-      fn {predicate, argument} ->
-        function_exported?(Target, predicate, 1) and apply(Target, predicate, [argument]) == true
-      end
-    )
+    Target.mounts_supported?(shim) and Target.attach_supported?(digest) and
+      Target.generated_files?(shim) and Target.healthchecks?(shim) and Target.restart_policies?(shim)
   end
 
   defp compose_target(base, native, shim, gateway) do

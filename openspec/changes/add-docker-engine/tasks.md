@@ -75,14 +75,17 @@
 
 - [x] 3.12 Persist optional exact-project Compose placement in the owner-local Docker record, validate it before engine ensure, and preserve valid schema-1 records and current nested routing. Verify legacy, valid and malformed placement using local fixtures.
 - [ ] 3.13 Pin the published, qualified Compose library and verify its package and shim hashes. Enable a native target only after proving the exOS bridge registry, owned restricted workload project, qualified devices and shares, observed host gateway and ZFS pool.
+  - Macus pins Hex `opsmaru_containers` 0.5.0. The published package SHA-256 is `8057b0d49c05c7564a373f07d0d797ab9fd57de6856ac543cd6e4d5a7408377d` and the qualified linux/arm64 shim SHA-256 is `70c9c4f081a048a3898d794463a7fb9495a4076d3c69d46ce8b789f79bc50eec`. The release runtime sources match the [library hardware qualification](https://github.com/upmaru/opsmaru-containers/blob/v0.5.0/docs/native-compose-acceptance.md) except for the two reviewed TTY log files. Macus fixtures verify ZFS, the IPv4 bridge, isolated project/profile policy and refusal when shares are configured. Macus consumer and share qualification remain pending.
 - [ ] 3.14 Add fresh-project enrollment and reuse the existing engine writer and target mutation lock for container, network and volume creates. Verify that unreadable inventories, existing resources and uncertain creates cannot split placement, and that a failed or restarted target retains its persisted policy.
+  - Server fixtures exercise exact names, owner authentication, unreadable or inconsistent inventories, ambiguous project/profile updates, and retention of persisted placement when the engine restarts with an unqualified target. Task 5.7 tracks the Macus consumer run and runtime restart.
 
 ## 4. Client
 
 - [x] 4.1 Add Docker CLI discovery and Homebrew installation, reusing the Incus client rules, plus the Compose and Buildx plugin links. Verify fixture-process tests for present, missing with Homebrew, missing without Homebrew, an explicit `--docker-cli` with missing plugins (no Homebrew run, plugins reported), and an existing plugin left untouched.
 - [x] 4.2 Add Docker key generation, enrollment, and context create, reuse, update and conflict handling through standard `docker context` commands under `DOCKER_CONFIG`. Verify command-sequence tests, including that `config.json` is never written and staged keys are removed.
 - [x] 4.3 Add `macus docker setup|status`, the `start --docker` stage with its flags and persisted enablement, and the Docker checks in `doctor`, with human and JSON output. Verify CLI tests for success, a stopped runtime, a failed Docker stage after Incus setup, Docker not enabled, a gateway still on `ssl`, and the environment override warning.
-- [ ] 4.4 Add `macus docker compose enroll [PREFIX]` via the authenticated runtime. Report the exact generated project name for Docker Compose.
+- [x] 4.4 Add `macus docker compose enroll [PREFIX]` via the authenticated runtime. Report the exact generated project name for Docker Compose.
+  - Swift fixtures verify the owner API request, the exact project name in human and JSON output, and local refusal of invalid prefixes and setup flags.
 
 ## 5. Documentation and verification
 
