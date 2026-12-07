@@ -121,6 +121,8 @@ defmodule Macus.Incus.Evidence do
      ]},
     {"runtime observer's Incus figures (Macus.Live.Runtime: GET /1.0 and GetServerResources)",
      "GetServerResources", [{Opsmaru.Incus.Model, :encode, 1}]},
+    {"instances observer's list across projects and per-instance refetch (Macus.Live.Instances: GetInstancesAllProjects and GetInstance; its call/3 and project/2 are counted under the Docker engine entry)",
+     "GetInstances", []},
     {"server information, readiness and extension checks (Opsmaru.Incus.has_extension?/2)",
      "helper:connect", [{Opsmaru.Incus, :has_extension?, 2}]},
     {"native Docker default profile update (Macus.Docker.Native)", "UpdateProfile",
@@ -132,7 +134,13 @@ defmodule Macus.Incus.Evidence do
      "helper:backup_download", []},
     {"image export byte streams (Opsmaru.Incus.Transfer.download/3)", "helper:download", []},
     {"image import byte streams (Opsmaru.Incus.Transfer.upload/4)", "stream:S05", []},
-    {"event subscriptions (Opsmaru.Incus.Events)", "stream:S03", []},
+    {"event subscriptions (Opsmaru.Incus.Events; Macus.Live.Instances's lifecycle subscription)",
+     "stream:S03",
+     [
+       {Opsmaru.Incus.Events, :subscribe, 2},
+       {Opsmaru.Incus.Events, :next, 2},
+       {Opsmaru.Incus.Events, :close, 1}
+     ]},
     {"console sessions (Opsmaru.Incus.Session)", "stream:S02", []},
     {"NBD raw channels (Opsmaru.Incus.nbd/2 and Opsmaru.Incus.RawChannel)", "helper:nbd", []}
   ]
