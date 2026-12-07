@@ -432,7 +432,7 @@ defmodule Macus.Docker.GatewayDockerTest do
     test "native shares work and saved Compose placement leaves routing nested",
          context do
       assert {:ok, record} = State.load(context.state, context.uid)
-      record = Map.put(record, :compose_placements, %{"demo" => :native})
+      record = Map.put(record, :compose_placements, %{"demo" => :nested})
       assert :ok = State.write(context.state, context.uid, record)
 
       served = serve!(context)

@@ -4,7 +4,12 @@ defmodule Macus.Docker.Mutations do
   alias Opsmaru.Containers.Docker.Route
 
   @version ~r/\A\/v\d+\.\d+(?=\/)/
-  @name_writes ["/containers/create", "/containers/{name:.*}/rename"]
+  @name_writes [
+    "/containers/create",
+    "/containers/{name:.*}/rename",
+    "/networks/create",
+    "/volumes/create"
+  ]
 
   def route?("POST", path) do
     decoded = path |> then(&Regex.replace(@version, &1, "")) |> URI.decode()

@@ -115,11 +115,14 @@ defmodule Macus.Docker do
   def context(%{host_peer: %Peer{} = peer}) do
     case Readiness.current() do
       {:ok, snapshot, fresh?} ->
+        placements = Map.get(snapshot, :compose_placements, %{})
+
         {:ok,
          %Context{
            identity: peer,
            target: snapshot.target,
            dialer: snapshot.dialer,
+           compose_placements: if(map_size(placements) > 0, do: placements),
            capabilities: snapshot.capabilities,
            ready?: fresh?
          }}
@@ -136,6 +139,14 @@ defmodule Macus.Docker do
   def authorize(_context, _request), do: :deny
 
   @impl true
+  def select_engine(
+        %Context{compose_placements: placements, target: %Target{native: %Native.Target{}}},
+        %{compose_project: project}
+      )
+      when is_map(placements) do
+    if Map.get(placements, project) == :native, do: :native, else: :nested
+  end
+
   def select_engine(
         %Context{target: %Target{native: %Native.Target{}}},
         %{route: %{"path" => "/containers/create"}, body: body} = request
@@ -186,6 +197,9 @@ defmodule Macus.Docker do
 
   def describe(:native_shim_unavailable),
     do: "native Docker init shim unavailable: repair or reinstall the Macus package"
+
+  def describe(:compose_unavailable),
+    do: "native Compose target unavailable: check the exOS workload project and shim"
 
   def describe(:invalid_state), do: "docker state is unreadable: check server/docker.json"
   def describe(:unavailable), do: "docker unavailable"

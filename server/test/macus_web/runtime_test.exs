@@ -190,6 +190,30 @@ defmodule MacusWeb.RuntimeTest do
     refute_received {:swift, _, _, _}
   end
 
+  test "Compose enrollment requires owner write scope and checks the prefix in the gateway",
+       context do
+    swift!(context, ok())
+    endpoint = "/runtime/docker/compose/enroll"
+    %{read: read, write: write} = context.tokens
+
+    assert {405, _, conn} = call(:get, endpoint, write)
+    assert Plug.Conn.get_resp_header(conn, "allow") == ["POST"]
+
+    assert {401, %{"error" => %{"outcome" => "not_dispatched"}}, _} =
+             call(:post, endpoint, nil, "{}")
+
+    assert {403, %{"error" => %{"outcome" => "not_dispatched"}}, _} =
+             call(:post, endpoint, read, "{}")
+
+    assert {400, %{"error" => %{"outcome" => "not_dispatched"}}, _} =
+             call(:post, endpoint, write, ~s({"prefix":"UPPERCASE"}))
+
+    assert {503, %{"error" => %{"code" => "compose_unavailable"}}, _} =
+             call(:post, endpoint, write, "{}")
+
+    refute_received {:swift, _, _, _}
+  end
+
   test "a revoked or expired credential is refused on its next request", context do
     swift!(context, ok())
     {token, record} = AuthFixtures.token!(["runtime.read"])

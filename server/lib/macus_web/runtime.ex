@@ -18,6 +18,7 @@ defmodule MacusWeb.Runtime do
   | `POST /runtime/upgrade/rollback` | same | `runtime.write`; `runtime.delete` to discard data |
   | `GET /runtime/backups` | `GET /v1/runtime/backups` | `runtime.read` |
   | `POST /runtime/backups/prune` | same | `runtime.delete` |
+  | `POST /runtime/docker/compose/enroll` | Starts native Compose enrollment in the gateway | `runtime.write` |
 
   Every request needs a Macus bearer credential (`Macus.Auth.Bearer`) of
   the runtime's owner and the route's scope, checked before the body is
@@ -73,6 +74,7 @@ defmodule MacusWeb.Runtime do
   import Plug.Conn
 
   alias Macus.Runtime.{Client, Error, Response}
+  alias Macus.Docker.{Compose, Engine}
 
   @body_limit 1_048_576
   @reads ~w(status capabilities health config progress)
@@ -136,6 +138,9 @@ defmodule MacusWeb.Runtime do
   defp route("GET", ["backups"]), do: {:ok, %{action: :backups, scope: "runtime.read"}}
   defp route("POST", ["backups", "prune"]), do: {:ok, %{action: :prune, scope: "runtime.delete"}}
 
+  defp route("POST", ["docker", "compose", "enroll"]),
+    do: {:ok, %{action: :enroll_compose, scope: "runtime.write"}}
+
   defp route(_method, path) do
     case allowed(path) do
       [] -> {:error, 404, "not_found", "No runtime route has this path."}
@@ -150,6 +155,7 @@ defmodule MacusWeb.Runtime do
   defp allowed(["upgrade", action]) when action in ~w(plan rollback), do: ["POST"]
   defp allowed(["backups"]), do: ["GET"]
   defp allowed(["backups", "prune"]), do: ["POST"]
+  defp allowed(["docker", "compose", "enroll"]), do: ["POST"]
   defp allowed(_path), do: []
 
   # Authentication: a bearer credential of the runtime's owner with the
@@ -168,7 +174,8 @@ defmodule MacusWeb.Runtime do
           {:error, 503, "unavailable", "The request cannot be tracked for revocation."}
 
         true ->
-          {:ok, %{state: state, uid: uid, scopes: verified.scopes}}
+          authorization = Map.take(verified, [:credential, :expires_at, :scopes])
+          {:ok, %{state: state, uid: uid, scopes: verified.scopes, authorization: authorization}}
       end
     else
       _ -> {:error, 401, "unauthorized", "A valid Macus bearer credential is required."}
@@ -186,6 +193,18 @@ defmodule MacusWeb.Runtime do
   end
 
   # Handling
+
+  defp handle(conn, %{action: :enroll_compose}, owner) do
+    with {:ok, conn, body} <- read(conn) do
+      case Compose.prefix(body) do
+        {:ok, prefix} ->
+          enroll_compose(conn, prefix, owner.authorization)
+
+        {:error, :invalid_prefix} ->
+          invalid(conn, "Use an optional lowercase Compose project prefix.")
+      end
+    end
+  end
 
   defp handle(conn, %{action: {:read, endpoint}}, owner) do
     with {:ok, conn} <- empty_or_ignored(conn) do
@@ -276,6 +295,54 @@ defmodule MacusWeb.Runtime do
   end
 
   # Bodies
+
+  defp enroll_compose(conn, prefix, authorization) do
+    case Macus.Docker.serving?() && Engine.enroll_compose(prefix, authorization) do
+      {:ok, result} ->
+        send_resp(conn, 200, Jason.encode!(result))
+
+      {:error, {:enrollment_started, reason}} ->
+        enrollment_error(conn, reason, "unknown")
+
+      {:error, reason} ->
+        enrollment_error(conn, reason, "not_dispatched")
+
+      _ ->
+        enrollment_error(conn, :compose_unavailable, "not_dispatched")
+    end
+  catch
+    :exit, _ ->
+      error(
+        conn,
+        503,
+        "enrollment_unconfirmed",
+        "Compose enrollment could not be confirmed.",
+        "unknown"
+      )
+  end
+
+  defp enrollment_error(conn, reason, outcome) do
+    {status, code, message} =
+      case reason do
+        :project_in_use ->
+          {409, "project_in_use", "The generated Compose project name is in use."}
+
+        :inventory_unconfirmed ->
+          {503, "inventory_unconfirmed",
+           "Compose enrollment could not verify both engines' inventories."}
+
+        :state_unwritable ->
+          {503, "state_unconfirmed", "Compose enrollment could not confirm the saved state."}
+
+        :unauthorized ->
+          {401, "unauthorized", "The enrollment credential is no longer valid."}
+
+        _ ->
+          {503, "compose_unavailable", "Native Compose enrollment is unavailable on this target."}
+      end
+
+    error(conn, status, code, message, outcome)
+  end
 
   defp read(conn) do
     case read_body(conn, length: @body_limit, read_length: 65_536, read_timeout: 15_000) do

@@ -12,7 +12,7 @@ clients authenticate with a Docker-scoped TLS client certificate. See
 
 ## Public runtime API
 
-The Macus server (see [the Macus server](server.md)) publishes the runtime API over its authenticated HTTPS gateway at `/runtime`, with no version in the path. Each public route maps to one private route below and keeps its methods, errors, conflict rules and budget. Every request needs a Macus bearer token (`Authorization: Bearer macus.<id>.<secret>`) with the route's scope, checked before the body is read or the private socket is used. An unknown path is 404 and a known path with another method is 405 with an `Allow` header, also before any private request.
+The Macus server (see [the Macus server](server.md)) publishes the runtime API over its authenticated HTTPS gateway at `/runtime`, with no version in the path. It forwards the Swift lifecycle routes and handles Compose enrollment in the gateway. Every request needs a Macus bearer token (`Authorization: Bearer macus.<id>.<secret>`) with the route's scope, checked before the body is read or the private socket is used. An unknown path is 404 and a known path with another method is 405 with an `Allow` header, also before any private request.
 
 | Method | Public path | Private route | Scope | Body |
 | --- | --- | --- | --- | --- |
@@ -34,6 +34,9 @@ The Macus server (see [the Macus server](server.md)) publishes the runtime API o
 | POST | `/runtime/upgrade/rollback` | `POST /v1/runtime/upgrade/rollback` with `{"discard_data_since_upgrade":true}` | `runtime.delete` | `{"discard_data_since_upgrade":true,"confirm":"discard-data"}` |
 | GET | `/runtime/backups` | `GET /v1/runtime/backups` | `runtime.read` | None |
 | POST | `/runtime/backups/prune` | `POST /v1/runtime/backups/prune` with `{"confirm":true}` | `runtime.delete` | `{"backup_id":"20261124T120000Z-0a1b2c3d","confirm":"prune-backup"}` |
+| POST | `/runtime/docker/compose/enroll` | Handled by the gateway | `runtime.write` | `{}` or `{"prefix":"myapp"}` |
+
+An enrollment success returns `{"project":NAME}` with the newly reserved name. Macus saves the project's native placement before returning the name.
 
 The gateway reads each body itself, at most 1 MiB (413 beyond that); no global parser runs on `/runtime`, `/1.0` or `/mcp`. `create` and `PUT config` need a complete schema 1 configuration object with exactly the fields below (`seed_path` optional, shares with `name`, `path` and optional `read_only`); a missing, unknown or mistyped field is a 400 `invalid_configuration` before dispatch, and the original bytes are forwarded so Swift applies its own range, path and state validation. A start budget is forwarded unchanged and the gateway's deadline covers it. Destructive requests need the confirm tokens shown; anything else is a 400 `confirmation_required` before dispatch. Upgrade, backup and staging IDs must have the form `YYYYMMDDTHHMMSSZ-` followed by 8 lowercase hex digits; anything else is a 400 before dispatch. `upgrade` names an upgrade the local client staged inside the state directory, so it is useful only to a client on the same host. `backups/prune` without `confirm` is forwarded as `{"confirm":false}`: Swift removes nothing and its 400 names the backups that depend on that one.
 
