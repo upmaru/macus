@@ -6,7 +6,7 @@ defmodule MacusWeb.DockerEngine do
   | Route | Scope | Does |
   | --- | --- | --- |
   | `POST /docker/engine` | `runtime.write` | ensures the engine (`Macus.Docker.Engine.ensure/2`) |
-  | `GET /docker/engine` | `runtime.read` | reports `docker.json` and the engine's readiness |
+  | `GET /docker/engine` | `runtime.read` | reports the engine record and its readiness |
 
   `docker setup` and `macus start` with Docker enabled call the first. It
   answers 200 with `project`, `instance`, `minimum`, `maximum` and
@@ -108,9 +108,16 @@ defmodule MacusWeb.DockerEngine do
     if Macus.Docker.serving?() do
       record =
         case State.load(owner.state, owner.uid) do
-          {:ok, nil} -> %{"enabled" => false}
-          {:ok, record} -> Map.new(record, fn {key, value} -> {to_string(key), value} end)
-          {:error, reason} -> %{"error" => to_string(reason)}
+          {:ok, nil} ->
+            %{"enabled" => false}
+
+          {:ok, record} ->
+            record
+            |> Map.take([:enabled, :project, :instance, :catalog_id, :fingerprint])
+            |> Map.new(fn {key, value} -> {to_string(key), value} end)
+
+          {:error, reason} ->
+            %{"error" => to_string(reason)}
         end
 
       engine =

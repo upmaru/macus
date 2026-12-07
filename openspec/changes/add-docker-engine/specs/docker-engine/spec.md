@@ -153,6 +153,25 @@ Once Macus locks an `opsmaru_containers` release with the native engine, a conta
 - **WHEN** `docker build -t app .` then `docker run --rm app` run
 - **THEN** the image is built in the nested engine, handed to the native project once, and the container runs natively
 
+### Requirement: Owner-local Compose placement
+
+The private Docker record MAY carry a `compose_placements` JSON object that maps exact Compose project names to `native` or `nested`. Macus SHALL preserve the object when ensuring the Docker engine. Macus SHALL reject malformed placement before contacting Incus for ensure, including duplicate placement fields or duplicate project keys. Persisting placement SHALL leave Compose routing nested.
+
+#### Scenario: Preserve placement during ensure
+
+- **WHEN** the owner-local Docker record contains valid Compose placement for one or more projects
+- **THEN** ensuring the engine preserves every exact project key and placement without changing Compose routing
+
+#### Scenario: Open existing Docker state
+
+- **WHEN** the owner-local schema-1 Docker record omits Compose placement
+- **THEN** Macus accepts it and ensuring the engine leaves placement absent
+
+#### Scenario: Malformed Compose placement
+
+- **WHEN** the owner-local Docker record contains invalid Compose placement
+- **THEN** Macus reports invalid state before contacting Incus and preserves the original record
+
 ### Requirement: Raw streams and half-close
 
 Attach, attached exec, BuildKit `h2c` and WebSocket upgrades SHALL be relayed only after the engine's upstream handshake succeeds. The client SHALL receive the engine's upgrade response headers. A raw-stream request without an `Upgrade` header SHALL be refused with a Docker-shaped 400 before admission or dial, except a detached exec start, which SHALL be served as ordinary HTTP. A repeated request header SHALL reach the engine as separate values. A write shutdown from the client SHALL deliver write EOF to the engine while output continues to reach the client. Engine EOF SHALL shut down only the client's read side.

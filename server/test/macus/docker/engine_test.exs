@@ -589,13 +589,62 @@ defmodule Macus.Docker.EngineTest do
     }
   end
 
-  test "a repeat ensure changes nothing", ctx do
+  test "a repeat ensure preserves absence of placement in legacy state", ctx do
     engine = start_engine!(ctx.config)
     assert {:ok, _} = Engine.ensure(engine)
     flush()
 
     assert {:ok, %{outdated: false}} = Engine.ensure(engine)
     assert mutations() == []
+    assert {:ok, record} = State.load(ctx.state, ctx.uid)
+    refute Map.has_key?(record, :compose_placements)
+  end
+
+  test "ensuring after engine process restart retains all exact Compose placements", ctx do
+    placements = %{"shop" => :native, "shop-v2" => :nested}
+
+    assert :ok =
+             State.write(ctx.state, ctx.uid, %{
+               enabled: true,
+               project: "macus-docker",
+               instance: "engine",
+               catalog_id: "older-catalog",
+               fingerprint: @old,
+               compose_placements: placements
+             })
+
+    engine = start_engine!(ctx.config)
+    assert {:ok, _} = Engine.ensure(engine)
+    assert {:ok, %{capabilities: %{maximum: "1.57"}}} = Engine.observe(ctx.config)
+
+    stop_supervised!(Engine)
+    restarted = start_engine!(ctx.config)
+    assert {:ok, %{outdated: false}} = Engine.ensure(restarted)
+
+    assert {:ok, %{catalog_id: "docker-engine-29.10.0-1", compose_placements: ^placements}} =
+             State.load(ctx.state, ctx.uid)
+  end
+
+  test "malformed Compose placement blocks ensure before Incus access or a rewrite", ctx do
+    contents =
+      Jason.encode!(%{
+        schema_version: 1,
+        enabled: true,
+        project: "macus-docker",
+        instance: "engine",
+        compose_placements: nil
+      })
+
+    path = State.path(ctx.state)
+    File.write!(path, contents)
+    File.chmod!(path, 0o600)
+    engine = start_engine!(ctx.config)
+
+    assert {:error, :invalid_state} = Engine.ensure(engine)
+    assert {:error, :invalid_state} = Engine.observe(ctx.config)
+    refute_received {:incus, _, _, _, _}
+    refute_received {:engine, _, _, _}
+    assert File.read!(path) == contents
   end
 
   test "an engine from another fingerprint is reported outdated and left unchanged", ctx do
