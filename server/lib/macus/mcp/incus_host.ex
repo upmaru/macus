@@ -95,21 +95,29 @@ defmodule Macus.MCP.IncusHost do
   use. For the library's file, transfer, event, console, copy and raw
   upgrade clients, which have no operation of their own; the caller's
   scopes are the consumer's to check.
+
+  `opts` may set `:stream_timeout`, the longest a stream or WebSocket of
+  this client stays open, in milliseconds up to an hour. The library's
+  default is 60 s.
   """
-  @spec client(TamaMCP.Context.t()) :: {:ok, Opsmaru.Incus.t()} | {:error, term()}
-  def client(caller) do
+  @spec client(TamaMCP.Context.t(), keyword()) :: {:ok, Opsmaru.Incus.t()} | {:error, term()}
+  def client(caller, opts \\ []) do
     with {:ok, config} <- config(),
          {:ok, principal} <- verify(caller, config),
-         {:ok, connection, context} <- backend(config, principal) do
+         {:ok, connection, context} <- backend(config, principal, opts) do
       Opsmaru.Incus.connect(connection, context)
     end
   end
 
-  defp backend(config, principal) do
+  defp backend(config, principal, opts \\ []) do
     socket = Configuration.incus_socket(config.state)
     owner = {:macus, config.owner_key}
 
-    connection = Connection.unix!(socket, owner: owner, timeout: config.timeout)
+    connection =
+      Connection.unix!(
+        socket,
+        [owner: owner, timeout: config.timeout] ++ Keyword.take(opts, [:stream_timeout])
+      )
 
     context =
       Context.new!(

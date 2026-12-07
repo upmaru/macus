@@ -111,6 +111,25 @@ defmodule Macus.Live do
     end
   end
 
+  @doc """
+  An Incus client for an observer, on the owner's `incus.sock` through
+  `Macus.MCP.IncusHost`, as the server's own `principal`. Observers read
+  Incus with the server's access; who may cause that is decided when a
+  topic is joined. `opts` reach `Macus.MCP.IncusHost.client/2`.
+  """
+  @spec incus_client(String.t(), keyword()) :: {:ok, Opsmaru.Incus.t()} | {:error, term()}
+  def incus_client(principal, opts \\ []) do
+    env = Application.get_env(:macus, Macus.MCP.IncusHost, []) |> Macus.Auth.owner_defaults()
+
+    caller = %TamaMCP.Context{
+      principal: principal,
+      owner_key: Keyword.get(env, :owner_key),
+      scopes: []
+    }
+
+    Macus.MCP.IncusHost.client(caller, opts)
+  end
+
   @doc "The most sockets open at once."
   @spec max_sockets() :: pos_integer()
   def max_sockets do

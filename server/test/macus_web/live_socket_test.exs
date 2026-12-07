@@ -400,6 +400,37 @@ defmodule MacusWeb.LiveSocketTest do
     end
   end
 
+  describe "instances topic" do
+    test "an incus certificate joins through the listener; a bearer alone or with a docker certificate is refused",
+         context do
+      on_exit(fn ->
+        for {source, key} <- [{Macus.Live.Instances, :instances}, {Macus.Live.Runtime, :runtime}],
+            pid = Macus.Live.Observers.whereis(source, key),
+            do: Process.exit(pid, :kill)
+      end)
+
+      {:ok, bearer} = live(context, token: context.token)
+      {:ok, docker} = live(context, identity: context.docker, token: context.token)
+
+      for ws <- [bearer, docker] do
+        {_ws, "error", %{"reason" => "unauthorized"}} =
+          LiveClient.call(ws, "instances", "phx_join")
+      end
+
+      # Refused before anything is observed: no Incus request can follow.
+      assert Macus.Live.Observers.whereis(Macus.Live.Instances, :instances) == nil
+      assert Macus.Live.Observers.whereis(Macus.Live.Runtime, :runtime) == nil
+
+      {:ok, certificate} = live(context, identity: context.incus)
+
+      # No runtime.sock here, so Incus access is not open.
+      {certificate, "ok", %{"v" => 1, "unavailable" => "incus_closed"}} =
+        LiveClient.call(certificate, "instances", "phx_join")
+
+      Enum.each([bearer, docker, certificate], &LiveClient.close/1)
+    end
+  end
+
   describe "revocation" do
     test "a revoked bearer credential closes its socket and leaves others open", context do
       {:ok, bearer} = live(context, token: context.token)

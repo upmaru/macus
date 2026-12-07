@@ -34,6 +34,7 @@ defmodule MacusWeb.LiveSocket do
   use Phoenix.Socket
 
   channel "runtime", MacusWeb.RuntimeChannel
+  channel "instances", MacusWeb.InstancesChannel
 
   alias Macus.Auth.{Bearer, Streams}
   alias Macus.Live.Sockets
