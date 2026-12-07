@@ -74,12 +74,15 @@
 - [x] 3.11 Build the init shim for linux/arm64 in the release from the locked package's `priv/native_init` with the pinned Go toolchain, check it against the library's digest, ship it in the release and record its SHA-256 in `macus-build.json`. Verify release-audit tests for a missing, unlisted and correct shim.
 
 - [x] 3.12 Persist optional exact-project Compose placement in the owner-local Docker record, validate it before engine ensure, and preserve valid schema-1 records and current nested routing. Verify legacy, valid and malformed placement using local fixtures.
+- [ ] 3.13 Pin the published, qualified Compose library and verify its package and shim hashes. Enable a native target only after proving the exOS bridge registry, owned restricted workload project, qualified devices and shares, observed host gateway and ZFS pool.
+- [ ] 3.14 Add fresh-project enrollment and reuse the existing engine writer and target mutation lock for container, network and volume creates. Verify that unreadable inventories, existing resources and uncertain creates cannot split placement, and that a failed or restarted target retains its persisted policy.
 
 ## 4. Client
 
 - [x] 4.1 Add Docker CLI discovery and Homebrew installation, reusing the Incus client rules, plus the Compose and Buildx plugin links. Verify fixture-process tests for present, missing with Homebrew, missing without Homebrew, an explicit `--docker-cli` with missing plugins (no Homebrew run, plugins reported), and an existing plugin left untouched.
 - [x] 4.2 Add Docker key generation, enrollment, and context create, reuse, update and conflict handling through standard `docker context` commands under `DOCKER_CONFIG`. Verify command-sequence tests, including that `config.json` is never written and staged keys are removed.
 - [x] 4.3 Add `macus docker setup|status`, the `start --docker` stage with its flags and persisted enablement, and the Docker checks in `doctor`, with human and JSON output. Verify CLI tests for success, a stopped runtime, a failed Docker stage after Incus setup, Docker not enabled, a gateway still on `ssl`, and the environment override warning.
+- [ ] 4.4 Add `macus docker compose enroll [PREFIX]` via the authenticated runtime. Report the exact generated project name for Docker Compose.
 
 ## 5. Documentation and verification
 
@@ -91,3 +94,4 @@
 - [ ] 5.4 Run hardware measurement of concurrent Docker and Incus streams: a paused large download, a BuildKit build and an Incus exec running together. Record the latency of independent requests and any head-of-line delay. Leave unchecked until it is measured on hardware.
 - [ ] 5.5 Run hardware upload trials through the gateway: 8 MiB paced and unpaced, and 24 MiB, each to a fresh destination, recording every result including partial files. Leave unchecked until recorded on hardware.
 - [ ] 5.6 Report the hardware results to `opsmaru-containers` as its consumer acceptance (its task 4.5). Leave unchecked until it is recorded there.
+- [ ] 5.7 Run enrolled and unenrolled Compose on the isolated exOS Macus gateway with the exact released dependencies. Verify at least one native OCI workload by Incus ownership, a nested control, placement across runtime restart, cleanup, and refusal on an unqualified target.
