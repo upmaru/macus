@@ -11,7 +11,10 @@ defmodule Macus.TestSupport.IncusBackend do
   certificate PEM, or a keyword list of `:guest_pem`, `:extensions` (the
   discovery record's API extensions) and `:script`, a function of
   `%{method, path, qs, headers, body}` answering scripted routes (see
-  `Handler`) or `nil` for the built-in ones. Returns `%{ref, connections}`;
+  `Handler`) or `nil` for the built-in ones, and `events: :quiet`, which
+  opens `/1.0/events` without its initial event. An events WebSocket
+  reports `{:incus_ws, pid, "/1.0/events"}`; send that pid `{:event, map}`
+  to write an event, or `:close` to close it. Returns `%{ref, connections}`;
   `open_connections/1` counts backend connections still open. Outside a test
   process (the standalone fixture of task 10.2), pass `on_exit: false`; the
   socket then lives until the VM exits.
@@ -26,6 +29,7 @@ defmodule Macus.TestSupport.IncusBackend do
       guest_pem: Keyword.get(opts, :guest_pem, ""),
       extensions: Keyword.get(opts, :extensions, ["certificate_update", "instances"]),
       script: Keyword.get(opts, :script),
+      events: Keyword.get(opts, :events, :initial),
       channels: :ets.new(__MODULE__, [:set, :public])
     }
 
@@ -326,6 +330,11 @@ defmodule Macus.TestSupport.IncusBackend do
     # WebSockets: /1.0/events sends native events; any other path is an
     # operation channel that echoes, bursts or closes on request.
     # A subscription to the `overflow` type gets 256 events at once.
+    def websocket_init(%{path: "/1.0/events", events: :quiet} = state) do
+      send(state.observer, {:incus_ws, self(), state.path})
+      {[], state}
+    end
+
     def websocket_init(%{path: "/1.0/events"} = state) do
       count = if state.events_qs =~ "type=overflow", do: 256, else: 1
 
@@ -422,6 +431,11 @@ defmodule Macus.TestSupport.IncusBackend do
       send(self(), {:burst, i + 1, count})
       {[{:binary, <<i::32, :binary.copy(<<rem(i, 256)>>, 65_532)::binary>>}], state}
     end
+
+    def websocket_info({:event, event}, %{path: "/1.0/events"} = state),
+      do: {[{:text, Jason.encode!(event)}], state}
+
+    def websocket_info(:close, state), do: {[{:close, 1000, "done"}], state}
 
     def websocket_info(:eof, state), do: {[{:text, ""}], state}
     def websocket_info(_message, state), do: {[], state}

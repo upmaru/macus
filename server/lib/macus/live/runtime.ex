@@ -48,7 +48,6 @@ defmodule Macus.Live.Runtime do
 
   @behaviour Macus.Live.Source
 
-  alias Macus.MCP.IncusHost
   alias Macus.Runtime.{Client, Error}
 
   @stall_ms 75_000
@@ -198,17 +197,7 @@ defmodule Macus.Live.Runtime do
     end
   end
 
-  defp incus_client do
-    env = Application.get_env(:macus, IncusHost, []) |> Macus.Auth.owner_defaults()
-
-    caller = %TamaMCP.Context{
-      principal: @principal,
-      owner_key: Keyword.get(env, :owner_key),
-      scopes: []
-    }
-
-    IncusHost.client(caller)
-  end
+  defp incus_client, do: Macus.Live.incus_client(@principal)
 
   defp version(%Opsmaru.Incus{server: %{environment: %{"server_version" => version}}})
        when is_binary(version),
