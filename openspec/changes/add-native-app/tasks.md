@@ -62,8 +62,25 @@ Planning only. All tasks remain unchecked until implementation and their specifi
     - `server/test/macus_web/instance_channel_test.exs` checks the join reply, snapshot and `unavailable` pushes, refusal with no exec, invalid topics, the watch limit and refused client events.
     - `live_socket_test.exs` joins through the real listener.
     Mutations that drop the certificate check, treat the first break as a failure, skip the signal, ignore the observer's exit, ignore the limit, keep the exec while Incus is closed or the instance is stopped, retry after `no_shell` or keep the script's own processes each fail these tests. The script against real Incus instances (containers and a virtual machine with and without its agent) awaits hardware acceptance.
-- [ ] 2.7 Refuse every client event other than join, leave and heartbeat on all channels. Verify nothing is dispatched.
-- [ ] 2.8 Verify under load that a slow or stalled live subscriber does not delay relayed HTTP, WebSocket or raw exchanges, and log observer start and stop with the subscribing certificate.
+- [x] 2.7 Refuse every client event other than join, leave and heartbeat on all channels. Verify nothing is dispatched.
+  - Done on 2026-12-07: every channel refuses other events with `not_allowed`; Phoenix answers only the heartbeat on `phoenix`, `phx_join` and `phx_leave`, and refuses events for topics that are not joined with `unmatched topic`. `server/test/macus_web/live_traffic_test.exs` runs through the real listener:
+    - It joins `runtime`, `instances` and `instance:default:c1` on one socket with a bearer credential and an `incus` certificate, with all three observers running and the exec delivering snapshots.
+    - It pushes seventeen events to each topic, including `exec`, `signal`, `heartbeat`, `phx_reply`, `phx_close` and an empty name, with a payload naming a process, a signal and a command, plus a binary push. Each is refused.
+    - Non-heartbeat events on `phoenix`, an unjoined instance and `access` get `unmatched topic`.
+    - Afterwards no Incus request was made, nothing reached the exec's input or control channel, `runtime.sock` saw no new request, no observer started, and the topics still serve.
+    - A second test enumerates the application's channel modules and requires each to be in the test's list and routed by `MacusWeb.LiveSocket`, so the `access` channel (2.10) must be added there.
+    A runtime channel that accepts client events fails the test.
+- [x] 2.8 Verify under load that a slow or stalled live subscriber does not delay relayed HTTP, WebSocket or raw exchanges, and log observer start and stop with the subscribing certificate.
+  - Done on 2026-12-07: `Macus.Live.subscribe/3` takes a `:subscriber` name. Channels give their socket's certificate (`MacusWeb.LiveSocket.subscriber/1`; the bearer credential's principal without one), and the instances and instance observers give the topic they follow.
+    - The observer logs its start with the subscriber that started it, every other subscriber joining and leaving, and its stop with the last subscriber.
+    - `server/test/macus/live/observer_test.exs` checks the exact lines, including an unnamed subscriber. `server/test/macus_web/instance_channel_test.exs` checks that the instance observer's start and stop name the joining certificate, and that the observers behind it name the instance and instances observers.
+    - `server/test/macus_web/live_traffic_test.exs` runs on `teals` and on `ssl` behind the real listener. It sets up:
+      - a subscriber that joins `instance:default:c1` and then reads nothing;
+      - snapshots of about 600 kB pushed every 50 ms;
+      - the server's socket process for that client blocked writing, with pushes queued behind it, which the test asserts.
+    - Under that load, three rounds of relayed exchanges keep their responses within three times their unloaded time (at least 2 s): an HTTP list, an operation WebSocket echoing 50 kB, and a raw SFTP upgrade tunnelling 64 KiB. A second subscriber of the same topic on another certificate is still pushed the latest snapshot. Closing the stalled client releases its socket process.
+    A stalled client that in fact keeps reading never reaches the asserted stall, so the check depends on a real stall.
+    A slow reader is covered by the stalled one, its limit. Not tested: that the transports' 30 s send timeout closes a socket whose client never reads again, which is Ranch's default on both listeners (see design, **Slow subscribers**).
 
 - [x] 2.9 Confirm `add-gateway-access-log` is merged with the `id` key (`BOOT-SEQ`, its task 2.7) before starting 2.10. Verify against the merged code that `SEQ` is taken before the drop decision and that the redaction test's allowed keys include `id`.
   - Done on 2026-12-06 against `develop` at 801a25c: `add-gateway-access-log` has every task checked; `Macus.Proxy.AccessLog` takes `SEQ` with `:atomics.add_get/3` before the overload check (`server/lib/macus/proxy/access_log.ex`, "Taken before the drop decision"); `server/test/macus/proxy/access_log_test.exs` asserts the exact key list `v id time …`. Docker exchanges are recorded too (`"protocol": "docker"`, `admitted_as`), which 2.10 and 7.1 now cover.

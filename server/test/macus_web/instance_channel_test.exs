@@ -178,6 +178,44 @@ defmodule MacusWeb.InstanceChannelTest do
     assert_push "unavailable", %{"v" => 1, "reason" => "incus_closed"}
   end
 
+  test "the observer log names the certificate that started the exec and the observers it follows",
+       context do
+    level = Logger.level()
+    Logger.configure(level: :info)
+    live = Application.fetch_env(:macus, Macus.Live)
+    # A short grace period, so the observer stops within the test.
+    Application.put_env(:macus, Macus.Live, grace: 100)
+
+    on_exit(fn ->
+      Logger.configure(level: level)
+      restore(Macus.Live, live)
+    end)
+
+    fingerprint = @certificate.fingerprint
+
+    log =
+      ExUnit.CaptureLog.capture_log(fn ->
+        {:ok, _, socket} = subscribe_and_join(certified(), "instance:default:c1", %{})
+        open(context)
+        snapshot(stdout(), ["init"])
+        assert_push "snapshot", _
+
+        observer = Observers.whereis(Macus.Live.Instance, {"default", "c1"})
+        ref = Process.monitor(observer)
+        Process.unlink(socket.channel_pid)
+        leave(socket)
+        assert_receive {:DOWN, ^ref, :process, _, :normal}, 2_000
+      end)
+
+    assert log =~ "Live observer started for instance:default:c1 by certificate #{fingerprint}"
+    assert log =~ "Live observer started for instances by observer instance:default:c1"
+    assert log =~ "Live observer started for runtime by observer instances"
+    assert log =~ "Live observer for instance:default:c1 left by certificate #{fingerprint}"
+
+    assert log =~
+             "Live observer stopped for instance:default:c1, last subscribed by certificate #{fingerprint}"
+  end
+
   test "a bearer alone or a docker certificate is refused with no exec", context do
     # The socket counts a docker-only certificate as none, so it holds only the bearer.
     assert {:error, %{reason: "unauthorized"}} =

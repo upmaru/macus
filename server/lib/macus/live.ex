@@ -47,6 +47,9 @@ defmodule Macus.Live do
 
   `opts` reach the source's `init/2` when this call starts the observer,
   and may set `:grace`, `:backoff` and `:max_backoff` in milliseconds.
+  `:subscriber` names who subscribes in the observer's log (for a channel,
+  the certificate that joined), and `:limit` bounds the observers of
+  `source` (`Macus.Live.Observers.ensure/3`).
 
   A process holds at most one subscription to a topic: the PubSub
   subscription and the observer's record of the subscriber are per
@@ -91,7 +94,8 @@ defmodule Macus.Live do
   defp attach(source, key, opts, attempts \\ 3) do
     with {:ok, pid} <- Observers.ensure(source, key, opts) do
       try do
-        {:ok, seq, current} = GenServer.call(pid, {:subscribe, self()})
+        {:ok, seq, current} =
+          GenServer.call(pid, {:subscribe, self(), Keyword.get(opts, :subscriber)})
 
         {:ok,
          %Subscription{

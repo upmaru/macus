@@ -33,7 +33,10 @@ defmodule MacusWeb.InstanceChannel do
   def join(topic, _payload, socket) do
     with {:certificate, %{fingerprint: _}} <- {:certificate, socket.assigns[:certificate]},
          {:ok, key} <- Instance.key(topic) do
-      case Live.subscribe(Instance, key, limit: Instance.max_watched()) do
+      case Live.subscribe(Instance, key,
+             limit: Instance.max_watched(),
+             subscriber: MacusWeb.LiveSocket.subscriber(socket)
+           ) do
         {:ok, subscription} ->
           {:ok, reply(subscription.current), assign(socket, :subscription, subscription)}
 
