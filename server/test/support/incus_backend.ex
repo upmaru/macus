@@ -15,7 +15,9 @@ defmodule Macus.TestSupport.IncusBackend do
   opens `/1.0/events` without its initial event. An events WebSocket
   reports `{:incus_ws, pid, "/1.0/events"}`; send that pid `{:event, map}`
   to write an event, or `:close` to close it. `:exec_output_delay` delays
-  the successful exec fixture's output frames. Returns `%{ref, connections}`;
+  the successful exec fixture's output frames. `:exec_outputs` overrides
+  individual `{operation, channel}` fixtures with `{delay_ms, frames}`.
+  Returns `%{ref, connections}`;
   `open_connections/1` counts backend connections still open. Outside a test
   process (the standalone fixture of task 10.2), pass `on_exit: false`; the
   socket then lives until the VM exits.
@@ -32,6 +34,7 @@ defmodule Macus.TestSupport.IncusBackend do
       script: Keyword.get(opts, :script),
       events: Keyword.get(opts, :events, :initial),
       exec_output_delay: Keyword.get(opts, :exec_output_delay, 0),
+      exec_outputs: Keyword.get(opts, :exec_outputs, %{}),
       channels: :ets.new(__MODULE__, [:set, :public])
     }
 
@@ -377,8 +380,11 @@ defmodule Macus.TestSupport.IncusBackend do
           _ -> []
         end
 
-      if operation == @exec_ok and state.exec_output_delay > 0 and frames != [] do
-        Process.send_after(self(), {:exec_output, frames}, state.exec_output_delay)
+      delay = if operation == @exec_ok, do: state.exec_output_delay, else: 0
+      {delay, frames} = Map.get(state.exec_outputs, {operation, state.secret}, {delay, frames})
+
+      if delay > 0 and frames != [] do
+        Process.send_after(self(), {:exec_output, frames}, delay)
         {[], state}
       else
         {frames, state}

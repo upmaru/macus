@@ -15,6 +15,14 @@ defmodule Macus.TestSupport.ComposeGuest do
   @exec_operation IncusBackend.exec_ok()
   @image_id "sha256:" <> String.duplicate("ab", 32)
   @image_fingerprint String.duplicate("cd", 32)
+  @handoff_dir "/var/lib/opsmaru-containers/handoff/" <>
+                 String.duplicate("ab", 32) <> ".fixture00001"
+  @handoff_parts %{
+    "metadata.tar" => "fixture OCI metadata",
+    "rootfs.tar.gz" => "fixture OCI rootfs"
+  }
+  @import_operation "fixture-image-import"
+  @handoff_exec_operations ~w(fixture-tools fixture-workspace fixture-convert fixture-cleanup)
   @bridge %{
     "name" => "incusbr0",
     "type" => "bridge",
@@ -35,7 +43,7 @@ defmodule Macus.TestSupport.ComposeGuest do
     ~w(certificate_update directory_manipulation instances instance_oci projects network network_acl network_state storage)
   end
 
-  def state do
+  def state(cold_image? \\ false) do
     %{
       project: %{
         "name" => @workload,
@@ -51,8 +59,22 @@ defmodule Macus.TestSupport.ComposeGuest do
       networks: %{},
       acls: %{},
       containers: %{},
-      volumes: %{}
+      volumes: %{},
+      image_available?: not cold_image?
     }
+  end
+
+  def handoff_exec_outputs(delay) do
+    for {operation, ms, stdout} <- [
+          {"fixture-tools", 0, []},
+          {"fixture-workspace", 0, [{:binary, @handoff_dir <> "\n"}]},
+          {"fixture-convert", delay, []},
+          {"fixture-cleanup", 0, []}
+        ],
+        {channel, output} <- [{"s1", stdout}, {"s2", []}],
+        into: %{} do
+      {{operation, channel}, {ms, output ++ [{:text, ""}]}}
+    end
   end
 
   def docker_responses do
@@ -160,6 +182,9 @@ defmodule Macus.TestSupport.ComposeGuest do
   defp respond({"GET", "/1.0/networks", "default"}, _, world),
     do: {{:sync, [@bridge | Map.values(world.networks)]}, world}
 
+  defp respond({"GET", "/1.0/images", @workload}, _, %{image_available?: false} = world),
+    do: {{:sync, []}, world}
+
   defp respond({"GET", "/1.0/images", @workload}, _, world),
     do:
       {{:sync,
@@ -169,6 +194,33 @@ defmodule Macus.TestSupport.ComposeGuest do
             "properties" => Images.handoff_properties(@image_id)
           }
         ]}, world}
+
+  defp respond({"GET", "/1.0/instances/engine/files", "macus-docker"}, req, world) do
+    %{"path" => @handoff_dir <> "/" <> part} = URI.decode_query(req.qs)
+
+    headers = %{
+      "x-incus-type" => "file",
+      "x-incus-mode" => "0644",
+      "x-incus-uid" => "0",
+      "x-incus-gid" => "0"
+    }
+
+    {{:binary, 200, headers, Map.fetch!(@handoff_parts, part)}, world}
+  end
+
+  defp respond({"POST", "/1.0/images", @workload}, req, %{image_available?: false} = world) do
+    "multipart/form-data;" <> _ = req.headers["content-type"]
+    true = Enum.all?(Map.values(@handoff_parts), &(:binary.match(req.body, &1) != :nomatch))
+
+    {{:async, operation(@import_operation, "Running", 103, "task", %{})},
+     %{world | image_available?: true}}
+  end
+
+  defp respond({"GET", "/1.0/operations/" <> operation, @workload}, _, world)
+       when operation in [@import_operation, @import_operation <> "/wait"] do
+    metadata = %{"fingerprint" => @image_fingerprint}
+    {{:sync, operation(@import_operation, "Success", 200, "task", metadata)}, world}
+  end
 
   defp respond({"POST", "/1.0/instances", @workload}, req, world) do
     {_, world} = create(world, :containers, req, %{"status" => "Stopped"})
@@ -180,18 +232,23 @@ defmodule Macus.TestSupport.ComposeGuest do
        do: {{:sync, operation(@instance_operation, "Success", 200, "task", %{})}, world}
 
   defp respond({"POST", "/1.0/instances/engine/exec", "macus-docker"}, req, world) do
-    %{"command" => ["sh", "-c", "quiet fixture"], "interactive" => false} =
+    %{"command" => command, "interactive" => false} =
       Jason.decode!(req.body)
 
+    id = handoff_command(command)
     metadata = %{"fds" => %{"0" => "s0", "1" => "s1", "2" => "s2", "control" => "sc"}}
-    {{:async, operation(@exec_operation, "Running", 103, "websocket", metadata)}, world}
+    {{:async, operation(id, "Running", 103, "websocket", metadata)}, world}
   end
 
-  defp respond({"GET", "/1.0/operations/" <> operation, "macus-docker"}, _, world)
-       when operation in [@exec_operation, @exec_operation <> "/wait"],
-       do:
-         {{:sync, operation(@exec_operation, "Success", 200, "websocket", %{"return" => 0})},
-          world}
+  defp respond({"GET", "/1.0/operations/" <> operation, "macus-docker"}, _, world) do
+    case String.replace_suffix(operation, "/wait", "") do
+      id when id in [@exec_operation | @handoff_exec_operations] ->
+        {{:sync, operation(id, "Success", 200, "websocket", %{"return" => 0})}, world}
+
+      _ ->
+        {nil, world}
+    end
+  end
 
   defp respond({"POST", @pool <> "/volumes/custom", @workload}, req, world),
     do: create(world, :volumes, req, %{"project" => @workload, "used_by" => []})
@@ -230,6 +287,15 @@ defmodule Macus.TestSupport.ComposeGuest do
   end
 
   defp respond(_, _, world), do: {nil, world}
+
+  defp handoff_command(["sh", "-c", "quiet fixture"]), do: @exec_operation
+  defp handoff_command(["sh", "-c", _]), do: "fixture-tools"
+  defp handoff_command(["sh", "-c", _, "handoff-workspace", _, _]), do: "fixture-workspace"
+
+  defp handoff_command(["sh", "-c", _, "handoff", @image_id, "aarch64", @handoff_dir, _]),
+    do: "fixture-convert"
+
+  defp handoff_command(["rm", "-rf", @handoff_dir]), do: "fixture-cleanup"
 
   defp create(world, key, req, generated) do
     %{"name" => name} = body = Jason.decode!(req.body)

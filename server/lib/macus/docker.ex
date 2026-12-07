@@ -40,11 +40,15 @@ defmodule Macus.Docker do
   alias Opsmaru.Incus
 
   @registry Macus.Docker.Relays
+  @http_stream_timeout 300_000
   @versioned ~r/\A\/v[0-9]+\.[0-9]+(\/|\z)/
 
   @doc "The Docker relay registry the gateway cancels revoked peers through."
   @spec registry() :: atom()
   def registry, do: @registry
+
+  @doc false
+  def http_stream_timeout, do: @http_stream_timeout
 
   @doc "Whether a request path is one of Docker's (design decision 1)."
   @spec docker_path?(String.t()) :: boolean()
@@ -118,7 +122,7 @@ defmodule Macus.Docker do
     case Readiness.current() do
       {:ok, snapshot, fresh?} ->
         placements = Map.get(snapshot, :compose_placements, %{})
-        {target, capabilities} = request_target(request, snapshot)
+        {target, capabilities} = request_target(request, snapshot, fresh?)
 
         {:ok,
          %Context{
@@ -139,20 +143,39 @@ defmodule Macus.Docker do
 
   # A cold image handoff can be quiet until conversion exits. The pinned
   # Incus client also bounds each exec channel read by its connection timeout.
-  # Let the finite exec lifetime govern those reads without changing readiness.
+  # Let the finite exec lifetime govern those reads. A fresh Compose create
+  # also keeps its observed API range available for event admission after the
+  # handoff. The HTTP adapter still bounds or cancels the actual operation.
   defp request_target(
          %{method: "POST", route: %{"path" => "/containers/create"}},
          %{
-           target: %Target{client: %Incus{} = client, native: %Native.Target{}} = target,
+           target: %Target{client: %Incus{} = client, native: %Native.Target{} = native} = target,
            capabilities: %Capabilities{target: target} = capabilities
-         }
+         },
+         true
        ) do
-    connection = %{client.connection | timeout: client.connection.stream_timeout}
-    target = %{target | client: %{client | connection: connection}}
-    {target, %{capabilities | target: target}}
+    case Capabilities.range(capabilities, target) do
+      {:ok, _range} ->
+        connection = %{client.connection | timeout: client.connection.stream_timeout}
+        target = %{target | client: %{client | connection: connection}}
+        capabilities = %{capabilities | target: target}
+
+        if native.events? do
+          {target,
+           %{
+             capabilities
+             | expires_at: System.monotonic_time(:millisecond) + @http_stream_timeout
+           }}
+        else
+          {target, capabilities}
+        end
+
+      {:error, _} ->
+        {target, capabilities}
+    end
   end
 
-  defp request_target(_, %{target: target, capabilities: capabilities}),
+  defp request_target(_, %{target: target, capabilities: capabilities}, _fresh?),
     do: {target, capabilities}
 
   @impl true

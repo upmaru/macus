@@ -107,7 +107,13 @@ defmodule MacusWeb.Docker do
   defp plug_options do
     :persistent_term.get({__MODULE__, :options}, nil) ||
       (fn ->
-         options = Docker.Plug.init(host: Macus.Docker, relay_registry: Macus.Docker.registry())
+         options =
+           Docker.Plug.init(
+             host: Macus.Docker,
+             relay_registry: Macus.Docker.registry(),
+             stream_timeout: Macus.Docker.http_stream_timeout()
+           )
+
          :persistent_term.put({__MODULE__, :options}, options)
          options
        end).()

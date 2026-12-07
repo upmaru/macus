@@ -7,6 +7,7 @@ defmodule Macus.Docker.GatewayDockerTest do
   alias Macus.Proxy.Trust
   alias Macus.TestSupport.{AuthFixtures, ComposeGuest, FakeEngine, IncusBackend, TLSIdentity}
   alias Opsmaru.Containers.Context, as: DockerContext
+  alias Opsmaru.Containers.Docker.Admission
   alias Opsmaru.Containers.Native.Incus, as: NativeBackend
   alias Opsmaru.Containers.Native.{Target, Translate}
   alias Opsmaru.Incus
@@ -37,17 +38,23 @@ defmodule Macus.Docker.GatewayDockerTest do
 
     socket = Path.join(System.tmp_dir!(), "gd-#{n}.sock")
     guest = start_supervised!({Agent, fn -> "Running" end})
+    handoff_delay = test[:cold_handoff_delay]
 
     compose =
       if test[:compose] do
         %{
-          guest: start_supervised!({Agent, &ComposeGuest.state/0}, id: :compose_guest_world),
+          guest:
+            start_supervised!({Agent, fn -> ComposeGuest.state(is_integer(handoff_delay)) end},
+              id: :compose_guest_world
+            ),
           shim: ComposeGuest.shim!(root)
         }
       end
 
     IncusBackend.start!(socket, self(),
       exec_output_delay: test[:exec_output_delay] || 0,
+      exec_outputs:
+        if(handoff_delay, do: ComposeGuest.handoff_exec_outputs(handoff_delay), else: %{}),
       extensions:
         if(compose,
           do: ComposeGuest.extensions(),
@@ -594,6 +601,56 @@ defmodule Macus.Docker.GatewayDockerTest do
                Readiness.put(Readiness, %{snapshot | target: target, capabilities: capabilities})
 
       assert {:ok, %{target: ^target, capabilities: ^capabilities}} = Macus.Docker.context(create)
+    end
+
+    @tag compose: true, cold_handoff_delay: 1_600
+    test "a fresh native create keeps event admission through a cold image handoff", context do
+      AuthFixtures.configure!(context.state.state_dir, context.uid)
+      {token, credential} = AuthFixtures.token!(["runtime.write"])
+      AuthFixtures.store!(context.state.state_dir, [credential])
+      served = serve!(context)
+
+      assert {200, %{"project" => project}} =
+               request(served, "POST", "/runtime/docker/compose/enroll",
+                 headers: [{"authorization", "Bearer " <> token}],
+                 body: %{}
+               )
+
+      assert {:ok, peer} = Macus.Docker.admit(served.docker.der)
+      assert {:ok, snapshot} = Readiness.check()
+      assert snapshot.target.native.events?
+      expires_at = System.monotonic_time(:millisecond) + 1_000
+      short = put_in(snapshot.capabilities.expires_at, expires_at)
+      assert :ok = Readiness.put(Readiness, short)
+
+      labels = %{@compose_label => project}
+
+      assert {201, %{"Id" => id}} =
+               request(served, "POST", "/v1.57/containers/create",
+                 body: %{
+                   "Image" => "busybox",
+                   "Labels" => labels,
+                   "HostConfig" => %{"NetworkMode" => "none"}
+                 }
+               )
+
+      assert_received {:incus, "POST", "/1.0/images", _, _}
+      assert_received {:incus, "GET", "/1.0/events", _, _}
+      world = Agent.get(context.compose.guest, & &1)
+      assert world.image_available?
+      assert [container] = Map.values(world.containers)
+      assert container["config"][@native_key <> "id"] == id
+      assert Jason.decode!(container["config"][@native_key <> "labels"]) == labels
+      refute_received {:engine, "POST", "/v1.57/containers/create", _}
+
+      assert {:ok, ^short, false} = Readiness.current()
+
+      assert {:error, 503, "Docker engine is not ready"} =
+               Admission.admit(
+                 Macus.Docker,
+                 %{host_peer: peer, method: "POST", path: "/v1.57/containers/create", query: ""},
+                 System.monotonic_time(:millisecond) + 1_000
+               )
     end
 
     @tag compose: true
