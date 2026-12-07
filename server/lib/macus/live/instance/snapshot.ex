@@ -31,13 +31,16 @@ defmodule Macus.Live.Instance.Snapshot do
     * `N <processes>`: the number of processes seen, last.
 
   At most 4,096 processes are listed; further ones are only counted. The
-  script's own processes (its pid and descendants) and kernel threads are
-  left out.
+  script's own processes (its pid and descendants) and kernel threads
+  (`PF_KTHREAD` in their `stat` flags) are left out. Names, arguments and
+  directories that are not valid UTF-8 have the invalid bytes replaced with
+  U+FFFD.
   """
 
   @max_bytes 1_048_576
   @max_processes 4_096
   @header_max 32
+  @pf_kthread 0x00200000
 
   @script """
   exec 2>/dev/null
@@ -178,11 +181,12 @@ defmodule Macus.Live.Instance.Snapshot do
 
     processes =
       seen
-      |> Enum.reject(&(MapSet.member?(own, &1["pid"]) or kernel?(&1)))
+      |> Enum.reject(&(MapSet.member?(own, &1["pid"]) or &1.kernel))
       |> Enum.sort_by(& &1["pid"])
       |> Enum.take(@max_processes)
+      |> Enum.map(&Map.delete(&1, :kernel))
 
-    hidden = Enum.count(seen, &(MapSet.member?(own, &1["pid"]) or kernel?(&1)))
+    hidden = Enum.count(seen, &(MapSet.member?(own, &1["pid"]) or &1.kernel))
 
     %{
       processes: processes,
@@ -261,8 +265,8 @@ defmodule Macus.Live.Instance.Snapshot do
          [name, fields] <- split_last(rest, ") "),
          [state | _] = fields <- String.split(fields, " "),
          true <- length(fields) >= 22,
-         {:ok, [ppid, utime, stime, start, rss]} <-
-           integers(Enum.map([1, 11, 12, 19, 21], &Enum.at(fields, &1)), 5) do
+         {:ok, [ppid, flags, utime, stime, start, rss]} <-
+           integers(Enum.map([1, 6, 11, 12, 19, 21], &Enum.at(fields, &1)), 6) do
       args = args |> drop_trailing_empty() |> Enum.map(&unescape/1)
 
       %{
@@ -274,7 +278,8 @@ defmodule Macus.Live.Instance.Snapshot do
         "cwd" => if(cwd == "", do: nil, else: unescape(cwd)),
         "started_at" => if(booted_at, do: booted_at + div(start, ticks)),
         "cpu_s" => Float.round((utime + stime) / ticks, 2),
-        "rss" => rss * page
+        "rss" => rss * page,
+        kernel: Bitwise.band(flags, @pf_kthread) != 0
       }
     else
       _ -> nil
@@ -290,7 +295,10 @@ defmodule Macus.Live.Instance.Snapshot do
     end
   end
 
-  defp unescape(text), do: String.replace(text, "\x1e", "\n")
+  # Names, arguments and directories are bytes, and `cmdline` may be cut
+  # inside a character: invalid UTF-8 becomes U+FFFD, so the snapshot always
+  # encodes as JSON.
+  defp unescape(text), do: text |> String.replace("\x1e", "\n") |> String.replace_invalid()
 
   defp split_last(text, separator) do
     case :binary.matches(text, separator) do
@@ -317,8 +325,8 @@ defmodule Macus.Live.Instance.Snapshot do
       else: descend(Map.get(children, pid, []) ++ rest, children, MapSet.put(acc, pid))
   end
 
-  # In a virtual machine: kthreadd (pid 2) and its children.
-  defp kernel?(%{"pid" => pid, "ppid" => ppid}), do: pid == 2 or ppid == 2
+  # Kernel threads are marked PF_KTHREAD in their `stat` flags. A pid says
+  # nothing: inside a container pid 2 is an ordinary process.
 
   # fib_trie lists each local address as `|-- A.B.C.D` followed by
   # `/32 host LOCAL`.

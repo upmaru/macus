@@ -58,7 +58,13 @@ defmodule Macus.Live.Instance do
   closed; the reader ends by itself if the observer exits without stopping
   it.
 
-  Configuration: `config :macus, Macus.Live.Instance, settle_ms: 1_000`.
+  The exec's streams have a lifetime (default one hour). A little before it
+  ends the reader ends that exec and the source starts the next one, keeping
+  the last snapshot current meanwhile: a planned renewal is not reported as
+  an outage.
+
+  Configuration: `config :macus, Macus.Live.Instance, settle_ms: 1_000,
+  stream_ms: 3_600_000`.
   """
 
   @behaviour Macus.Live.Source
@@ -71,6 +77,7 @@ defmodule Macus.Live.Instance do
 
   @principal "macus-live-instance"
   @settle_ms 1_000
+  @stream_ms 3_600_000
   @closed "incus_closed"
   @poll_ms 1_000
 
@@ -118,7 +125,8 @@ defmodule Macus.Live.Instance do
           cpu: nil,
           settle: nil,
           suspect: false,
-          settle_ms: Keyword.get(env, :settle_ms, @settle_ms)
+          settle_ms: Keyword.get(env, :settle_ms, @settle_ms),
+          stream_ms: Keyword.get(env, :stream_ms, @stream_ms)
         }
 
         case follow(state, instances.current) do
@@ -151,6 +159,11 @@ defmodule Macus.Live.Instance do
       do: {:noreply, start_reader(state)},
       else: {:noreply, state}
   end
+
+  # The exec reached its stream lifetime: the next one starts at once and
+  # the last snapshot stays current, as do the CPU counters.
+  def handle_info({:DOWN, ref, :process, _, {:shutdown, :renew}}, %{reader: %{ref: ref}} = state),
+    do: {:noreply, start_reader(%{state | reader: nil})}
 
   def handle_info({:DOWN, ref, :process, _, reason}, %{reader: %{ref: ref}} = state) do
     state = %{state | reader: nil, cpu: nil}
@@ -281,9 +294,12 @@ defmodule Macus.Live.Instance do
     tag = make_ref()
     key = state.key
     type = state.instance["type"]
+    stream_ms = state.stream_ms
 
     {:ok, pid} =
-      Task.Supervisor.start_child(Macus.Live.Tasks, fn -> read(observer, tag, key, type) end)
+      Task.Supervisor.start_child(Macus.Live.Tasks, fn ->
+        read(observer, tag, key, type, stream_ms)
+      end)
 
     %{state | reader: %{pid: pid, ref: Process.monitor(pid), tag: tag}}
   end
@@ -299,15 +315,26 @@ defmodule Macus.Live.Instance do
   end
 
   @doc false
-  def read(observer, tag, {project, name}, type) do
+  def read(observer, tag, {project, name}, type, stream_ms) do
     # The reader is not linked to the observer: it ends itself, and with it
     # the exec, when the observer exits, even without `terminate`.
     watch = Process.monitor(observer)
 
-    with {:ok, client} <- Live.incus_client(@principal),
+    # Renewed a little before the streams' own lifetime ends them.
+    renew_at = now() + stream_ms - min(div(stream_ms, 10), 60_000)
+
+    with {:ok, client} <- Live.incus_client(@principal, stream_timeout: stream_ms),
          {:ok, session} <- Session.exec(Incus.project(client, project), name, exec_body()) do
       Session.close_input(session)
-      output(session, %{observer: observer, watch: watch, tag: tag, buffer: "", seen: false})
+
+      output(session, %{
+        observer: observer,
+        watch: watch,
+        tag: tag,
+        buffer: "",
+        seen: false,
+        renew_at: renew_at
+      })
     else
       {:error, %Error{http_status: status}}
       when is_integer(status) and type == "virtual-machine" ->
@@ -328,7 +355,10 @@ defmodule Macus.Live.Instance do
       0 -> :ok
     end
 
-    case Session.output(session, "1", @poll_ms) do
+    remaining = reader.renew_at - now()
+    if remaining <= 0, do: finish(session, :renew)
+
+    case Session.output(session, "1", min(remaining, @poll_ms)) do
       {:ok, {:binary, data}} ->
         snapshots(session, %{reader | buffer: reader.buffer <> data})
 
@@ -379,4 +409,6 @@ defmodule Macus.Live.Instance do
         false
     end
   end
+
+  defp now, do: System.monotonic_time(:millisecond)
 end

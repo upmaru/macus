@@ -364,6 +364,21 @@ defmodule Macus.Live.InstanceTest do
     assert names(entry) == ["init"]
   end
 
+  test "the exec is renewed before its stream lifetime, staying available", context do
+    Application.put_env(:macus, Source, settle_ms: 100, stream_ms: 600)
+    {subscription, exec} = open(context)
+
+    # Ended a little before 600 ms and replaced, with no unavailable between.
+    signalled(exec)
+    exec = exec()
+    quiet(subscription, 0)
+    snapshot(exec, [{1, "init"}, {90, "goose"}], "160 0 70 900 50")
+    {_subscription, {:value, value}} = next(subscription)
+    assert names({:value, value}) == ["init", "goose"]
+    # The CPU counters carry over the renewal.
+    assert value["resources"]["cpu_percent"] == 44.4
+  end
+
   test "an exec that ends just before the closing status is taken as closed, then retried",
        context do
     {subscription, exec} = open(context)

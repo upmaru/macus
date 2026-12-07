@@ -20,8 +20,9 @@ defmodule Macus.Live.Instance.SnapshotTest do
     stime = Keyword.get(opts, :stime, 50)
     start = Keyword.get(opts, :start, 1_000)
     rss = Keyword.get(opts, :rss, 256)
+    flags = Keyword.get(opts, :flags, 4_194_560)
 
-    "#{pid} (#{name}) S #{ppid} #{pid} #{pid} 0 -1 4194560 100 0 0 0 #{utime} #{stime} 0 0 20 0 1 0 #{start} 1000000 #{rss} 18446744073709551615"
+    "#{pid} (#{name}) S #{ppid} #{pid} #{pid} 0 -1 #{flags} 100 0 0 0 #{utime} #{stime} 0 0 20 0 1 0 #{start} 1000000 #{rss} 18446744073709551615"
   end
 
   defp process(stat, cwd, args), do: "P " <> Enum.join([stat, cwd | args], "\x1f")
@@ -153,10 +154,13 @@ defmodule Macus.Live.Instance.SnapshotTest do
     end
 
     test "leaves out the script's descendants and kernel threads, and counts the rest" do
+      # PF_KTHREAD (0x00200000) marks a kernel thread, whatever its pid.
+      kthread = 0x00208040
+
       processes = [
         process(stat(1, 0, "init"), "/", ["init"]),
-        process(stat(2, 0, "kthreadd"), "", [""]),
-        process(stat(3, 2, "rcu_gp"), "", [""]),
+        process(stat(2, 0, "kthreadd", flags: kthread), "", [""]),
+        process(stat(3, 2, "rcu_gp", flags: kthread), "", [""]),
         process(stat(900, 1, "sh"), "/", ["sh", "-c", "script"]),
         process(stat(901, 900, "sh"), "/", ["sh", "-c", "script"]),
         process(stat(902, 901, "tr"), "/", ["tr"]),
@@ -165,8 +169,38 @@ defmodule Macus.Live.Instance.SnapshotTest do
 
       {:ok, raw} = Snapshot.parse(minimal(processes, 9))
       assert Enum.map(raw.processes, & &1["pid"]) == [1, 50]
+      refute Enum.any?(raw.processes, &Map.has_key?(&1, :kernel))
       # Two more were seen than listed (beyond the script's limit).
       assert raw.process_count == 4
+    end
+
+    test "in a container pid 2 is an ordinary process, kept with its children" do
+      processes = [
+        process(stat(1, 0, "tini"), "/", ["tini"]),
+        process(stat(2, 1, "supervisor"), "/srv", ["supervisor"]),
+        process(stat(3, 2, "worker"), "/srv", ["worker"])
+      ]
+
+      {:ok, raw} = Snapshot.parse(minimal(processes))
+      assert Enum.map(raw.processes, & &1["name"]) == ["tini", "supervisor", "worker"]
+      assert raw.process_count == 3
+    end
+
+    test "text that is not valid UTF-8, or cut inside a character, still encodes as JSON" do
+      # "café" cut after the first byte of "é", a Latin-1 byte in a
+      # directory and in a name.
+      cut = binary_part("café", 0, 4)
+
+      processes = [
+        process(stat(10, 1, <<"n", 0xE9>>), <<"/srv/", 0xFF, "x">>, ["python", cut])
+      ]
+
+      {:ok, raw} = Snapshot.parse(minimal(processes))
+      assert [process] = raw.processes
+      assert process["args"] == ["python", "caf\uFFFD"]
+      assert process["cwd"] == "/srv/\uFFFDx"
+      assert process["name"] == "n\uFFFD"
+      assert {:ok, _} = Jason.encode(raw.processes)
     end
 
     test "lists at most 4,096 processes, by pid, and counts all of them" do
