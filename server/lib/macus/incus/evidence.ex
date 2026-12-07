@@ -142,6 +142,16 @@ defmodule Macus.Incus.Evidence do
        {Opsmaru.Incus.Events, :close, 1}
      ]},
     {"console sessions (Opsmaru.Incus.Session)", "stream:S02", []},
+    {"instance observer's one noninteractive exec of the fixed snapshot script (Macus.Live.Instance: ExecInstance, stdout frames, the end signal and exit status)",
+     "stream:S01",
+     [
+       {Opsmaru.Incus.Session, :exec, 3},
+       {Opsmaru.Incus.Session, :close_input, 1},
+       {Opsmaru.Incus.Session, :output, 3},
+       {Opsmaru.Incus.Session, :signal, 2},
+       {Opsmaru.Incus.Session, :exit_status, 1},
+       {Opsmaru.Incus.Session, :close, 1}
+     ]},
     {"NBD raw channels (Opsmaru.Incus.nbd/2 and Opsmaru.Incus.RawChannel)", "helper:nbd", []}
   ]
 

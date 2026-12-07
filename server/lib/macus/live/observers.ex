@@ -30,18 +30,57 @@ defmodule Macus.Live.Observers do
     ArgumentError -> nil
   end
 
-  @doc "The observer of `key`, started if none runs."
+  @doc """
+  The observer of `key`, started if none runs. With `limit: n` in `opts`, a
+  new observer starts only while fewer than `n` of `source`'s run, and
+  `{:error, :limit}` is returned otherwise; the count and the start are
+  made under one lock, so concurrent callers cannot exceed it.
+  """
   @spec ensure(module(), term(), keyword()) :: {:ok, pid()} | {:error, term()}
   def ensure(source, key, opts) do
-    # The registry drops an observer's name only after it has seen the exit,
-    # so a dead observer can still be found. Starting one then replaces it.
-    case whereis(source, key) do
-      pid when is_pid(pid) ->
-        if Process.alive?(pid), do: {:ok, pid}, else: start(source, key, opts)
+    case {running(source, key), Keyword.get(opts, :limit)} do
+      {pid, _} when is_pid(pid) ->
+        {:ok, pid}
 
-      nil ->
+      {nil, nil} ->
         start(source, key, opts)
+
+      {nil, limit} ->
+        :global.trans(
+          {{__MODULE__, source}, self()},
+          fn -> limited(source, key, opts, limit) end,
+          [
+            node()
+          ]
+        )
     end
+  end
+
+  defp limited(source, key, opts, limit) do
+    cond do
+      pid = running(source, key) -> {:ok, pid}
+      count(source) < limit -> start(source, key, opts)
+      true -> {:error, :limit}
+    end
+  end
+
+  # The registry drops an observer's name only after it has seen the exit,
+  # so a dead observer can still be found. Starting one then replaces it.
+  defp running(source, key) do
+    case whereis(source, key) do
+      pid when is_pid(pid) -> if Process.alive?(pid), do: pid
+      nil -> nil
+    end
+  end
+
+  @doc "The number of running observers of `source`."
+  @spec count(module()) :: non_neg_integer()
+  def count(source) do
+    @registry
+    |> Registry.select([{{{source, :_}, :"$1", :_}, [], [:"$1"]}])
+    |> Enum.count(&Process.alive?/1)
+  rescue
+    ArgumentError -> 0
   end
 
   defp start(source, key, opts) do

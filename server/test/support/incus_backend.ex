@@ -360,11 +360,14 @@ defmodule Macus.TestSupport.IncusBackend do
     # Exec channels: secrets s0 (stdin), s1 (stdout), s2 (stderr) and sc
     # (control) of operation exec_ok/0, or exec_hang/0 whose outputs end only
     # after a control signal. Console channels: c0 (echo) and cc (control).
+    # Each channel reports `{:incus_channel_pid, operation, secret, pid}`;
+    # send that pid `{:frame, frame}` to write a frame, or `:close`.
     def websocket_init(%{path: "/1.0/operations/" <> rest, secret: secret} = state)
         when secret in ["s0", "s1", "s2", "sc", "c0", "cc"] do
       [operation, "websocket"] = String.split(rest, "/")
       :ets.insert(state.channels, {state.secret, self()})
       send(state.observer, {:incus_channel, operation, state.secret})
+      send(state.observer, {:incus_channel_pid, operation, state.secret, self()})
       state = Map.merge(state, %{operation: operation, stdin: ""})
 
       frames =
@@ -436,6 +439,7 @@ defmodule Macus.TestSupport.IncusBackend do
       do: {[{:text, Jason.encode!(event)}], state}
 
     def websocket_info(:close, state), do: {[{:close, 1000, "done"}], state}
+    def websocket_info({:frame, frame}, state), do: {[frame], state}
 
     def websocket_info(:eof, state), do: {[{:text, ""}], state}
     def websocket_info(_message, state), do: {[], state}
