@@ -80,7 +80,7 @@ them apart needs timing around the callback, proposed below.
 `server/test/macus/proxy/gateway_incident_test.exs` drives opsmaru's
 `Policy` and `Lease` with Macus's real host policy and trust store. A
 pass-through host delays Macus's answer the way a slow filesystem does. These
-tests pass on 0.2.10 and pin the defect:
+tests pass on 0.2.10 and 0.2.11 and pin the defect:
 
 - a trusted certificate whose lookup overruns gets `403`, `:unauthorized`,
   `:not_sent` after the budget;
@@ -90,13 +90,14 @@ tests pass on 0.2.10 and pin the defect:
 
 ### Proposed fix
 
-In opsmaru_incus (issue A below): treat a host callback that overruns or
-crashes as "host unavailable", not as a decision. On admission, return `503`
-with a new reason such as `:host_timeout`, kept separate from `:unauthorized`
-and `:revoked`. For an open stream, revoke only on an explicit `false` from
-`valid?/3`. On an overrun, retry within the documented revocation bound and
-fail closed only when no definite answer arrives in time. Log or emit
-telemetry for every overrun.
+In opsmaru_incus (issue A below, filed as upmaru/opsmaru-incus#112): treat a
+host callback that overruns or crashes as "host unavailable", not as a
+decision. On admission, return `503` with a new reason such as
+`:host_timeout`, kept separate from `:unauthorized` and `:revoked`. For an
+open stream, revoke only on an explicit `false` from `valid?/3`. On an
+overrun, retry within the documented revocation bound and fail closed only
+when no definite answer arrives in time. Log or emit telemetry for every
+overrun.
 
 In Macus (needs an OpenSpec change, because `Macus.Proxy.Trust` documents
 that it reads the store on every request):
@@ -159,7 +160,7 @@ on the events WebSocket ("The server pings every 10s, so a silent connection
 is a dead one") and extends it only on a data frame or a server ping. incusd
 7.0.1 pings every listener every 10 s (`internal/server/events/connections.go`).
 
-opsmaru_incus 0.2.10 never lets a ping reach the client:
+opsmaru_incus 0.2.10 and 0.2.11 never let a ping reach the client:
 
 - `WebSocketRelay.controls/3` (`web_socket_relay.ex`) answers each backend
   `{:ping, payload}` with a local pong and drops the ping;
@@ -193,19 +194,22 @@ relay is parked waiting for an `ack`.
 quiet events stream carries none": the fixture incusd pings its events
 listener every 100 ms. Through the production listener the gateway answers
 every ping, and the client receives no frame at all in a second. It passes on
-0.2.10 and pins the defect.
+0.2.10 and 0.2.11 and pins the defect.
 
 ### Proposed fix
 
-In opsmaru_incus (issue B below): keep the frontend WebSocket alive. Either
-forward backend pings to the client and relay the client's pongs back, or
-have `Gateway.WebSocket` send its own ping at least every 10 s while the
-exchange is open. Count a client pong as caller activity for `idle_timeout`.
-Pings are control frames, so neither option changes native payloads. Until
-it lands, Macus cannot fix this alone, because the frontend handler belongs
-to the library.
+In opsmaru_incus (issue B below, filed as upmaru/opsmaru-incus#113): keep the
+frontend WebSocket alive. Either forward backend pings to the client and relay
+the client's pongs back, or have `Gateway.WebSocket` send its own ping at
+least every 10 s while the exchange is open. Count a client pong as caller
+activity for `idle_timeout`. Pings are control frames, so neither option
+changes native payloads. Until it lands, Macus cannot fix this alone, because
+the frontend handler belongs to the library.
 
 ## Issue text for opsmaru_incus
+
+Filed on 2026-12-08 as upmaru/opsmaru-incus#112 (A) and #113 (B). The
+gateway code involved is unchanged from 0.2.10 in 0.2.11.
 
 ### A. Host callback overruns are reported as `unauthorized` and `revoked`
 

@@ -519,7 +519,8 @@ defmodule Macus.Proxy.NativeRelayTest do
     # listener every 10 s; the Incus >= 7.5 client treats 30 s without a frame
     # or ping as a dead connection ("read tcp ...: i/o timeout"), so a quiet
     # events stream through the gateway ends after 30 s. Pins opsmaru_incus
-    # 0.2.10: the `# Defect:` assertion is what a fix must invert.
+    # 0.2.10 and 0.2.11 (upmaru/opsmaru-incus#113): the `# Defect:` assertion
+    # is what a fix must invert.
     test "backend keepalive pings stop at the gateway; a quiet events stream carries none",
          context do
       IncusBackend.start!(context.sock, self(), context.guest.pem)

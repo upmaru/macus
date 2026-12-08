@@ -12,9 +12,10 @@ defmodule Macus.Proxy.GatewayIncidentTest do
   # the production 1 s to keep the tests quick; the decisions do not depend
   # on its length.
   #
-  # These tests pin opsmaru_incus 0.2.10 behaviour. Each `# Defect:` assertion
-  # is what a fix must invert: a host callback that overruns is not evidence
-  # that the certificate is untrusted or was removed.
+  # These tests pin opsmaru_incus 0.2.10 and 0.2.11 behaviour. Each
+  # `# Defect:` assertion is what a fix must invert: a host callback that
+  # overruns is not evidence that the certificate is untrusted or was removed
+  # (upmaru/opsmaru-incus#112).
   use ExUnit.Case, async: false
 
   alias Macus.Proxy.Trust
