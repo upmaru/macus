@@ -1,0 +1,117 @@
+defmodule Macus.Live.AccessTest do
+  # Macus.Live.Access is the application's named process.
+  use ExUnit.Case, async: false
+
+  import ExUnit.CaptureLog
+
+  alias Macus.Live.Access
+  alias Macus.TestSupport.AccessCollector, as: Collector
+
+  setup do
+    # Whatever earlier tests left pending is sent before this one starts.
+    sync()
+    %{prefix: "r#{System.unique_integer([:positive])}-"}
+  end
+
+  # Every record published before this call has been handled.
+  defp sync, do: :sys.get_state(Access)
+
+  # Lines as the access log writes them: JSON objects, which the channel
+  # sends as they are, so later joins in the run stay valid JSON.
+  defp publish(prefix, range) do
+    lines = for n <- range, do: ~s({"v":1,"id":"#{prefix}#{n}"})
+    Enum.each(lines, &Access.publish/1)
+    lines
+  end
+
+  test "the join reply holds the most recent 200 records, oldest first", context do
+    lines = publish(context.prefix, 1..250)
+    sync()
+    collector = Collector.start!()
+    assert Collector.initial(collector) == Enum.drop(lines, 50)
+    assert Access.ring_size() == 200
+  end
+
+  test "new records are pushed in batches of at most 200, the first at once when full",
+       context do
+    collector = Collector.start!()
+    lines = publish(context.prefix, 1..450)
+    Collector.await(collector, &(length(&1) == 450))
+
+    assert Enum.map(Collector.batches(collector), &length/1) == [200, 200, 50]
+    assert Collector.lines(collector) == lines
+  end
+
+  test "a record waits at most 100 ms for its batch, and a burst is one batch", context do
+    collector = Collector.start!()
+    started = System.monotonic_time(:millisecond)
+    lines = publish(context.prefix, 1..30)
+    Collector.await(collector, &(&1 != []))
+    elapsed = System.monotonic_time(:millisecond) - started
+
+    assert Collector.batches(collector) == [lines]
+    assert elapsed >= Access.batch_ms() - 5 and elapsed < Access.batch_ms() + 200
+  end
+
+  test "a subscriber joining while a batch is pending gets it in its reply, never twice",
+       context do
+    first = Collector.start!()
+    [pending] = publish(context.prefix, [1])
+    second = Collector.start!()
+
+    # The pending batch went to the first subscriber when the second joined.
+    assert Collector.batches(first) == [[pending]]
+    assert List.last(Collector.initial(second)) == pending
+
+    [next] = publish(context.prefix, [2])
+    Collector.await(second, &(&1 == [next]))
+    Collector.await(first, &(&1 == [pending, next]))
+    Process.sleep(Access.batch_ms() + 50)
+    assert Collector.lines(second) == [next]
+  end
+
+  test "with no subscriber nothing is batched", context do
+    publish(context.prefix, 1..5)
+    state = sync()
+    assert state.subscribers == %{}
+    assert state.pending == [] and state.timer == nil
+  end
+
+  test "a subscriber whose client has fallen behind is dropped; the others continue",
+       context do
+    # A socket process stuck in a write: messages queue and are not read.
+    stalled = spawn(fn -> receive do: (:never -> :ok) end)
+    on_exit(fn -> Process.exit(stalled, :kill) end)
+    for n <- 1..Access.max_queued(), do: send(stalled, {:push, n})
+
+    slow = Collector.start!(stalled)
+    healthy = Collector.start!()
+
+    log =
+      capture_log(fn ->
+        publish(context.prefix, [1])
+        Collector.await(healthy, &(length(&1) == 1))
+        sync()
+      end)
+
+    assert Collector.overrun?(slow)
+    assert Collector.lines(slow) == []
+    refute Map.has_key?(sync().subscribers, slow)
+    assert log =~ "Live access subscriber collector disconnected"
+
+    # Nothing more is sent to it; the healthy subscriber keeps receiving.
+    [next] = publish(context.prefix, [2])
+    Collector.await(healthy, &(List.last(&1) == next))
+    assert Collector.lines(slow) == []
+  end
+
+  test "a subscriber that exits is forgotten" do
+    collector = Collector.start!()
+    assert Map.has_key?(sync().subscribers, collector)
+    ref = Process.monitor(collector)
+    Process.unlink(collector)
+    Process.exit(collector, :kill)
+    assert_receive {:DOWN, ^ref, :process, _, :killed}
+    refute Map.has_key?(sync().subscribers, collector)
+  end
+end

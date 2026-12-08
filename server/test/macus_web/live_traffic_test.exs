@@ -1,9 +1,10 @@
 defmodule MacusWeb.LiveTrafficTest do
   # The /live socket beside relayed gateway traffic, behind Macus.Gateway's
   # own TLS listener: client events refused on every channel (task 2.7),
-  # and a stalled subscriber that delays neither relayed exchanges nor other
-  # subscribers (task 2.8). The listener, trust, observers and PubSub are
-  # global.
+  # a stalled subscriber that delays neither relayed exchanges nor other
+  # subscribers (task 2.8), and a stalled access subscriber that is
+  # disconnected while exchanges and the log continue (task 2.10). The
+  # listener, trust, observers, access records and PubSub are global.
   use ExUnit.Case, async: false
 
   @moduletag capture_log: true
@@ -39,7 +40,8 @@ defmodule MacusWeb.LiveTrafficTest do
   @channels %{
     MacusWeb.RuntimeChannel => "runtime",
     MacusWeb.InstancesChannel => "instances",
-    MacusWeb.InstanceChannel => "instance:default:c1"
+    MacusWeb.InstanceChannel => "instance:default:c1",
+    MacusWeb.AccessChannel => "access"
   }
 
   setup context do
@@ -107,7 +109,14 @@ defmodule MacusWeb.LiveTrafficTest do
     trust!(state, [incus, other])
 
     {token, record} = AuthFixtures.token!(["runtime.read"])
-    AuthFixtures.store!(state_dir, [record])
+
+    # The owner-local credential `macus start` prepares.
+    {local_token, local_record} =
+      AuthFixtures.token!(["runtime.read", "runtime.write", "runtime.delete"],
+        principal: "macus-local-cli"
+      )
+
+    AuthFixtures.store!(state_dir, [record, local_record])
 
     # incus.sock: HTTP and WebSockets go to the Incus fixture, raw upgrades
     # to the opaque-byte fixture, chosen by each connection's first request.
@@ -139,8 +148,11 @@ defmodule MacusWeb.LiveTrafficTest do
       incus: incus,
       other: other,
       token: token,
+      local_token: local_token,
       daemon: daemon,
-      initial: initial
+      initial: initial,
+      state_dir: state_dir,
+      uid: uid
     }
   end
 
@@ -494,7 +506,9 @@ defmodule MacusWeb.LiveTrafficTest do
     end
 
     test "are refused on every joined topic and dispatch nothing", context do
-      ws = live(context, identity: context.incus, token: context.token)
+      # A certificate for the Incus topics, the owner-local credential for
+      # runtime and access.
+      ws = live(context, identity: context.incus, token: context.local_token)
 
       ws =
         Enum.reduce(@channels, ws, fn {_module, topic}, ws ->
@@ -575,7 +589,7 @@ defmodule MacusWeb.LiveTrafficTest do
       for {topic, event} <- [
             {"phoenix", "exec"},
             {"instance:default:c2", "exec"},
-            {"access", "records"}
+            {"access:all", "records"}
           ],
           reduce: ws do
         ws ->
@@ -688,7 +702,155 @@ defmodule MacusWeb.LiveTrafficTest do
         Mint.HTTP.close(stalled.conn)
         assert_receive {:DOWN, ^ref, :process, ^socket_pid, _}, 10_000
       end
+
+      test "a stalled access subscriber is disconnected; exchanges, the log and other subscribers continue",
+           context do
+        start_supervised!(
+          {Macus.Proxy.AccessLog, [state_dir: context.state_dir, uid: context.uid]}
+        )
+
+        baseline = timed(fn -> exchanges(context) end)
+
+        stalled = live(context, token: context.local_token)
+        {stalled, "ok", %{"records" => _}} = LiveClient.call(stalled, "access", "phx_join")
+        [{socket_pid, %{certificate: nil}}] = Macus.Live.Sockets.entries()
+
+        [channel] =
+          for {channel, {_, ^socket_pid, _}} <- :sys.get_state(Macus.Live.Access).subscribers,
+              do: channel
+
+        channel_ref = Process.monitor(channel)
+
+        test = self()
+        healthy = spawn_link(fn -> healthy_access(context, test) end)
+        assert_receive {:healthy_joined, ^healthy}, 5_000
+
+        # The stalled client reads nothing from here on. Load records of
+        # 8 kB each, through the log's own handler, fill the TCP buffers
+        # until its socket process is blocked writing with pushes queued
+        # behind, and the server drops the subscriber.
+        before = Macus.Proxy.AccessLog.stats()
+        pumper = spawn_link(fn -> pump_records(test) end)
+        assert_receive {:DOWN, ^channel_ref, :process, ^channel, {:shutdown, :overrun}}, 30_000
+
+        # Its socket is still blocked; only the channel was closed.
+        assert Process.alive?(socket_pid)
+        assert {:message_queue_len, queued} = Process.info(socket_pid, :message_queue_len)
+        assert queued > 0
+
+        # While records keep coming, relayed exchanges keep their responses
+        # and the bound they have without the load.
+        first = marker(context, "/marker/before")
+        stalled_ms = timed(fn -> exchanges(context) end)
+        emit_record("/marker/after")
+
+        assert stalled_ms < max(3 * baseline, 2_000),
+               "#{stalled_ms} ms stalled, #{baseline} ms before"
+
+        # Every exchange was written, and the other subscriber was pushed
+        # each record up to the last.
+        assert_receive {:healthy_marker, ^healthy, "/marker/after"}, 5_000
+        send(pumper, :stop)
+        assert_receive :pumped, 5_000
+        assert Macus.Proxy.AccessLog.stats().dropped == before.dropped
+
+        # A stream's record is written when it has ended, which may be after
+        # the last marker.
+        expected = %{
+          {"http", "/1.0/instances", 200} => 3,
+          {"websocket", "/1.0/operations/op1/websocket", 101} => 3,
+          {"raw", "/1.0/instances/fixture/sftp", 101} => 3
+        }
+
+        wait_until(fn -> relayed_after(context, first) == expected end)
+
+        ref = Process.monitor(socket_pid)
+        Mint.HTTP.close(stalled.conn)
+        assert_receive {:DOWN, ^ref, :process, ^socket_pid, _}, 10_000
+      end
     end
+  end
+
+  # A record through the access log's handler, as the library emits one.
+  defp emit_record(path) do
+    :telemetry.execute(
+      Macus.Proxy.AccessLog.event(),
+      %{duration: 1_000, request_bytes: 0, response_bytes: 10},
+      %{
+        protocol: :http,
+        method: "GET",
+        path: path,
+        peer_address: {127, 0, 0, 1},
+        peer_port: 4_000,
+        admitted_as: :caller,
+        status: 200,
+        outcome: :ok
+      }
+    )
+  end
+
+  # Emits a marker record and returns it as written.
+  defp marker(context, path) do
+    emit_record(path)
+    Enum.find(logged(context), &(&1["path"] == path))
+  end
+
+  defp pump_records(test) do
+    load = "/1.0/load/" <> String.duplicate("a", 8_000)
+    for _ <- 1..20, do: emit_record(load)
+
+    receive do
+      :stop -> send(test, :pumped)
+    after
+      50 -> pump_records(test)
+    end
+  end
+
+  defp access_file(state_dir),
+    do: Path.join(Macus.Proxy.AccessLog.logs_dir(state_dir), Macus.Proxy.AccessLog.file_name())
+
+  # Every record in the log and its archives.
+  defp logged(context) do
+    :ok = :logger_std_h.filesync(Macus.Proxy.AccessLog.handler_id())
+    file = access_file(context.state_dir)
+
+    for path <- [file | for(n <- 0..4, do: "#{file}.#{n}")],
+        {:ok, text} <- [File.read(path)],
+        line <- String.split(text, "\n", trim: true),
+        do: Jason.decode!(line)
+  end
+
+  # The relayed exchanges written after `marker`, by protocol, path and
+  # status.
+  defp relayed_after(context, marker) do
+    for record <- logged(context),
+        seq(record) > seq(marker),
+        record["protocol"] in ["http", "websocket", "raw"],
+        not String.starts_with?(record["path"], ["/1.0/load/", "/marker/"]) do
+      {record["protocol"], record["path"], record["status"]}
+    end
+    |> Enum.frequencies()
+  end
+
+  defp seq(%{"id" => id}), do: id |> String.split("-") |> List.last() |> String.to_integer()
+
+  defp healthy_access(context, test) do
+    ws = live(context, token: context.local_token)
+    {ws, "ok", _} = LiveClient.call(ws, "access", "phx_join")
+    send(test, {:healthy_joined, self()})
+    healthy_access_loop(ws, test)
+  end
+
+  defp healthy_access_loop(ws, test) do
+    {ws, frames} = take_frames(ws, System.monotonic_time(:millisecond) + 60_000)
+
+    for {:text, text} <- frames,
+        [_, _, "access", "records", %{"records" => records}] <- [Jason.decode!(text)],
+        %{"path" => "/marker/" <> _ = path} <- records do
+      send(test, {:healthy_marker, self(), path})
+    end
+
+    healthy_access_loop(%{ws | frames: []}, test)
   end
 
   # One of each relayed exchange, three times.
