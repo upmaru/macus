@@ -23,7 +23,9 @@ let package = Package(
     .executableTarget(name: "MacusApp", dependencies: ["MacusAppCore"]),
     .testTarget(
       name: "MacusAppCoreTests",
-      dependencies: ["MacusAppCore", .product(name: "Macus", package: "macus")]),
+      dependencies: ["MacusAppCore", .product(name: "Macus", package: "macus")],
+      // Read by path: the frames the server's own test records and checks.
+      exclude: ["Fixtures"]),
   ],
   swiftLanguageModes: [.v6]
 )

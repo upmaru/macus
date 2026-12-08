@@ -89,7 +89,7 @@ Payloads are versioned with `v`, like the access log. Uptime is not pushed: the 
 
 **Not in the access log.** `/live` is not a native Incus exchange and is not recorded there, like `/runtime` and `/mcp`.
 
-**Client.** `MacusAppCore` implements the Phoenix Channels V2 JSON protocol on `URLSessionWebSocketTask` with the pinning delegate: join, reply matching, the protocol heartbeat, rejoin with capped backoff. It is about one file; a third-party client library is not justified and would have to meet strict Swift 6 concurrency.
+**Client.** `MacusAppCore` implements the Phoenix Channels V2 JSON protocol on `URLSessionWebSocketTask` with the pinning delegate: join, reply matching, the protocol heartbeat (30 s; one unanswered when the next is due ends the connection), and reconnecting and rejoining with backoff doubling from 1 s to 30 s, reset once the server has answered. A certificate mismatch or refused credentials stop it rather than retry: the first needs the endpoint discovered again, the second new credentials. Its tests replay frames that the server's own test records from the real socket and checks on every run. It is about one file; a third-party client library is not justified and would have to meet strict Swift 6 concurrency.
 
 **Reconnecting without a timer.** When the socket cannot connect because the server is down, the app watches `STATE/server/endpoint.json` with a file-system event source and connects when the server publishes it. Backoff applies only to a server that is published but refusing.
 

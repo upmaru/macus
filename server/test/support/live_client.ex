@@ -97,6 +97,15 @@ defmodule Macus.TestSupport.LiveClient do
     await_reply(ws, ref)
   end
 
+  @doc "Sends `text` as one text frame, verbatim."
+  def send_text(ws, text), do: send_frame(ws, {:text, text})
+
+  @doc "Waits for the next `count` frames, which must be text: `{ws, texts}`."
+  def receive_texts(ws, count) do
+    {ws, frames} = frames(ws, count)
+    {ws, for({:text, text} <- frames, do: text)}
+  end
+
   @doc "Sends a message and waits for its `phx_reply`: `{ws, status, response}`."
   def call(ws, topic, event, payload \\ %{}, join_ref \\ nil) do
     {ws, ref} = push(ws, topic, event, payload, join_ref)
