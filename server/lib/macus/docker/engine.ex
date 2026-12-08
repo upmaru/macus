@@ -32,8 +32,9 @@ defmodule Macus.Docker.Engine do
 
   use GenServer
 
+  alias Macus.Auth.Streams
   alias Macus.Configuration
-  alias Macus.Docker.{EngineCatalog, Native, Readiness, Shares, State}
+  alias Macus.Docker.{Compose, EngineCatalog, Mutations, Native, Readiness, Shares, State}
   alias Opsmaru.Containers.Docker.Capabilities
   alias Opsmaru.Containers.Nested
   alias Opsmaru.Containers.Nested.{Spec, Target}
@@ -50,6 +51,7 @@ defmodule Macus.Docker.Engine do
   }
   @ensure_timeout 300_000
   @observe_timeout 5_000
+  @enroll_timeout 30_000
   # The snapshot's monotonic lifetime (design decision 7).
   @ttl 10_000
 
@@ -82,6 +84,17 @@ defmodule Macus.Docker.Engine do
   def ensure(server \\ __MODULE__, timeout \\ @ensure_timeout + 5_000),
     do: GenServer.call(server, :ensure, timeout)
 
+  @doc "Reserves a fresh project on a qualified native Compose target."
+  def enroll_compose(prefix, authorization, server \\ __MODULE__) do
+    deadline = System.monotonic_time(:millisecond) + @enroll_timeout
+
+    GenServer.call(
+      server,
+      {:enroll_compose, prefix, authorization, deadline},
+      @enroll_timeout + 5_000
+    )
+  end
+
   @doc "The project and instance names."
   def project, do: @project
   def instance, do: @instance
@@ -100,6 +113,98 @@ defmodule Macus.Docker.Engine do
     end
 
     {:reply, strip(result), config}
+  end
+
+  def handle_call({:enroll_compose, prefix, authorization, deadline}, {caller, _}, config) do
+    request = {caller, authorization}
+    remaining = deadline - System.monotonic_time(:millisecond)
+
+    result =
+      case Mutations.run(remaining, fn _ -> enroll(config, prefix, request, deadline) end) do
+        {:ok, outcome} -> outcome
+        :busy -> {:error, :busy}
+      end
+
+    {:reply, result, config}
+  end
+
+  defp enroll(config, prefix, request, deadline) do
+    with :ok <- authorize_enrollment(request, deadline),
+         %{readiness: readiness} when not is_nil(readiness) <- config,
+         {:ok, record} <- State.load(config.state, config.uid) |> enabled(),
+         {:ok, snapshot} <- observe(config),
+         :ok <- authorize_enrollment(request, deadline) do
+      finish_enrollment(config, readiness, record, snapshot, prefix, request, deadline)
+    else
+      {:error, _} = error -> error
+      _ -> {:error, :compose_unavailable}
+    end
+  end
+
+  defp finish_enrollment(config, readiness, record, snapshot, prefix, request, deadline) do
+    with {:ok, native} <- enable_compose(snapshot, deadline),
+         snapshot = with_native(snapshot, native),
+         {:ok, project, updated} <- Compose.reserve(record, snapshot, prefix, deadline),
+         :ok <- authorize_enrollment(request, deadline),
+         :ok <- commit_enrollment(config, readiness, updated, snapshot),
+         :ok <- confirm_enrollment(readiness, project, deadline) do
+      {:ok, %{"project" => project}}
+    else
+      {:error, reason} -> {:error, {:enrollment_started, reason}}
+    end
+  end
+
+  defp commit_enrollment(config, readiness, record, snapshot) do
+    # Clear the previous generation before the write. An ambiguous rename
+    # can have landed, so no older snapshot may authorize subsequent creates.
+    with :ok <- Readiness.clear(readiness),
+         :ok <- State.write(config.state, config.uid, record) |> write_error() do
+      Readiness.put(readiness, Map.put(snapshot, :compose_placements, record.compose_placements))
+    else
+      {:error, _} = error ->
+        Readiness.invalidate(readiness)
+        error
+    end
+  catch
+    :exit, _ ->
+      Readiness.invalidate(readiness)
+      {:error, :state_unwritable}
+  end
+
+  defp confirm_enrollment(readiness, project, deadline) do
+    remaining = deadline - System.monotonic_time(:millisecond)
+
+    with true <- remaining > 0,
+         {:ok, %{compose_placements: %{^project => :native}}} <-
+           Readiness.check(readiness, remaining) do
+      :ok
+    else
+      _ -> {:error, :compose_unavailable}
+    end
+  end
+
+  defp authorize_enrollment({caller, %{scopes: scopes}} = entry, deadline)
+       when is_pid(caller) and is_list(scopes) do
+    cond do
+      System.monotonic_time(:millisecond) >= deadline -> {:error, :busy}
+      not Process.alive?(caller) -> {:error, :unauthorized}
+      "runtime.write" not in scopes -> {:error, :unauthorized}
+      Streams.invalid([entry], DateTime.utc_now()) != [] -> {:error, :unauthorized}
+      true -> :ok
+    end
+  end
+
+  defp authorize_enrollment(_, _), do: {:error, :unauthorized}
+
+  defp enable_compose(snapshot, deadline) do
+    remaining = deadline - System.monotonic_time(:millisecond)
+
+    if remaining > 0 do
+      client = Incus.with_context(snapshot.target.client, RequestContext.new!(timeout: remaining))
+      configure_compose(%{snapshot.target | client: client}, snapshot.shares, :enable)
+    else
+      {:error, :busy}
+    end
   end
 
   defp strip({:ok, status}), do: {:ok, Map.delete(status, :snapshot)}
@@ -139,9 +244,9 @@ defmodule Macus.Docker.Engine do
            catalog_id: catalog.id,
            fingerprint: fingerprint
          },
-         :ok <-
-           State.write(config.state, config.uid, Map.merge(record || %{}, ensured))
-           |> write_error() do
+         updated = Map.merge(record || %{}, ensured),
+         {:ok, native} <- observe_compose(%{target | native: native}, shares, updated),
+         :ok <- State.write(config.state, config.uid, updated) |> write_error() do
       {:ok,
        %{
          project: @project,
@@ -149,7 +254,7 @@ defmodule Macus.Docker.Engine do
          minimum: range.minimum,
          maximum: range.maximum,
          outdated: fingerprint != catalog.fingerprint,
-         snapshot: snapshot(config, %{target | native: native}, range, shares)
+         snapshot: snapshot(config, %{target | native: native}, range, shares, updated)
        }}
     end
   end
@@ -178,7 +283,7 @@ defmodule Macus.Docker.Engine do
   def observe(config) do
     lifetime = RequestContext.new!(timeout: Map.get(config, :observe_timeout, @observe_timeout))
 
-    with {:ok, %{enabled: true}} <- State.load(config.state, config.uid) |> enabled(),
+    with {:ok, %{enabled: true} = record} <- State.load(config.state, config.uid) |> enabled(),
          {:ok, base} <- connect(config),
          target = target(base),
          scoped = %{
@@ -189,9 +294,26 @@ defmodule Macus.Docker.Engine do
          {:ok, range} <- readiness(target, lifetime, config),
          {:ok, shares} <- shares(config),
          {:ok, native} <-
-           Native.observe(Incus.with_context(base, lifetime), config[:native_template]) do
-      {:ok, snapshot(config, %{target | native: native}, range, shares)}
+           Native.observe(Incus.with_context(base, lifetime), config[:native_template]),
+         {:ok, native} <- observe_compose(%{scoped | native: native}, shares, record) do
+      {:ok, snapshot(config, %{target | native: native}, range, shares, record)}
     end
+  end
+
+  defp observe_compose(target, shares, record) do
+    if Compose.enrolled?(record),
+      do: configure_compose(target, shares, :observe),
+      else: {:ok, target.native}
+  end
+
+  defp configure_compose(target, shares, operation) do
+    base = Incus.project(target.client, "default")
+    Native.compose(base, target.native, shares, operation)
+  end
+
+  defp with_native(snapshot, native) do
+    target = %{snapshot.target | native: native}
+    %{snapshot | target: target, capabilities: %{snapshot.capabilities | target: target}}
   end
 
   defp enabled({:ok, %{enabled: true} = record}), do: {:ok, record}
@@ -215,13 +337,14 @@ defmodule Macus.Docker.Engine do
     end
   end
 
-  defp snapshot(config, target, range, shares) do
+  defp snapshot(config, target, range, shares, record) do
     expires_at = System.monotonic_time(:millisecond) + Map.get(config, :ttl, @ttl)
 
     %{
       target: target,
       dialer: dialer(config),
       shares: shares,
+      compose_placements: Map.get(record, :compose_placements, %{}),
       capabilities: %Capabilities{
         target: target,
         minimum: range.minimum,

@@ -5,12 +5,17 @@ defmodule Macus.Docker.GatewayDockerTest do
   alias Macus.{Build, Configuration, Gateway}
   alias Macus.Docker.{Readiness, State}
   alias Macus.Proxy.Trust
-  alias Macus.TestSupport.{AuthFixtures, FakeEngine, IncusBackend, TLSIdentity}
+  alias Macus.TestSupport.{AuthFixtures, ComposeGuest, FakeEngine, IncusBackend, TLSIdentity}
+  alias Opsmaru.Containers.Context, as: DockerContext
+  alias Opsmaru.Containers.Docker.Admission
+  alias Opsmaru.Containers.Native.Incus, as: NativeBackend
   alias Opsmaru.Containers.Native.{Target, Translate}
   alias Opsmaru.Incus
 
   @revision String.duplicate("ab12", 10)
   @fingerprint String.duplicate("a1", 32)
+  @compose_label "com.docker.compose.project"
+  @native_key "user.opsmaru.containers."
 
   setup test do
     n = System.unique_integer([:positive])
@@ -33,13 +38,36 @@ defmodule Macus.Docker.GatewayDockerTest do
 
     socket = Path.join(System.tmp_dir!(), "gd-#{n}.sock")
     guest = start_supervised!({Agent, fn -> "Running" end})
+    handoff_delay = test[:cold_handoff_delay]
+
+    compose =
+      if test[:compose] do
+        %{
+          guest:
+            start_supervised!({Agent, fn -> ComposeGuest.state(is_integer(handoff_delay)) end},
+              id: :compose_guest_world
+            ),
+          shim: ComposeGuest.shim!(root)
+        }
+      end
 
     IncusBackend.start!(socket, self(),
-      extensions: ["certificate_update", "instances", "projects"],
-      script: &guest(guest, test[:native_project], &1)
+      exec_output_delay: test[:exec_output_delay] || 0,
+      exec_outputs:
+        if(handoff_delay, do: ComposeGuest.handoff_exec_outputs(handoff_delay), else: %{}),
+      extensions:
+        if(compose,
+          do: ComposeGuest.extensions(),
+          else: ~w(certificate_update instances projects)
+        ),
+      script: fn request ->
+        (compose && ComposeGuest.request(compose.guest, request)) ||
+          guest(guest, test[:native_project], request)
+      end
     )
 
-    engine = FakeEngine.start!(self())
+    engine =
+      FakeEngine.start!(self(), if(compose, do: ComposeGuest.docker_responses(), else: %{}))
 
     build = Application.get_env(:macus, Build)
     docker = Application.get_env(:macus, Macus.Docker)
@@ -48,7 +76,9 @@ defmodule Macus.Docker.GatewayDockerTest do
     Application.put_env(:macus, Macus.Docker,
       incus_socket: socket,
       dialer: FakeEngine.dialer(engine),
-      shares: fn -> {:ok, [%{name: "code", path: share, read_only: false}]} end
+      shares: fn ->
+        {:ok, if(compose, do: [], else: [%{name: "code", path: share, read_only: false}])}
+      end
     )
 
     :ok =
@@ -67,7 +97,15 @@ defmodule Macus.Docker.GatewayDockerTest do
       File.rm_rf!(root)
     end)
 
-    %{root: root, state: state, uid: uid, server: server, share: share, guest: guest}
+    %{
+      root: root,
+      state: state,
+      uid: uid,
+      server: server,
+      share: share,
+      guest: guest,
+      compose: compose
+    }
   end
 
   defp restore(key, nil), do: Application.delete_env(:macus, key)
@@ -145,10 +183,13 @@ defmodule Macus.Docker.GatewayDockerTest do
     trust!(context.state, "docker", [docker])
     trust!(context.state, "incus", [incus])
 
+    child =
+      if context.compose,
+        do: {ComposeGuest, {gateway, context.compose.shim}},
+        else: {Macus.Docker.Supervisor, gateway}
+
     supervisor =
-      start_supervised!(
-        Supervisor.child_spec({Macus.Docker.Supervisor, gateway}, restart: :temporary)
-      )
+      start_supervised!(Supervisor.child_spec(child, restart: :temporary))
 
     %{gateway: gateway, docker: docker, incus: incus, supervisor: supervisor}
   end
@@ -432,7 +473,7 @@ defmodule Macus.Docker.GatewayDockerTest do
     test "native shares work and saved Compose placement leaves routing nested",
          context do
       assert {:ok, record} = State.load(context.state, context.uid)
-      record = Map.put(record, :compose_placements, %{"demo" => :native})
+      record = Map.put(record, :compose_placements, %{"demo" => :nested})
       assert :ok = State.write(context.state, context.uid, record)
 
       served = serve!(context)
@@ -504,6 +545,203 @@ defmodule Macus.Docker.GatewayDockerTest do
                request(served, "POST", "/v1.57/containers/create?platform=linux%2Famd64",
                  body: %{"Image" => "busybox"}
                )
+    end
+
+    @tag compose: true, exec_output_delay: 6_100
+    test "only a qualified container create gets a request-local timeout for quiet engine exec",
+         context do
+      served = serve!(context)
+      assert {:ok, snapshot} = Readiness.check()
+      assert {:ok, peer} = Macus.Docker.admit(served.docker.der)
+      original = snapshot.target.client.connection
+      assert original.timeout == 5_000
+      assert original.stream_timeout == 60_000
+
+      create = %{host_peer: peer, method: "POST", route: %{"path" => "/containers/create"}}
+
+      for unchanged <- [
+            %{host_peer: peer, method: "POST", path: "/v1.57/containers/create"},
+            %{create | method: "GET"},
+            %{create | route: %{"path" => "/volumes/create"}}
+          ] do
+        assert {:ok, context} = Macus.Docker.context(unchanged)
+        assert context.target == snapshot.target
+        assert context.capabilities == snapshot.capabilities
+      end
+
+      assert {:ok, create_context} = Macus.Docker.context(create)
+
+      assert create_context.target.client.connection == %{
+               original
+               | timeout: original.stream_timeout
+             }
+
+      assert create_context.capabilities == %{
+               snapshot.capabilities
+               | target: create_context.target
+             }
+
+      assert {:ok, _range} = DockerContext.range(create_context)
+      assert {:ok, ^snapshot, true} = Readiness.current()
+
+      deadline = System.monotonic_time(:millisecond) + 12_000
+
+      assert {:ok, %{status: 0, stdout: "hello world\n", stderr: "warn\n"}} =
+               NativeBackend.exec(
+                 create_context.target.client,
+                 create_context.target.instance,
+                 ["sh", "-c", "quiet fixture"],
+                 deadline
+               )
+
+      target = %{snapshot.target | native: nil}
+      capabilities = %{snapshot.capabilities | target: target}
+
+      assert :ok =
+               Readiness.put(Readiness, %{snapshot | target: target, capabilities: capabilities})
+
+      assert {:ok, %{target: ^target, capabilities: ^capabilities}} = Macus.Docker.context(create)
+    end
+
+    @tag compose: true, cold_handoff_delay: 1_600
+    test "a fresh native create keeps event admission through a cold image handoff", context do
+      AuthFixtures.configure!(context.state.state_dir, context.uid)
+      {token, credential} = AuthFixtures.token!(["runtime.write"])
+      AuthFixtures.store!(context.state.state_dir, [credential])
+      served = serve!(context)
+
+      assert {200, %{"project" => project}} =
+               request(served, "POST", "/runtime/docker/compose/enroll",
+                 headers: [{"authorization", "Bearer " <> token}],
+                 body: %{}
+               )
+
+      assert {:ok, peer} = Macus.Docker.admit(served.docker.der)
+      assert {:ok, snapshot} = Readiness.check()
+      assert snapshot.target.native.events?
+      expires_at = System.monotonic_time(:millisecond) + 1_000
+      short = put_in(snapshot.capabilities.expires_at, expires_at)
+      assert :ok = Readiness.put(Readiness, short)
+
+      labels = %{@compose_label => project}
+
+      assert {201, %{"Id" => id}} =
+               request(served, "POST", "/v1.57/containers/create",
+                 body: %{
+                   "Image" => "busybox",
+                   "Labels" => labels,
+                   "HostConfig" => %{"NetworkMode" => "none"}
+                 }
+               )
+
+      assert_received {:incus, "POST", "/1.0/images", _, _}
+      assert_received {:incus, "GET", "/1.0/events", _, _}
+      world = Agent.get(context.compose.guest, & &1)
+      assert world.image_available?
+      assert [container] = Map.values(world.containers)
+      assert container["config"][@native_key <> "id"] == id
+      assert Jason.decode!(container["config"][@native_key <> "labels"]) == labels
+      refute_received {:engine, "POST", "/v1.57/containers/create", _}
+
+      assert {:ok, ^short, false} = Readiness.current()
+
+      assert {:error, 503, "Docker engine is not ready"} =
+               Admission.admit(
+                 Macus.Docker,
+                 %{host_peer: peer, method: "POST", path: "/v1.57/containers/create", query: ""},
+                 System.monotonic_time(:millisecond) + 1_000
+               )
+    end
+
+    @tag compose: true
+    test "owner enrollment persists a fresh project and routes all three creates to native",
+         context do
+      AuthFixtures.configure!(context.state.state_dir, context.uid)
+      {token, credential} = AuthFixtures.token!(["runtime.write"])
+      AuthFixtures.store!(context.state.state_dir, [credential])
+      served = serve!(context)
+
+      assert {:ok, %{compose_placements: %{}}} = Readiness.check()
+      assert {:ok, record} = State.load(context.state, context.uid)
+      refute Map.has_key?(record, :compose_placements)
+
+      assert {200, %{"project" => project}} =
+               request(served, "POST", "/runtime/docker/compose/enroll",
+                 headers: [{"authorization", "Bearer " <> token}],
+                 body: %{"prefix" => "review"}
+               )
+
+      assert project =~ ~r/\Areview-[0-9a-f]{24}\z/
+      placements = %{project => :native}
+      assert {:ok, %{compose_placements: ^placements}} = State.load(context.state, context.uid)
+      assert {:ok, %{compose_placements: ^placements}} = Readiness.check()
+
+      # Force subsequent requests to observe the persisted placement again.
+      assert :ok = Readiness.clear()
+      labels = %{@compose_label => project}
+      volume_name = project <> "_data"
+      network_name = project <> "_net"
+
+      container = %{
+        "Image" => "busybox",
+        "Labels" => labels,
+        "HostConfig" => %{"NetworkMode" => "none"}
+      }
+
+      assert {201, %{"Id" => container_id}} =
+               request(served, "POST", "/v1.57/containers/create", body: container)
+
+      assert {201, %{"Id" => network_id}} =
+               request(served, "POST", "/v1.57/networks/create",
+                 body: %{
+                   "Name" => network_name,
+                   "Driver" => "bridge",
+                   "Internal" => true,
+                   "Labels" => labels,
+                   "IPAM" => %{
+                     "Config" => [%{"Subnet" => "10.81.0.0/24", "Gateway" => "10.81.0.1"}]
+                   }
+                 }
+               )
+
+      assert {201, %{"Name" => ^volume_name, "Labels" => ^labels}} =
+               request(served, "POST", "/v1.57/volumes/create",
+                 body: %{"Name" => volume_name, "Labels" => labels}
+               )
+
+      assert container_id =~ ~r/\A[0-9a-f]{64}\z/
+      assert network_id =~ ~r/\A[0-9a-f]{64}\z/
+      world = Agent.get(context.compose.guest, & &1)
+      assert world.project["config"]["restricted.containers.privilege"] == "isolated"
+      assert [container_row] = Map.values(world.containers)
+      assert [network_row] = Map.values(world.networks)
+      assert [volume_row] = Map.values(world.volumes)
+      assert [acl] = Map.values(world.acls)
+      assert container_row["config"][@native_key <> "id"] == container_id
+      assert network_row["config"][@native_key <> "id"] == network_id
+      assert volume_row["config"][@native_key <> "name"] == volume_name
+      assert network_row["config"][@native_key <> "phase"] == "ready"
+      assert network_row["config"]["security.acls"] == acl["name"]
+
+      assert world.project["config"]["restricted.networks.access"] ==
+               "incusbr0," <> network_row["name"]
+
+      assert volume_row["config"]["security.shifted"] == "true"
+
+      for row <- [container_row, network_row, volume_row] do
+        assert Jason.decode!(row["config"][@native_key <> "labels"]) == labels
+      end
+
+      refute_received {:engine, "POST", "/v1.57/containers/create", _}
+      refute_received {:engine, "POST", "/v1.57/networks/create", _}
+      refute_received {:engine, "POST", "/v1.57/volumes/create", _}
+
+      nested = put_in(container["Labels"][@compose_label], project <> "-other")
+
+      assert {201, %{"Id" => "def"}} =
+               request(served, "POST", "/v1.57/containers/create", body: nested)
+
+      assert_received {:engine, "POST", "/v1.57/containers/create", _}
     end
 
     test "the Docker status API keeps owner-local placement private", context do

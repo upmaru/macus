@@ -155,6 +155,8 @@ public enum MacusCLI {
     Docker:
       docker setup [--docker-cli ABSOLUTE_PATH] [--docker-context NAME] [--docker-set-default]
       docker status [--docker-cli ABSOLUTE_PATH] [--docker-context NAME]
+      docker compose enroll [PREFIX]
+        Print the new native project name for docker compose -p NAME.
       start --docker accepts the same Docker setup flags after registering the Incus client.
 
     Server administration (owner-local; never starts services or touches VM disks):
@@ -281,6 +283,7 @@ private enum Command {
   case clientSetup(remote: String, setDefault: Bool, incus: String?)
   case dockerSetup(DockerOptions)
   case dockerStatus(DockerOptions)
+  case dockerComposeEnroll(prefix: String?)
   case start(
     remote: String, setDefault: Bool, incus: String?, progress: ProgressSelection,
     docker: Bool, dockerOptions: DockerOptions)
@@ -329,10 +332,21 @@ private func isAbsolute(_ path: String) -> Bool {
   path.hasPrefix("/") && !path.utf8.contains(0) && !path.contains("\n") && !path.contains("\r")
 }
 
+private func validComposeName(_ name: String, maxBytes: Int) -> Bool {
+  func letterOrDigit(_ byte: UInt8) -> Bool {
+    (97...122).contains(byte) || (48...57).contains(byte)
+  }
+  let bytes = name.utf8
+  guard bytes.count <= maxBytes, let first = bytes.first, letterOrDigit(first) else {
+    return false
+  }
+  return bytes.dropFirst().allSatisfy { letterOrDigit($0) || $0 == 45 || $0 == 95 }
+}
+
 private func defaultTimeout(_ command: Command) -> Int {
   switch command {
   case .runtimeStart, .runtimeStop, .runtimeRestart, .clientSetup, .dockerSetup,
-    .runtimeBackupsPrune:
+    .runtimeBackupsPrune, .dockerComposeEnroll:
     MacusCLI.lifecycleTimeout
   case .runtimeUpgrade(.upgrade(dryRun: false), _), .start: MacusCLI.startTimeout
   case .runtimeUpgrade: MacusCLI.lifecycleTimeout
@@ -595,6 +609,18 @@ private func parse(_ arguments: [String]) throws -> Invocation {
     command = .dockerSetup(docker)
   } else if positionals == ["docker", "status"] {
     command = .dockerStatus(docker)
+  } else if positionals.prefix(3) == ["docker", "compose", "enroll"] {
+    guard positionals.count <= 4 else {
+      throw UsageError(message: "docker compose enroll accepts at most one project prefix")
+    }
+    let prefix = positionals.dropFirst(3).first
+    if let prefix, !validComposeName(prefix, maxBytes: 32) {
+      throw UsageError(
+        message:
+          "Compose project prefix must contain 1 to 32 lowercase letters, digits, underscores or hyphens and start with a letter or digit"
+      )
+    }
+    command = .dockerComposeEnroll(prefix: prefix)
   } else if positionals == ["start"] {
     command = .start(
       remote: remote ?? MacusCLI.defaultRemoteName, setDefault: setDefault, incus: incusOverride,
@@ -859,6 +885,17 @@ private func execute(
     } else {
       presentation.docker(report)
     }
+  case .dockerComposeEnroll(let prefix):
+    let body = try jsonData(prefix.map { ["prefix": $0] } ?? [:])
+    let response = try await gatewayRequest(
+      "POST", "/runtime/docker/compose/enroll", body, directory: directory, timeout: timeout,
+      transport: overrides.gateway ?? gateway)
+    guard let project = jsonString(try jsonObject(response.body)["project"]),
+      validComposeName(project, maxBytes: 63)
+    else {
+      throw RuntimeError(.io, "The Macus server returned an invalid Compose project name")
+    }
+    streams.writeOutput(json ? try jsonText(["project": project]) : project + "\n")
   case .doctor:
     try await doctor(
       directory: directory, timeout: timeout, json: json, gateway: gateway, streams: streams,

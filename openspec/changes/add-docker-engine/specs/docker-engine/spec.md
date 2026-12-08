@@ -131,16 +131,16 @@ The bind source callback SHALL accept only absolute, normalized macOS paths insi
 
 ### Requirement: Native containers
 
-Once Macus locks an `opsmaru_containers` release with the native engine, a container create that the native engine can honour (`Native.eligibility/1`) and that carries no `com.docker.compose.project` label SHALL run as an Incus OCI application container in the project `macus-containers`, through `select_engine/2`. Every other create SHALL run in the nested engine. Images and builds SHALL stay in the nested engine. The native project SHALL be separate from the engine's project and share its Incus connection, owner and identity. The release SHALL ship the library's init shim for linux/arm64, built from the locked package and checked against the library's digest, and SHALL record its digest in `macus-build.json`. Without a verified shim, creates SHALL run in the nested engine if the server confirms there is no Macus-owned native project. If the server finds a Macus-owned native project or cannot confirm its absence, Docker admission SHALL return a Docker-shaped 503. This preserves cross-engine name checks. Container creates and renames SHALL be serialized per target. Until that release is locked, every container SHALL run in the nested engine.
+Once Macus locks an `opsmaru_containers` release with the native engine, a container create that the native engine can honour (`Native.eligibility/1`) and that carries no `com.docker.compose.project` label SHALL run as an Incus OCI application container in the project `macus-containers`, through `select_engine/2`. Other container creates SHALL run in the nested engine except where the native Compose enrollment requirement applies. Images and builds SHALL stay in the nested engine. The native project SHALL be separate from the engine's project and share its Incus connection, owner and identity. The release SHALL ship the library's init shim for linux/arm64, built from the locked package and checked against the library's digest, and SHALL record its digest in `macus-build.json`. Without a verified shim, creates SHALL run in the nested engine if the server confirms there is no Macus-owned native project. If the server finds a Macus-owned native project or cannot confirm its absence, Docker admission SHALL return a Docker-shaped 503. This preserves cross-engine name checks. Container creates and renames SHALL be serialized per target. Until that release is locked, every container SHALL run in the nested engine.
 
 #### Scenario: docker run on Incus
 
 - **WHEN** `docker run -d --name web nginx` runs with the native engine available
 - **THEN** `incus list --project macus-containers` shows `web` as an OCI application container, and `docker ps` lists it
 
-#### Scenario: Compose stays nested
+#### Scenario: Unenrolled Compose stays nested
 
-- **WHEN** `docker compose up` creates its containers
+- **WHEN** `docker compose up` creates containers for an unenrolled project
 - **THEN** they run in the nested engine and `docker compose down` removes them
 
 #### Scenario: Create native cannot honour
@@ -155,7 +155,7 @@ Once Macus locks an `opsmaru_containers` release with the native engine, a conta
 
 ### Requirement: Owner-local Compose placement
 
-The private Docker record MAY carry a `compose_placements` JSON object that maps exact Compose project names to `native` or `nested`. Macus SHALL preserve the object when ensuring the Docker engine. Macus SHALL reject malformed placement before contacting Incus for ensure, including duplicate placement fields or duplicate project keys. Persisting placement SHALL leave Compose routing nested.
+The private Docker record MAY carry a `compose_placements` JSON object that maps exact Compose project names to `native` or `nested`. Macus SHALL preserve the object when ensuring the Docker engine. Macus SHALL reject malformed placement before contacting Incus for ensure, including duplicate placement fields or duplicate project keys. Setup SHALL leave the recorded placements and routing unchanged.
 
 #### Scenario: Preserve placement during ensure
 
@@ -171,6 +171,25 @@ The private Docker record MAY carry a `compose_placements` JSON object that maps
 
 - **WHEN** the owner-local Docker record contains invalid Compose placement
 - **THEN** Macus reports invalid state before contacting Incus and preserves the original record
+
+### Requirement: Native Compose enrollment
+
+Macus SHALL expose an owner-authenticated runtime operation to enroll a newly generated exact Compose project name using the released library's verified native capabilities. Enrollment SHALL verify both engines' container, network and volume inventories and require the generated name to be unused. Enrollment SHALL serialize with all three create routes and publish the retained native placement before accepting creates for that name. Macus SHALL use the same placement across restart. A project enrolled for native SHALL refuse any create the native target cannot honor before either engine receives a mutation.
+
+#### Scenario: Create a native Compose project
+
+- **WHEN** an owner enrolls a fresh project on the qualified exOS target and runs Compose with that project name
+- **THEN** its supported container, network and volume creates use the native engine and Incus exposes the project workload as OCI instances
+
+#### Scenario: Preserved placement after a failed prerequisite
+
+- **WHEN** a native project's qualified target is unavailable or a create requests an unsupported feature
+- **THEN** Macus retains its placement and refuses that create before mutating either engine
+
+#### Scenario: Enrollment cannot prove separation
+
+- **WHEN** an engine's inventory is unconfirmed or the native project is incompatible
+- **THEN** the operation refuses enrollment without creating Compose resources or changing their placement
 
 ### Requirement: Raw streams and half-close
 

@@ -600,8 +600,8 @@ defmodule Macus.Docker.EngineTest do
     refute Map.has_key?(record, :compose_placements)
   end
 
-  test "ensuring after engine process restart retains all exact Compose placements", ctx do
-    placements = %{"shop" => :native, "shop-v2" => :nested}
+  test "ensuring after engine process restart retains exact nested Compose placements", ctx do
+    placements = %{"shop" => :nested, "shop-v2" => :nested}
 
     assert :ok =
              State.write(ctx.state, ctx.uid, %{
@@ -623,6 +623,47 @@ defmodule Macus.Docker.EngineTest do
 
     assert {:ok, %{catalog_id: "docker-engine-29.10.0-1", compose_placements: ^placements}} =
              State.load(ctx.state, ctx.uid)
+  end
+
+  test "an unavailable Compose target retains the native placement across engine restart", ctx do
+    engine = start_engine!(ctx.config)
+    assert {:ok, _} = Engine.ensure(engine)
+    assert {:ok, state} = State.load(ctx.state, ctx.uid)
+    retained = Map.put(state, :compose_placements, %{"shop" => :native})
+    assert :ok = State.write(ctx.state, ctx.uid, retained)
+
+    stop_supervised!(Engine)
+    restarted = start_engine!(ctx.config)
+    assert {:error, :compose_unavailable} = Engine.ensure(restarted)
+    assert {:error, :compose_unavailable} = Engine.observe(ctx.config)
+    assert {:ok, ^retained} = State.load(ctx.state, ctx.uid)
+  end
+
+  test "an elapsed or unauthorized enrollment reaches no runtime, inventory or state writer",
+       ctx do
+    request = %{
+      scopes: ["runtime.write"],
+      credential: {:bearer, "revoked", "missing", ["runtime.write"]}
+    }
+
+    now = System.monotonic_time(:millisecond)
+
+    assert {:reply, {:error, :busy}, _} =
+             Engine.handle_call(
+               {:enroll_compose, "test", request, now - 5},
+               {self(), :tag},
+               ctx.config
+             )
+
+    assert {:reply, {:error, :unauthorized}, _} =
+             Engine.handle_call(
+               {:enroll_compose, "test", request, now + 1_000},
+               {self(), :tag},
+               ctx.config
+             )
+
+    assert {:ok, nil} = State.load(ctx.state, ctx.uid)
+    assert mutations() == []
   end
 
   test "malformed Compose placement blocks ensure before Incus access or a rewrite", ctx do

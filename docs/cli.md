@@ -162,6 +162,8 @@ Setup creates and verifies a Docker context named `macus`. Use `docker --context
 
 The server records Docker enablement in `<state-dir>/server/docker.json` after a successful engine setup. Subsequent `macus start` runs the Docker stage for that state. Supply any custom CLI path or context name again. If the first engine setup fails, a later ordinary start skips the Docker stage. To stop that stage for a previously enabled state, move the private `docker.json` record aside. The engine and its data stay in Incus.
 
+Use `macus docker compose enroll [PREFIX]` to reserve a fresh project on a qualified native target. It prints the exact name for `docker compose -p NAME`. With `--json`, the name is returned in the `project` field.
+
 See [Docker on Macus](docker.md) for native and nested container placement,
 explicit shares, and published port behavior.
 

@@ -21,12 +21,12 @@ defmodule Macus.TestSupport.FakeEngine do
   lowercased, repeats kept in order).
   """
 
-  def start!(observer) do
+  def start!(observer, responses \\ %{}) do
     {:ok, listener} =
       :gen_tcp.listen(0, [:binary, active: false, ip: {127, 0, 0, 1}, reuseaddr: true])
 
     {:ok, port} = :inet.port(listener)
-    acceptor = spawn(fn -> accept(listener, observer) end)
+    acceptor = spawn(fn -> accept(listener, observer, responses) end)
     :ok = :gen_tcp.controlling_process(listener, acceptor)
     ExUnit.Callbacks.on_exit(fn -> Process.exit(acceptor, :kill) end)
     %{port: port}
@@ -36,20 +36,20 @@ defmodule Macus.TestSupport.FakeEngine do
   def dialer(%{port: port}, observer \\ nil),
     do: {__MODULE__.Dialer, %{port: port, observer: observer}}
 
-  defp accept(listener, observer) do
+  defp accept(listener, observer, responses) do
     case :gen_tcp.accept(listener) do
       {:ok, socket} ->
-        pid = spawn(fn -> receive(do: (:go -> serve(socket, observer))) end)
+        pid = spawn(fn -> receive(do: (:go -> serve(socket, observer, responses))) end)
         :ok = :gen_tcp.controlling_process(socket, pid)
         send(pid, :go)
-        accept(listener, observer)
+        accept(listener, observer, responses)
 
       {:error, _} ->
         :ok
     end
   end
 
-  defp serve(socket, observer) do
+  defp serve(socket, observer, responses) do
     with {:ok, head, rest} <- read_head(socket, ""),
          [request_line | lines] = String.split(head, "\r\n"),
          [method, target, "HTTP/1.1"] <- String.split(request_line, " ") do
@@ -63,7 +63,11 @@ defmodule Macus.TestSupport.FakeEngine do
       body = read_body(socket, headers, rest)
       send(observer, {:engine_headers, path, headers})
       send(observer, {:engine, method, path, body})
-      respond(socket, method, path, headers, body)
+
+      case Map.fetch(responses, {method, target}) do
+        {:ok, {status, reply}} -> json(socket, status, reply)
+        :error -> respond(socket, method, path, headers, body)
+      end
     end
 
     :gen_tcp.close(socket)

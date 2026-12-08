@@ -7,7 +7,8 @@ defmodule Macus.Docker.MutationsTest do
     assert Mutations.route?("POST", "/v1.57/containers/cr%65ate")
     assert Mutations.route?("POST", "/v1.57/containers/nginx/rename")
     refute Mutations.route?("GET", "/v1.57/containers/json")
-    refute Mutations.route?("POST", "/v1.57/networks/create")
+    assert Mutations.route?("POST", "/v1.57/networks/create")
+    assert Mutations.route?("POST", "/v1.57/volumes/create")
 
     observer = self()
 

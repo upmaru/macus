@@ -12,7 +12,7 @@ import Testing
       "serve", "capabilities", "TIM_STATE_DIR",
       "runtime status", "runtime start", "runtime stop", "--force", "client setup",
       "--remote", "--set-default", "--incus", "doctor", "--state-dir", "--json",
-      "--timeout", "MACUS_STATE_DIR", "650", "10", "macus", "Homebrew",
+      "--timeout", "MACUS_STATE_DIR", "650", "10", "macus", "Homebrew", "docker compose enroll",
     ] {
       #expect(result.stdout.contains(text))
     }
@@ -43,6 +43,93 @@ import Testing
   }
   try await Task.sleep(for: .milliseconds(50))
   #expect(server.requests().isEmpty)
+}
+
+@Test func composeEnrollmentUsesOwnerGatewayAndPrintsTheExactProject() async throws {
+  let prefix = "2_" + String(repeating: "a", count: 28) + "-z"
+  let prefixed = "\(prefix)-0123456789abcdef01234567"
+  let generated = "native-89abcdef0123456789abcdef"
+  let server = try ScriptedGateway { _, _, body in
+    let object = try? jsonObject(body)
+    return mustJSON(201, ["project": object?["prefix"] == nil ? generated : prefixed])
+  }
+  defer { server.stop() }
+  let config = server.directory.appendingPathComponent("unused-docker-config")
+  let environment = ["DOCKER_CONFIG": config.path]
+  let common = ["--state-dir", server.directory.path, "--timeout", "2"]
+
+  let plain = try await runMacus(
+    ["docker", "compose", "enroll", prefix] + common, environment: environment)
+  #expect(plain.status == 0)
+  #expect(plain.stdout == prefixed + "\n")
+  #expect(plain.stderr.isEmpty)
+
+  let json = try await runMacus(
+    ["--json", "docker", "compose", "enroll"] + common, environment: environment)
+  #expect(json.status == 0)
+  #expect(json.stdout == "{\"project\":\"\(generated)\"}\n")
+  #expect(json.stderr.isEmpty)
+  #expect(!FileManager.default.fileExists(atPath: config.path))
+
+  let requests = server.requests()
+  #expect(requests.count == 2)
+  for request in requests {
+    #expect(request.method == "POST")
+    #expect(request.path == "/runtime/docker/compose/enroll")
+    #expect(request.headers["authorization"] == "Bearer \(ScriptedGateway.token)")
+    #expect(request.headers["content-type"] == "application/json")
+  }
+  let withPrefix = try #require(requests.first)
+  #expect(try jsonObject(withPrefix.body) as? [String: String] == ["prefix": prefix])
+  let withoutPrefix = try #require(requests.last)
+  #expect(try jsonObject(withoutPrefix.body).isEmpty)
+}
+
+@Test func composeEnrollmentRejectsInvalidPrefixesAndSetupFlagsBeforeGateway() async throws {
+  let server = try ScriptedGateway { _, _, _ in mustJSON(500, [:]) }
+  defer { server.stop() }
+  let common = ["--json", "--state-dir", server.directory.path, "docker", "compose", "enroll"]
+
+  for invalid in [
+    "", "Upper", "_first", "one/two", "two words", "é", String(repeating: "a", count: 33),
+  ] {
+    let result = try await runMacus(common + [invalid])
+    #expect(result.status == 2)
+    #expect(result.stdout.isEmpty)
+    let error = try #require(jsonValue(result.stderr)["error"] as? [String: Any])
+    #expect((error["message"] as? String)?.contains("Compose project prefix") == true)
+  }
+  for extra in [["prefix", "another"], ["--docker-context", "macus"]] {
+    let result = try await runMacus(common + extra)
+    #expect(result.status == 2)
+    #expect(result.stdout.isEmpty)
+  }
+  #expect(server.requests().isEmpty)
+}
+
+@Test func composeEnrollmentReportsGatewayRefusalAndMalformedSuccess() async throws {
+  let server = try ScriptedGateway { _, _, body in
+    if let fields = try? jsonObject(body), fields["prefix"] as? String == "refused" {
+      return mustJSON(
+        503, errorObject(code: "unavailable", message: "Native Compose is unavailable"))
+    }
+    return mustJSON(201, ["project": "should\nnot-print"])
+  }
+  defer { server.stop() }
+  let common = ["--state-dir", server.directory.path, "docker", "compose", "enroll"]
+
+  let refused = try await runMacus(common + ["refused"])
+  #expect(refused.status == 1)
+  #expect(refused.stdout.isEmpty)
+  #expect(refused.stderr.contains("Native Compose is unavailable"))
+
+  let malformed = try await runMacus(["--json"] + common)
+  #expect(malformed.status == 1)
+  #expect(malformed.stdout.isEmpty)
+  let error = try #require(jsonValue(malformed.stderr)["error"] as? [String: Any])
+  #expect(
+    error["message"] as? String == "The Macus server returned an invalid Compose project name")
+  #expect(server.requests().count == 2)
 }
 
 @Test func stateDirectoryPrecedenceAndReadOnlyNoncreation() async throws {

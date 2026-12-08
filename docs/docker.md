@@ -24,10 +24,10 @@ or inspect the native project directly:
 incus list macus: --project macus-containers
 ```
 
-Compose stays on the nested engine. Standalone creates with options such as
-`-it`, `-p`, an explicit `--platform`, user-defined networks, or named volumes
-also use the nested engine. Existing containers stay in the engine that
-created them. A state without a Macus-owned native project can use the
+Unenrolled Compose projects use the nested engine. Standalone creates with
+options such as `-it`, `-p`, an explicit `--platform`, user-defined networks,
+or named volumes also use the nested engine. Existing containers stay in
+the engine that created them. A state without a Macus-owned native project can use the
 nested engine if the verified shim is unavailable. If the state already
 has a Macus-owned native project, restore the matching Macus installation
 to recover Docker access and preserve cross-engine container names.
@@ -36,6 +36,29 @@ Image pulls, tags, pushes, and builds go to the nested engine in the
 `macus-docker` project. When a native container needs an image, Macus hands a
 copy to its Incus project. The first native run of an image can take longer and
 uses additional disk space.
+
+## Native Compose
+
+On a qualified exOS LTS instance, the owner can enroll a fresh Compose
+project. Save the generated name and use it for every command for that
+project.
+
+```sh
+project_name="$(macus docker compose enroll myapp)"
+docker --context macus compose -p "$project_name" up -d
+docker --context macus compose -p "$project_name" ps
+docker --context macus compose -p "$project_name" down
+```
+
+First enrollment requires an empty Macus native workload project and a
+state without configured shares. Existing nested projects can keep running.
+Enroll before creating standalone native containers on a fresh state.
+
+The project keeps its placement across Macus restarts. The native engine
+uses Incus-managed IPv4 bridges and ACLs for project traffic, and stores
+native volumes in the guest ZFS pool. An unsupported create returns an
+error for that project. Published ports bind in the guest. macOS localhost
+forwarding is covered by the Docker published-ports work.
 
 ## Shares and published ports
 
@@ -52,7 +75,7 @@ unavailable through macOS localhost.
 
 The installation pins exOS LTS `exos-26.05-lts-2` and Docker Engine image
 `docker-engine-29.10.0-2` (Docker Engine 29.10.0, API 1.57). It uses
-`opsmaru_containers` 0.4.0, `opsmaru_incus` 0.2.11, and `teals` 0.1.0.
+`opsmaru_containers` 0.5.0, `opsmaru_incus` 0.2.11, and `teals` 0.1.0.
 The client qualification pins are Docker CLI 29.10.0, Compose 5.8.0, and
 Buildx 0.39.1. `macus docker status` reports the detected versions and any drift.
 
