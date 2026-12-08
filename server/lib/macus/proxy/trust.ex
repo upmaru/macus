@@ -31,15 +31,47 @@ defmodule Macus.Proxy.Trust do
   or written here, and nothing the guest trusts grants gateway access.
 
   The gateway directory must already be owner-private (`Macus.PrivatePath`)
-  and the store a 0600 regular file owned by the owner. Reads happen on
-  every request, so a removed certificate stops new requests at once.
-  Changes are serialized through this process and replace the file
-  atomically, keeping every other entry and unknown field. A store that is
-  unsafe, oversized or malformed in any entry trusts nothing and is never
-  rewritten.
+  and the store a 0600 regular file owned by the owner. Changes are
+  serialized through this process and replace the file atomically, keeping
+  every other entry and unknown field. A store that is unsafe, oversized or
+  malformed in any entry trusts nothing and is never rewritten.
+
+  ## Snapshots
+
+  Per-request lookups (`lookup/3`, `lookup/4`, `snapshot/1`) do not read the
+  files. This process keeps a parsed snapshot of each store in a protected
+  ETS table that only it writes, keyed by gateway directory and owner. A
+  lookup reads the table and `lstat`s the gateway directory and both store
+  files, comparing them with the stamps taken when the snapshot was loaded:
+  each file's device, inode, type, size, mode, owner, mtime and ctime, and
+  the directory's device, inode, type, mode and owner. Any difference, an
+  `lstat` error, or a file changed within the second its snapshot was taken
+  (file times are whole seconds, so such a change could keep its stamp)
+  reloads the snapshot through this process with the full private-path
+  checks above. A burst of lookups after a change causes one reload.
+
+  `update/3` replaces the snapshot before it replies, so a removed
+  certificate is refused on the very next request. Hand edits and unsafe
+  stores are caught on the next lookup. The ancestors of the gateway
+  directory are checked when a store is first loaded, on every reload and
+  every `revalidate_interval` (default 30 s), when this process reloads
+  every cached store and drops those whose gateway directory is gone.
+
+  A lookup that cannot get an answer from this process within 5 s trusts
+  nothing. Without the table (this process not running) a lookup reads the
+  files directly. `entries/1` and `load/1`, used for administration, always
+  read the files.
+
+  Every lookup runs in `:telemetry.span/3` as `[:macus, :proxy, :trust,
+  :lookup]`, with `cache` (`:hit`, `:reload` or `:uncached`) and `result`
+  (`:ok` or `:error`) in the stop metadata and `scope` when one was asked
+  for. A lookup over 250 ms is logged as a warning. Neither names a
+  certificate, entry or path.
   """
 
   use GenServer
+
+  require Logger
 
   alias Macus.{Configuration, PrivatePath}
 
@@ -49,14 +81,39 @@ defmodule Macus.Proxy.Trust do
   @max_entries 1_024
   @fingerprint ~r/\A[0-9a-f]{64}\z/
 
+  @revalidate_interval 30_000
+  @reload_timeout 5_000
+  @slow_lookup_ms 250
+  @event [:macus, :proxy, :trust, :lookup]
+
   @type store :: %{state: Configuration.t(), uid: non_neg_integer()}
   @type scope :: String.t()
 
-  def start_link(opts),
-    do: GenServer.start_link(__MODULE__, :ok, Keyword.put_new(opts, :name, __MODULE__))
+  @doc """
+  Starts the store process. Options: `:name` (default this module, which
+  also names its snapshot table) and `:revalidate_interval` in ms (default
+  30,000).
+  """
+  def start_link(opts) do
+    {init, opts} = Keyword.split(Keyword.put_new(opts, :name, __MODULE__), [:revalidate_interval])
+    GenServer.start_link(__MODULE__, Keyword.put(init, :table, opts[:name]), opts)
+  end
 
   @impl true
-  def init(:ok), do: {:ok, nil}
+  def init(opts) do
+    table = opts[:table]
+
+    if is_atom(table),
+      do: :ets.new(table, [:named_table, :protected, :set, read_concurrency: true])
+
+    interval = Keyword.get(opts, :revalidate_interval, @revalidate_interval)
+
+    unless is_integer(interval) and interval > 0,
+      do: raise(ArgumentError, "revalidate_interval must be a positive integer")
+
+    timer = Process.send_after(self(), :revalidate, interval)
+    {:ok, %{table: if(is_atom(table), do: table), interval: interval, timer: timer}}
+  end
 
   @doc "The store path of `scope` (default `\"incus\"`) for the selected state."
   @spec path(Configuration.t(), scope()) :: String.t()
@@ -147,25 +204,140 @@ defmodule Macus.Proxy.Trust do
   """
   @spec lookup(store(), binary(), DateTime.t()) :: {:ok, map()} | :error
   def lookup(store, der, now) when is_binary(der) do
-    case snapshot(store) do
-      {:ok, snapshot} -> lookup_in(snapshot, der, now)
-      {:error, _} -> :error
-    end
+    measure(%{}, fn ->
+      {cache, result} = cached(store)
+      found = found(result, der, now)
+      {found, %{cache: cache, result: outcome(found)}}
+    end)
   end
 
   def lookup(_store, _der, _now), do: :error
+
+  defp found({:ok, snapshot}, der, now), do: lookup_in(snapshot, der, now)
+  defp found({:error, _}, _der, _now), do: :error
 
   @typedoc "`entries/1` indexed by fingerprint, read once (`snapshot/1`)."
   @opaque snapshot :: %{String.t() => map()}
 
   @doc """
-  Reads the store once for checking many certificates (`lookup_in/3`,
-  `lookup_in/4`): the entries of `entries/1` indexed by fingerprint.
+  The store's current snapshot for checking many certificates
+  (`lookup_in/3`, `lookup_in/4`): the entries of `entries/1` indexed by
+  fingerprint, from this process's table when the files are unchanged.
   """
   @spec snapshot(store()) :: {:ok, snapshot()} | {:error, atom()}
   def snapshot(store) do
+    measure(%{}, fn ->
+      {cache, result} = cached(store)
+      {result, %{cache: cache, result: outcome(result)}}
+    end)
+  end
+
+  defp read_snapshot(store) do
     with {:ok, entries} <- entries(store),
          do: {:ok, Map.new(entries, &{&1["fingerprint"], &1})}
+  end
+
+  defp outcome({:ok, _}), do: :ok
+  defp outcome(_), do: :error
+
+  # The cached result for `store` when its stamps still match, else a
+  # reload through the store process, or a direct read without its table.
+  defp cached(%{state: %Configuration{} = state, uid: uid} = store) do
+    key = {Configuration.gateway_dir(state), uid}
+
+    case cache_entry(__MODULE__, key) do
+      :no_table ->
+        {:uncached, read_snapshot(store)}
+
+      {:ok, entry} ->
+        if current?(entry), do: {:hit, entry.result}, else: reload(__MODULE__, store)
+
+      :none ->
+        reload(__MODULE__, store)
+    end
+  end
+
+  defp cached(_store), do: {:uncached, {:error, :invalid_store}}
+
+  defp cache_entry(table, key) do
+    case :ets.lookup(table, key) do
+      [{^key, entry}] -> {:ok, entry}
+      [] -> :none
+    end
+  rescue
+    ArgumentError -> :no_table
+  end
+
+  defp reload(server, store) do
+    if GenServer.whereis(server) == self() do
+      {:uncached, read_snapshot(store)}
+    else
+      since = System.monotonic_time()
+      {:reload, GenServer.call(server, {:reload, store, since}, @reload_timeout)}
+    end
+  catch
+    :exit, _ -> {:reload, {:error, :unavailable}}
+  end
+
+  # Whether a snapshot still describes the disk: settled stamps that equal
+  # fresh ones.
+  defp current?(%{settled: true, stamps: stamps, store: store}), do: stamps(store) == stamps
+  defp current?(_entry), do: false
+
+  defp stamps(%{state: state}) do
+    %{
+      "dir" => stamp(Configuration.gateway_dir(state), :dir),
+      "incus" => stamp(path(state, "incus"), :file),
+      "docker" => stamp(path(state, "docker"), :file)
+    }
+  end
+
+  defp stamp(path, kind) do
+    case File.lstat(path, time: :posix) do
+      {:ok, %File.Stat{} = stat} when kind == :dir ->
+        {stat.major_device, stat.inode, stat.type, stat.mode, stat.uid}
+
+      {:ok, %File.Stat{} = stat} ->
+        {stat.major_device, stat.inode, stat.type, stat.size, stat.mode, stat.uid, stat.mtime,
+         stat.ctime}
+
+      {:error, :enoent} ->
+        :absent
+
+      {:error, reason} ->
+        {:error, reason}
+    end
+  end
+
+  # A file changed in the second the load started could change again in
+  # that second without changing its stamp.
+  defp settled?(stamps, started) do
+    Enum.all?(stamps, fn
+      {_, {_, _, _, _, _, _, mtime, ctime}} -> max(mtime, ctime) < started
+      _ -> true
+    end)
+  end
+
+  defp measure(metadata, fun) do
+    started = System.monotonic_time()
+
+    value =
+      :telemetry.span(@event, metadata, fn ->
+        {value, stop} = fun.()
+        {{value, stop}, Map.merge(metadata, stop)}
+      end)
+
+    {result, stop} = value
+    elapsed = System.convert_time_unit(System.monotonic_time() - started, :native, :millisecond)
+
+    if elapsed > @slow_lookup_ms do
+      Logger.warning(
+        "gateway trust lookup took #{elapsed} ms " <>
+          "(cache: #{stop.cache}, scope: #{Map.get(metadata, :scope, "any")})"
+      )
+    end
+
+    result
   end
 
   @doc "As `lookup/3`, against a snapshot."
@@ -195,8 +367,16 @@ defmodule Macus.Proxy.Trust do
   """
   @spec lookup(store(), binary(), DateTime.t(), scope()) ::
           {:ok, map()} | {:error, :forbidden | :unauthenticated}
-  def lookup(store, der, now, scope) when scope in @scopes,
-    do: scoped(lookup(store, der, now), scope)
+  def lookup(store, der, now, scope) when scope in @scopes and is_binary(der) do
+    measure(%{scope: scope}, fn ->
+      {cache, result} = cached(store)
+      found = scoped(found(result, der, now), scope)
+      {found, %{cache: cache, result: outcome(found)}}
+    end)
+  end
+
+  def lookup(_store, _der, _now, scope) when scope in @scopes,
+    do: {:error, :unauthenticated}
 
   defp scoped({:ok, entry}, scope),
     do: if(scope in entry["scopes"], do: {:ok, entry}, else: {:error, :forbidden})
@@ -235,8 +415,60 @@ defmodule Macus.Proxy.Trust do
         end
       end
 
+    refresh(state, store)
     {:reply, reply, state}
   end
+
+  def handle_call({:reload, store, since}, _from, state) do
+    entry =
+      case state.table && cache_entry(state.table, key(store)) do
+        {:ok, %{loaded: loaded} = entry} when loaded >= since -> entry
+        {:ok, entry} -> if current?(entry), do: entry, else: refresh(state, store)
+        _ -> refresh(state, store)
+      end
+
+    {:reply, entry.result, state}
+  end
+
+  @impl true
+  def handle_info(:revalidate, state) do
+    if state.table do
+      for {key, %{store: store}} <- :ets.tab2list(state.table) do
+        case refresh(state, store) do
+          %{stamps: %{"dir" => :absent}} -> :ets.delete(state.table, key)
+          _ -> :ok
+        end
+      end
+    end
+
+    # A revalidation sent by hand replaces the pending one.
+    Process.cancel_timer(state.timer)
+    {:noreply, %{state | timer: Process.send_after(self(), :revalidate, state.interval)}}
+  end
+
+  defp key(%{state: state, uid: uid}), do: {Configuration.gateway_dir(state), uid}
+
+  # A full load with the private-path checks, recorded with the stamps
+  # taken after its start. A change between the stamps and the read is seen
+  # by the next lookup, as a different or unsettled stamp.
+  defp refresh(state, %{state: %Configuration{}, uid: uid} = store) when is_integer(uid) do
+    started = System.os_time(:second)
+    loaded = System.monotonic_time()
+    stamps = stamps(store)
+
+    entry = %{
+      result: read_snapshot(store),
+      stamps: stamps,
+      settled: settled?(stamps, started),
+      loaded: loaded,
+      store: store
+    }
+
+    if state.table, do: :ets.insert(state.table, {key(store), entry})
+    entry
+  end
+
+  defp refresh(_state, _store), do: %{result: {:error, :invalid_store}}
 
   # The entries of each scope, without the in-memory "scopes" key.
   defp split(entries) do

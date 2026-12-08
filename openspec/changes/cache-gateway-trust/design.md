@@ -24,7 +24,7 @@ opsmaru_incus gives each host callback 1000 ms (`callback_timeout`), and each re
 
 `Trust.init/1` creates a named, `protected`, `read_concurrency` ETS set. Its name is the process's registered name (`Macus.Proxy.Trust`). Lookups run in the caller and only read it. Every write (a reload, an update, a revalidation) happens in the `Trust` process, so writes are serialized with `update/3` and a snapshot can never be overwritten by an older one.
 
-The key is `{state_dir, uid}`. The value holds the result of a full load (`{:ok, snapshot}` or `{:error, reason}`), the stamps taken for that load, the wall-clock second the load started, and a monotonic generation.
+The key is `{gateway_dir, uid}`. The value holds the result of a full load (`{:ok, snapshot}` or `{:error, reason}`), the stamps taken for that load, whether they are settled (below), the monotonic time the load started and the store it was loaded for.
 
 A cached error is kept like a cached snapshot. An unsafe or malformed store therefore trusts nothing without being re-read on every lookup, and it is re-read when its files change or at the next revalidation (decision 5).
 
@@ -47,7 +47,7 @@ A lookup takes the three stamps and uses the snapshot only when they equal the c
 
 ### 3. Reloads go through `Trust`, once per burst
 
-A lookup that cannot use its snapshot calls `Trust` with `{:reload, key, store, observed}`, where `observed` is the generation it saw (or none). The handler reloads only when the cached generation is still `observed`. If another call already reloaded, it answers from the newer snapshot, so a burst of lookups after a change causes one full read, not one per caller.
+A lookup that cannot use its snapshot notes the monotonic time after its stamp comparison and calls `Trust` with `{:reload, store, since}`. The change it saw happened before `since`. The handler answers from the cached snapshot when that snapshot's load started at or after `since` (so it already reflects the change), or when the snapshot is settled and its stamps still match; otherwise it reloads. A burst of lookups after a change therefore causes one full read, not one per caller. Comparing generations instead would be wrong: a caller could see a change made after another caller's reload and be answered from that older reload.
 
 A reload takes the start second, then the stamps, then runs today's full `load/1`. A change between the stamp and the read is seen by the next lookup, because the file's stamp no longer matches or is not settled.
 

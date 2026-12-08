@@ -13,7 +13,10 @@ defmodule Macus.Proxy.Host do
   here, so it reaches nothing native beyond what an anonymous client does. The
   grant is rechecked (`valid?/3`) before backend access and during every
   exchange, so removing a certificate or reaching its expiry ends its
-  requests and streams within the gateway recheck interval (5 s). Bearer
+  requests and streams within the gateway recheck interval (5 s). Both
+  answer from the trust store's in-memory snapshot, which costs a few
+  `lstat` calls while the files are unchanged and is reloaded with the full
+  checks when they change (see `Macus.Proxy.Trust`). Bearer
   headers, request bodies and anything the guest Incus trusts are never
   identity. Without a trusted certificate the request is unauthenticated:
   only the synthetic discovery responses and token enrollment are answered,
