@@ -193,8 +193,9 @@ relay is parked waiting for an `ack`.
 `native_relay_test.exs`, "backend keepalive pings stop at the gateway; a
 quiet events stream carries none": the fixture incusd pings its events
 listener every 100 ms. Through the production listener the gateway answers
-every ping, and the client receives no frame at all in a second. It passes on
-0.2.10 and 0.2.11 and pins the defect.
+every ping, and the client receives no frame at all in 10.5 s, longer than
+the 10 s ping interval either proposed fix must meet. It passes on 0.2.10
+and 0.2.11 and pins the defect.
 
 ### Proposed fix
 

@@ -527,13 +527,17 @@ defmodule Macus.Proxy.NativeRelayTest do
       ws = ws!(context, "/1.0/events?type=keepalive")
       {ws, [{:text, _event}]} = frames(ws, 1)
 
-      # The backend pings every 100 ms and the gateway answers each one.
-      {_ws, received} = frames_for(ws, 1_000)
+      # The backend pings every 100 ms and the gateway answers each one. The
+      # window covers a full incusd ping interval (10 s) and then some, so
+      # either proposed fix is seen: a forwarded backend ping arrives within
+      # 100 ms, and a gateway ping of its own, at least every 10 s, within the
+      # window.
+      {_ws, received} = frames_for(ws, 10_500)
       assert_received {:incus_pong, "keepalive"}
       assert_received {:incus_pong, "keepalive"}
       assert_received {:incus_pong, "keepalive"}
 
-      # Defect: over the same second the client receives nothing at all — no
+      # Defect: over the whole window the client receives nothing at all — no
       # forwarded ping and no gateway ping of its own.
       assert received == []
     end

@@ -10,7 +10,10 @@ defmodule Macus.Proxy.GatewayIncidentTest do
   # owner-private ancestor walk, a stat, a read and a parse on every request
   # and every active-stream recheck). The callback budget is shortened from
   # the production 1 s to keep the tests quick; the decisions do not depend
-  # on its length.
+  # on its length. It stays well above an ordinary trust-file read, which a
+  # loaded CI runner can push past 100 ms (see `native_relay_test.exs`), so
+  # only the injected delay overruns it, never the baseline admission or the
+  # rechecks before it.
   #
   # These tests pin opsmaru_incus 0.2.10 and 0.2.11 behaviour. Each
   # `# Defect:` assertion is what a fix must invert: a host callback that
@@ -24,7 +27,7 @@ defmodule Macus.Proxy.GatewayIncidentTest do
   alias Opsmaru.Incus.Gateway.{Admission, Failure, Lease, Policy}
 
   # The budget each host callback gets (production: 1_000 ms).
-  @budget 100
+  @budget 500
 
   defmodule SlowHost do
     @moduledoc false
