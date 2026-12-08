@@ -125,6 +125,52 @@ defmodule Macus.Live.ObserverTest do
     assert eventually(fn -> Observers.whereis(Source, context.key) == nil end)
   end
 
+  test "logs its start, joins, leaves and stop with each subscriber's name", context do
+    level = Logger.level()
+    Logger.configure(level: :info)
+    on_exit(fn -> Logger.configure(level: level) end)
+    topic = Source.topic(context.key)
+
+    log =
+      ExUnit.CaptureLog.capture_log(fn ->
+        first = subscriber(context, opts(context, subscriber: "certificate aa"))
+        assert_receive {:source_started, _, observer, _}
+        ref = Process.monitor(observer)
+        second = subscriber(context, opts(context, subscriber: "certificate bb"))
+        # Unnamed, as a caller that gives no name.
+        third = subscriber(context, opts(context))
+
+        send(first, :leave)
+        assert_receive {:left, ^first}
+        Process.exit(third, :kill)
+        assert eventually(fn -> map_size(:sys.get_state(observer).subscribers) == 1 end)
+        Process.exit(second, :kill)
+        assert_receive {:DOWN, ^ref, :process, ^observer, :normal}, 1_000
+      end)
+
+    lines =
+      log
+      |> String.split("\n")
+      |> Enum.filter(&(&1 =~ "Live observer"))
+      |> Enum.map(&String.replace(&1, ~r/\A.*\[info\] /, ""))
+
+    # The starter is named once, in the start line.
+    assert Enum.take(lines, 3) == [
+             "Live observer started for #{topic} by certificate aa",
+             "Live observer for #{topic} joined by certificate bb",
+             "Live observer for #{topic} joined"
+           ]
+
+    assert "Live observer for #{topic} left by certificate aa" in lines
+    assert "Live observer for #{topic} left by certificate bb" in lines
+    assert "Live observer for #{topic} left" in lines
+
+    assert List.last(lines) ==
+             "Live observer stopped for #{topic}, last subscribed by certificate bb"
+
+    assert length(lines) == 7
+  end
+
   test "an observer that no subscriber reaches stops after the grace period", context do
     # As when the subscribing process exits while the observer starts.
     {:ok, observer} = Observers.ensure(Source, context.key, opts(context))

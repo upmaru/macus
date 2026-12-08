@@ -114,7 +114,7 @@ defmodule Macus.Live.Instance do
   def init({_project, _name} = key, _opts) do
     env = Application.get_env(:macus, __MODULE__, [])
 
-    case Live.subscribe(Macus.Live.Instances, :instances) do
+    case Live.subscribe(Macus.Live.Instances, :instances, subscriber: "observer " <> topic(key)) do
       {:ok, instances} ->
         state = %{
           key: key,

@@ -82,6 +82,21 @@ defmodule Macus.TestSupport.LiveClient do
     {ws, ref}
   end
 
+  @doc """
+  Sends a binary push (the V2 serializer's binary frame, kind 0) and waits
+  for its `phx_reply`: `{ws, status, response}`.
+  """
+  def call_binary(ws, topic, event, data, join_ref \\ "") do
+    ref = Integer.to_string(ws.ref_id + 1)
+
+    frame =
+      <<0, byte_size(join_ref), byte_size(ref), byte_size(topic), byte_size(event),
+        join_ref::binary, ref::binary, topic::binary, event::binary, data::binary>>
+
+    ws = send_frame(%{ws | ref_id: ws.ref_id + 1}, {:binary, frame})
+    await_reply(ws, ref)
+  end
+
   @doc "Sends a message and waits for its `phx_reply`: `{ws, status, response}`."
   def call(ws, topic, event, payload \\ %{}, join_ref \\ nil) do
     {ws, ref} = push(ws, topic, event, payload, join_ref)

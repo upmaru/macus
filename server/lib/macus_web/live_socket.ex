@@ -50,6 +50,20 @@ defmodule MacusWeb.LiveSocket do
     :ok
   end
 
+  @doc """
+  Names the client of `socket` in the observer log (`Macus.Live.Observer`):
+  the certificate it was admitted with, or else the principal of its
+  bearer credential.
+  """
+  @spec subscriber(Phoenix.Socket.t()) :: String.t()
+  def subscriber(%Phoenix.Socket{assigns: assigns}) do
+    case assigns do
+      %{certificate: %{fingerprint: fingerprint}} -> "certificate " <> fingerprint
+      %{bearer: %{principal: principal}} -> "bearer credential of " <> principal
+      _ -> "unknown client"
+    end
+  end
+
   @doc false
   # `check_origin`: called only for a request with an `Origin` header.
   def origin?(_uri), do: false

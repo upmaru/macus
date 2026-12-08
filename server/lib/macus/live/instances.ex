@@ -73,7 +73,7 @@ defmodule Macus.Live.Instances do
   def init(:instances, _opts) do
     env = Application.get_env(:macus, __MODULE__, [])
 
-    case Live.subscribe(Macus.Live.Runtime, :runtime) do
+    case Live.subscribe(Macus.Live.Runtime, :runtime, subscriber: "observer instances") do
       {:ok, runtime} ->
         state = %{
           runtime: runtime,

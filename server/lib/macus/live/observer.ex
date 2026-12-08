@@ -42,6 +42,16 @@ defmodule Macus.Live.Observer do
   If the observer process itself exits, its subscribers see the monitor
   `DOWN` (`Macus.Live.Subscription`), present the topic as unavailable and
   subscribe again, which starts a new observer with nothing current.
+
+  ## Log
+
+  An observer acts with the server's access (an instance observer runs an
+  exec that is not in the gateway access log), so it logs who caused it:
+  its start with the subscriber that started it, every other subscriber
+  joining and leaving, and its stop with the last subscriber. A subscriber
+  is named by the `:subscriber` option of `Macus.Live.subscribe/3`: for a
+  channel the certificate that joined, for an observer the topic it
+  follows. Nothing else about the subscriber is logged.
   """
 
   use GenServer, restart: :temporary
@@ -61,6 +71,7 @@ defmodule Macus.Live.Observer do
 
   @impl true
   def init({source, key, opts}) do
+    {subscriber, opts} = Keyword.pop(opts, :subscriber)
     env = Application.get_env(:macus, Macus.Live, [])
     setting = fn name, default -> Keyword.get(opts, name, Keyword.get(env, name, default)) end
 
@@ -75,6 +86,8 @@ defmodule Macus.Live.Observer do
       current: :pending,
       seq: 0,
       subscribers: %{},
+      starter: subscriber,
+      last: nil,
       idle: nil,
       grace: setting.(:grace, @grace),
       backoff: setting.(:backoff, @backoff),
@@ -82,7 +95,7 @@ defmodule Macus.Live.Observer do
       delay: nil
     }
 
-    Logger.info("Live observer started for #{state.topic}")
+    Logger.info("Live observer started for #{state.topic}#{by(subscriber)}")
     # The supervisor is not held while the source starts, and an observer
     # whose first subscriber never arrives stops after the grace period.
     {:ok, schedule_idle(state), {:continue, :start_source}}
@@ -92,11 +105,11 @@ defmodule Macus.Live.Observer do
   def handle_continue(:start_source, state), do: {:noreply, start_source(state)}
 
   @impl true
-  def handle_call({:subscribe, pid}, _from, state) do
+  def handle_call({:subscribe, pid, subscriber}, _from, state) do
     state =
       if Map.has_key?(state.subscribers, pid),
         do: state,
-        else: %{state | subscribers: Map.put(state.subscribers, pid, Process.monitor(pid))}
+        else: join(state, pid, subscriber)
 
     {:reply, {:ok, state.seq, state.current}, cancel_idle(state)}
   end
@@ -107,7 +120,7 @@ defmodule Macus.Live.Observer do
   @impl true
   def handle_info({:DOWN, ref, :process, pid, reason}, state) do
     case state.subscribers do
-      %{^pid => ^ref} -> {:noreply, drop(state, pid)}
+      %{^pid => {^ref, _}} -> {:noreply, drop(state, pid)}
       _ when state.running -> forward({:DOWN, ref, :process, pid, reason}, state)
       _ -> {:noreply, state}
     end
@@ -129,7 +142,9 @@ defmodule Macus.Live.Observer do
   @impl true
   def terminate(_reason, state) do
     stop_source(state)
-    Logger.info("Live observer stopped for #{state.topic}")
+
+    last = if is_binary(state.last), do: ", last subscribed by " <> state.last, else: ""
+    Logger.info("Live observer stopped for #{state.topic}#{last}")
   end
 
   # Source calls
@@ -212,16 +227,30 @@ defmodule Macus.Live.Observer do
     %{state | current: entry, seq: seq}
   end
 
+  # The subscriber that started the observer was named in its start line;
+  # every other one is logged as it joins.
+  defp join(state, pid, subscriber) do
+    if state.starter == :joined or subscriber != state.starter,
+      do: Logger.info("Live observer for #{state.topic} joined#{by(subscriber)}")
+
+    subscribers = Map.put(state.subscribers, pid, {Process.monitor(pid), subscriber})
+    %{state | subscribers: subscribers, starter: :joined}
+  end
+
   defp drop(state, pid) do
     case Map.pop(state.subscribers, pid) do
       {nil, _} ->
         state
 
-      {ref, subscribers} ->
+      {{ref, subscriber}, subscribers} ->
         Process.demonitor(ref, [:flush])
-        schedule_idle(%{state | subscribers: subscribers})
+        Logger.info("Live observer for #{state.topic} left#{by(subscriber)}")
+        schedule_idle(%{state | subscribers: subscribers, last: subscriber})
     end
   end
+
+  defp by(subscriber) when is_binary(subscriber), do: " by " <> subscriber
+  defp by(_subscriber), do: ""
 
   defp schedule_idle(%{subscribers: subscribers} = state) when map_size(subscribers) > 0,
     do: state

@@ -27,7 +27,9 @@ defmodule MacusWeb.RuntimeChannel do
   def join("runtime", _payload, socket) do
     with %{scopes: scopes} when is_list(scopes) <- socket.assigns[:bearer],
          true <- "runtime.read" in scopes do
-      case Live.subscribe(Macus.Live.Runtime, :runtime) do
+      case Live.subscribe(Macus.Live.Runtime, :runtime,
+             subscriber: MacusWeb.LiveSocket.subscriber(socket)
+           ) do
         {:ok, subscription} ->
           {:ok, reply(subscription.current), assign(socket, :subscription, subscription)}
 
