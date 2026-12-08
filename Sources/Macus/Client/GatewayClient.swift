@@ -21,64 +21,127 @@ public struct GatewayEndpoint: Sendable, Equatable {
   /// endpoint over a pinned connection, never in a URL, and never log or display it.
   public let token: String
 
+  /// Why discovery failed, for a client that shows each condition differently. `error` is the
+  /// error `discover(stateDirectory:)` throws for it.
+  public struct DiscoveryFailure: Error, Sendable, Equatable {
+    public enum Kind: String, Sendable, Equatable {
+      /// The state directory does not exist.
+      case stateMissing = "state_missing"
+      /// The state exists, but no server has published its endpoint there.
+      case notSetUp = "not_set_up"
+      /// The endpoint is published, but the local CLI credential is missing or not
+      /// owner-private.
+      case credentialMissing = "credential_missing"
+      /// The state directory, an ancestor, the gateway directory or one of its files has an
+      /// owner, type or mode the checks refuse.
+      case unsafeOwnership = "unsafe_ownership"
+      /// `endpoint.json` is not the endpoint metadata the server publishes.
+      case malformedEndpoint = "malformed_endpoint"
+      /// The file system refused a read the checks needed.
+      case unreadable
+    }
+
+    public let kind: Kind
+    public let error: RuntimeError
+
+    init(_ kind: Kind, _ error: RuntimeError) {
+      self.kind = kind
+      self.error = error
+    }
+  }
+
   public static func discover(stateDirectory: URL) throws -> GatewayEndpoint {
+    do {
+      return try locate(stateDirectory: stateDirectory)
+    } catch {
+      throw error.error
+    }
+  }
+
+  /// `discover(stateDirectory:)`, failing with the condition that stopped it. Only reads.
+  public static func locate(stateDirectory: URL) throws(DiscoveryFailure) -> GatewayEndpoint {
     let directory = stateDirectory.standardizedFileURL
     let state = GatewayDocument.systemAlias(directory.path)
+    let unsafeState = DiscoveryFailure(
+      .unsafeOwnership,
+      RuntimeError(
+        .invalidConfiguration,
+        "The state directory and its ancestors must belong to this user or root and not be writable by others"
+      ))
     var info = stat()
     guard lstat(state, &info) == 0 else {
       guard errno == ENOENT else {
-        throw RuntimeError(.io, "Cannot inspect the state directory \(directory.path)")
+        throw DiscoveryFailure(
+          .unreadable, RuntimeError(.io, "Cannot inspect the state directory \(directory.path)"))
       }
-      throw RuntimeError(
-        .unavailable,
-        "No Macus server is set up for \(directory.path). Run macus start; this command does not create state or start services."
-      )
+      throw DiscoveryFailure(
+        .stateMissing,
+        RuntimeError(
+          .unavailable,
+          "No Macus server is set up for \(directory.path). Run macus start; this command does not create state or start services."
+        ))
     }
     guard info.st_mode & S_IFMT == S_IFDIR, info.st_uid == getuid(),
-      info.st_mode & 0o022 == 0, try GatewayDocument.safeAncestors(state)
-    else {
-      throw RuntimeError(
-        .invalidConfiguration,
-        "The state directory and its ancestors must belong to this user or root and not be writable by others"
-      )
-    }
+      info.st_mode & 0o022 == 0
+    else { throw unsafeState }
+    guard (try? GatewayDocument.safeAncestors(state)) == true else { throw unsafeState }
     let server = URL(fileURLWithPath: state).appendingPathComponent("server")
     guard lstat(server.path, &info) == 0 else {
-      guard errno == ENOENT else { throw RuntimeError(.io, "Cannot inspect the gateway directory") }
-      throw RuntimeError(
-        .unavailable,
-        "The Macus server has not been set up in \(directory.path). Run macus start.")
+      guard errno == ENOENT else {
+        throw DiscoveryFailure(
+          .unreadable, RuntimeError(.io, "Cannot inspect the gateway directory"))
+      }
+      throw DiscoveryFailure(
+        .notSetUp,
+        RuntimeError(
+          .unavailable,
+          "The Macus server has not been set up in \(directory.path). Run macus start."))
     }
     guard info.st_mode & S_IFMT == S_IFDIR, info.st_uid == getuid(),
       info.st_mode & 0o777 == 0o700
     else {
-      throw RuntimeError(
-        .invalidConfiguration, "The gateway directory must be a 0700 directory owned by this user")
+      throw DiscoveryFailure(
+        .unsafeOwnership,
+        RuntimeError(
+          .invalidConfiguration, "The gateway directory must be a 0700 directory owned by this user"
+        ))
     }
-    let metadata = try readPrivate(server.appendingPathComponent("endpoint.json"))
+    let metadata: Data?
+    do {
+      metadata = try readPrivate(server.appendingPathComponent("endpoint.json"))
+    } catch {
+      throw DiscoveryFailure(error.code == .io ? .unreadable : .unsafeOwnership, error)
+    }
     guard let metadata else {
-      throw RuntimeError(
-        .unavailable,
-        "The Macus server has not published its endpoint in \(directory.path)/server. Run macus start."
-      )
+      throw DiscoveryFailure(
+        .notSetUp,
+        RuntimeError(
+          .unavailable,
+          "The Macus server has not published its endpoint in \(directory.path)/server. Run macus start."
+        ))
     }
-    let (url, fingerprint) = try parse(metadata)
+    guard let published = try? parse(metadata) else {
+      throw DiscoveryFailure(.malformedEndpoint, malformed)
+    }
     guard
       let token = BearerTokenStore.readLocalToken(server.appendingPathComponent("local-cli.token"))
     else {
-      throw RuntimeError(
-        .unavailable,
-        "The local CLI credential \(directory.path)/server/local-cli.token is missing or not owner-private. Run macus start to prepare it."
-      )
+      throw DiscoveryFailure(
+        .credentialMissing,
+        RuntimeError(
+          .unavailable,
+          "The local CLI credential \(directory.path)/server/local-cli.token is missing or not owner-private. Run macus start to prepare it."
+        ))
     }
     return GatewayEndpoint(
-      url: url, fingerprint: fingerprint, token: "macus.\(token.id).\(token.secret)")
+      url: published.0, fingerprint: published.1, token: "macus.\(token.id).\(token.secret)")
   }
 
+  static let malformed = RuntimeError(
+    .invalidConfiguration,
+    "The Macus server endpoint metadata is malformed. Restart the server with macus start.")
+
   static func parse(_ data: Data) throws -> (URL, String) {
-    let malformed = RuntimeError(
-      .invalidConfiguration,
-      "The Macus server endpoint metadata is malformed. Restart the server with macus start.")
     guard let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
       jsonInt(object["schema_version"]) == 1, let text = jsonString(object["url"]),
       let fingerprint = jsonString(object["certificate_fingerprint"]),
@@ -104,7 +167,7 @@ public struct GatewayEndpoint: Sendable, Equatable {
 
   /// The contents of an owner-private (0600) regular file of at most `maximumMetadata` bytes, or
   /// nil when it does not exist. Never follows a link.
-  static func readPrivate(_ url: URL) throws -> Data? {
+  static func readPrivate(_ url: URL) throws(RuntimeError) -> Data? {
     let descriptor = open(url.path, O_RDONLY | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK)
     guard descriptor >= 0 else {
       if errno == ENOENT { return nil }

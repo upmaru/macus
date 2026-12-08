@@ -131,7 +131,19 @@ Planning only. All tasks remain unchecked until implementation and their specifi
 
 ## 4. App connection and identity
 
-- [ ] 4.1 Add state selection (default, `--state-dir`, Settings) and endpoint discovery in `MacusAppCore`. Verify missing state, missing endpoint, unsafe ownership and a malformed endpoint each produce their distinct condition and create nothing.
+- [x] 4.1 Add state selection (default, `--state-dir`, Settings) and endpoint discovery in `MacusAppCore`. Verify missing state, missing endpoint, unsafe ownership and a malformed endpoint each produce their distinct condition and create nothing.
+  - Done on 2026-12-08: `StateSelection.resolve` in `MacusAppCore` takes `--state-dir PATH` or `--state-dir=PATH` from the launch arguments, else the folder chosen in Settings, else the CLI's default (`MACUS_STATE_DIR`, `TIM_STATE_DIR`, `~/.tama/incus-mac`). Each path is checked by `MacusCLI.stateDirectory`, the CLI's own function. Other launch arguments, such as those macOS adds, are ignored. An unusable selection is shown and nothing else is used. `GatewayEndpoint.locate` in `Macus` is the CLI's discovery with a typed `DiscoveryFailure`; `discover` still throws the same `RuntimeError`s. `EndpointDiscovery` maps that failure to one `EndpointCondition`: published, state missing, not set up, credential missing, unsafe ownership, malformed endpoint or unreadable. Each condition has its own text and never shows the credential. Where the remedy is a start, it names `macus --state-dir DIR start` for the selected directory, quoted by the CLI's own `MacusCLI.command`, since a bare `macus start` uses the terminal's default state. `StateModel` (`@MainActor @Observable`) keeps the Settings choice in the app's own user defaults. A `--state-dir` launch keeps its directory while Settings change. The app shows the condition in its window and has a Settings pane with *Choose…* and *Use Default*. The tests in `App/Tests/MacusAppCoreTests` use hand-built state directories and snapshot every path, mode and size before and after discovery. They check:
+    - precedence of the argument, Settings and the environment;
+    - refusal of a repeated, empty or relative `--state-dir`, a relative Settings path and a relative `MACUS_STATE_DIR`;
+    - a missing state that is not created;
+    - a state with no `server` directory or no `endpoint.json`, neither created;
+    - unsafe ownership of the state directory, an ancestor, the gateway directory and `endpoint.json`, including a link to a well-formed endpoint;
+    - five malformed endpoints;
+    - a missing or readable credential;
+    - a published endpoint, with the credential in no text or description;
+    - that the four named conditions are distinct and that the CLI's `discover` throws the same error as `locate`.
+    - recovery commands that name the selected directory, shell-quoted, including a path with a space and a quote.
+    Mutations that report a malformed endpoint as not set up, create the missing state, let Settings override `--state-dir`, classify an unsafe gateway directory as not set up accept a repeated `--state-dir` or name a bare `macus start` fail these tests.
 - [ ] 4.2 Add the Phoenix Channels V2 client on `URLSessionWebSocketTask` with the pinning delegate: connect with bearer and optional client certificate, join, reply matching, heartbeat, rejoin with capped backoff. Verify against recorded frames, and that a certificate mismatch sends no credential.
 - [ ] 4.3 Connect when `endpoint.json` is published, using a file-system event source. Verify no repeating timer is scheduled for data anywhere in `MacusAppCore`.
 - [ ] 4.4 Add the app identity: P-256 key and self-signed certificate as 0600 files in a 0700 directory, created once. Verify modes, reuse across launches and refusal of an identity directory that is not owner-private.
