@@ -171,7 +171,7 @@ A `NavigationSplitView` with three sidebar entries.
 - **Instance detail.** *Summary*, *Processes* (joins `instance:PROJECT:NAME` while visible, leaves when hidden), *Terminal*.
 - **Access log.** Decision 9.
 
-One state directory per window: the default, or `--state-dir DIR`, or the one picked in Settings. The CLI's ownership checks apply unchanged because the same functions are called.
+One state directory per window: `--state-dir DIR` at launch, else the one picked in Settings, else the CLI's default (`MACUS_STATE_DIR`, `TIM_STATE_DIR`, `~/.tama/incus-mac`). A launch with `--state-dir` keeps its directory while Settings change; the Settings choice is the app's own preference and applies to later launches. An unusable selection is shown, never replaced by another directory. The CLI's path and ownership checks apply unchanged because the same functions are called, and discovery reports which condition stopped it (state missing, not set up, credential missing, unsafe ownership, malformed endpoint) without creating or repairing anything.
 
 ### 9. Access log: a topic for live records, the files for history
 
