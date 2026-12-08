@@ -352,6 +352,17 @@ defmodule Macus.Docker.GatewayDockerTest do
         do: :sys.get_state(pid).half_close
   end
 
+  defp docker_lines(context) do
+    :ok = :logger_std_h.filesync(Macus.Proxy.AccessLog.handler_id())
+
+    Path.join(
+      Macus.Proxy.AccessLog.logs_dir(context.state.state_dir),
+      Macus.Proxy.AccessLog.file_name()
+    )
+    |> File.read!()
+    |> String.split("\n", trim: true)
+  end
+
   defp await_docker_records(context, count, deadline \\ nil) do
     deadline = deadline || System.monotonic_time(:millisecond) + 5_000
     :ok = :logger_std_h.filesync(Macus.Proxy.AccessLog.handler_id())
@@ -840,6 +851,8 @@ defmodule Macus.Docker.GatewayDockerTest do
          context do
       served = serve!(context)
       start_supervised!({Macus.Proxy.AccessLog, served.gateway})
+      # An access topic subscriber, as the live channel is.
+      collector = Macus.TestSupport.AccessCollector.start!()
 
       assert {200, _} = request(served, "GET", "/v1.57/containers/json")
       {socket, head, _rest} = upgrade(served, "/v1.57/containers/c1/attach?stream=1", "tcp")
@@ -883,6 +896,12 @@ defmodule Macus.Docker.GatewayDockerTest do
                "outcome" => "not_sent",
                "reason" => "denied"
              } = refused
+
+      # The topic was pushed each Docker record exactly as it was written.
+      written = docker_lines(context)
+      pushed = Macus.TestSupport.AccessCollector.await(collector, &(length(&1) >= 3))
+      assert length(written) == 3
+      assert Enum.sort(pushed) == Enum.sort(written)
     end
 
     test "removing the Docker certificate ends its open stream within 5 s", context do

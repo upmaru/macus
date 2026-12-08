@@ -470,6 +470,45 @@ defmodule MacusWeb.LiveSocketTest do
     end
   end
 
+  describe "access topic" do
+    test "only the owner-local credential joins through the listener; certificates of either scope and other bearers are refused",
+         context do
+      {local, record} =
+        AuthFixtures.token!(["runtime.read", "runtime.write", "runtime.delete"],
+          principal: "macus-local-cli"
+        )
+
+      {admin, admin_record} = AuthFixtures.token!(~w(runtime.read incus.native.admin))
+      AuthFixtures.store!(context.state_dir, [context.record, record, admin_record])
+
+      refused =
+        for opts <- [
+              [identity: context.incus],
+              [identity: context.incus, token: context.token],
+              [identity: context.docker, token: context.token],
+              [token: admin]
+            ] do
+          {:ok, ws} = live(context, opts)
+          {ws, "error", %{"reason" => "unauthorized"}} = LiveClient.call(ws, "access", "phx_join")
+          ws
+        end
+
+      # The owner-local credential joins, alone or beside a certificate.
+      joined =
+        for opts <- [[token: local], [identity: context.incus, token: local]] do
+          {:ok, ws} = live(context, opts)
+
+          {ws, "ok", %{"v" => 1, "records" => records}} =
+            LiveClient.call(ws, "access", "phx_join")
+
+          assert is_list(records)
+          ws
+        end
+
+      Enum.each(refused ++ joined, &LiveClient.close/1)
+    end
+  end
+
   describe "revocation" do
     test "a revoked bearer credential closes its socket and leaves others open", context do
       {:ok, bearer} = live(context, token: context.token)

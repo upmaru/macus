@@ -365,6 +365,8 @@ defmodule Macus.Proxy.AccessLogTest do
 
     test "drops records while the writer is stalled and marks the next line", ctx do
       start(ctx, drop_qlen: 5)
+      # An access topic subscriber, as the live channel is.
+      collector = Macus.TestSupport.AccessCollector.start!()
       writer = Process.whereis(:logger_std_h_macus_access)
       parent = self()
 
@@ -400,6 +402,16 @@ defmodule Macus.Proxy.AccessLogTest do
 
       emit(metadata(path: "/1.0/after"))
       refute Map.has_key?(List.last(records(ctx.log_file)), "dropped_before")
+
+      # The topic carried exactly the written lines: a dropped record is a
+      # gap in SEQ and the marker on the next one, never a record.
+      pushed = Macus.TestSupport.AccessCollector.await(collector, &(length(&1) == 7))
+      assert pushed == lines(ctx.log_file)
+
+      assert Enum.map(pushed, &(Jason.decode!(&1)["id"] |> String.split("-") |> List.last())) ==
+               ~w(1 2 3 4 5 13 14)
+
+      assert Jason.decode!(Enum.at(pushed, 5))["dropped_before"] == 7
     end
   end
 

@@ -47,6 +47,13 @@ defmodule Macus.Proxy.AccessLog do
   written. Concurrent exchanges can reach the file slightly out of `SEQ`
   order.
 
+  ## Live records
+
+  Each line written is also handed to `Macus.Live.Access` for the live
+  channel's `access` topic, after it is logged, as a message that waits for
+  nothing. A dropped record is not formatted, so it is not published
+  either.
+
   ## Location
 
   `STATE/logs` must be an owner-private directory
@@ -386,7 +393,9 @@ defmodule Macus.Proxy.AccessLog do
       dropped = :atomics.exchange(ref, @pending, 0)
 
       try do
-        log(line(id, measurements, metadata, DateTime.utc_now(), dropped))
+        line = line(id, measurements, metadata, DateTime.utc_now(), dropped)
+        # The live topic is given exactly the lines written.
+        if log(line), do: Macus.Live.Access.publish(line)
       rescue
         error ->
           # The marker belongs to the next line that is written.
@@ -428,6 +437,10 @@ defmodule Macus.Proxy.AccessLog do
         line,
         %{domain: @domain}
       )
+
+      true
+    else
+      false
     end
   end
 

@@ -8,6 +8,7 @@ defmodule Macus.Proxy.AccessLogGatewayTest do
   alias Macus.Proxy.{AccessLog, Trust}
 
   alias Macus.TestSupport.{
+    AccessCollector,
     AccessLogAudit,
     AuthFixtures,
     DexFixtures,
@@ -107,6 +108,8 @@ defmodule Macus.Proxy.AccessLogGatewayTest do
   describe "records through the gateway" do
     test "relayed, refused, anonymous, trust and WebSocket exchanges", context do
       IncusBackend.start!(context.sock, self(), context.guest.pem)
+      # An access topic subscriber, as the live channel is.
+      collector = AccessCollector.start!()
       admin = fingerprint(context.admin)
 
       assert {200, _} = http(context, "GET", "/1.0/instances?project=web")
@@ -176,6 +179,9 @@ defmodule Macus.Proxy.AccessLogGatewayTest do
       ids = Enum.map([read, mutation, refused, anonymous, trust, websocket], & &1["id"])
       [boot, "1"] = String.split(hd(ids), "-")
       assert ids == for(n <- 1..6, do: "#{boot}-#{n}")
+
+      # The topic was pushed each record exactly as it was written.
+      assert_published(collector, sync_lines(context))
       wait_for_count(context.baseline)
     end
 
@@ -258,8 +264,10 @@ defmodule Macus.Proxy.AccessLogGatewayTest do
   end
 
   describe "redaction" do
-    test "no credential, query, secret, header, body or certificate reaches the log", context do
+    test "no credential, query, secret, header, body or certificate reaches the log or the live topic",
+         context do
       IncusBackend.start!(context.sock, self(), context.guest.pem)
+      collector = AccessCollector.start!()
       {token, record} = AuthFixtures.token!(["incus.native.read"])
       AuthFixtures.store!(Path.dirname(Path.dirname(Trust.path(context.state))), [record])
 
@@ -312,6 +320,10 @@ defmodule Macus.Proxy.AccessLogGatewayTest do
           [token, pem_body(context.admin), pem_body(context.stranger), pem_body(context.guest)]
 
       assert AccessLogAudit.violations(File.read!(context.log_file), secrets) == []
+
+      # The live topic carries the same records under the same redaction.
+      pushed = assert_published(collector, sync_lines(context))
+      assert AccessLogAudit.violations(Enum.join(pushed, "\n"), secrets) == []
     end
   end
 
@@ -361,6 +373,15 @@ defmodule Macus.Proxy.AccessLogGatewayTest do
       true ->
         Process.sleep(20) && await_stat(key, expected, deadline)
     end
+  end
+
+  # The records pushed to an access topic subscriber are the written lines,
+  # each byte for byte. Concurrent exchanges may be written and published
+  # in either order.
+  defp assert_published(collector, written) do
+    pushed = AccessCollector.await(collector, &(length(&1) >= length(written)))
+    assert Enum.sort(pushed) == Enum.sort(written)
+    pushed
   end
 
   # Records are written by the library's observer after the exchange ended.
