@@ -102,6 +102,30 @@ defmodule Macus.Proxy.TrustCacheTest do
     :sys.get_state(Trust)
   end
 
+  defp await_queue!(pid, length, attempts \\ 200) do
+    {:message_queue_len, queued} = Process.info(pid, :message_queue_len)
+
+    cond do
+      queued >= length ->
+        :ok
+
+      attempts == 0 ->
+        flunk("the burst never queued its reloads")
+
+      true ->
+        Process.sleep(10)
+        await_queue!(pid, length, attempts - 1)
+    end
+  end
+
+  defp count_loads(pid, count \\ 0) do
+    receive do
+      {:trace, ^pid, :call, {Trust, :read_snapshot, _}} -> count_loads(pid, count + 1)
+    after
+      100 -> count
+    end
+  end
+
   defp last_lookup do
     receive do
       {:lookup, _measurements, metadata} -> last_lookup(metadata)
@@ -345,6 +369,49 @@ defmodule Macus.Proxy.TrustCacheTest do
       File.rm_rf!(context.state)
       revalidate!()
       assert :ets.lookup(Trust, context.key) == []
+    end
+
+    test "a burst of lookups after one change shares one reload", context do
+      path = Trust.path(context.store.state)
+      settle!(context)
+      assert {:ok, _} = lookup(context, context.laptop)
+      assert cache!(context).settled
+
+      # Hold the process so every lookup in the burst sees the change and
+      # queues its reload before any reload runs.
+      pid = GenServer.whereis(Trust)
+      :sys.suspend(pid)
+      on_exit(fn -> if Process.alive?(pid), do: :sys.resume(pid) end)
+
+      admin = Trust.entry(context.admin.der, "admin", "", DateTime.utc_now())
+      temporary = path <> ".edit"
+      write_store!(temporary, [admin])
+      File.rename!(temporary, path)
+
+      callers = 8
+      burst = for _ <- 1..callers, do: Task.async(fn -> lookup(context, context.laptop) end)
+
+      await_queue!(pid, callers)
+
+      # Count the full loads the process runs once it is released.
+      :erlang.trace_pattern({Trust, :read_snapshot, 1}, true, [:local])
+      1 = :erlang.trace(pid, true, [:call, {:tracer, self()}])
+
+      on_exit(fn ->
+        :erlang.trace_pattern({Trust, :read_snapshot, 1}, false, [:local])
+      end)
+
+      :sys.resume(pid)
+      results = Task.await_many(burst, 2_000)
+      :sys.get_state(pid)
+      :erlang.trace(pid, false, [:call])
+      :erlang.trace_pattern({Trust, :read_snapshot, 1}, false, [:local])
+
+      loads = count_loads(pid)
+
+      assert results == List.duplicate({:error, :unauthenticated}, callers)
+      assert loads == 1
+      assert {:ok, _} = lookup(context, context.admin)
     end
 
     test "a process that does not answer trusts nothing", context do
