@@ -75,7 +75,7 @@ defmodule Macus.MixProject do
       # Docker Engine API: Engine API dispatch and admission, the raw Docker
       # stream relays and the relay registry the gateway cancels on
       # revocation. A pure library; Hex is its only distribution route.
-      {:opsmaru_containers, "0.5.0"},
+      {:opsmaru_containers, "0.5.1"},
       # rustls TLS 1.3 transport for the gateway's `teals` setting: keeps a
       # peer's close_notify as read EOF with writing open (half-close).
       {:teals, "~> 0.1.0"},
