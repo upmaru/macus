@@ -12,7 +12,7 @@ defmodule Macus.TestSupport.AccessCollector do
 
     pid =
       spawn_link(fn ->
-        {:ok, initial} = Access.subscribe(transport || self(), "collector")
+        {:ok, initial, _ref} = Access.subscribe(transport || self(), "collector")
         send(test, {:collector, self(), :subscribed})
         loop(%{initial: initial, batches: [], overrun: false})
       end)
@@ -77,6 +77,9 @@ defmodule Macus.TestSupport.AccessCollector do
 
       {Access, :overrun} ->
         loop(%{state | overrun: true})
+
+      {:DOWN, _ref, :process, _pid, _reason} ->
+        loop(state)
 
       {:get, from, ref, key} ->
         send(from, {ref, Map.fetch!(state, key)})

@@ -60,16 +60,33 @@ defmodule Macus.Live.Access do
 
   @doc """
   Subscribes the calling channel process, whose socket process is
-  `transport`, and returns the most recent records, oldest first. New
-  records then arrive as `{#{inspect(__MODULE__)}, :records, lines}`.
-  `subscriber` names the client in the log. The subscription ends when the
-  calling process exits.
+  `transport`, and returns the most recent records, oldest first, with a
+  monitor of this process. New records then arrive as
+  `{#{inspect(__MODULE__)}, :records, lines}`. `subscriber` names the
+  client in the log. The subscription ends when the calling process exits.
+
+  This process forgets its subscribers if it restarts, so a `DOWN` for the
+  returned monitor ends the subscription: the caller must close its
+  channel, and its client rejoins.
   """
-  @spec subscribe(pid(), String.t()) :: {:ok, [String.t()]} | {:error, :unavailable}
+  @spec subscribe(pid(), String.t()) ::
+          {:ok, [String.t()], reference()} | {:error, :unavailable}
   def subscribe(transport, subscriber) when is_pid(transport) and is_binary(subscriber) do
-    GenServer.call(__MODULE__, {:subscribe, self(), transport, subscriber})
+    with pid when is_pid(pid) <- Process.whereis(__MODULE__),
+         ref = Process.monitor(pid),
+         {:ok, lines} <- call(pid, ref, {:subscribe, self(), transport, subscriber}) do
+      {:ok, lines, ref}
+    else
+      _ -> {:error, :unavailable}
+    end
+  end
+
+  defp call(pid, ref, request) do
+    GenServer.call(pid, request)
   catch
-    :exit, _ -> {:error, :unavailable}
+    :exit, _ ->
+      Process.demonitor(ref, [:flush])
+      {:error, :unavailable}
   end
 
   @doc "The most records kept for a join reply."

@@ -83,6 +83,28 @@ defmodule MacusWeb.AccessChannelTest do
     end
   end
 
+  test "the channel closes when the records process restarts, and the client can rejoin" do
+    {:ok, _, socket} = subscribe_and_join(live(%{bearer: local()}), "access", %{})
+    channel = socket.channel_pid
+    Process.unlink(channel)
+    ref = Process.monitor(channel)
+
+    access = Process.whereis(Access)
+    Process.exit(access, :kill)
+    assert_receive {:DOWN, ^ref, :process, ^channel, {:shutdown, :access_restarted}}, 1_000
+
+    # The application supervisor starts it again, with no subscribers.
+    wait = fn wait ->
+      case Process.whereis(Access) do
+        pid when is_pid(pid) and pid != access -> pid
+        _ -> Process.sleep(10) && wait.(wait)
+      end
+    end
+
+    wait.(wait)
+    assert {:ok, %{"v" => 1}, _} = subscribe_and_join(live(%{bearer: local()}), "access", %{})
+  end
+
   test "a subscriber whose socket falls behind has its channel closed and can rejoin" do
     {:ok, _, socket} = subscribe_and_join(live(%{bearer: local()}), "access", %{})
     channel = socket.channel_pid

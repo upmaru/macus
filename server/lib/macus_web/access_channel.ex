@@ -17,7 +17,7 @@ defmodule MacusWeb.AccessChannel do
   `Macus.Proxy.AccessLog.line/5`), and pushes repeat no record of the join
   reply. A record the log dropped is a gap in `SEQ` and `dropped_before` on
   the next record. A subscriber that falls behind has its channel closed
-  and can rejoin.
+  and can rejoin, as do subscribers when `Macus.Live.Access` restarts.
 
   Client events other than join, leave and heartbeat are refused.
   """
@@ -36,7 +36,7 @@ defmodule MacusWeb.AccessChannel do
     case socket.assigns[:bearer] do
       %{principal: @local_principal} ->
         case Access.subscribe(socket.transport_pid, MacusWeb.LiveSocket.subscriber(socket)) do
-          {:ok, lines} -> {:ok, payload(lines), socket}
+          {:ok, lines, ref} -> {:ok, payload(lines), assign(socket, :access, ref)}
           {:error, _} -> {:error, %{reason: "unavailable"}}
         end
 
@@ -57,6 +57,11 @@ defmodule MacusWeb.AccessChannel do
 
   def handle_info({Access, :overrun}, socket),
     do: {:stop, {:shutdown, :overrun}, socket}
+
+  # The records process restarted and no longer knows this subscriber:
+  # the client rejoins and is given the records it holds then.
+  def handle_info({:DOWN, ref, :process, _pid, _reason}, %{assigns: %{access: ref}} = socket),
+    do: {:stop, {:shutdown, :access_restarted}, socket}
 
   def handle_info(_message, socket), do: {:noreply, socket}
 

@@ -90,9 +90,10 @@ Planning only. All tasks remain unchecked until implementation and their specifi
     - **Publishing.** `Macus.Proxy.AccessLog` hands each line to `Macus.Live.Access` after logging it, as a message send. The drop branch returns before formatting, so a dropped record is never published. Records are pushed as `Jason.Fragment`s of the written line, so each pushed record is its line byte for byte.
     - **Ring and batches.** `Macus.Live.Access` keeps the last 200 lines for the join reply. While anyone is subscribed it sends batches of at most 200 records, at most 100 ms after the first. A subscribe flushes the pending batch to the existing subscribers first, so the newcomer gets those records in its reply and never again.
     - **Slow subscribers.** Before each batch, a subscriber whose channel and socket processes together hold 16 or more messages is dropped and its channel stops with `{:shutdown, :overrun}`. The client sees `phx_error` and can rejoin. Its socket is left to the transport's send timeout, as for every topic.
+    - **Restart.** Subscribing returns a monitor of `Macus.Live.Access`. If that process restarts it no longer knows its subscribers, so each channel closes with `{:shutdown, :access_restarted}`, and its client rejoins and gets the ring as it is then.
     - **Tests:**
       - `server/test/macus/live/access_test.exs`: the ring, batch sizes and the 100 ms wait, no duplicate on a join with a batch pending, the slow subscriber dropped while a healthy one continues, and an exited subscriber forgotten.
-      - `server/test/macus_web/access_channel_test.exs`: refusals, the byte-exact reply and pushes, client events refused, and overrun then rejoin.
+      - `server/test/macus_web/access_channel_test.exs`: refusals, the byte-exact reply and pushes, client events refused, overrun then rejoin, and the channel closing when `Macus.Live.Access` is killed, with a rejoin to the restarted process.
       - `server/test/macus_web/live_socket_test.exs`: the same refusals through the real listener, including a `docker` certificate with a bearer and an `incus.native.admin` bearer.
       - `access_log_gateway_test.exs` (native exchanges, and the redaction test with its secrets), `gateway_docker_test.exs` (Plug, raw and refused Docker requests) and `access_log_test.exs` (a stalled writer) assert that the pushed lines equal the written lines. Dropped records appear only as the `SEQ` gap 5→13 and `dropped_before: 7`.
       - `live_traffic_test.exs` on `teals` and `ssl`:
@@ -101,7 +102,7 @@ Planning only. All tasks remain unchecked until implementation and their specifi
         - under that load, three rounds of relayed HTTP, WebSocket and raw exchanges stay within three times their unloaded time (at least 2 s);
         - all nine exchanges are written, nothing is dropped, and a second subscriber is pushed the last marker.
       - `access` is added to the channels that test's client-event check covers.
-    - **Mutation checks.** Each of these fails the tests that guard it: never dropping a slow subscriber, admitting any `runtime.read` bearer, publishing in the drop branch, and not flushing on subscribe.
+    - **Mutation checks.** Each of these fails the tests that guard it: never dropping a slow subscriber, admitting any `runtime.read` bearer, publishing in the drop branch, not flushing on subscribe, and ignoring the records process's exit.
 
 ## 3. Runtime state stream in the Swift daemon
 
