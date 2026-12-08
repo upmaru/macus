@@ -5,8 +5,9 @@ import Testing
 // add-native-app task 4.1: the state directory is `--state-dir`, else the Settings choice, else
 // the CLI's default, each checked by the CLI's own rule.
 
+// A directory URL whether or not the default exists on this machine.
 private let home = URL(fileURLWithPath: NSHomeDirectory()).appendingPathComponent(
-  ".tama/incus-mac")
+  ".tama/incus-mac", isDirectory: true)
 
 private func resolve(
   _ arguments: [String] = [], settings: String? = nil, environment: [String: String] = [:]

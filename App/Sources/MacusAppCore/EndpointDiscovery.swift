@@ -36,23 +36,39 @@ public enum EndpointCondition: Sendable, Equatable {
     }
   }
 
-  /// What the owner can do about it, naming the command where there is one. Never includes the
-  /// credential.
+  /// What the owner can do about it, naming the command for the selected state directory where
+  /// there is one. Never includes the credential.
   public var detail: String {
     switch self {
     case .published(let endpoint):
       "\(endpoint.url.absoluteString), certificate \(endpoint.fingerprint.prefix(16))…"
     case .stateMissing(let directory):
-      "\(directory.path) does not exist. Run macus start to set it up."
+      "\(directory.path) does not exist. To set it up, run: \(Self.start(directory))"
     case .notSetUp(let directory):
-      "No server has published its endpoint in \(directory.path). Run macus start."
+      "No server has published its endpoint in \(directory.path). Run: \(Self.start(directory))"
     case .credentialMissing(let directory):
-      "\(directory.path)/server/local-cli.token is missing or not owner-private. Run macus start to prepare it."
+      "\(directory.path)/server/local-cli.token is missing or not owner-private. To prepare it, run: \(Self.start(directory))"
     case .unsafeOwnership(let message), .unreadable(let message): message
     case .malformedEndpoint(let directory):
-      "\(directory.path)/server/endpoint.json cannot be read as the server's endpoint. Restart the server with macus start."
+      "\(directory.path)/server/endpoint.json cannot be read as the server's endpoint. To restart the server, run: \(Self.start(directory))"
     case .invalidSelection(let error): error.message
     }
+  }
+
+  /// The command that sets up or restarts the server of the selected state directory, quoted
+  /// for a shell. A bare `macus start` would use the terminal's own default, which need not be
+  /// this directory.
+  public var recovery: String? {
+    switch self {
+    case .stateMissing(let directory), .notSetUp(let directory),
+      .credentialMissing(let directory), .malformedEndpoint(let directory):
+      Self.start(directory)
+    case .published, .unsafeOwnership, .unreadable, .invalidSelection: nil
+    }
+  }
+
+  private static func start(_ directory: URL) -> String {
+    MacusCLI.command(stateDirectory: directory, ["start"])
   }
 }
 

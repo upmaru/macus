@@ -309,7 +309,15 @@ func runtimeCommands(state: String, directory: URL) -> [String] {
   case "ready": command = ["doctor"]
   default: command = ["runtime", "status"]
   }
-  return [shellCommand(["macus", "--state-dir", directory.path] + command)]
+  return [MacusCLI.command(stateDirectory: directory, command)]
+}
+
+extension MacusCLI {
+  /// The `macus` command line that runs `arguments` against `stateDirectory`, quoted for a POSIX
+  /// shell as the CLI quotes its own recovery commands.
+  public static func command(stateDirectory: URL, _ arguments: [String]) -> String {
+    shellCommand(["macus", "--state-dir", stateDirectory.path] + arguments)
+  }
 }
 
 /// LF is a vertical move when ONLCR is disabled. Explicitly start the next human row at column zero.

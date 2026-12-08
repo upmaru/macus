@@ -35,7 +35,8 @@ private func condition(_ state: borrowing StateFixture) throws -> EndpointCondit
   let found = discover(missing)
   #expect(found == .stateMissing(missing))
   #expect(found.title == "Macus is not set up here")
-  #expect(found.detail.contains("macus start"))
+  #expect(found.recovery == "macus --state-dir \(missing.path) start")
+  #expect(found.detail.hasSuffix("run: macus --state-dir \(missing.path) start"))
   #expect(!FileManager.default.fileExists(atPath: missing.path))
 }
 
@@ -48,7 +49,8 @@ private func condition(_ state: borrowing StateFixture) throws -> EndpointCondit
   let found = try condition(unpublished)
   #expect(found == .notSetUp(unpublished.directory))
   #expect(found.title == "Macus is not set up here")
-  #expect(found.detail.contains("Run macus start"))
+  #expect(found.recovery == "macus --state-dir \(unpublished.directory.path) start")
+  #expect(found.detail.contains(found.recovery!))
   #expect(!FileManager.default.fileExists(atPath: unpublished.endpoint.path))
 }
 
@@ -144,4 +146,34 @@ private func condition(_ state: borrowing StateFixture) throws -> EndpointCondit
   ]
   #expect(Set(conditions.map(\.description)).count == 4)
   #expect(Set(conditions.map(\.detail)).count == 4)
+}
+
+@Test func recoveryNamesTheSelectedDirectoryQuotedForAShell() throws {
+  // A bare `macus start` would set up the terminal's default state, not this one.
+  let directory = URL(
+    fileURLWithPath: "/private/tmp/macus app 'x' \(UUID().uuidString.prefix(8))", isDirectory: true)
+  let quoted = "'" + directory.path.replacingOccurrences(of: "'", with: #"'"'"'"#) + "'"
+  let expected = "macus --state-dir \(quoted) start"
+  #expect(MacusCLI.command(stateDirectory: directory, ["start"]) == expected)
+
+  let found = discover(directory)
+  #expect(found == .stateMissing(directory))
+  #expect(found.recovery == expected)
+  #expect(found.detail.hasSuffix(expected))
+  #expect(!FileManager.default.fileExists(atPath: directory.path))
+
+  for condition in [
+    EndpointCondition.notSetUp(directory), .credentialMissing(directory),
+    .malformedEndpoint(directory),
+  ] {
+    #expect(condition.recovery == expected, "\(condition)")
+    #expect(condition.detail.hasSuffix(expected), "\(condition)")
+  }
+  for condition in [
+    EndpointCondition.unsafeOwnership("unsafe"), .unreadable("unreadable"),
+    .invalidSelection(StateSelectionError(.invalidArgument, "invalid")),
+  ] {
+    #expect(condition.recovery == nil, "\(condition)")
+    #expect(!condition.detail.contains("macus"), "\(condition)")
+  }
 }
