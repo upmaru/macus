@@ -248,6 +248,30 @@ defmodule Macus.Live.InstanceTest do
     {subscription, exec}
   end
 
+  # The running reader of the instance observer.
+  defp reader do
+    [pid] =
+      for pid <- Task.Supervisor.children(Macus.Live.Tasks),
+          {:dictionary, dictionary} <- [Process.info(pid, :dictionary)],
+          match?({Source, _, _}, dictionary[:"$initial_call"]),
+          do: pid
+
+    pid
+  end
+
+  # Suspends a process for `ms`, as a stalled host would, if it still runs.
+  defp stall(pid, ms) do
+    suspended =
+      try do
+        :erlang.suspend_process(pid)
+      catch
+        :error, :badarg -> false
+      end
+
+    Process.sleep(ms)
+    if suspended, do: :erlang.resume_process(pid)
+  end
+
   defp signalled(exec) do
     operation = exec.operation
     assert_receive {:incus_control, ^operation, %{"command" => "signal", "signal" => 9}}, 3_000
@@ -377,6 +401,28 @@ defmodule Macus.Live.InstanceTest do
     assert names({:value, value}) == ["init", "goose"]
     # The CPU counters carry over the renewal.
     assert value["resources"]["cpu_percent"] == 44.4
+  end
+
+  test "a reader stalled after its renewal was due has still signalled the exec", context do
+    # A 2 s lifetime is renewed by 1 s. A host that stalls the reader from
+    # 1.3 s until past the lifetime, when the control channel ends, finds the
+    # exec signalled already: the margin is how late the reader may be.
+    Application.put_env(:macus, Source, settle_ms: 100, stream_ms: 2_000)
+    {:ok, subscription} = subscribe()
+    connected(context.daemon)
+    RuntimeEventsFixture.status(context.daemon, @open)
+    exec = exec()
+    started = System.monotonic_time(:millisecond)
+    reader = reader()
+    snapshot(exec, [{1, "init"}])
+    {subscription, {:value, _}} = next(subscription)
+
+    Process.sleep(max(1_300 - (System.monotonic_time(:millisecond) - started), 0))
+    stall(reader, 900)
+
+    signalled(exec)
+    assert_receive {:incus, "POST", "/1.0/instances/c1/exec", _, _}
+    quiet(subscription, 0)
   end
 
   test "an exec that ends just before the closing status is taken as closed, then retried",

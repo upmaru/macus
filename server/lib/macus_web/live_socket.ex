@@ -18,10 +18,14 @@ defmodule MacusWeb.LiveSocket do
       `Macus.Proxy.Host` resolves it. A certificate trust does not hold, or
       holds only as `docker`, counts as none.
 
-  With neither, or with every socket slot taken (`Macus.Live.Sockets`), the
-  upgrade is refused with 403 before any topic exists. A request with an
-  `Origin` header is refused too: the clients are native, and a browser
-  page must not open a socket with a certificate the browser presents.
+  With neither, the upgrade is refused with 403 before any topic exists. A
+  request with an `Origin` header is refused too: the clients are native,
+  and a browser page must not open a socket with a certificate the browser
+  presents. An admitted client that finds every socket slot taken
+  (`Macus.Live.Sockets`) is refused with 503 instead (`refused/2`), so it
+  can tell a temporary limit, worth retrying, from refused credentials.
+  Credentials are checked first: a caller without them learns nothing
+  about the slots.
 
   ## Lifetime
 
@@ -69,14 +73,25 @@ defmodule MacusWeb.LiveSocket do
   # `check_origin`: called only for a request with an `Origin` header.
   def origin?(_uri), do: false
 
+  @doc false
+  # The WebSocket transport's `error_handler`: `connect/3` returns
+  # `{:error, :capacity}` only for an admitted client that found every slot
+  # taken.
+  @spec refused(Plug.Conn.t(), term()) :: Plug.Conn.t()
+  def refused(conn, :capacity), do: Plug.Conn.send_resp(conn, 503, "")
+  def refused(conn, _reason), do: Plug.Conn.send_resp(conn, 403, "")
+
   @impl true
   def connect(params, socket, connect_info) do
     with [] <- Map.keys(params) -- ["vsn"],
-         true <- Sockets.available?(),
          {:ok, bearer} <- bearer(connect_info[:auth_token]),
          certificate = certificate(connect_info[:peer_data]),
          true <- bearer != nil or certificate != nil do
-      {:ok, assign(socket, bearer: bearer, certificate: certificate)}
+      if Sockets.available?() do
+        {:ok, assign(socket, bearer: bearer, certificate: certificate)}
+      else
+        {:error, :capacity}
+      end
     else
       _ -> :error
     end

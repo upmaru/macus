@@ -1,0 +1,55 @@
+{
+  "about": "Phoenix Channels V2 frames on /live/websocket for a bearer credential with runtime.read, recorded by MacusWeb.LiveSocketTest. Do not edit by hand: run that test with MACUS_RECORD_LIVE_FRAMES=1.",
+  "steps": [
+    {
+      "receive": [
+        "[null,\"1\",\"phoenix\",\"phx_reply\",{\"status\":\"ok\",\"response\":{}}]"
+      ],
+      "send": "[null,\"1\",\"phoenix\",\"heartbeat\",{}]"
+    },
+    {
+      "receive": [
+        "[\"2\",\"2\",\"runtime\",\"phx_reply\",{\"status\":\"ok\",\"response\":{\"unavailable\":\"runtime_unavailable\",\"v\":1}}]"
+      ],
+      "send": "[\"2\",\"2\",\"runtime\",\"phx_join\",{}]"
+    },
+    {
+      "receive": [
+        "[\"3\",\"3\",\"instances\",\"phx_reply\",{\"status\":\"error\",\"response\":{\"reason\":\"unauthorized\"}}]"
+      ],
+      "send": "[\"3\",\"3\",\"instances\",\"phx_join\",{}]"
+    },
+    {
+      "receive": [
+        "[null,\"4\",\"nothing\",\"phx_reply\",{\"status\":\"error\",\"response\":{\"reason\":\"unmatched topic\"}}]"
+      ],
+      "send": "[\"4\",\"4\",\"nothing\",\"phx_join\",{}]"
+    },
+    {
+      "receive": [
+        "[\"2\",null,\"runtime\",\"unavailable\",{\"reason\":\"observer_restarted\",\"v\":1}]",
+        "[\"2\",null,\"runtime\",\"unavailable\",{\"reason\":\"runtime_unavailable\",\"v\":1}]"
+      ],
+      "server": "observer_exited"
+    },
+    {
+      "receive": [
+        "[\"2\",\"2\",\"runtime\",\"phx_error\",{\"reason\":\"channel_crash\"}]"
+      ],
+      "server": "channel_crashed"
+    },
+    {
+      "receive": [
+        "[\"5\",\"5\",\"runtime\",\"phx_reply\",{\"status\":\"ok\",\"response\":{\"unavailable\":\"runtime_unavailable\",\"v\":1}}]"
+      ],
+      "send": "[\"5\",\"5\",\"runtime\",\"phx_join\",{}]"
+    },
+    {
+      "receive": [
+        "[\"5\",\"6\",\"runtime\",\"phx_reply\",{\"status\":\"ok\",\"response\":{}}]",
+        "[\"5\",\"5\",\"runtime\",\"phx_close\",{}]"
+      ],
+      "send": "[\"5\",\"6\",\"runtime\",\"phx_leave\",{}]"
+    }
+  ]
+}
