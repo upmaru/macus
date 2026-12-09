@@ -7,13 +7,13 @@
 
 ## 2. Reconcile and relay
 
-- [ ] 2.1 Add owner-local persisted enablement and parse engine-reported active mappings with fixtures for multiple ports, dynamic allocation, duplicate claims, unsupported bindings, stopped containers, and malformed data.
-- [ ] 2.2 Implement the supervised subscription and snapshot reconciler. Verify subscribe-before-snapshot races, fallback after missed events, an occupied port becoming free, dropped or unhealthy engine sessions, and stale responses after engine replacement.
+- [x] 2.1 Add owner-local persisted enablement and parse engine-reported active mappings with fixtures for multiple ports, dynamic allocation, duplicate claims, unsupported bindings, stopped containers, and malformed data.
+- [x] 2.2 Implement the supervised subscription and snapshot reconciler. Verify subscribe-before-snapshot races, fallback after missed events, an occupied port becoming free, dropped or unhealthy engine sessions, and stale responses after engine replacement.
 - [ ] 2.3 Ship the qualified, versioned engine helper and the bounded host listeners. Test two-way streams, binary data, close and half-close, dialing only confirmed mappings, backpressure, limit exhaustion, cleanup on disable or restart and compatibility with the existing Unix-socket bridge. Verify helper provenance against the measured engine image.
-- [ ] 2.4 Wire setup, Docker status and doctor to the listener state. Verify disabled, unsupported, conflict, unavailable and ready output, including JSON. Document how to enable forwarding, the addresses supported and how to recognize a Mac port collision separately from a Docker error.
+- [x] 2.4 Wire setup, Docker status and doctor to the listener state. Verify disabled, unsupported, conflict, unavailable and ready output, including JSON. Document how to enable forwarding, the addresses supported and how to recognize a Mac port collision separately from a Docker error.
 
 ## 3. Deployment acceptance
 
-- [ ] 3.1 Run `Integration/scripts/check.sh` and `mise run spec:validate`.
-- [ ] 3.2 On the qualified exOS appliance with opt-in isolated state and a separate Docker context, run a nested Compose Postgres fixture and query it from the Mac at `127.0.0.1:55432` if free. If the existing OrbStack service holds 55432, leave it serving, record the collision, and run the successful query on a recorded isolated port. Confirm stop, restart, and removal of the listener after Compose down. Record the fixed-port query, engine and appliance versions and cleanup separately from fixture tests.
-- [ ] 3.3 Repeat with an existing published container across a Macus restart, an ephemeral TCP mapping, and a paused stream concurrent with independent Docker and Incus traffic. Verify another process continues serving an occupied port and that no forwarding listener or relay remains after the test.
+- [x] 3.1 Run `Integration/scripts/check.sh` and `mise run spec:validate`.
+- [x] 3.2 On the qualified exOS appliance with opt-in isolated state and a separate Docker context, run a nested Compose Postgres fixture and query it from the Mac at `127.0.0.1:55432` if free. If the existing OrbStack service holds 55432, leave it serving, record the collision, and run the successful query on a recorded isolated port. Confirm stop, restart, and removal of the listener after Compose down. Record the fixed-port query, engine and appliance versions and cleanup separately from fixture tests.
+- [x] 3.3 Repeat with an existing published container across a Macus restart, an ephemeral TCP mapping, and a paused stream concurrent with independent Docker and Incus traffic. Verify another process continues serving an occupied port and that no forwarding listener or relay remains after the test.

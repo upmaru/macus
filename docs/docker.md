@@ -82,6 +82,8 @@ owned by a macOS process. The Docker publication remains active in the
 guest. Run `macus docker setup --no-forward-ports` to close the Macus
 listeners and their open relays while the containers keep running. Macus
 retains the preference across restarts and setup runs that omit both flags.
+A forwarded TCP connection is bounded to one hour. Clients can reconnect
+through the same listener while Docker continues to publish the port.
 
 ## Version pins and stream limits
 
