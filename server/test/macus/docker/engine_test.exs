@@ -589,7 +589,7 @@ defmodule Macus.Docker.EngineTest do
     }
   end
 
-  test "a repeat ensure preserves absence of placement in legacy state", ctx do
+  test "a repeat ensure preserves absent preferences in legacy state", ctx do
     engine = start_engine!(ctx.config)
     assert {:ok, _} = Engine.ensure(engine)
     flush()
@@ -598,9 +598,10 @@ defmodule Macus.Docker.EngineTest do
     assert mutations() == []
     assert {:ok, record} = State.load(ctx.state, ctx.uid)
     refute Map.has_key?(record, :compose_placements)
+    refute Map.has_key?(record, :forward_ports)
   end
 
-  test "ensuring after engine process restart retains exact nested Compose placements", ctx do
+  test "ensuring after engine process restart retains Compose and forwarding preferences", ctx do
     placements = %{"shop" => :nested, "shop-v2" => :nested}
 
     assert :ok =
@@ -610,7 +611,8 @@ defmodule Macus.Docker.EngineTest do
                instance: "engine",
                catalog_id: "older-catalog",
                fingerprint: @old,
-               compose_placements: placements
+               compose_placements: placements,
+               forward_ports: true
              })
 
     engine = start_engine!(ctx.config)
@@ -621,8 +623,12 @@ defmodule Macus.Docker.EngineTest do
     restarted = start_engine!(ctx.config)
     assert {:ok, %{outdated: false}} = Engine.ensure(restarted)
 
-    assert {:ok, %{catalog_id: "docker-engine-29.10.0-1", compose_placements: ^placements}} =
-             State.load(ctx.state, ctx.uid)
+    assert {:ok,
+            %{
+              catalog_id: "docker-engine-29.10.0-1",
+              compose_placements: ^placements,
+              forward_ports: true
+            }} = State.load(ctx.state, ctx.uid)
   end
 
   test "an unavailable Compose target retains the native placement across engine restart", ctx do

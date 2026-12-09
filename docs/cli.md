@@ -22,6 +22,7 @@ client setup [--remote NAME] [--set-default] [--incus ABSOLUTE_PATH]
 start [--remote NAME] [--set-default] [--incus ABSOLUTE_PATH] [--progress auto|plain|none]
       [--docker] [--docker-cli ABSOLUTE_PATH] [--docker-context NAME] [--docker-set-default]
 docker setup [--docker-cli ABSOLUTE_PATH] [--docker-context NAME] [--docker-set-default]
+             [--forward-ports | --no-forward-ports]
 docker status [--docker-cli ABSOLUTE_PATH] [--docker-context NAME]
 server config show
 server config set [--bind-address IP] [--port PORT] [--advertised-url URL]
@@ -159,6 +160,13 @@ incus image import docker-engine-29.10.0-2.incus.tar.xz macus: --project default
 Use your selected remote name if you configured one. Docker setup selects the existing image by fingerprint and fails if that fingerprint is missing.
 
 Setup creates and verifies a Docker context named `macus`. Use `docker --context macus version` to verify it again. Select another name with `--docker-context NAME`, or change your default with `--docker-set-default`. Macus uses `DOCKER_CONFIG` when set. An explicit `--docker-cli` uses your chosen executable and skips Homebrew for Docker, Compose and Buildx. Otherwise, setup can install those official Homebrew formulae when needed. Use `macus docker status` to see the engine API range, image currency, context endpoint and installed versions. Use `macus doctor` to check reachability and detect `DOCKER_HOST` or `DOCKER_CONTEXT` overrides.
+
+Run `macus docker setup --forward-ports` to opt in to mirroring nested Docker
+IPv4 TCP published ports on macOS `127.0.0.1`. The forwarding section in
+`macus docker status` and `macus doctor` shows active mirrors, conflicts, and
+unsupported publications. Both commands include forwarding status in JSON
+mode. Run `macus docker setup --no-forward-ports` to close the mirrors without
+setting up the Docker context again. See [shares and published ports](docker.md#shares-and-published-ports).
 
 The server records Docker enablement in `<state-dir>/server/docker.json` after a successful engine setup. Subsequent `macus start` runs the Docker stage for that state. Supply any custom CLI path or context name again. If the first engine setup fails, a later ordinary start skips the Docker stage. To stop that stage for a previously enabled state, move the private `docker.json` record aside. The engine and its data stay in Incus.
 

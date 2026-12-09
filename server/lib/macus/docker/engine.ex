@@ -34,7 +34,18 @@ defmodule Macus.Docker.Engine do
 
   alias Macus.Auth.Streams
   alias Macus.Configuration
-  alias Macus.Docker.{Compose, EngineCatalog, Mutations, Native, Readiness, Shares, State}
+
+  alias Macus.Docker.{
+    Compose,
+    EngineCatalog,
+    Forwarding,
+    Mutations,
+    Native,
+    Readiness,
+    Shares,
+    State
+  }
+
   alias Opsmaru.Containers.Docker.Capabilities
   alias Opsmaru.Containers.Nested
   alias Opsmaru.Containers.Nested.{Spec, Target}
@@ -84,6 +95,13 @@ defmodule Macus.Docker.Engine do
   def ensure(server \\ __MODULE__, timeout \\ @ensure_timeout + 5_000),
     do: GenServer.call(server, :ensure, timeout)
 
+  @doc false
+  def ensure_forwarding(enabled, authorization, server \\ __MODULE__) when is_boolean(enabled) do
+    timeout = if enabled, do: @ensure_timeout, else: @observe_timeout
+    deadline = System.monotonic_time(:millisecond) + timeout
+    GenServer.call(server, {:forward_ports, enabled, authorization, deadline}, timeout + 5_000)
+  end
+
   @doc "Reserves a fresh project on a qualified native Compose target."
   def enroll_compose(prefix, authorization, server \\ __MODULE__) do
     deadline = System.monotonic_time(:millisecond) + @enroll_timeout
@@ -104,15 +122,18 @@ defmodule Macus.Docker.Engine do
 
   @impl true
   def handle_call(:ensure, _from, config) do
-    if readiness = Map.get(config, :readiness), do: Readiness.clear(readiness)
-    result = run_ensure(config)
+    {:reply, ensure_engine(config, nil), config}
+  end
 
-    with {:ok, %{snapshot: snapshot}} <- result,
-         readiness when not is_nil(readiness) <- Map.get(config, :readiness) do
-      Readiness.put(readiness, snapshot)
-    end
+  def handle_call({:forward_ports, enabled, authorization, deadline}, {caller, _}, config) do
+    request = {{caller, authorization}, deadline}
 
-    {:reply, strip(result), config}
+    result =
+      with :ok <- authorize_forwarding(request) do
+        if enabled, do: ensure_engine(config, request), else: disable_forwarding(config)
+      end
+
+    {:reply, result, config}
   end
 
   def handle_call({:enroll_compose, prefix, authorization, deadline}, {caller, _}, config) do
@@ -126,6 +147,31 @@ defmodule Macus.Docker.Engine do
       end
 
     {:reply, result, config}
+  end
+
+  defp ensure_engine(config, forwarding) do
+    if readiness = Map.get(config, :readiness), do: Readiness.clear(readiness)
+    result = run_ensure(config, forwarding)
+
+    with {:ok, %{snapshot: snapshot}} <- result,
+         readiness when not is_nil(readiness) <- Map.get(config, :readiness) do
+      Readiness.put(readiness, snapshot)
+    end
+
+    strip(result)
+  end
+
+  defp disable_forwarding(config) do
+    case State.load(config.state, config.uid) |> state_error() do
+      {:ok, %{forward_ports: true} = record} ->
+        with :ok <- write_record(config, record, %{record | forward_ports: false}), do: {:ok, %{}}
+
+      {:ok, _} ->
+        {:ok, %{}}
+
+      error ->
+        error
+    end
   end
 
   defp enroll(config, prefix, request, deadline) do
@@ -196,6 +242,10 @@ defmodule Macus.Docker.Engine do
 
   defp authorize_enrollment(_, _), do: {:error, :unauthorized}
 
+  defp authorize_forwarding(nil), do: :ok
+
+  defp authorize_forwarding({entry, deadline}), do: authorize_enrollment(entry, deadline)
+
   defp enable_compose(snapshot, deadline) do
     remaining = deadline - System.monotonic_time(:millisecond)
 
@@ -210,18 +260,18 @@ defmodule Macus.Docker.Engine do
   defp strip({:ok, status}), do: {:ok, Map.delete(status, :snapshot)}
   defp strip(error), do: error
 
-  defp run_ensure(config) do
+  defp run_ensure(config, forwarding) do
     lifetime = RequestContext.new!(timeout: Map.get(config, :ensure_timeout, @ensure_timeout))
     Process.put({__MODULE__, :lifetime}, lifetime)
 
     try do
-      ensure_with(config, lifetime)
+      ensure_with(config, lifetime, forwarding)
     after
       Process.delete({__MODULE__, :lifetime})
     end
   end
 
-  defp ensure_with(config, lifetime) do
+  defp ensure_with(config, lifetime, forwarding) do
     with {:ok, catalog} <- catalog(config),
          {:ok, record} <- State.load(config.state, config.uid) |> state_error(),
          {:ok, base} <- connect(config),
@@ -245,8 +295,10 @@ defmodule Macus.Docker.Engine do
            fingerprint: fingerprint
          },
          updated = Map.merge(record || %{}, ensured),
+         updated = if(forwarding, do: Map.put(updated, :forward_ports, true), else: updated),
          {:ok, native} <- observe_compose(%{target | native: native}, shares, updated),
-         :ok <- State.write(config.state, config.uid, updated) |> write_error() do
+         :ok <- authorize_forwarding(forwarding),
+         :ok <- write_record(config, record, updated) do
       {:ok,
        %{
          project: @project,
@@ -357,6 +409,66 @@ defmodule Macus.Docker.Engine do
   # --- Backend --------------------------------------------------------------
 
   @doc false
+  def forwarding_context(config, stream_timeout) do
+    with {:ok, %EngineCatalog{loopback_tcp: true} = catalog} <- catalog(config),
+         {:ok, base} <- connect(config),
+         target = target(base),
+         {:ok, instance} <- existing(target),
+         {:ok, identity} <- forwarding_identity(instance, catalog.fingerprint) do
+      connection =
+        %{target.client.connection | stream_timeout: stream_timeout}
+        |> Map.put(:websocket_backpressure, true)
+
+      target = %{target | client: %{target.client | connection: connection}}
+
+      {:ok,
+       %{
+         identity: identity,
+         target: target,
+         dialer: probe_dialer(config),
+         helper: catalog.helper_path
+       }}
+    else
+      {:ok, %EngineCatalog{}} -> {:error, :engine_unsupported}
+      {:ok, _} -> {:error, :engine_not_ready}
+      {:error, _} = error -> error
+    end
+  end
+
+  @doc false
+  def confirm_forwarding_context(%{target: target, identity: {base, _, _} = identity}, deadline) do
+    remaining = deadline - System.monotonic_time(:millisecond)
+
+    with true <- remaining > 0,
+         request <- RequestContext.new!(timeout: remaining),
+         scoped <- %{target | client: Incus.with_context(target.client, request)},
+         {:ok, instance} <- existing(scoped),
+         {:ok, ^identity} <- forwarding_identity(instance, base) do
+      :ok
+    else
+      _ -> {:error, :engine_changed}
+    end
+  end
+
+  defp forwarding_identity(
+         %{
+           "status" => "Running",
+           "config" => %{
+             "volatile.base_image" => base,
+             "volatile.uuid" => uuid,
+             "volatile.uuid.generation" => generation
+           }
+         },
+         base
+       )
+       when is_binary(uuid) and byte_size(uuid) > 0 and is_binary(generation) and
+              byte_size(generation) > 0,
+       do: {:ok, {base, uuid, generation}}
+
+  defp forwarding_identity(%{"status" => "Running"}, _), do: {:error, :engine_unsupported}
+  defp forwarding_identity(_, _), do: {:error, :engine_not_ready}
+
+  @doc false
   def connection(config) do
     socket =
       Map.get_lazy(config, :incus_socket, fn -> Configuration.incus_socket(config.state) end)
@@ -459,6 +571,16 @@ defmodule Macus.Docker.Engine do
 
   defp write_error(:ok), do: :ok
   defp write_error(_), do: {:error, :state_unwritable}
+
+  defp write_record(config, previous, record) do
+    result = State.write(config.state, config.uid, record) |> write_error()
+
+    if Map.get(previous || %{}, :forward_ports, false) != Map.get(record, :forward_ports, false) do
+      Forwarding.invalidate()
+    end
+
+    result
+  end
 
   defp spec(catalog, shares) do
     %Spec{
