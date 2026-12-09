@@ -3,7 +3,7 @@
 ## 1. Exact Compose placement
 
 - [x] 1.1 Reuse the existing enrollment inventory reads to classify an exact project as unused, native, nested, mixed, or unconfirmed. Cover stopped containers, retained volumes, owned bridges, pending claims, and malformed or partial replies.
-- [ ] 1.2 Add the optional trusted host hook in the Containers create boundary and wire Macus to it under the existing mutation lock. Persist placement before creating resources, preserve explicit enrollment and request deadlines, and cover concurrent first creates, restart, and ambiguous state writes.
+- [x] 1.2 Add the optional trusted host hook in the Containers create boundary and wire Macus to it under the existing mutation lock. Persist placement before creating resources, preserve explicit enrollment and request deadlines, and cover concurrent first creates, restart, and ambiguous state writes.
 - [ ] 1.3 Qualify automatic placement on fresh exOS setup. Establish an upgrade fence for earlier nested mutations before enabling it on existing state. Verify stock Compose error and cleanup behavior when an unsupported service follows a successful network or volume create.
 
 ## 2. Native publishing and configured shares

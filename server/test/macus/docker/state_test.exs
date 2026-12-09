@@ -62,6 +62,20 @@ defmodule Macus.Docker.StateTest do
     end
   end
 
+  test "automatic placement is explicit in state and rejects malformed or duplicate values",
+       ctx do
+    automatic = Map.put(@record, :compose_default_native, true)
+    assert :ok = State.write(ctx.state, ctx.uid, automatic)
+    assert {:ok, ^automatic} = State.load(ctx.state, ctx.uid)
+
+    original = ctx.path |> File.read!() |> String.trim_trailing() |> String.trim_trailing("}")
+    File.write!(ctx.path, original <> ~s(,"compose_default_native":false}))
+    assert {:error, :invalid} = State.load(ctx.state, ctx.uid)
+
+    malformed = Map.put(@record, :compose_default_native, "true")
+    assert {:error, :unwritable} = State.write(ctx.state, ctx.uid, malformed)
+  end
+
   test "writing malformed or oversized placement leaves a usable record in place", ctx do
     original = File.read!(ctx.path)
 

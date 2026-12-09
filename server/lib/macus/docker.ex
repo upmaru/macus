@@ -129,7 +129,10 @@ defmodule Macus.Docker do
            identity: peer,
            target: target,
            dialer: snapshot.dialer,
-           compose_placements: if(map_size(placements) > 0, do: placements),
+           compose_placements:
+             if(Map.get(snapshot, :compose_placement_store) != nil or map_size(placements) > 0,
+               do: placements
+             ),
            capabilities: capabilities,
            ready?: fresh?
          }}
@@ -181,6 +184,14 @@ defmodule Macus.Docker do
   @impl true
   def authorize(%Context{identity: %Peer{}}, _request), do: :allow
   def authorize(_context, _request), do: :deny
+
+  @impl true
+  def place_compose(%Context{identity: %Peer{}}, project, deadline) do
+    case Readiness.current() do
+      {:ok, snapshot, true} -> Macus.Docker.Engine.place_compose(snapshot, project, deadline)
+      _ -> {:error, 503, "Could not confirm Compose placement while Docker is unavailable"}
+    end
+  end
 
   @impl true
   def select_engine(

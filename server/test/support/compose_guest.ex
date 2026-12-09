@@ -299,8 +299,19 @@ defmodule Macus.TestSupport.ComposeGuest do
 
   defp create(world, key, req, generated) do
     %{"name" => name} = body = Jason.decode!(req.body)
+    body = allocate_bridge_address(body, key, world)
     {{:sync, %{}}, put_in(world[key][name], Map.merge(body, generated))}
   end
+
+  defp allocate_bridge_address(
+         %{"config" => %{"ipv4.address" => "auto"}} = body,
+         :networks,
+         world
+       ) do
+    put_in(body["config"]["ipv4.address"], "10.82.#{map_size(world.networks)}.1/24")
+  end
+
+  defp allocate_bridge_address(body, _key, _world), do: body
 
   defp update(%{headers: %{"if-match" => @etag}, body: body}, _world, fun),
     do: {{:sync, %{}}, fun.(Jason.decode!(body))}

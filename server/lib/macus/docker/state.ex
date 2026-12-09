@@ -16,7 +16,8 @@ defmodule Macus.Docker.State do
   its Docker stage. A missing file means Docker is not set up; an unsafe or
   malformed one is an error, never rewritten from scratch by a read.
   The optional `compose_placements` object stores owner-local placement by
-  exact Compose project name. An absent field stays absent on ensure.
+  exact Compose project name. `compose_default_native` records that setup
+  qualified the installation for automatic native placement.
   """
 
   alias Jason.OrderedObject
@@ -28,6 +29,7 @@ defmodule Macus.Docker.State do
   @type placements :: %{optional(String.t()) => :native | :nested}
 
   @type t :: %{
+          optional(:compose_default_native) => boolean(),
           optional(:compose_placements) => placements(),
           enabled: boolean(),
           project: String.t(),
@@ -77,9 +79,10 @@ defmodule Macus.Docker.State do
            Map.get(document, "catalog_id"),
          fingerprint when is_nil(fingerprint) or is_binary(fingerprint) <-
            Map.get(document, "fingerprint"),
-         {:ok, record} <- read_placements(fields) do
+         {:ok, record} <- read_placements(fields),
+         {:ok, automatic} <- read_default(fields) do
       {:ok,
-       Map.merge(record, %{
+       Map.merge(Map.merge(record, automatic), %{
          enabled: enabled,
          project: project,
          instance: instance,
@@ -92,6 +95,14 @@ defmodule Macus.Docker.State do
   end
 
   defp parse(_document), do: :error
+
+  defp read_default(fields) do
+    case for({"compose_default_native", value} <- fields, do: value) do
+      [] -> {:ok, %{}}
+      [value] when is_boolean(value) -> {:ok, %{compose_default_native: value}}
+      _ -> :error
+    end
+  end
 
   # Read the ordered objects before converting them to maps, so a second
   # placement field or project key cannot override the first.
@@ -141,7 +152,8 @@ defmodule Macus.Docker.State do
       "fingerprint" => record.fingerprint
     }
 
-    with {:ok, document} <- put_placements(document, Map.fetch(record, :compose_placements)),
+    with {:ok, document} <- put_default(document, Map.fetch(record, :compose_default_native)),
+         {:ok, document} <- put_placements(document, Map.fetch(record, :compose_placements)),
          {:ok, bytes} <- Jason.encode_to_iodata(document),
          data = [bytes, "\n"],
          true <- IO.iodata_length(data) <= @max_bytes,
@@ -151,6 +163,13 @@ defmodule Macus.Docker.State do
       _ -> {:error, :unwritable}
     end
   end
+
+  defp put_default(document, :error), do: {:ok, document}
+
+  defp put_default(document, {:ok, value}) when is_boolean(value),
+    do: {:ok, Map.put(document, "compose_default_native", value)}
+
+  defp put_default(_, _), do: :error
 
   defp put_placements(document, :error), do: {:ok, document}
 
