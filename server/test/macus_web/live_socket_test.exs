@@ -245,9 +245,26 @@ defmodule MacusWeb.LiveSocketTest do
         assert {:ok, ws} = live(context, identity: context.incus)
         ws = assert_channels!(ws)
 
-        [{_pid, %{certificate: certificate}}] = Macus.Live.Sockets.entries()
+        [{pid, %{id: id, certificate: certificate}}] = Macus.Live.Sockets.entries()
         assert certificate.certificate == context.incus.der
         assert certificate.fingerprint == Trust.fingerprint(context.incus.der)
+
+        # Each socket has its own id, and Phoenix's "disconnect" broadcast to
+        # it closes that socket alone, normally.
+        assert {:ok, other} = live(context, identity: context.incus)
+        other = assert_channels!(other)
+        ids = for {_pid, %{id: id}} <- Macus.Live.Sockets.entries(), do: id
+        assert [_, _] = Enum.uniq(ids)
+        assert Enum.all?(ids, &String.starts_with?(&1, "live_socket:"))
+        ref = Process.monitor(pid)
+        assert :ok = MacusWeb.LiveSocket.disconnect(id)
+        assert {:closed, 1000} = LiveClient.await_close(ws, 5_000)
+        assert_receive {:DOWN, ^ref, :process, ^pid, _reason}, 1_000
+        assert LiveClient.await_close(other, 200) == :open
+        LiveClient.close(other)
+        wait_until(fn -> Macus.Live.Sockets.count() == 0 end)
+        assert {:ok, ws} = live(context, identity: context.incus)
+        ws = assert_channels!(ws)
 
         # Native routes and WebSockets on the same listener are unaffected.
         IncusBackend.start!(context.sock, self(), context.guest.pem)
@@ -352,7 +369,7 @@ defmodule MacusWeb.LiveSocketTest do
       assert {:ok, _third} = live(context, token: context.token)
 
       # The bound holds in the socket process too, however the race is lost.
-      assert Macus.Live.Sockets.claim(nil) == :error
+      assert Macus.Live.Sockets.claim("live_socket:test", nil) == :error
     end
 
     test "simultaneous claims never exceed the bound" do
@@ -368,7 +385,12 @@ defmodule MacusWeb.LiveSocketTest do
       claimants =
         for _ <- 1..24 do
           spawn_link(fn ->
-            receive do: (:go -> send(test, {:claimed, self(), Macus.Live.Sockets.claim(nil)}))
+            receive do: (:go ->
+                           send(
+                             test,
+                             {:claimed, self(), Macus.Live.Sockets.claim("live_socket:test", nil)}
+                           ))
+
             receive do: (:stop -> :ok)
           end)
         end
@@ -524,7 +546,9 @@ defmodule MacusWeb.LiveSocketTest do
       AuthFixtures.store!(context.state_dir, [record])
       assert [_pid] = Macus.Auth.Streams.Watcher.check()
 
-      assert {:closed, _} = LiveClient.await_close(bearer, 5_000)
+      # Phoenix's "disconnect" broadcast: a normal close, not a dropped
+      # connection.
+      assert {:closed, 1000} = LiveClient.await_close(bearer, 5_000)
       assert LiveClient.await_close(certificate, 200) == :open
       assert_channels!(certificate)
     end
@@ -536,7 +560,7 @@ defmodule MacusWeb.LiveSocketTest do
       revoked = Map.put(context.record, "revoked_at", DateTime.to_iso8601(DateTime.utc_now()))
       AuthFixtures.store!(context.state_dir, [revoked])
       assert [_pid] = Macus.Auth.Streams.Watcher.check()
-      assert {:closed, _} = LiveClient.await_close(both, 5_000)
+      assert {:closed, 1000} = LiveClient.await_close(both, 5_000)
       assert LiveClient.await_close(certificate, 200) == :open
       LiveClient.close(certificate)
       # Both first-phase sockets hold the same certificate, so the sweep below
@@ -549,7 +573,7 @@ defmodule MacusWeb.LiveSocketTest do
       {:ok, bearer} = live(context, token: context.token)
       trust!(context.state, %{"incus" => [context.other], "docker" => [context.docker]})
       assert [_pid] = Macus.Live.Revocation.sweep(sweeper(context, []))
-      assert {:closed, 1008} = LiveClient.await_close(both, 5_000)
+      assert {:closed, 1000} = LiveClient.await_close(both, 5_000)
       assert LiveClient.await_close(bearer, 200) == :open
       assert_channels!(bearer)
     end
@@ -574,7 +598,7 @@ defmodule MacusWeb.LiveSocketTest do
         sweeper = revoke!(context, change)
         swept = Macus.Live.Revocation.sweep(sweeper)
 
-        assert {:closed, 1008} = LiveClient.await_close(revoked, 5_000), "#{change}"
+        assert {:closed, 1000} = LiveClient.await_close(revoked, 5_000), "#{change}"
         assert LiveClient.await_close(bearer, 100) == :open, "#{change}"
 
         if expected == [] do
@@ -585,7 +609,7 @@ defmodule MacusWeb.LiveSocketTest do
         else
           # Every certificate socket closes: nothing in the store is trusted now.
           assert length(swept) == 2
-          assert {:closed, 1008} = LiveClient.await_close(kept, 5_000), "#{change}"
+          assert {:closed, 1000} = LiveClient.await_close(kept, 5_000), "#{change}"
         end
 
         assert_channels!(bearer)
@@ -602,7 +626,7 @@ defmodule MacusWeb.LiveSocketTest do
 
       trust!(context.state, %{"incus" => [context.other], "docker" => [context.docker]})
       removed_at = System.monotonic_time(:millisecond)
-      assert {:closed, 1008} = LiveClient.await_close(revoked, 5_000)
+      assert {:closed, 1000} = LiveClient.await_close(revoked, 5_000)
       elapsed = System.monotonic_time(:millisecond) - removed_at
       assert elapsed < 5_000, "closed after #{elapsed} ms"
       assert LiveClient.await_close(kept, 1_200) == :open

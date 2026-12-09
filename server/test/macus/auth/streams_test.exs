@@ -26,9 +26,12 @@ defmodule Macus.Auth.StreamsTest do
         if Keyword.get(opts, :trap, false), do: Process.flag(:trap_exit, true)
         {:ok, verified} = Bearer.verify(token)
 
+        register_opts = Keyword.take(opts, [:close])
+
         send(
           test,
-          {:registered, self(), Streams.register(verified.credential, verified.expires_at)}
+          {:registered, self(),
+           Streams.register(verified.credential, verified.expires_at, register_opts)}
         )
 
         hold()
@@ -183,6 +186,27 @@ defmodule Macus.Auth.StreamsTest do
     assert_receive {:DOWN, _, :process, ^pid, :killed}, 1_000
   end
 
+  test "a stream's close function replaces the exit signal", %{state: state} do
+    {token, record} = AuthFixtures.token!(["incus.read"])
+    AuthFixtures.store!(state, [record])
+    test = self()
+
+    # Closes the stream the way a `/live` socket's "disconnect" does.
+    closing = stream!(token, close: fn -> send(test, :closed) && :ok end)
+    # A close function that fails leaves the exit signal.
+    failing = stream!(token, close: fn -> raise "no pubsub" end)
+    refusing = stream!(token, close: fn -> {:error, :unavailable} end)
+    watcher = watcher!([closing, failing, refusing], grace_ms: 30)
+
+    AuthFixtures.store!(state, [])
+    assert Enum.sort(Watcher.check(watcher)) == Enum.sort([closing, failing, refusing])
+    assert_receive :closed
+    assert_receive {:DOWN, _, :process, ^failing, @revoked}
+    assert_receive {:DOWN, _, :process, ^refusing, @revoked}
+    # The stream did not close itself, so it is killed after the grace period.
+    assert_receive {:DOWN, _, :process, ^closing, :killed}, 1_000
+  end
+
   test "an unregistered or finished stream is not tracked", %{state: state} do
     {token, record} = AuthFixtures.token!(["incus.read"])
     AuthFixtures.store!(state, [record])
@@ -203,6 +227,7 @@ defmodule Macus.Auth.StreamsTest do
 
     assert Streams.register(:unknown, nil) == :error
     assert Streams.register({:bearer, "id", "verifier", ["incus.read"]}, "never") == :error
+    assert Streams.register(verified.credential, nil, close: :not_a_function) == :error
   end
 
   test "a timed watcher closes a revoked stream within its interval plus grace", %{state: state} do
