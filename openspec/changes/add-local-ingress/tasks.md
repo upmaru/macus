@@ -3,7 +3,7 @@
 ## 1. exOS service
 
 - [x] 1.1 Export the optional exOS NixOS module for stock Caddy. Configure an inactive service, private admin socket, dedicated identity, empty bootstrap config, and private persistent data. Exercise explicit start, stop and CA reuse in a NixOS fixture.
-- [ ] 1.2 Import the module into the LTS appliance with a persistent, mount-guarded state directory and storage lifecycle ordering. Validate the real exOS source pin, both channel evaluations, and a measured LTS candidate.
+- [x] 1.2 Import the module into the LTS appliance with a persistent, mount-guarded state directory and storage lifecycle ordering. Validate the real exOS source pin, both channel evaluations, and a measured LTS candidate.
 
 ## 2. Macus ingress
 
@@ -14,5 +14,5 @@
 
 ## 3. Hardware acceptance
 
-- [ ] 3.1 On authorized disposable exOS LTS state, verify disabled boot, two HTTPS routes through port 8444, trusted SNI host selection, LAN isolation, restart and CA continuity after an appliance root change.
-- [ ] 3.2 Verify that PostgreSQL reaches macOS through an Incus proxy device while ingress changes and stops. Clean up test resources and leave OrbStack untouched.
+- [x] 3.1 On authorized disposable exOS LTS state, verify disabled boot, two HTTPS routes through port 8444, trusted SNI host selection, LAN isolation, restart and CA continuity after an appliance root change.
+- [x] 3.2 Verify that PostgreSQL reaches macOS through an Incus proxy device while ingress changes and stops. Clean up test resources and leave OrbStack untouched.
