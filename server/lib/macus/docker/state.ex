@@ -17,6 +17,7 @@ defmodule Macus.Docker.State do
   malformed one is an error, never rewritten from scratch by a read.
   The optional `compose_placements` object stores owner-local placement by
   exact Compose project name. An absent field stays absent on ensure.
+  The optional `forward_ports` boolean defaults to false when absent.
   """
 
   alias Jason.OrderedObject
@@ -29,6 +30,7 @@ defmodule Macus.Docker.State do
 
   @type t :: %{
           optional(:compose_placements) => placements(),
+          optional(:forward_ports) => boolean(),
           enabled: boolean(),
           project: String.t(),
           instance: String.t(),
@@ -77,7 +79,8 @@ defmodule Macus.Docker.State do
            Map.get(document, "catalog_id"),
          fingerprint when is_nil(fingerprint) or is_binary(fingerprint) <-
            Map.get(document, "fingerprint"),
-         {:ok, record} <- read_placements(fields) do
+         {:ok, record} <- read_placements(fields),
+         {:ok, record} <- read_forwarding(fields, record) do
       {:ok,
        Map.merge(record, %{
          enabled: enabled,
@@ -92,6 +95,14 @@ defmodule Macus.Docker.State do
   end
 
   defp parse(_document), do: :error
+
+  defp read_forwarding(fields, record) do
+    case for({"forward_ports", value} <- fields, do: value) do
+      [] -> {:ok, record}
+      [value] when is_boolean(value) -> {:ok, Map.put(record, :forward_ports, value)}
+      _ -> :error
+    end
+  end
 
   # Read the ordered objects before converting them to maps, so a second
   # placement field or project key cannot override the first.
@@ -142,6 +153,7 @@ defmodule Macus.Docker.State do
     }
 
     with {:ok, document} <- put_placements(document, Map.fetch(record, :compose_placements)),
+         {:ok, document} <- put_forwarding(document, Map.fetch(record, :forward_ports)),
          {:ok, bytes} <- Jason.encode_to_iodata(document),
          data = [bytes, "\n"],
          true <- IO.iodata_length(data) <= @max_bytes,
@@ -166,4 +178,11 @@ defmodule Macus.Docker.State do
   end
 
   defp put_placements(_document, _placements), do: :error
+
+  defp put_forwarding(document, :error), do: {:ok, document}
+
+  defp put_forwarding(document, {:ok, value}) when is_boolean(value),
+    do: {:ok, Map.put(document, "forward_ports", value)}
+
+  defp put_forwarding(_document, _value), do: :error
 end

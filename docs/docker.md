@@ -57,8 +57,7 @@ Enroll before creating standalone native containers on a fresh state.
 The project keeps its placement across Macus restarts. The native engine
 uses Incus-managed IPv4 bridges and ACLs for project traffic, and stores
 native volumes in the guest ZFS pool. An unsupported create returns an
-error for that project. Published ports bind in the guest. macOS localhost
-forwarding is covered by the Docker published-ports work.
+error for that project. Native published ports bind inside the guest.
 
 ## Shares and published ports
 
@@ -68,8 +67,21 @@ configured shares. Both engines use the mapped guest path under
 `/mnt/tama-shares/<name>`, which is what `docker inspect` shows for the source.
 A read-only share remains read-only.
 
-Docker publishes `-p` ports inside the nested engine. Those ports are currently
-unavailable through macOS localhost.
+To also reach nested Docker services from the Mac, run
+`macus docker setup --forward-ports`. Macus mirrors running nested Docker
+IPv4 TCP publications made on `127.0.0.1` or `0.0.0.0` to the same port on
+macOS `127.0.0.1`. For example, a nested Compose mapping
+`127.0.0.1:55432:5432` makes PostgreSQL reachable on the Mac at
+`127.0.0.1:55432` when that port is free. Docker-assigned ephemeral ports
+use the number Docker reports. UDP, IPv6, other engine bind addresses and
+native Incus publications stay in the guest.
+
+`macus docker status` and `macus doctor` report listeners, unsupported
+bindings, and collisions. A port marked `conflict (port in use)` is already
+owned by a macOS process. The Docker publication remains active in the
+guest. Run `macus docker setup --no-forward-ports` to close the Macus
+listeners and their open relays while the containers keep running. Macus
+retains the preference across restarts and setup runs that omit both flags.
 
 ## Version pins and stream limits
 

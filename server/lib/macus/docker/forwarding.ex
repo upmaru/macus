@@ -1,0 +1,387 @@
+defmodule Macus.Docker.Forwarding do
+  @moduledoc """
+  Mirrors the managed nested engine's last confirmed TCP publications to
+  macOS IPv4 loopback. One process owns the sockets and decides admission.
+  Subscriptions, snapshots, acceptors and byte streams run independently.
+  """
+
+  use GenServer
+
+  alias Macus.Docker.Forwarding.{Relay, Source}
+
+  @loopback {127, 0, 0, 1}
+  @poll 5_000
+  @coalesce 100
+  @listener_limit 128
+  @session_limit 32
+  @per_port_limit 8
+  @socket_options [
+    :binary,
+    :inet,
+    ip: @loopback,
+    packet: :raw,
+    active: false,
+    exit_on_close: false,
+    # On macOS SO_REUSEADDR can shadow a running wildcard listener.
+    reuseaddr: false,
+    backlog: 16,
+    buffer: 16_384,
+    send_timeout: 30_000,
+    send_timeout_close: true
+  ]
+
+  def start_link(opts) do
+    {name, opts} = Keyword.pop(opts, :name, __MODULE__)
+    GenServer.start_link(__MODULE__, opts, name: name)
+  end
+
+  def status(server \\ __MODULE__) do
+    GenServer.call(server, :status)
+  catch
+    :exit, _ -> report("unavailable", "forwarding_not_running")
+  end
+
+  @doc "Closes stale listeners and sessions before rereading the persisted owner policy."
+  def invalidate(server \\ __MODULE__) do
+    GenServer.call(server, :invalidate)
+  catch
+    :exit, _ -> :ok
+  end
+
+  @impl true
+  def init(opts) do
+    Process.flag(:trap_exit, true)
+    send(self(), :poll)
+
+    {:ok,
+     %{
+       config: Keyword.fetch!(opts, :config),
+       source: Keyword.get(opts, :source, Source),
+       interval: Keyword.get(opts, :interval, @poll),
+       session_limit: Keyword.get(opts, :session_limit, @session_limit),
+       subscription: nil,
+       context: nil,
+       refresh: nil,
+       requested: nil,
+       pending: false,
+       listeners: %{},
+       sessions: %{},
+       unsupported: [],
+       status: report("disabled")
+     }}
+  end
+
+  @impl true
+  def handle_call(:status, _, state) do
+    rows =
+      for {port, listener} <- Enum.sort(state.listeners) do
+        %{port: port, status: listener.status}
+        |> put_reason(listener[:reason])
+        |> Map.put(:upstream_failures, listener.failures)
+      end
+
+    {:reply, %{state.status | listeners: rows, unsupported: state.unsupported}, state}
+  end
+
+  def handle_call(:invalidate, _, state) do
+    result = state |> reset() |> apply_policy()
+    {:reply, :ok, result}
+  end
+
+  def handle_call({:accept, port, ticket, socket}, {acceptor, _}, state) do
+    case state.listeners[port] do
+      %{acceptor: ^acceptor, ticket: ^ticket}
+      when map_size(state.sessions) < state.session_limit ->
+        admit(state, port, ticket, socket)
+
+      _ ->
+        {:reply, :reject, state}
+    end
+  end
+
+  @impl true
+  def handle_info(:poll, state) do
+    Process.send_after(self(), :poll, state.interval)
+    {:noreply, apply_policy(state)}
+  end
+
+  def handle_info({:event_ready, pid, context}, %{subscription: {pid, _}} = state) do
+    {:noreply, start_snapshot(%{state | context: context})}
+  end
+
+  def handle_info({:event_changed, pid}, %{subscription: {pid, flag}} = state) do
+    :atomics.put(flag, 1, 0)
+    {:noreply, request_snapshot(state)}
+  end
+
+  def handle_info({:event_error, pid, reason}, %{subscription: {pid, _}} = state) do
+    {:noreply, unavailable(state, reason)}
+  end
+
+  def handle_info({:snapshot_due, ref}, %{requested: ref} = state),
+    do: {:noreply, start_snapshot(%{state | requested: nil})}
+
+  def handle_info({:snapshot, pid, result}, %{refresh: pid} = state) do
+    state = %{state | refresh: nil}
+
+    case result do
+      {:ok, inventory} ->
+        next = reconcile(state, inventory)
+        {:noreply, if(next.pending, do: request_snapshot(%{next | pending: false}), else: next)}
+
+      {:error, reason} ->
+        {:noreply, unavailable(state, reason)}
+    end
+  end
+
+  def handle_info({:dial_failed, port, ticket}, state) do
+    listeners =
+      case state.listeners[port] do
+        %{ticket: ^ticket} = listener ->
+          Map.put(state.listeners, port, %{listener | failures: listener.failures + 1})
+
+        _ ->
+          state.listeners
+      end
+
+    {:noreply, %{state | listeners: listeners}}
+  end
+
+  def handle_info({:EXIT, pid, _}, %{subscription: {pid, _}} = state),
+    do: {:noreply, unavailable(state, :event_subscription_lost)}
+
+  def handle_info({:EXIT, pid, _}, %{refresh: pid} = state),
+    do: {:noreply, unavailable(state, :inventory_unavailable)}
+
+  def handle_info({:EXIT, pid, _}, state) do
+    case Map.pop(state.sessions, pid) do
+      {nil, _} ->
+        case Enum.find(state.listeners, fn {_, listener} -> listener[:acceptor] == pid end) do
+          {port, _} -> {:noreply, state |> remove_listener(port) |> request_snapshot()}
+          nil -> {:noreply, state}
+        end
+
+      {_, sessions} ->
+        {:noreply, %{state | sessions: sessions}}
+    end
+  end
+
+  def handle_info(_, state), do: {:noreply, state}
+
+  @impl true
+  def terminate(_, state), do: reset(state)
+
+  defp apply_policy(state) do
+    case state.source.policy(state.config) do
+      :enabled when state.subscription == nil -> start_subscription(state)
+      :enabled -> request_snapshot(state)
+      :disabled -> %{reset(state) | status: report("disabled")}
+      {:error, reason} -> unavailable(state, reason)
+    end
+  end
+
+  defp start_subscription(state) do
+    owner = self()
+    flag = :atomics.new(1, [])
+
+    pid =
+      spawn_link(fn ->
+        source = state.source
+
+        with {:ok, context} <- source.context(state.config) do
+          source.events(context, fn
+            :ready ->
+              send(owner, {:event_ready, self(), context})
+
+            :changed ->
+              if :atomics.exchange(flag, 1, 1) == 0,
+                do: send(owner, {:event_changed, self()})
+          end)
+        end
+        |> case do
+          {:error, reason} -> send(owner, {:event_error, self(), reason})
+          _ -> :ok
+        end
+      end)
+
+    status =
+      if state.status.state == "disabled",
+        do: report("unavailable", "checking_engine"),
+        else: state.status
+
+    %{state | subscription: {pid, flag}, status: status}
+  end
+
+  defp request_snapshot(%{context: nil} = state), do: state
+  defp request_snapshot(%{refresh: pid} = state) when is_pid(pid), do: %{state | pending: true}
+  defp request_snapshot(%{requested: ref} = state) when is_reference(ref), do: state
+
+  defp request_snapshot(state) do
+    ref = make_ref()
+    Process.send_after(self(), {:snapshot_due, ref}, @coalesce)
+    %{state | requested: ref}
+  end
+
+  defp start_snapshot(%{context: nil} = state), do: state
+
+  defp start_snapshot(state) do
+    owner = self()
+    %{source: source, config: config, context: %{identity: identity}} = state
+
+    pid =
+      spawn_link(fn ->
+        send(owner, {:snapshot, self(), source.snapshot(config, identity)})
+      end)
+
+    %{state | refresh: pid}
+  end
+
+  defp reconcile(state, %{ports: claims, unsupported: unsupported}) do
+    # Revoke stale sockets first, so a simultaneous replacement can bind its
+    # port in the same pass. An ambiguous claim cannot retain a prior relay.
+    state =
+      Enum.reduce(state.listeners, state, fn {port, listener}, acc ->
+        if Map.get(claims, port) == listener.claims, do: acc, else: remove_listener(acc, port)
+      end)
+
+    listening =
+      Enum.count(state.listeners, fn {_, listener} -> listener.status == "listening" end)
+
+    {state, _} =
+      Enum.reduce(Enum.sort(claims), {state, listening}, fn {port, mappings}, {acc, listening} ->
+        listener = acc.listeners[port]
+
+        if match?(%{status: "listening"}, listener) do
+          {acc, listening}
+        else
+          new = open(port, mappings, listening)
+          {%{acc | listeners: Map.put(acc.listeners, port, new)}, listening + opened(new)}
+        end
+      end)
+
+    %{state | unsupported: unsupported, status: report("ready")}
+  end
+
+  defp opened(%{status: "listening"}), do: 1
+  defp opened(_), do: 0
+
+  defp open(_port, [_, _ | _] = claims, _),
+    do: entry(claims, "conflict", "ambiguous_claim")
+
+  defp open(port, [claim], listening) when listening < @listener_limit do
+    case :gen_tcp.listen(port, @socket_options) do
+      {:ok, socket} ->
+        owner = self()
+        ticket = make_ref()
+        acceptor = spawn_link(fn -> accept(socket, owner, port, ticket) end)
+
+        Map.merge(entry([claim], "listening"), %{
+          socket: socket,
+          ticket: ticket,
+          acceptor: acceptor
+        })
+
+      {:error, :eaddrinuse} ->
+        entry([claim], "conflict", "port_in_use")
+
+      {:error, _} ->
+        entry([claim], "unavailable", "bind_failed")
+    end
+  end
+
+  defp open(_port, claims, _), do: entry(claims, "unavailable", "listener_limit")
+
+  defp entry(claims, status, reason \\ nil),
+    do: %{claims: claims, status: status, reason: reason, failures: 0}
+
+  defp accept(listener, owner, port, ticket) do
+    case :gen_tcp.accept(listener) do
+      {:ok, socket} ->
+        handoff(GenServer.call(owner, {:accept, port, ticket, socket}), socket)
+        accept(listener, owner, port, ticket)
+
+      {:error, _} ->
+        :ok
+    end
+  end
+
+  defp handoff({:ok, pid}, socket) do
+    case :gen_tcp.controlling_process(socket, pid) do
+      :ok -> send(pid, {:forward_socket, socket})
+      {:error, _} -> :gen_tcp.close(socket)
+    end
+  end
+
+  defp handoff(:reject, socket), do: :gen_tcp.close(socket)
+
+  defp admit(state, port, ticket, socket) do
+    if Enum.count(state.sessions, fn {_, {value, _}} -> value == port end) < @per_port_limit do
+      owner = self()
+      %{source: source, context: context} = state
+
+      pid =
+        spawn_link(fn ->
+          Relay.await_socket(source, context, port, fn ->
+            send(owner, {:dial_failed, port, ticket})
+          end)
+        end)
+
+      {:reply, {:ok, pid}, %{state | sessions: Map.put(state.sessions, pid, {port, socket})}}
+    else
+      {:reply, :reject, state}
+    end
+  end
+
+  defp remove_listener(state, port) do
+    {listener, listeners} = Map.pop(state.listeners, port)
+
+    if socket = listener[:socket] do
+      :gen_tcp.close(socket)
+      kill(listener.acceptor)
+    end
+
+    {revoked, kept} = Enum.split_with(state.sessions, fn {_, {value, _}} -> value == port end)
+
+    Enum.each(revoked, fn {pid, {_, socket}} ->
+      # This mapping was revoked. Abort the live connection so its stale
+      # bytes cannot drain and a replacement listener need not wait for it.
+      :inet.setopts(socket, linger: {true, 0})
+      :gen_tcp.close(socket)
+      kill(pid)
+    end)
+
+    %{state | listeners: listeners, sessions: Map.new(kept)}
+  end
+
+  defp unavailable(state, reason),
+    do: %{reset(state) | status: report("unavailable", to_string(reason))}
+
+  defp reset(state) do
+    case state.subscription do
+      {pid, _} -> kill(pid)
+      nil -> :ok
+    end
+
+    if state.refresh, do: kill(state.refresh)
+
+    state = Enum.reduce(Map.keys(state.listeners), state, &remove_listener(&2, &1))
+
+    %{
+      state
+      | subscription: nil,
+        context: nil,
+        refresh: nil,
+        requested: nil,
+        pending: false,
+        unsupported: []
+    }
+  end
+
+  defp kill(pid), do: Process.exit(pid, :kill)
+
+  defp report(status, reason \\ nil),
+    do: put_reason(%{state: status, listeners: [], unsupported: []}, reason)
+
+  defp put_reason(report, nil), do: report
+  defp put_reason(report, reason), do: Map.put(report, :reason, reason)
+end
