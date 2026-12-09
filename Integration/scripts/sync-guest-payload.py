@@ -15,6 +15,7 @@ FILES = (
     "bootstrap.sh",
     "verify-appliance-image.sh",
     "bridge.py",
+    "tama_ingress.py",
     "storage.sh",
     "incus-guard.sh",
     "tama-bootstrap.initd",

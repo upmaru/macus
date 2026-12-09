@@ -77,6 +77,35 @@ defmodule MacusWeb.RuntimeTest do
     {conn.status, Jason.decode!(conn.resp_body), conn}
   end
 
+  test "local HTTPS uses owner runtime scopes without a private lifecycle dispatch", context do
+    swift!(context, ok())
+    {:ok, state} = Macus.Configuration.new(context.state)
+    start_supervised!({Macus.Ingress.Supervisor, state: state, uid: context.uid})
+
+    assert {401, _, _} = call(:get, "/runtime/ingress", nil)
+    assert {403, _, _} = call(:get, "/runtime/ingress/ca", context.tokens.incus)
+    assert {403, _, _} = call(:put, "/runtime/ingress", context.tokens.read, "unread")
+
+    assert {200, %{"enabled" => false, "port" => 8444}, _} =
+             call(:get, "/runtime/ingress", context.tokens.read)
+
+    assert {400, _, _} =
+             call(:put, "/runtime/ingress", context.tokens.write, ~s({"enabled":true}))
+
+    assert {202, %{"enabled" => false}, _} =
+             call(
+               :put,
+               "/runtime/ingress",
+               context.tokens.write,
+               ~s({"enabled":false,"routes":[]})
+             )
+
+    assert {503, %{"error" => %{"code" => "ingress_unavailable"}}, _} =
+             call(:get, "/runtime/ingress/ca", context.tokens.read)
+
+    refute_received {:swift, _, _, _}
+  end
+
   test "public routes map to the private /v1/runtime routes", context do
     swift!(context, ok())
     %{read: read, write: write, admin: admin} = context.tokens

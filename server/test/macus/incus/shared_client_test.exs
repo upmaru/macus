@@ -139,10 +139,17 @@ defmodule Macus.Incus.SharedClientTest do
       raw_dials = for {file, source} <- sources, source =~ ":gen_tcp.connect", do: {file, source}
 
       assert http_clients == ["lib/macus/runtime/client.ex"]
-      assert [{"lib/macus/docker/forwarding/native.ex", port_relay}] = raw_dials
-      # The raw dial is the private Unix socket for the numeric port relay.
-      assert [_dial] = :binary.matches(port_relay, ":gen_tcp.connect")
-      assert port_relay =~ ~r/:gen_tcp\.connect\s*\(\s*\{:local,/
+
+      assert Enum.sort(Enum.map(raw_dials, &elem(&1, 0))) == [
+               "lib/macus/guest_loopback.ex",
+               "lib/macus/ingress/control.ex"
+             ]
+
+      # Raw dials are the fixed private Unix data and control sockets.
+      for {_, relay} <- raw_dials do
+        assert [_dial] = :binary.matches(relay, ":gen_tcp.connect")
+        assert relay =~ ~r/:gen_tcp\.connect\s*\(\s*\{:local,/
+      end
     end
   end
 

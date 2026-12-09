@@ -462,10 +462,17 @@ def run_or_exit(port, handler, ready=None):
         os._exit(1)
 
 
+def serve_ingress():
+    # This optional endpoint cannot bring down health or either existing relay.
+    from tama_ingress import CONTROL_PORT, control
+    serve(CONTROL_PORT, control)
+
+
 if __name__ == '__main__':
     threading.Thread(target=watch_incus_package, daemon=True).start()
     threading.Thread(target=run_or_exit, args=(RELAY_PORT, flow_relay, relay_ready),
                      daemon=True).start()
     # A failure specific to the optional port listener must not stop Incus or health.
     threading.Thread(target=serve, args=(PORT_RELAY_PORT, port_relay), daemon=True).start()
+    threading.Thread(target=serve_ingress, daemon=True).start()
     run_or_exit(8444, health)

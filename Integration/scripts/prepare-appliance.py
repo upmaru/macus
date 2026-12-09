@@ -50,6 +50,7 @@ seed.mkdir(exist_ok=True)
 (seed / 'meta-data').write_text(f'instance-id: {args.appliance_id}\nlocal-hostname: tama-incus\n')
 (seed / 'network-config').write_text('version: 1\nconfig:\n  - type: physical\n    name: eth0\n    subnets:\n      - type: dhcp\n')
 entries = [('bridge.py', '/usr/local/libexec/tama-bridge.py', '0755'),
+           ('tama_ingress.py', '/usr/local/libexec/tama_ingress.py', '0644'),
            ('storage.sh', '/usr/local/libexec/tama-storage.sh', '0755'),
            ('incus-guard.sh', '/usr/local/libexec/tama-incus-guard.sh', '0755'),
            ('bootstrap.sh', '/usr/local/libexec/tama-bootstrap.sh', '0755'),

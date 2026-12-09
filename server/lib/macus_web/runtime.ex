@@ -19,6 +19,8 @@ defmodule MacusWeb.Runtime do
   | `GET /runtime/backups` | `GET /v1/runtime/backups` | `runtime.read` |
   | `POST /runtime/backups/prune` | same | `runtime.delete` |
   | `POST /runtime/docker/compose/enroll` | Starts native Compose enrollment in the gateway | `runtime.write` |
+  | `GET /runtime/ingress`, `GET /runtime/ingress/ca` | Local HTTPS status and public CA | `runtime.read` |
+  | `PUT /runtime/ingress` | Replaces the owner's local HTTPS routes | `runtime.write` |
 
   Every request needs a Macus bearer credential (`Macus.Auth.Bearer`) of
   the runtime's owner and the route's scope, checked before the body is
@@ -75,6 +77,8 @@ defmodule MacusWeb.Runtime do
 
   alias Macus.Runtime.{Client, Error, Response}
   alias Macus.Docker.{Compose, Engine}
+  alias Macus.Ingress
+  alias Macus.Ingress.Routes
 
   @body_limit 1_048_576
   @reads ~w(status capabilities health config progress)
@@ -141,6 +145,10 @@ defmodule MacusWeb.Runtime do
   defp route("POST", ["docker", "compose", "enroll"]),
     do: {:ok, %{action: :enroll_compose, scope: "runtime.write"}}
 
+  defp route("GET", ["ingress"]), do: {:ok, %{action: :ingress_status, scope: "runtime.read"}}
+  defp route("GET", ["ingress", "ca"]), do: {:ok, %{action: :ingress_ca, scope: "runtime.read"}}
+  defp route("PUT", ["ingress"]), do: {:ok, %{action: :ingress_config, scope: "runtime.write"}}
+
   defp route(_method, path) do
     case allowed(path) do
       [] -> {:error, 404, "not_found", "No runtime route has this path."}
@@ -156,6 +164,8 @@ defmodule MacusWeb.Runtime do
   defp allowed(["backups"]), do: ["GET"]
   defp allowed(["backups", "prune"]), do: ["POST"]
   defp allowed(["docker", "compose", "enroll"]), do: ["POST"]
+  defp allowed(["ingress"]), do: ["GET", "PUT"]
+  defp allowed(["ingress", "ca"]), do: ["GET"]
   defp allowed(_path), do: []
 
   # Authentication: a bearer credential of the runtime's owner with the
@@ -193,6 +203,35 @@ defmodule MacusWeb.Runtime do
   end
 
   # Handling
+
+  defp handle(conn, %{action: :ingress_status}, _owner) do
+    with {:ok, conn} <- empty_or_ignored(conn) do
+      ingress_response(conn, {:ok, Ingress.status()}, 200)
+    end
+  catch
+    :exit, _ -> ingress_response(conn, {:error, :unavailable}, 200)
+  end
+
+  defp handle(conn, %{action: :ingress_ca}, owner) do
+    with {:ok, conn} <- empty_or_ignored(conn) do
+      ingress_response(conn, Ingress.certificate(owner.state, owner.uid), 200)
+    end
+  end
+
+  defp handle(conn, %{action: :ingress_config}, owner) do
+    with {:ok, conn, body} <- read(conn, Routes.limit()) do
+      case Routes.parse(body) do
+        {:ok, desired} ->
+          ingress_response(conn, Ingress.configure(desired, owner.authorization), 202)
+
+        {:error, _} ->
+          invalid(conn, "Use an enabled boolean and exact Macus HTTPS routes.")
+      end
+    end
+  catch
+    :exit, _ ->
+      error(conn, 503, "ingress_unconfirmed", "Ingress state could not be confirmed.", "unknown")
+  end
 
   defp handle(conn, %{action: :enroll_compose}, owner) do
     with {:ok, conn, body} <- read(conn) do
@@ -344,8 +383,45 @@ defmodule MacusWeb.Runtime do
     error(conn, status, code, message, outcome)
   end
 
-  defp read(conn) do
-    case read_body(conn, length: @body_limit, read_length: 65_536, read_timeout: 15_000) do
+  defp ingress_response(conn, {:ok, result}, status),
+    do: send_resp(conn, status, Jason.encode!(result))
+
+  defp ingress_response(conn, {:error, :publication_unconfirmed}, _status),
+    do:
+      error(
+        conn,
+        409,
+        "publication_unconfirmed",
+        "A route has no confirmed native TCP publication.",
+        "not_dispatched"
+      )
+
+  defp ingress_response(conn, {:error, :unauthorized}, _status),
+    do:
+      error(
+        conn,
+        401,
+        "unauthorized",
+        "The ingress credential is no longer valid.",
+        "not_dispatched"
+      )
+
+  defp ingress_response(conn, {:error, :unwritable}, _status),
+    do:
+      error(conn, 503, "ingress_unconfirmed", "Ingress state could not be confirmed.", "unknown")
+
+  defp ingress_response(conn, {:error, _}, _status),
+    do:
+      error(
+        conn,
+        503,
+        "ingress_unavailable",
+        "Local HTTPS ingress is unavailable.",
+        "not_dispatched"
+      )
+
+  defp read(conn, limit \\ @body_limit) do
+    case read_body(conn, length: limit, read_length: min(65_536, limit), read_timeout: 15_000) do
       {:ok, body, conn} ->
         {:ok, conn, body}
 
@@ -354,7 +430,7 @@ defmodule MacusWeb.Runtime do
           conn,
           413,
           "payload_too_large",
-          "Runtime request bodies are at most 1 MiB.",
+          body_limit_message(limit),
           "not_dispatched"
         )
 
@@ -368,6 +444,9 @@ defmodule MacusWeb.Runtime do
         )
     end
   end
+
+  defp body_limit_message(@body_limit), do: "Runtime request bodies are at most 1 MiB."
+  defp body_limit_message(limit), do: "This request body is at most #{limit} bytes."
 
   defp empty_or_ignored(conn) do
     case read(conn) do

@@ -792,6 +792,11 @@ public actor RuntimeService {
     try await openClientStream(port: GuestPortRelay.port, unavailable: "Guest ports are not ready")
   }
 
+  func openIngressStream() async throws -> GuestStream {
+    try await openClientStream(
+      port: GuestIngressControl.port, unavailable: "Guest ingress is not ready")
+  }
+
   private func openClientStream(port: UInt32, unavailable: String) async throws -> GuestStream {
     guard state == .ready else { throw RuntimeError(.unavailable, unavailable) }
     guard !clientsClosed else { throw Self.closedToClients }
@@ -802,8 +807,10 @@ public actor RuntimeService {
       await stream.release()
       throw Self.closedToClients
     }
-    // A port request can outlive the VM generation while its vsock connect is pending.
-    if port == GuestPortRelay.port, state != .ready || generation != openedGeneration {
+    // A private request can outlive the VM generation while its vsock connect is pending.
+    if port == GuestPortRelay.port || port == GuestIngressControl.port,
+      state != .ready || generation != openedGeneration
+    {
       stream.socket.shutdown()
       await stream.release()
       throw RuntimeError(.unavailable, unavailable)

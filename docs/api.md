@@ -46,8 +46,21 @@ The Macus server (see [the Macus server](server.md)) publishes the runtime API o
 | GET | `/runtime/backups` | `GET /v1/runtime/backups` | `runtime.read` | None |
 | POST | `/runtime/backups/prune` | `POST /v1/runtime/backups/prune` with `{"confirm":true}` | `runtime.delete` | `{"backup_id":"20261124T120000Z-0a1b2c3d","confirm":"prune-backup"}` |
 | POST | `/runtime/docker/compose/enroll` | Handled by the gateway | `runtime.write` | `{}` or `{"prefix":"myapp"}` |
+| GET | `/runtime/ingress` | Handled by the gateway | `runtime.read` | None |
+| PUT | `/runtime/ingress` | Handled by the gateway | `runtime.write` | Local ingress configuration |
+| GET | `/runtime/ingress/ca` | Handled by the gateway | `runtime.read` | None |
 
 An enrollment success returns `{"project":NAME}` with the newly reserved name. Macus saves the project's native placement before returning the name.
+
+Local ingress is opt-in. An ingress configuration contains `enabled` and
+`routes`. Each route has an exact `host` under `macus.internal`, the full
+native Docker `container_id`, and the published guest TCP `port`. A successful
+PUT returns 202 after saving the configuration. GET reports the listener on
+`127.0.0.1:8444`, its state, and route names with missing publications.
+GET `/runtime/ingress/ca` returns the public local CA as `{"pem":...}` when
+the exOS service has a certificate. With the CA in a local file, test a name
+before Macus DNS is available with
+`curl --cacert root.pem --resolve app.macus.internal:8444:127.0.0.1 https://app.macus.internal:8444/`.
 
 The gateway reads each body itself, at most 1 MiB (413 beyond that); no global parser runs on `/runtime`, `/1.0` or `/mcp`. `create` and `PUT config` need a complete schema 1 configuration object with exactly the fields below (`seed_path` optional, shares with `name`, `path` and optional `read_only`); a missing, unknown or mistyped field is a 400 `invalid_configuration` before dispatch, and the original bytes are forwarded so Swift applies its own range, path and state validation. A start budget is forwarded unchanged and the gateway's deadline covers it. Destructive requests need the confirm tokens shown; anything else is a 400 `confirmation_required` before dispatch. Upgrade, backup and staging IDs must have the form `YYYYMMDDTHHMMSSZ-` followed by 8 lowercase hex digits; anything else is a 400 before dispatch. `upgrade` names an upgrade the local client staged inside the state directory, so it is useful only to a client on the same host. `backups/prune` without `confirm` is forwarded as `{"confirm":false}`: Swift removes nothing and its 400 names the backups that depend on that one.
 

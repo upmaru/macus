@@ -42,6 +42,7 @@ public struct RuntimePaths: Sendable {
   public var controlSocket: URL { directory.appendingPathComponent("runtime.sock") }
   public var incusSocket: URL { directory.appendingPathComponent("incus.sock") }
   var portsSocket: URL { directory.appendingPathComponent("ports.sock") }
+  var ingressSocket: URL { directory.appendingPathComponent("ingress.sock") }
 
   public func prepare() throws {
     guard directory.isFileURL else {

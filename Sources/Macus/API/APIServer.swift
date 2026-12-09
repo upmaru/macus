@@ -6,6 +6,7 @@ public final class APIServer {
   private let control: UnixListener
   private let incus: UnixListener
   private let ports: UnixListener?
+  private let ingress: UnixListener?
   public convenience init(service: RuntimeService, paths: RuntimePaths) throws {
     try self.init(service: service, paths: paths, eventsKeepAlive: .seconds(30))
   }
@@ -48,10 +49,20 @@ public final class APIServer {
       let logger = Logger(subsystem: "com.upmaru.macus", category: "unix")
       logger.warning("Cannot serve private guest ports: \(error.localizedDescription)")
     }
+    do {
+      ingress = try UnixListener(path: paths.ingressSocket) { socket in
+        await GuestIngressControl.serve(socket) { try await service.openIngressStream() }
+      }
+    } catch {
+      ingress = nil
+      let logger = Logger(subsystem: "com.upmaru.macus", category: "unix")
+      logger.warning("Cannot serve private guest ingress: \(error.localizedDescription)")
+    }
   }
   public func stop() {
     control.stop()
     incus.stop()
     ports?.stop()
+    ingress?.stop()
   }
 }
