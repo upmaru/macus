@@ -17,6 +17,7 @@ defmodule MacusWeb.Endpoint do
     websocket: [
       connect_info: [:peer_data],
       check_origin: {MacusWeb.LiveSocket, :origin?, []},
+      error_handler: {MacusWeb.LiveSocket, :refused, []},
       max_frame_size: 65_536,
       timeout: 60_000
     ],
