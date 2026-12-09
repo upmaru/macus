@@ -12,14 +12,20 @@ defmodule MacusWeb.DockerEngine do
   answers 200 with `project`, `instance`, `minimum`, `maximum` and
   `outdated`, or a JSON error: 503 `unavailable` (no measured engine image,
   or Docker not served because the gateway is on `ssl`), 503
-  `runtime_not_ready`, or 502 for an engine failure. Nothing is retried.
+  `runtime_not_ready`, or 502 for an engine failure. The owner-local CLI can
+  set `forward_ports` explicitly and sees the forwarding status. Disabling
+  forwarding only updates the owner preference and closes the local mirrors.
   """
 
   @behaviour Plug
 
   import Plug.Conn
 
-  alias Macus.Docker.{Engine, EngineCatalog, Readiness, State}
+  alias Jason.OrderedObject
+  alias Macus.Docker.{Engine, EngineCatalog, Forwarding, Readiness, State}
+
+  @local_principal "macus-local-cli"
+  @body_limit 1_024
 
   @impl true
   def init(opts), do: opts
@@ -59,46 +65,28 @@ defmodule MacusWeb.DockerEngine do
           {:error, 503, "unavailable", "The request cannot be tracked for revocation."}
 
         true ->
-          {:ok, %{state: state, uid: uid}}
+          authorization = Map.take(verified, [:credential, :expires_at, :scopes])
+
+          {:ok,
+           %{
+             state: state,
+             uid: uid,
+             local?: verified.principal == @local_principal,
+             authorization: authorization
+           }}
       end
     else
       _ -> {:error, 401, "unauthorized", "A valid Macus bearer credential is required."}
     end
   end
 
-  defp handle(%{method: "POST"} = conn, _owner) do
-    if Macus.Docker.serving?() do
-      case Engine.ensure() do
-        {:ok, status} ->
-          send_resp(conn, 200, Jason.encode!(status))
-
-        {:error, :unavailable} ->
-          error(
-            conn,
-            503,
-            "unavailable",
-            "No measured Docker engine image is pinned in this release."
-          )
-
-        {:error, :runtime_not_ready} ->
-          error(conn, 503, "runtime_not_ready", "The runtime is not ready; run macus start.")
-
-        {:error, reason} when reason in [:native_engine_not_ready, :native_shim_unavailable] ->
-          error(conn, 503, Atom.to_string(reason), Macus.Docker.describe(reason))
-
-        {:error, :uncertain} ->
-          error(
-            conn,
-            503,
-            "uncertain",
-            "Incus did not confirm the last change; run the setup again to reconcile it."
-          )
-
-        {:error, reason} ->
-          error(conn, 502, "engine_failed", "The engine could not be ensured: #{inspect(reason)}")
-      end
+  defp handle(%{method: "POST"} = conn, owner) do
+    with {:ok, conn, preference} <- preference(conn),
+         :ok <- authorize_preference(preference, owner) do
+      ensure(conn, owner, preference)
     else
-      not_served(conn)
+      {:error, conn, status, code, message} -> error(conn, status, code, message)
+      {:error, status, code, message} -> error(conn, status, code, message)
     end
   catch
     :exit, _ -> error(conn, 503, "unavailable", "Docker is unavailable on this server.")
@@ -141,10 +129,96 @@ defmodule MacusWeb.DockerEngine do
           _ -> engine
         end
 
-      send_resp(conn, 200, Jason.encode!(%{"docker" => record, "engine" => engine}))
+      respond(conn, %{"docker" => record, "engine" => engine}, owner)
     else
       not_served(conn)
     end
+  end
+
+  defp ensure(conn, owner, preference) do
+    if preference == false or Macus.Docker.serving?() do
+      case ensure_engine(preference, owner) do
+        {:ok, status} ->
+          respond(conn, status, owner)
+
+        {:error, :unauthorized} ->
+          error(conn, 403, "forbidden", "The Docker forwarding credential is no longer valid.")
+
+        {:error, :busy} ->
+          error(conn, 503, "unavailable", "The Docker forwarding request expired before setup.")
+
+        {:error, :unavailable} ->
+          error(
+            conn,
+            503,
+            "unavailable",
+            "No measured Docker engine image is pinned in this release."
+          )
+
+        {:error, :runtime_not_ready} ->
+          error(conn, 503, "runtime_not_ready", "The runtime is not ready; run macus start.")
+
+        {:error, reason} when reason in [:native_engine_not_ready, :native_shim_unavailable] ->
+          error(conn, 503, Atom.to_string(reason), Macus.Docker.describe(reason))
+
+        {:error, :uncertain} ->
+          error(
+            conn,
+            503,
+            "uncertain",
+            "Incus did not confirm the last change; run the setup again to reconcile it."
+          )
+
+        {:error, reason} ->
+          error(conn, 502, "engine_failed", "The engine could not be ensured: #{inspect(reason)}")
+      end
+    else
+      not_served(conn)
+    end
+  end
+
+  defp ensure_engine(nil, _owner), do: Engine.ensure()
+
+  defp ensure_engine(preference, owner),
+    do: Engine.ensure_forwarding(preference, owner.authorization)
+
+  defp authorize_preference(nil, _owner), do: :ok
+  defp authorize_preference(_, %{local?: true}), do: :ok
+
+  defp authorize_preference(_, _owner),
+    do: {:error, 403, "forbidden", "Docker forwarding requires the owner-local CLI credential."}
+
+  defp preference(conn) do
+    case read_body(conn, length: @body_limit, read_length: @body_limit, read_timeout: 5_000) do
+      {:ok, "", conn} ->
+        {:ok, conn, nil}
+
+      {:ok, body, conn} when byte_size(body) <= @body_limit ->
+        case Jason.decode(body, objects: :ordered_objects) do
+          {:ok, %OrderedObject{values: []}} ->
+            {:ok, conn, nil}
+
+          {:ok, %OrderedObject{values: [{"forward_ports", preference}]}}
+          when is_boolean(preference) ->
+            {:ok, conn, preference}
+
+          _ ->
+            {:error, conn, 400, "invalid_request", "Expected a boolean forward_ports field."}
+        end
+
+      {status, _, conn} when status in [:ok, :more] ->
+        {:error, conn, 413, "request_too_large", "The Docker setup body is too large."}
+
+      {:error, _} ->
+        {:error, conn, 400, "invalid_request", "The Docker setup body could not be read."}
+    end
+  end
+
+  defp respond(conn, document, owner) do
+    document =
+      if owner.local?, do: Map.put(document, "forwarding", Forwarding.status()), else: document
+
+    send_resp(conn, 200, Jason.encode!(document))
   end
 
   defp not_served(conn),

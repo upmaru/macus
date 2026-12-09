@@ -23,6 +23,10 @@ relay_ready = threading.Event()
 # flight: a sender has at most WINDOW unacknowledged payload bytes, and a receiver grants
 # credit only after writing bytes to its local peer.
 RELAY_PORT = 8443
+PORT_RELAY_PORT = 8445
+PORT_RELAY_TIMEOUT = 2
+PORT_RELAY_REQUEST = struct.Struct('>H')
+PORT_RELAY_ACK = b'\0'
 FLOW_VERSION = 1
 WINDOW = 262144
 MAX_PAYLOAD = 65536
@@ -191,7 +195,7 @@ def frame(kind, payload=b''):
 
 
 class FlowConnection:
-    """One framed vsock stream relayed to one Incus Unix socket connection."""
+    """One framed vsock stream relayed to a connected local stream."""
 
     def __init__(self, vsock, incus):
         self.vsock = vsock
@@ -358,6 +362,28 @@ def flow_relay(client):
         FlowConnection(client, incus).run()
 
 
+def port_relay(client):
+    client.settimeout(PORT_RELAY_TIMEOUT)
+    request = bytearray()
+    while len(request) < PORT_RELAY_REQUEST.size:
+        data = client.recv(PORT_RELAY_REQUEST.size - len(request))
+        if not data:
+            return
+        request.extend(data)
+    port, = PORT_RELAY_REQUEST.unpack(request)
+    if port == 0:
+        client.sendall(PORT_RELAY_ACK)
+        return
+
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as peer:
+        peer.settimeout(PORT_RELAY_TIMEOUT)
+        peer.connect(('127.0.0.1', port))
+        client.sendall(PORT_RELAY_ACK)
+        peer.settimeout(None)
+        client.settimeout(None)
+        FlowConnection(client, peer).run()
+
+
 def health(client):
     client.settimeout(3)
     request = bytearray()
@@ -440,4 +466,6 @@ if __name__ == '__main__':
     threading.Thread(target=watch_incus_package, daemon=True).start()
     threading.Thread(target=run_or_exit, args=(RELAY_PORT, flow_relay, relay_ready),
                      daemon=True).start()
+    # A failure specific to the optional port listener must not stop Incus or health.
+    threading.Thread(target=serve, args=(PORT_RELAY_PORT, port_relay), daemon=True).start()
     run_or_exit(8444, health)

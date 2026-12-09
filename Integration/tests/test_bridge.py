@@ -163,6 +163,89 @@ def read_all(sock):
         data.extend(chunk)
 
 
+class PortRelayTests(unittest.TestCase):
+    def test_dedicated_listener_only_dispatches_the_host_cid(self):
+        listener = mock.MagicMock()
+        listener.__enter__.return_value = listener
+        unrelated, host = mock.Mock(), mock.Mock()
+        listener.accept.side_effect = [(unrelated, (3, 8000)), (host, (2, 8000)),
+                                       OSError(errno.EINVAL, 'fatal')]
+        with mock.patch.object(bridge.socket, 'AF_VSOCK', 40, create=True), \
+                mock.patch.object(bridge.socket, 'VMADDR_CID_ANY', -1, create=True), \
+                mock.patch.object(bridge.socket, 'socket', return_value=listener), \
+                mock.patch.object(bridge.concurrent.futures, 'ThreadPoolExecutor') as workers:
+            with self.assertRaises(OSError):
+                bridge.serve(bridge.PORT_RELAY_PORT, bridge.port_relay)
+        listener.bind.assert_called_once_with((-1, 8445))
+        unrelated.close.assert_called_once_with()
+        dispatch, client = workers.return_value.submit.call_args.args
+        self.assertTrue(callable(dispatch))
+        self.assertIs(client, host)
+        workers.return_value.submit.assert_called_once()
+
+    def test_ipv4_loopback_relay_acknowledges_then_preserves_binary_and_half_close(self):
+        host, vsock = socket.socketpair()
+        self.addCleanup(host.close)
+        self.addCleanup(vsock.close)
+        host.settimeout(5)
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as listener:
+            listener.bind(('127.0.0.1', 0))
+            listener.listen(1)
+            listener.settimeout(5)
+            worker = threading.Thread(target=bridge.port_relay, args=(vsock,), daemon=True)
+            worker.start()
+            request = b'client\0bytes'
+            frames = bridge.frame(bridge.DATA, request) + bridge.frame(bridge.END)
+            host.sendall(bridge.PORT_RELAY_REQUEST.pack(listener.getsockname()[1]) + frames)
+            self.assertEqual(host.recv(1), b'\0')
+            peer = HostPeer(host)
+            local, address = listener.accept()
+            with local:
+                local.settimeout(5)
+                self.assertEqual(address[0], '127.0.0.1')
+                self.assertEqual(read_all(local), request)
+                response = b'guest\0bytes'
+                local.sendall(response)
+                local.shutdown(socket.SHUT_WR)
+                received = bytearray()
+                while True:
+                    kind, payload = peer.read_frame()
+                    if kind == bridge.END:
+                        break
+                    if kind == bridge.DATA:
+                        received.extend(payload)
+                        peer.credit(len(payload))
+                self.assertEqual(received, response)
+            host.shutdown(socket.SHUT_WR)
+            worker.join(5)
+            self.assertFalse(worker.is_alive())
+
+    def test_probe_acknowledges_without_dialing_and_partial_port_is_refused(self):
+        for chunks, expected in (([b'\0', b'\0'], b'\0'), ([b'\x12', b''], None)):
+            with self.subTest(chunks=chunks, expected=expected):
+                client = mock.Mock()
+                client.recv.side_effect = chunks
+                with mock.patch.object(bridge.socket, 'socket') as dial:
+                    bridge.port_relay(client)
+                dial.assert_not_called()
+                if expected is None:
+                    client.sendall.assert_not_called()
+                else:
+                    client.sendall.assert_called_once_with(expected)
+                self.assertEqual([call.args for call in client.recv.call_args_list], [(2,), (1,)])
+
+    def test_refused_numeric_loopback_target_does_not_acknowledge(self):
+        client = mock.Mock()
+        client.recv.side_effect = [b'\xff', b'\xff']
+        with mock.patch.object(bridge.socket, 'socket') as dial:
+            dial.return_value.__enter__.return_value.connect.side_effect = ConnectionRefusedError
+            with self.assertRaises(ConnectionRefusedError):
+                bridge.port_relay(client)
+            dial.assert_called_once_with(socket.AF_INET, socket.SOCK_STREAM)
+            dial.return_value.__enter__.return_value.connect.assert_called_once_with(('127.0.0.1', 65535))
+        client.sendall.assert_not_called()
+
+
 class FlowRelayTests(unittest.TestCase):
     def setUp(self):
         self.host, vsock = socket.socketpair()

@@ -192,13 +192,13 @@ defmodule Macus.Docker do
   end
 
   def select_engine(
-        %Context{target: %Target{native: %Native.Target{}}},
+        %Context{target: %Target{native: %Native.Target{} = target}},
         %{route: %{"path" => "/containers/create"}, body: body} = request
       )
       when is_map(body) do
     with false <- compose?(body),
          false <- Map.has_key?(URI.decode_query(Map.get(request, :query, "")), "platform"),
-         :ok <- Native.eligibility(body) do
+         :ok <- Native.eligibility(body, target) do
       :native
     else
       _ -> :nested
@@ -206,6 +206,9 @@ defmodule Macus.Docker do
   end
 
   def select_engine(_context, _request), do: :nested
+
+  @impl true
+  def ports_changed(_context, _id, _ports), do: Macus.Docker.Forwarding.native_changed()
 
   # The library and dockerd match body field names case-insensitively.
   defp compose?(body) do

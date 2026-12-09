@@ -47,7 +47,7 @@ defmodule Macus.Docker.EngineCatalog do
     :lock_sha256,
     :build
   ]
-  defstruct @enforce_keys
+  defstruct @enforce_keys ++ [loopback_tcp: false]
 
   @type t :: %__MODULE__{
           id: String.t(),
@@ -58,6 +58,7 @@ defmodule Macus.Docker.EngineCatalog do
           docker_version: String.t(),
           helper_path: String.t(),
           helper_sha256: String.t(),
+          loopback_tcp: boolean(),
           lock_sha256: String.t(),
           build: %{commit: String.t(), workflow_run_url: String.t(), attestation_url: String.t()}
         }
@@ -107,13 +108,16 @@ defmodule Macus.Docker.EngineCatalog do
   # well-formed entry without real measurements is unmeasured.
   defp shape(entry) do
     with true <- exact?(entry, @keys),
-         true <- exact?(entry["helper"], @helper_keys),
+         helper = entry["helper"],
+         true <- is_map(helper) and exact?(Map.delete(helper, "loopback_tcp"), @helper_keys),
+         true <- is_boolean(Map.get(helper, "loopback_tcp", false)),
          true <- exact?(entry["build"], @build_keys),
          1 <- entry["schema_version"],
          true <- is_integer(entry["archive_bytes"]),
          true <-
            Enum.all?(@keys -- ~w(schema_version archive_bytes helper build), &string?(entry[&1])),
-         true <- Enum.all?(Map.values(entry["helper"]) ++ Map.values(entry["build"]), &string?/1) do
+         true <- Enum.all?(Map.take(helper, @helper_keys) |> Map.values(), &string?/1),
+         true <- Enum.all?(Map.values(entry["build"]), &string?/1) do
       :ok
     else
       _ -> {:error, :malformed}
@@ -158,6 +162,7 @@ defmodule Macus.Docker.EngineCatalog do
          docker_version: entry["docker_version"],
          helper_path: helper["install_path"],
          helper_sha256: helper["sha256"],
+         loopback_tcp: Map.get(helper, "loopback_tcp", false),
          lock_sha256: entry["lock_sha256"],
          build: %{
            commit: build["commit"],

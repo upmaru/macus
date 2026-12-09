@@ -121,7 +121,8 @@ extension BootstrapStore {
       }
     }
     let paths = RuntimePaths(directory: directory)
-    for endpoint in [paths.controlSocket, paths.incusSocket] where endpoint.path.utf8.count >= 104 {
+    for endpoint in [paths.controlSocket, paths.incusSocket, paths.portsSocket]
+    where endpoint.path.utf8.count >= 104 {
       throw RuntimeError(
         .invalidConfiguration,
         "Unix socket path exceeds 103 bytes; choose a shorter state directory"
