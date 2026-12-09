@@ -115,11 +115,22 @@ defmodule Macus.Live.ObserverTest do
 
     send(first, :leave)
     assert_receive {:left, ^first}
-    # A subscriber that exits counts as leaving.
+    # While one subscriber remains, the grace period has not started.
+    assert eventually(fn -> map_size(:sys.get_state(observer).subscribers) == 1 end)
+    assert :sys.get_state(observer).idle == nil
+
+    # A subscriber that exits counts as leaving. The observer starts the
+    # grace period when it sees the exit, after this instant, and a timer
+    # never fires early, so the stop comes at least `grace` later however
+    # late this process is scheduled.
+    left_at = System.monotonic_time()
     Process.exit(second, :kill)
 
-    refute_receive {:source_stopped, _}, 100
-    assert_receive {:source_stopped, _}, 500
+    assert_receive {:source_stopped, _}, 1_000
+
+    assert System.monotonic_time() - left_at >=
+             System.convert_time_unit(opts[:grace], :millisecond, :native)
+
     assert_receive {:DOWN, ^ref, :process, ^observer, :normal}
     # The registry drops the name once it sees the exit too.
     assert eventually(fn -> Observers.whereis(Source, context.key) == nil end)
