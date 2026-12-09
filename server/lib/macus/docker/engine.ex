@@ -286,6 +286,7 @@ defmodule Macus.Docker.Engine do
            |> nested_error(),
          :ok <- align_devices(target, spec.devices),
          {:ok, native} <- Native.ensure(base, config[:native_template]),
+         native <- Native.qualify_ports(base, native, shares, :enable),
          fingerprint = fingerprint(existing, record, catalog),
          ensured = %{
            enabled: true,
@@ -347,6 +348,7 @@ defmodule Macus.Docker.Engine do
          {:ok, shares} <- shares(config),
          {:ok, native} <-
            Native.observe(Incus.with_context(base, lifetime), config[:native_template]),
+         native <- Native.qualify_ports(Incus.with_context(base, lifetime), native, shares, :observe),
          {:ok, native} <- observe_compose(%{scoped | native: native}, shares, record) do
       {:ok, snapshot(config, %{target | native: native}, range, shares, record)}
     end
@@ -407,6 +409,26 @@ defmodule Macus.Docker.Engine do
   end
 
   # --- Backend --------------------------------------------------------------
+
+  @doc false
+  def native_forwarding_context(config, deadline) do
+    path = Configuration.ports_socket(config.state)
+    remaining = deadline - System.monotonic_time(:millisecond)
+
+    with true <- remaining > 0,
+         :ok <- Macus.PrivatePath.private_entry(path, config.uid, :socket),
+         {:ok, base} <- connect(config),
+         scoped = Incus.with_context(base, RequestContext.new!(timeout: remaining)),
+         {:ok, shares} <- shares(config),
+         {:ok, %Opsmaru.Containers.Native.Target{} = native} <-
+           Native.observe(scoped, config[:native_template]),
+         native <- Native.qualify_ports(scoped, native, shares, :observe),
+         true <- Opsmaru.Containers.Native.Target.published_ports?(native) do
+      {:ok, %{target: %{target(base) | native: native}, socket: path}}
+    else
+      _ -> {:error, :native_forwarding_unavailable}
+    end
+  end
 
   @doc false
   def forwarding_context(config, stream_timeout) do
