@@ -58,10 +58,13 @@ defmodule Macus.Live.Instance do
   closed; the reader ends by itself if the observer exits without stopping
   it.
 
-  The exec's streams have a lifetime (default one hour). A little before it
-  ends the reader ends that exec and the source starts the next one, keeping
-  the last snapshot current meanwhile: a planned renewal is not reported as
-  an outage.
+  The exec's streams have a lifetime (default one hour). Before it ends
+  (`Macus.Live.renew_at/2`: 60 s, or half a shorter lifetime, measured from
+  before the exec opens) the reader signals that exec to end and the source
+  starts the next one, keeping the last snapshot current meanwhile: a
+  planned renewal is not reported as an outage. The margin is how late a
+  stalled reader can be and still signal the exec, since only the control
+  channel can, and it ends with the lifetime.
 
   Configuration: `config :macus, Macus.Live.Instance, settle_ms: 1_000,
   stream_ms: 3_600_000`.
@@ -74,6 +77,8 @@ defmodule Macus.Live.Instance do
   alias Macus.Live.Subscription
   alias Opsmaru.Incus
   alias Opsmaru.Incus.{Error, Session}
+
+  require Logger
 
   @principal "macus-live-instance"
   @settle_ms 1_000
@@ -320,11 +325,12 @@ defmodule Macus.Live.Instance do
     # the exec, when the observer exits, even without `terminate`.
     watch = Process.monitor(observer)
 
-    # Renewed a little before the streams' own lifetime ends them.
-    renew_at = now() + stream_ms - min(div(stream_ms, 10), 60_000)
-
     with {:ok, client} <- Live.incus_client(@principal, stream_timeout: stream_ms),
+         # Measured from before the exec's channels open, the control channel
+         # first: the renewal signals through it before its lifetime ends it.
+         opened_at = now(),
          {:ok, session} <- Session.exec(Incus.project(client, project), name, exec_body()) do
+      renew_at = Live.renew_at(opened_at, stream_ms)
       Session.close_input(session)
 
       output(session, %{
@@ -391,7 +397,11 @@ defmodule Macus.Live.Instance do
   end
 
   defp finish(session, reason) do
-    Session.signal(session, 9)
+    with {:error, %Error{kind: kind}} <- Session.signal(session, 9) do
+      # Its control channel had ended: the exec may outlive its streams.
+      Logger.warning("Live instance exec could not be signalled to end (#{kind})")
+    end
+
     Session.close(session)
     exit({:shutdown, reason})
   end

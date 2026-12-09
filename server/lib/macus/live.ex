@@ -137,6 +137,19 @@ defmodule Macus.Live do
     Macus.MCP.IncusHost.client(caller, opts)
   end
 
+  @doc """
+  When a reader renews streams with lifetime `stream_ms` that opened no
+  earlier than `opened_at` (monotonic milliseconds): half the lifetime, at
+  most 60 s, before it ends.
+
+  The streams end themselves at their lifetime, and an exec can be signalled
+  to end only through its control stream, so that margin is how late a
+  stalled reader can be and still end what it holds before its lifetime does.
+  """
+  @spec renew_at(integer(), pos_integer()) :: integer()
+  def renew_at(opened_at, stream_ms),
+    do: opened_at + stream_ms - min(div(stream_ms, 2), 60_000)
+
   @doc "The most sockets open at once."
   @spec max_sockets() :: pos_integer()
   def max_sockets do

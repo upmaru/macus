@@ -46,7 +46,8 @@ defmodule Macus.Live.Instances do
   (`incus_unreachable`) and the observer backs off.
 
   The subscription is renewed before its stream lifetime (default one hour)
-  ends, and after the event queue overflows. Both list everything again and
+  ends (`Macus.Live.renew_at/2`, measured from before it opens), and after
+  the event queue overflows. Both list everything again and
   keep the topic available meanwhile.
 
   Configuration: `config :macus, Macus.Live.Instances, settle_ms: 1_000,
@@ -263,12 +264,13 @@ defmodule Macus.Live.Instances do
     watch = Process.monitor(observer)
 
     with {:ok, client} <- Live.incus_client(@principal, stream_timeout: stream_ms),
+         # Measured from before the subscription opens, not after the list:
+         # a slow list must not carry the renewal past the stream's lifetime.
+         opened_at = now(),
          {:ok, channel} <- Events.subscribe(client, all_projects: true, types: ["lifecycle"]),
          {:ok, instances} <- list(client) do
       send(observer, {__MODULE__, tag, :listed, client, instances})
-      # Renewed a little before the stream's own lifetime ends it.
-      renew_at = now() + stream_ms - min(div(stream_ms, 10), 60_000)
-      events(channel, {observer, watch}, tag, renew_at)
+      events(channel, {observer, watch}, tag, Live.renew_at(opened_at, stream_ms))
     else
       _ -> exit({:shutdown, :failed})
     end

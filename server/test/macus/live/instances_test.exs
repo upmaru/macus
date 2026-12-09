@@ -70,7 +70,7 @@ defmodule Macus.Live.InstancesTest do
       restore(Source, env)
     end)
 
-    {:ok, backend} = Agent.start_link(fn -> %{instances: @instances, fail: false} end)
+    {:ok, backend} = Agent.start_link(fn -> %{instances: @instances, fail: false, list_ms: 0} end)
 
     IncusBackend.start!(Macus.Configuration.incus_socket(state), self(),
       extensions: ["instance_all_projects", "resources"],
@@ -87,7 +87,8 @@ defmodule Macus.Live.InstancesTest do
   def ready?, do: true
 
   defp script(backend, %{method: "GET", path: "/1.0/instances", qs: qs}) do
-    %{instances: instances, fail: fail} = Agent.get(backend, & &1)
+    %{instances: instances, fail: fail, list_ms: list_ms} = Agent.get(backend, & &1)
+    Process.sleep(list_ms)
 
     cond do
       fail -> {:error, 503, "Incus is closed to clients"}
@@ -382,6 +383,21 @@ defmodule Macus.Live.InstancesTest do
     update(context.backend, &put_in(&1, [{"default", "v1"}, "status"], "Running"))
 
     # A new subscription and list, with no unavailable between.
+    _ws = events_socket()
+    {_subscription, entry} = next(subscription)
+    assert {:value, %{{"default", "v1"} => %{"status" => "Running"}}} = entry
+  end
+
+  test "a slow list does not carry the renewal past the stream lifetime", context do
+    # Each list takes 350 ms of the 600 ms lifetime, longer than the renewal
+    # margin: the renewal counts from when the subscription opened, not from
+    # when its list ended, so it comes as the list ends rather than after
+    # the stream has.
+    Application.put_env(:macus, Source, settle_ms: 100, stream_ms: 600)
+    Agent.update(context.backend, &%{&1 | list_ms: 350})
+    {subscription, _ws, _} = open(context)
+    update(context.backend, &put_in(&1, [{"default", "v1"}, "status"], "Running"))
+
     _ws = events_socket()
     {_subscription, entry} = next(subscription)
     assert {:value, %{{"default", "v1"} => %{"status" => "Running"}}} = entry
