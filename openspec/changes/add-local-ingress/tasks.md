@@ -2,7 +2,7 @@
 
 ## 1. exOS service
 
-- [ ] 1.1 Export the optional exOS NixOS module for stock Caddy. Configure an inactive service, private admin socket, dedicated identity, empty bootstrap config, and private persistent data. Exercise explicit start, stop and CA reuse in a NixOS fixture.
+- [x] 1.1 Export the optional exOS NixOS module for stock Caddy. Configure an inactive service, private admin socket, dedicated identity, empty bootstrap config, and private persistent data. Exercise explicit start, stop and CA reuse in a NixOS fixture.
 - [ ] 1.2 Import the module into the LTS appliance with a persistent, mount-guarded state directory and storage lifecycle ordering. Validate the real exOS source pin, both channel evaluations, and a measured LTS candidate.
 
 ## 2. Macus ingress
