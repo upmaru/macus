@@ -166,6 +166,16 @@ older than scopes neither treats a Docker certificate as an Incus client nor
 refuses its trust store. A fingerprint may appear in only one of them; one in
 both makes gateway trust refuse every certificate until the files are fixed.
 
+The server keeps a parsed copy of both files in memory and checks only their
+metadata on each request and stream recheck. A change made through the
+gateway (`incus config trust remove`, enrollment) replaces that copy before it
+is answered. A hand edit, or a change of mode or owner, is read with the full
+ownership and permission checks on the next request. A change to a directory
+above `server/`, such as making the state directory group-writable, is noticed
+within 30 seconds; until those checks pass again no certificate is trusted.
+Each lookup emits the `[:macus, :proxy, :trust, :lookup]` telemetry span, and
+one that takes longer than 250 ms is logged as a warning in the server log.
+
 A Docker certificate is enrolled only with a bound token whose record in
 `trust-tokens.json` carries `"scopes": ["docker"]`; `macus server trust token
 list` shows each token's scope. `incus config trust list` shows Docker

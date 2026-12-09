@@ -11,8 +11,14 @@ defmodule Macus.Auth.Streams do
   default 5 seconds). New requests are refused at once, since each request
   verifies against the store.
 
+  A stream that has its own way to close cleanly registers it as `close`, a
+  zero-arity function the watcher calls instead of sending the exit signal
+  (which it still sends if the function raises or returns other than `:ok`):
+  a `/live` socket broadcasts Phoenix's `"disconnect"` to its id. The
+  watcher still kills such a process if it is alive `grace_ms` later.
+
   A registration ends when its process exits or calls `unregister/0`. If the
-  registry is not running a stream cannot be tracked, so `register/2` fails
+  registry is not running a stream cannot be tracked, so `register/3` fails
   and the caller must refuse the request.
 
   Credentials:
@@ -62,23 +68,38 @@ defmodule Macus.Auth.Streams do
   @doc """
   Registers the calling process as a stream of `credential`, expiring at
   `expires_at` (`nil` for none). Returns `:error` when it cannot be tracked.
+
+  Options:
+
+    * `:close` - a zero-arity function that closes the stream and returns
+      `:ok`, called by the watcher in place of the exit signal.
   """
-  @spec register(credential(), DateTime.t() | nil) :: :ok | :error
-  def register({:bearer, id, verifier, scopes} = credential, expires_at)
+  @spec register(credential(), DateTime.t() | nil, keyword()) :: :ok | :error
+  def register(credential, expires_at, opts \\ [])
+
+  def register({:bearer, id, verifier, scopes} = credential, expires_at, opts)
       when is_binary(id) and is_binary(verifier) and is_list(scopes) and
-             (is_nil(expires_at) or is_struct(expires_at, DateTime)) do
-    case Registry.register(@registry, credential_key(credential), %{
-           credential: credential,
-           expires_at: expires_at
-         }) do
-      {:ok, _owner} -> :ok
-      {:error, _reason} -> :error
+             (is_nil(expires_at) or is_struct(expires_at, DateTime)) and is_list(opts) do
+    value = %{credential: credential, expires_at: expires_at}
+
+    with {:ok, value} <- close_option(value, Keyword.get(opts, :close)),
+         {:ok, _owner} <- Registry.register(@registry, credential_key(credential), value) do
+      :ok
+    else
+      _ -> :error
     end
   rescue
     ArgumentError -> :error
   end
 
-  def register(_credential, _expires_at), do: :error
+  def register(_credential, _expires_at, _opts), do: :error
+
+  defp close_option(value, nil), do: {:ok, value}
+
+  defp close_option(value, close) when is_function(close, 0),
+    do: {:ok, Map.put(value, :close, close)}
+
+  defp close_option(_value, _close), do: :error
 
   @doc "Ends every registration of the calling process."
   @spec unregister() :: :ok

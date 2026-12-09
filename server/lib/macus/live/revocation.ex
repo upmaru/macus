@@ -9,12 +9,13 @@ defmodule Macus.Live.Revocation do
   process sweeps `Macus.Live.Sockets` every `interval` (default 1 s) the
   same way: one trust read per sweep (`Macus.Proxy.Trust.snapshot/1`), and
   every socket admitted with a certificate that the snapshot does not grant
-  the `incus` scope is told to close (`MacusWeb.LiveSocket.revoke/1`). A
-  socket still alive `grace` later is killed, so a sweep closes it within
-  the gateway's 5 s bound. While trust cannot be read every such socket is
-  closed, because an unreadable store trusts nothing. A socket admitted with
-  a bearer credential as well is closed too, not downgraded: its client
-  reconnects with what it still holds.
+  the `incus` scope is sent Phoenix's `"disconnect"` on its id
+  (`MacusWeb.LiveSocket.disconnect/1`). A socket still alive `grace` later
+  is killed, so a sweep closes it within the gateway's 5 s bound. While
+  trust cannot be read every such socket is closed, because an unreadable
+  store trusts nothing. A socket admitted with a bearer credential as well
+  is closed too, not downgraded: its client reconnects with what it still
+  holds.
 
   Sockets admitted with a bearer credential only are `Macus.Auth.Streams`'s.
 
@@ -100,16 +101,18 @@ defmodule Macus.Live.Revocation do
 
   defp run(state) do
     sockets =
-      for {pid, %{certificate: %{} = certificate}} <- state.entries.(),
+      for {pid, %{id: id, certificate: %{} = certificate}} <- state.entries.(),
           not MapSet.member?(state.closing, pid),
-          do: {pid, certificate}
+          do: {pid, id, certificate}
 
     revoked = if sockets == [], do: [], else: revoked(state, sockets)
 
-    for pid <- revoked do
-      MacusWeb.LiveSocket.revoke(pid)
+    for {pid, id} <- revoked do
+      MacusWeb.LiveSocket.disconnect(id)
       Process.send_after(self(), {:enforce, pid}, state.grace)
     end
+
+    revoked = Enum.map(revoked, &elem(&1, 0))
 
     if revoked != [],
       do: Logger.info("Closed #{length(revoked)} live socket(s) of revoked certificates")
@@ -122,9 +125,12 @@ defmodule Macus.Live.Revocation do
     with {:ok, store} <- state.store.(),
          {:ok, snapshot} <- Trust.snapshot(store) do
       now = state.clock.()
-      for {pid, certificate} <- sockets, not valid?(snapshot, certificate, now), do: pid
+
+      for {pid, id, certificate} <- sockets,
+          not valid?(snapshot, certificate, now),
+          do: {pid, id}
     else
-      _ -> Enum.map(sockets, &elem(&1, 0))
+      _ -> Enum.map(sockets, fn {pid, id, _certificate} -> {pid, id} end)
     end
   end
 

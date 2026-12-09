@@ -15,8 +15,17 @@ defmodule Macus.Live.ObserverTest do
     %{key: key, starts: :counters.new(1, [])}
   end
 
+  @grace 150
+
   defp opts(context, extra \\ []),
-    do: extra ++ [test: self(), starts: context.starts, grace: 150, backoff: 40, max_backoff: 160]
+    do:
+      extra ++
+        [test: self(), starts: context.starts, grace: @grace, backoff: 40, max_backoff: 160]
+
+  # The observer's grace period is measured from a time taken before the
+  # event that starts it, against the time the source reports stopping, so
+  # neither bound depends on when this process next runs.
+  defp now, do: System.monotonic_time(:millisecond)
 
   # A subscriber in its own process that relays what it accepts.
   defp subscriber(context, opts) do
@@ -119,18 +128,12 @@ defmodule Macus.Live.ObserverTest do
     assert eventually(fn -> map_size(:sys.get_state(observer).subscribers) == 1 end)
     assert :sys.get_state(observer).idle == nil
 
-    # A subscriber that exits counts as leaving. The observer starts the
-    # grace period when it sees the exit, after this instant, and a timer
-    # never fires early, so the stop comes at least `grace` later however
-    # late this process is scheduled.
-    left_at = System.monotonic_time()
+    # A subscriber that exits counts as leaving.
+    left_at = now()
     Process.exit(second, :kill)
 
-    assert_receive {:source_stopped, _}, 1_000
-
-    assert System.monotonic_time() - left_at >=
-             System.convert_time_unit(opts[:grace], :millisecond, :native)
-
+    assert_receive {:source_stopped, _, stopped_at}, 2_000
+    assert stopped_at - left_at >= @grace
     assert_receive {:DOWN, ^ref, :process, ^observer, :normal}
     # The registry drops the name once it sees the exit too.
     assert eventually(fn -> Observers.whereis(Source, context.key) == nil end)
@@ -184,11 +187,12 @@ defmodule Macus.Live.ObserverTest do
 
   test "an observer that no subscriber reaches stops after the grace period", context do
     # As when the subscribing process exits while the observer starts.
+    started_at = now()
     {:ok, observer} = Observers.ensure(Source, context.key, opts(context))
     ref = Process.monitor(observer)
     assert_receive {:source_started, _, ^observer, _}
-    refute_receive {:source_stopped, _}, 100
-    assert_receive {:source_stopped, _}, 500
+    assert_receive {:source_stopped, _, stopped_at}, 2_000
+    assert stopped_at - started_at >= @grace
     assert_receive {:DOWN, ^ref, :process, ^observer, :normal}
   end
 
@@ -222,7 +226,7 @@ defmodule Macus.Live.ObserverTest do
 
     assert again.observer == observer
     assert again.current == {:value, 7}
-    refute_receive {:source_stopped, _}, 300
+    refute_receive {:source_stopped, _, _}, 300
     refute_receive {:source_started, _, _, _}
   end
 
@@ -242,7 +246,7 @@ defmodule Macus.Live.ObserverTest do
       subscription,
       fn {result, reason}, subscription ->
         emit(subscription, result)
-        assert_receive {:source_stopped, _}
+        assert_receive {:source_stopped, _, _}
         {subscription, entry} = next(subscription)
         assert entry == {:unavailable, reason}
 
@@ -328,7 +332,7 @@ defmodule Macus.Live.ObserverTest do
 
     emit(subscription, {:unavailable, "incus_closed"})
     {subscription, {:unavailable, "incus_closed"}} = next(subscription)
-    refute_receive {:source_stopped, _}, 100
+    refute_receive {:source_stopped, _, _}, 100
     refute_receive {:source_started, _, _, _}
 
     emit(subscription, {:value, :fresh})

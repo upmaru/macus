@@ -2,9 +2,11 @@ defmodule Macus.Auth.Streams.Watcher do
   @moduledoc """
   Rechecks registered stream credentials every `bound_ms - grace_ms`
   (default 4.5 s) and terminates the processes of invalid ones with
-  `{:shutdown, :credential_revoked}`. A process still alive `grace_ms`
-  later (it trapped the exit) is killed, so closure completes within
-  `bound_ms` of the revocation or expiry.
+  `{:shutdown, :credential_revoked}`, or closes them with the `close`
+  function they registered (`Macus.Auth.Streams.register/3`). A process
+  still alive `grace_ms` later (it trapped the exit, or did not close) is
+  killed, so closure completes within `bound_ms` of the revocation or
+  expiry.
 
   The application's watcher uses `Macus.Auth.Streams.timing/0`; the test
   environment sets `config :macus, Macus.Auth.Streams, interval_ms: :manual`
@@ -81,14 +83,15 @@ defmodule Macus.Auth.Streams.Watcher do
   defp run(state) do
     entries = state.entries.()
 
-    pids =
+    invalid =
       entries
       |> Streams.invalid(state.clock.())
-      |> Enum.map(&elem(&1, 0))
-      |> Enum.uniq()
+      |> Enum.uniq_by(&elem(&1, 0))
 
-    for pid <- pids do
-      Process.exit(pid, @reason)
+    pids = Enum.map(invalid, &elem(&1, 0))
+
+    for {pid, entry} <- invalid do
+      close(pid, entry)
       Process.send_after(self(), {:enforce, pid}, state.grace)
     end
 
@@ -99,6 +102,16 @@ defmodule Macus.Auth.Streams.Watcher do
 
     pids
   end
+
+  # A close function that fails or does not return `:ok` leaves the exit
+  # signal; `:enforce` follows either way.
+  defp close(pid, %{close: close}) do
+    if close.() != :ok, do: Process.exit(pid, @reason)
+  catch
+    _kind, _reason -> Process.exit(pid, @reason)
+  end
+
+  defp close(pid, _entry), do: Process.exit(pid, @reason)
 
   # An interval never exceeds `bound_ms - grace_ms`, keeping the bound.
   defp interval(:manual, _limit), do: :manual

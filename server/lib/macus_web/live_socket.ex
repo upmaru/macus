@@ -29,10 +29,20 @@ defmodule MacusWeb.LiveSocket do
 
   ## Lifetime
 
+  Every admitted socket gets a unique id (`id/1`, `"live_socket:"` and 16
+  random bytes), so Phoenix subscribes its process to that id and a
+  `"disconnect"` broadcast to it (`disconnect/1`) closes it. One id per
+  socket, not per credential, because a socket can be admitted with a
+  bearer credential, a certificate or both, and Phoenix allows one id.
+
   When the socket process starts it claims a slot in `Macus.Live.Sockets`,
-  recording its certificate for `Macus.Live.Revocation`, and registers its
-  bearer credential with `Macus.Auth.Streams`; if either fails it closes at
-  once. Revoking either credential closes the socket with code 1008.
+  recording its id and certificate for `Macus.Live.Revocation`, and
+  registers its bearer credential with `Macus.Auth.Streams`, with
+  `disconnect/1` as the way to close it; if either fails it closes at once.
+  Revoking either credential broadcasts `"disconnect"` to the socket's id,
+  which closes it normally (code 1000), the way Phoenix closes any
+  disconnected socket. A client cannot tell revocation from the close code;
+  its reconnect is refused with 403.
   """
 
   use Phoenix.Socket
@@ -46,14 +56,14 @@ defmodule MacusWeb.LiveSocket do
   alias Macus.Live.Sockets
   alias Macus.Proxy.Trust
 
-  @revoke :macus_live_revoked
-
-  @doc "Tells the socket process `pid` to close because a credential was revoked."
-  @spec revoke(pid()) :: :ok
-  def revoke(pid) do
-    send(pid, @revoke)
-    :ok
-  end
+  @doc """
+  Closes the socket with id `id` (`id/1`), wherever it runs, with Phoenix's
+  `"disconnect"` broadcast. Returns `:ok` once broadcast, whether or not a
+  socket still has the id.
+  """
+  @spec disconnect(String.t()) :: :ok | {:error, term()}
+  def disconnect("live_socket:" <> _ = id),
+    do: MacusWeb.Endpoint.broadcast(id, "disconnect", %{})
 
   @doc """
   Names the client of `socket` in the observer log (`Macus.Live.Observer`):
@@ -88,7 +98,7 @@ defmodule MacusWeb.LiveSocket do
          certificate = certificate(connect_info[:peer_data]),
          true <- bearer != nil or certificate != nil do
       if Sockets.available?() do
-        {:ok, assign(socket, bearer: bearer, certificate: certificate)}
+        {:ok, assign(socket, socket_id: new_id(), bearer: bearer, certificate: certificate)}
       else
         {:error, :capacity}
       end
@@ -98,7 +108,10 @@ defmodule MacusWeb.LiveSocket do
   end
 
   @impl true
-  def id(_socket), do: nil
+  def id(socket), do: socket.assigns.socket_id
+
+  defp new_id,
+    do: "live_socket:" <> Base.url_encode64(:crypto.strong_rand_bytes(16), padding: false)
 
   defp bearer(nil), do: {:ok, nil}
 
@@ -120,34 +133,28 @@ defmodule MacusWeb.LiveSocket do
 
   defp certificate(_peer_data), do: nil
 
-  defoverridable init: 1, handle_info: 2
+  defoverridable init: 1
 
   # Runs in the socket process, which holds the slot and the stream
-  # registration for its life.
+  # registration for its life. Phoenix offers no hook in that process, and
+  # `connect/3` runs before it exists, so a slot claimed there would belong
+  # to the wrong process and race other connects. Phoenix subscribes the
+  # process to its id first (`super/1`), so a revocation that finds the slot
+  # or the registration always reaches a subscribed socket.
   @impl true
-  def init({_state, %{assigns: assigns}} = arg) do
-    with :ok <- Sockets.claim(assigns.certificate),
-         :ok <- register(assigns.bearer) do
-      super(arg)
+  def init({_state, %{id: id, assigns: assigns}} = arg) do
+    {:ok, state} = super(arg)
+
+    with :ok <- Sockets.claim(id, assigns.certificate),
+         :ok <- register(id, assigns.bearer) do
+      {:ok, state}
     else
-      _ -> {:stop, :normal, {1008, "refused"}, arg}
+      _ -> {:stop, :normal, {1008, "refused"}, state}
     end
   end
 
-  @impl true
-  def handle_info(@revoke, state),
-    do: {:stop, {:shutdown, :revoked}, {1008, "credential revoked"}, state}
+  defp register(_id, nil), do: :ok
 
-  # `Macus.Auth.Streams.Watcher` ends a revoked bearer credential's streams
-  # with this exit, which arrives as a message when the connection traps
-  # exits.
-  def handle_info({:EXIT, _from, {:shutdown, :credential_revoked}}, state),
-    do: {:stop, {:shutdown, :revoked}, {1008, "credential revoked"}, state}
-
-  def handle_info(message, state), do: super(message, state)
-
-  defp register(nil), do: :ok
-
-  defp register(%{credential: credential, expires_at: expires_at}),
-    do: Streams.register(credential, expires_at)
+  defp register(id, %{credential: credential, expires_at: expires_at}),
+    do: Streams.register(credential, expires_at, close: fn -> disconnect(id) end)
 end

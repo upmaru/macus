@@ -8,7 +8,8 @@ defmodule Macus.Docker.Revocation do
   long Plug responses do not, so this process sweeps the Docker relay
   registry (`Opsmaru.Containers.Docker.Relays`, a duplicate-key `Registry`)
   every `interval` (default 1 s). Each key there is a `Macus.Docker.Peer`.
-  A sweep reads trust once (`Macus.Proxy.Trust.snapshot/1`), and a key that
+  A sweep takes one trust snapshot (`Macus.Proxy.Trust.snapshot/1`, which
+  reads the files only when they changed), and a key that
   `Macus.Docker.Peer.valid_in?/3` refuses against it is cancelled with
   `Relays.cancel/3`, which ends its raw relays at once and its Plug
   responses within about 1.5 s. A sweep and its cancellation therefore end
