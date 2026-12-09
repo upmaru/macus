@@ -1,12 +1,13 @@
 defmodule Macus.TestSupport.LiveFixtureSource do
   @moduledoc """
   A `Macus.Live.Source` driven by the test. `init/2` reports
-  `{:source_started, key, observer}` to `opts[:test]`, and answers with
+  `{:source_started, key, observer, at}` to `opts[:test]`, and answers with
   `opts[:init]` (a function of the start count returning `:ok`, `:raise`,
   `{:error, reason}`, `{:value, value}` or `{:sleep, ms}`, default `:ok`).
   Sending `{:emit, result}` to the observer returns `result` from
   `handle_info/2`, where `:raise` raises and `:exit` exits. `terminate/1`
-  reports `{:source_stopped, key}`.
+  reports `{:source_stopped, key, at}`. Each `at` is the monotonic time in
+  milliseconds.
   """
 
   @behaviour Macus.Live.Source
@@ -48,5 +49,6 @@ defmodule Macus.TestSupport.LiveFixtureSource do
   def handle_info(_message, state), do: {:noreply, state}
 
   @impl true
-  def terminate(state), do: send(state.test, {:source_stopped, state.key})
+  def terminate(state),
+    do: send(state.test, {:source_stopped, state.key, System.monotonic_time(:millisecond)})
 end
