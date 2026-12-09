@@ -161,7 +161,7 @@ Use your selected remote name if you configured one. Docker setup selects the ex
 
 Setup creates and verifies a Docker context named `macus`. Use `docker --context macus version` to verify it again. Select another name with `--docker-context NAME`, or change your default with `--docker-set-default`. Macus uses `DOCKER_CONFIG` when set. An explicit `--docker-cli` uses your chosen executable and skips Homebrew for Docker, Compose and Buildx. Otherwise, setup can install those official Homebrew formulae when needed. Use `macus docker status` to see the engine API range, image currency, context endpoint and installed versions. Use `macus doctor` to check reachability and detect `DOCKER_HOST` or `DOCKER_CONTEXT` overrides.
 
-Run `macus docker setup --forward-ports` to opt in to mirroring nested Docker
+Run `macus docker setup --forward-ports` to opt in to mirroring native and nested Docker
 IPv4 TCP published ports on macOS `127.0.0.1`. The forwarding section in
 `macus docker status` and `macus doctor` shows active mirrors, conflicts, and
 unsupported publications. Both commands include forwarding status in JSON

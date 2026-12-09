@@ -70,6 +70,74 @@ defmodule Macus.Docker.ForwardingTest do
     end
   end
 
+  defmodule NativeSource do
+    def snapshot(control) do
+      case Agent.get(control, &Map.get(&1, :native_inventory)) do
+        {:ok, inventory} -> {:ok, %{identity: :native, control: control}, inventory}
+        _ -> {:error, :native_inventory_unavailable}
+      end
+    end
+
+    defdelegate dial(context, claim, deadline), to: Source
+  end
+
+  test "a confirmed native listener and established relay survive loss of the nested source" do
+    nested_port = unused_port()
+    native_port = unused_port()
+
+    {server, control, events} =
+      start_forwarding(nested_port, interval: 60_000, native_source: NativeSource)
+
+    upstream = attach_upstream(control)
+    Agent.update(control, &Map.put(&1, :native_inventory, native_claims(native_port)))
+    Forwarding.native_changed(server)
+    send(events, :ready)
+
+    assert eventually(fn ->
+             Enum.all?(
+               [native_port, nested_port],
+               &({&1, "listening", nil} in listener_reasons(server))
+             )
+           end)
+
+    {:ok, client} = connect(native_port)
+    assert_receive {:dial, :native, ^native_port, @second}, 1_000
+    {:ok, backend} = :gen_tcp.accept(upstream, 1_000)
+    send(events, :drop)
+    await_status(server, native_port, "listening")
+    assert {:error, :econnrefused} = connect(nested_port)
+    assert :ok = :gen_tcp.send(client, "still native")
+    assert {:ok, "still native"} = :gen_tcp.recv(backend, 12, 1_000)
+
+    Agent.update(
+      control,
+      &Map.put(&1, :native_inventory, {:error, :native_inventory_unavailable})
+    )
+
+    Forwarding.native_changed(server)
+    assert eventually(fn -> listener_reasons(server) == [] end)
+    assert {:error, :closed} = :gen_tcp.recv(client, 0, 1_000)
+  end
+
+  test "a native and a nested claim for one Mac port share one conflict" do
+    port = unused_port()
+
+    {server, control, events} =
+      start_forwarding(port, interval: 60_000, native_source: NativeSource)
+
+    send(events, :ready)
+    await_status(server, port, "listening")
+
+    Agent.update(control, &Map.put(&1, :native_inventory, native_claims(port)))
+    Forwarding.native_changed(server)
+    await_status(server, port, "conflict", "ambiguous_claim")
+    assert {:error, :econnrefused} = connect(port)
+
+    Agent.update(control, &Map.put(&1, :native_inventory, {:ok, %{ports: %{}, unsupported: []}}))
+    Forwarding.native_changed(server)
+    await_status(server, port, "listening")
+  end
+
   test "parses allocated and duplicate claims and reports unsupported bindings" do
     raw = [
       container(@first, [
@@ -438,6 +506,19 @@ defmodule Macus.Docker.ForwardingTest do
   end
 
   defp claims(port, id), do: Inventory.parse([container(id, [binding(port, 5432)])])
+
+  defp native_claims(port) do
+    Forwarding.Native.parse([
+      %{
+        container_id: @second,
+        instance: "oc-" <> @second,
+        instance_uuid: "native-uuid",
+        instance_generation: "native-generation",
+        ports: [binding(port, 5432)]
+      }
+    ])
+  end
+
   defp container(id, ports), do: %{"State" => "running", "Id" => id, "Ports" => ports}
 
   defp binding(port, private, ip \\ "127.0.0.1", protocol \\ "tcp"),

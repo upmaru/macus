@@ -348,7 +348,8 @@ defmodule Macus.Docker.Engine do
          {:ok, shares} <- shares(config),
          {:ok, native} <-
            Native.observe(Incus.with_context(base, lifetime), config[:native_template]),
-         native <- Native.qualify_ports(Incus.with_context(base, lifetime), native, shares, :observe),
+         native <-
+           Native.qualify_ports(Incus.with_context(base, lifetime), native, shares, :observe),
          {:ok, native} <- observe_compose(%{scoped | native: native}, shares, record) do
       {:ok, snapshot(config, %{target | native: native}, range, shares, record)}
     end

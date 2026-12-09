@@ -1,6 +1,6 @@
 defmodule Macus.Docker.Forwarding do
   @moduledoc """
-  Mirrors the managed nested engine's last confirmed TCP publications to
+  Mirrors the managed Docker engines' last confirmed TCP publications to
   macOS IPv4 loopback. One process owns the sockets and decides admission.
   Subscriptions, snapshots, acceptors and byte streams run independently.
   """
@@ -49,6 +49,9 @@ defmodule Macus.Docker.Forwarding do
     :exit, _ -> :ok
   end
 
+  @doc false
+  def native_changed(server \\ __MODULE__), do: GenServer.cast(server, :native_changed)
+
   @impl true
   def init(opts) do
     Process.flag(:trap_exit, true)
@@ -58,6 +61,7 @@ defmodule Macus.Docker.Forwarding do
      %{
        config: Keyword.fetch!(opts, :config),
        source: Keyword.get(opts, :source, Source),
+       native_source: Keyword.get(opts, :native_source),
        interval: Keyword.get(opts, :interval, @poll),
        session_limit: Keyword.get(opts, :session_limit, @session_limit),
        bind_attempts: Keyword.get(opts, :bind_attempts, @bind_attempts),
@@ -69,6 +73,15 @@ defmodule Macus.Docker.Forwarding do
        refresh: nil,
        requested: nil,
        pending: false,
+       enabled: false,
+       nested_inventory: nil,
+       nested_reason: "checking_engine",
+       native_inventory: nil,
+       native_reason: nil,
+       native_context: nil,
+       native_refresh: nil,
+       native_requested: nil,
+       native_pending: false,
        listeners: %{},
        sessions: %{},
        unsupported: [],
@@ -103,6 +116,9 @@ defmodule Macus.Docker.Forwarding do
         {:reply, :reject, state}
     end
   end
+
+  @impl true
+  def handle_cast(:native_changed, state), do: {:noreply, request_native(state)}
 
   @impl true
   def handle_info(:poll, state) do
@@ -157,7 +173,11 @@ defmodule Macus.Docker.Forwarding do
 
     case result do
       {:ok, inventory} ->
-        next = state |> reconcile(inventory) |> replace_subscription(replacement)
+        next =
+          %{state | nested_inventory: inventory}
+          |> reconcile()
+          |> replace_subscription(replacement)
+
         {:noreply, if(next.pending, do: request_snapshot(%{next | pending: false}), else: next)}
 
       {:error, reason} ->
@@ -165,19 +185,42 @@ defmodule Macus.Docker.Forwarding do
     end
   end
 
-  def handle_info({:dial_failed, port, ticket, reason}, state) do
-    listeners =
-      case state.listeners[port] do
-        %{ticket: ^ticket} = listener ->
-          Map.put(state.listeners, port, %{listener | failures: listener.failures + 1})
+  def handle_info({:native_due, ref}, %{native_requested: ref} = state) do
+    owner = self()
+    %{native_source: source, config: config} = state
+    pid = spawn_link(fn -> send(owner, {:native_snapshot, self(), source.snapshot(config)}) end)
+    {:noreply, %{state | native_refresh: pid, native_requested: nil}}
+  end
 
-        _ ->
-          state.listeners
+  def handle_info({:native_snapshot, pid, result}, %{native_refresh: pid} = state) do
+    state = %{state | native_refresh: nil}
+
+    state =
+      case result do
+        {:ok, context, inventory} ->
+          %{state | native_context: context, native_inventory: inventory, native_reason: nil}
+
+        {:error, reason} ->
+          clear_native(state, reason)
       end
 
-    state = %{state | listeners: listeners}
-    state = if reason == :publication_changed, do: request_snapshot(state), else: state
-    {:noreply, state}
+    next = reconcile(state)
+
+    {:noreply,
+     if(next.native_pending, do: request_native(%{next | native_pending: false}), else: next)}
+  end
+
+  def handle_info({:dial_failed, port, ticket, reason}, state) do
+    case state.listeners[port] do
+      %{ticket: ^ticket, claims: [claim]} = listener ->
+        listeners = Map.put(state.listeners, port, %{listener | failures: listener.failures + 1})
+        state = %{state | listeners: listeners}
+        next = if reason == :publication_changed, do: refresh_claim(state, claim), else: state
+        {:noreply, next}
+
+      _ ->
+        {:noreply, state}
+    end
   end
 
   def handle_info({:EXIT, pid, _}, %{subscription: {pid, _}} = state),
@@ -189,12 +232,18 @@ defmodule Macus.Docker.Forwarding do
   def handle_info({:EXIT, pid, _}, %{refresh: {pid, _}} = state),
     do: {:noreply, unavailable(state, :inventory_unavailable)}
 
+  def handle_info({:EXIT, pid, _}, %{native_refresh: pid} = state),
+    do: {:noreply, state |> clear_native(:native_inventory_unavailable) |> reconcile()}
+
   def handle_info({:EXIT, pid, _}, state) do
     case Map.pop(state.sessions, pid) do
       {nil, _} ->
         case Enum.find(state.listeners, fn {_, listener} -> listener[:acceptor] == pid end) do
-          {port, _} -> {:noreply, state |> remove_listener(port) |> request_snapshot()}
-          nil -> {:noreply, state}
+          {port, %{claims: [claim]}} ->
+            {:noreply, state |> remove_listener(port) |> refresh_claim(claim)}
+
+          nil ->
+            {:noreply, state}
         end
 
       {_, sessions} ->
@@ -209,10 +258,17 @@ defmodule Macus.Docker.Forwarding do
 
   defp apply_policy(state) do
     case state.source.policy(state.config) do
-      :enabled when state.subscription == nil -> start_subscription(state)
-      :enabled -> request_snapshot(state)
-      :disabled -> %{reset(state) | status: report("disabled")}
-      {:error, reason} -> unavailable(state, reason)
+      :enabled when state.subscription == nil ->
+        %{state | enabled: true} |> request_native() |> start_subscription()
+
+      :enabled ->
+        %{state | enabled: true} |> request_native() |> request_snapshot()
+
+      :disabled ->
+        %{reset(state) | status: report("disabled")}
+
+      {:error, reason} ->
+        %{reset(state) | status: report("unavailable", to_string(reason))}
     end
   end
 
@@ -306,7 +362,39 @@ defmodule Macus.Docker.Forwarding do
     %{state | refresh: {pid, replacement}}
   end
 
-  defp reconcile(state, %{ports: claims, unsupported: unsupported}) do
+  defp request_native(%{enabled: false} = state), do: state
+  defp request_native(%{native_source: nil} = state), do: state
+
+  defp request_native(%{native_refresh: pid} = state) when is_pid(pid),
+    do: %{state | native_pending: true}
+
+  defp request_native(%{native_requested: ref} = state) when is_reference(ref), do: state
+
+  defp request_native(state) do
+    ref = make_ref()
+    Process.send_after(self(), {:native_due, ref}, @coalesce)
+    %{state | native_requested: ref}
+  end
+
+  defp refresh_claim(state, %{source: :native}), do: request_native(state)
+  defp refresh_claim(state, _), do: request_snapshot(state)
+
+  defp clear_native(state, reason \\ nil),
+    do: %{
+      state
+      | native_inventory: nil,
+        native_context: nil,
+        native_refresh: nil,
+        native_reason: if(reason, do: to_string(reason))
+    }
+
+  defp reconcile(state) do
+    empty = %{ports: %{}, unsupported: []}
+    nested = state.nested_inventory || empty
+    native = state.native_inventory || empty
+    claims = Map.merge(nested.ports, native.ports, fn _, a, b -> a ++ b end)
+    unsupported = nested.unsupported ++ native.unsupported
+
     # Revoke stale sockets first, so a simultaneous replacement can bind its
     # port in the same pass. An ambiguous claim cannot retain a prior relay.
     state =
@@ -329,7 +417,12 @@ defmodule Macus.Docker.Forwarding do
         &reconcile_listener/2
       )
 
-    %{state | unsupported: unsupported, status: report("ready")}
+    status =
+      if state.nested_inventory || state.native_inventory,
+        do: report("ready"),
+        else: report("unavailable", state.native_reason || state.nested_reason)
+
+    %{state | unsupported: unsupported, status: status}
   end
 
   defp reconcile_listener({port, mappings}, {state, listening, remaining} = unchanged) do
@@ -407,7 +500,7 @@ defmodule Macus.Docker.Forwarding do
   defp admit(state, %{port: port} = claim, ticket, socket) do
     if Enum.count(state.sessions, fn {_, {value, _}} -> value == port end) < @per_port_limit do
       owner = self()
-      %{source: source, context: context} = state
+      {source, context} = upstream(state, claim)
 
       pid =
         spawn_link(fn ->
@@ -421,6 +514,9 @@ defmodule Macus.Docker.Forwarding do
       {:reply, :reject, state}
     end
   end
+
+  defp upstream(state, %{source: :native}), do: {state.native_source, state.native_context}
+  defp upstream(state, _), do: {state.source, state.context}
 
   defp remove_listener(state, port) do
     {listener, listeners} = Map.pop(state.listeners, port)
@@ -443,10 +539,12 @@ defmodule Macus.Docker.Forwarding do
     %{state | listeners: listeners, sessions: Map.new(kept)}
   end
 
-  defp unavailable(state, reason),
-    do: %{reset(state) | status: report("unavailable", to_string(reason))}
+  defp unavailable(state, reason) do
+    state = reset_nested(state)
+    reconcile(%{state | nested_reason: to_string(reason)})
+  end
 
-  defp reset(state) do
+  defp reset_nested(state) do
     case state.subscription do
       {pid, _} -> kill(pid)
       nil -> :ok
@@ -455,8 +553,6 @@ defmodule Macus.Docker.Forwarding do
     if state.replacement, do: kill(elem(state.replacement.worker, 0))
     if state.renewal, do: Process.cancel_timer(state.renewal)
     if state.refresh, do: kill(elem(state.refresh, 0))
-
-    state = Enum.reduce(Map.keys(state.listeners), state, &remove_listener(&2, &1))
 
     %{
       state
@@ -467,6 +563,22 @@ defmodule Macus.Docker.Forwarding do
         refresh: nil,
         requested: nil,
         pending: false,
+        nested_inventory: nil
+    }
+  end
+
+  defp reset(state) do
+    if state.native_refresh, do: kill(state.native_refresh)
+
+    state = Enum.reduce(Map.keys(state.listeners), state, &remove_listener(&2, &1))
+    state = state |> reset_nested() |> clear_native()
+
+    %{
+      state
+      | enabled: false,
+        native_requested: nil,
+        native_pending: false,
+        nested_reason: "checking_engine",
         bind_cursor: 0,
         unsupported: []
     }

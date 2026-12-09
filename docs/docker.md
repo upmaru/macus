@@ -24,9 +24,11 @@ or inspect the native project directly:
 incus list macus: --project macus-containers
 ```
 
-Unenrolled Compose projects use the nested engine. Standalone creates with
-options such as `-it`, `-p`, an explicit `--platform`, user-defined networks,
-or named volumes also use the nested engine. Existing containers stay in
+Unenrolled Compose projects use the nested engine. An eligible standalone
+container with a supported IPv4 TCP `-p` binding stays native when the
+Macus workload project is qualified for Incus proxy devices. Standalone
+creates with options such as `-it`, an explicit `--platform`, user-defined
+networks, or named volumes use the nested engine. Existing containers stay in
 the engine that created them. A state without a Macus-owned native project can use the
 nested engine if the verified shim is unavailable. If the state already
 has a Macus-owned native project, restore the matching Macus installation
@@ -67,14 +69,14 @@ configured shares. Both engines use the mapped guest path under
 `/mnt/tama-shares/<name>`, which is what `docker inspect` shows for the source.
 A read-only share remains read-only.
 
-To also reach nested Docker services from the Mac, run
-`macus docker setup --forward-ports`. Macus mirrors running nested Docker
+To reach published Docker services from the Mac, run
+`macus docker setup --forward-ports`. Macus mirrors confirmed native and nested
 IPv4 TCP publications made on `127.0.0.1` or `0.0.0.0` to the same port on
 macOS `127.0.0.1`. For example, a nested Compose mapping
 `127.0.0.1:55432:5432` makes PostgreSQL reachable on the Mac at
 `127.0.0.1:55432` when that port is free. Docker-assigned ephemeral ports
 use the number Docker reports. UDP, IPv6, other engine bind addresses and
-native Incus publications stay in the guest.
+Incus publications created outside the Docker API stay in the guest.
 
 `macus docker status` and `macus doctor` report listeners, unsupported
 bindings, and collisions. A port marked `conflict (port in use)` is already

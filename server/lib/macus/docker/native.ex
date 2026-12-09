@@ -124,7 +124,12 @@ defmodule Macus.Docker.Native do
          true <- Target.mounts_supported?(shim),
          {:ok, _gateway} <- compose_guest_resources(base),
          registry = base |> Incus.project("default") |> clear_request_context(),
-         options = [proxy_registry: registry, storage_pool: @pool, log: native.log, ports: native.ports],
+         options = [
+           proxy_registry: registry,
+           storage_pool: @pool,
+           log: native.log,
+           ports: native.ports
+         ],
          {:ok, target} <- Target.new(native.client, %{"aarch64" => shim.path}, options),
          :ok <- compose_project(base, mode) do
       target

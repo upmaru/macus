@@ -8,6 +8,7 @@ defmodule Macus.Docker.EngineTest do
   alias Macus.Docker.{Engine, EngineCatalog, Maintenance, Native, Readiness, State}
   alias Macus.TestSupport.{FakeEngine, IncusBackend}
   alias Opsmaru.Containers.Context, as: DockerContext
+  alias Opsmaru.Containers.Native.NetworkRegistry
   alias Opsmaru.Containers.Native.Target, as: NativeTarget
   alias Opsmaru.Incus
   alias Opsmaru.Incus.Server
@@ -573,6 +574,23 @@ defmodule Macus.Docker.EngineTest do
 
     assert Macus.Docker.select_engine(%{context | target: %{target | native: nil}}, request) ==
              :nested
+
+    native = target.native
+    {:ok, registry} = NetworkRegistry.new(Incus.project(native.client, "default"), native.client)
+    context = %{context | target: %{target | native: %{native | proxy_registry: registry}}}
+
+    for {protocol, engine} <- [{"tcp", :native}, {"udp", :nested}] do
+      body = %{
+        "Image" => "postgres:16",
+        "HostConfig" => %{
+          "PortBindings" => %{
+            "5432/#{protocol}" => [%{"HostIp" => "127.0.0.1", "HostPort" => "0"}]
+          }
+        }
+      }
+
+      assert Macus.Docker.select_engine(context, %{request | body: body}) == engine
+    end
   end
 
   defp native_template(config) do
