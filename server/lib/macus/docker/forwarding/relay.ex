@@ -8,18 +8,18 @@ defmodule Macus.Docker.Forwarding.Relay do
   @open_timeout 5_000
   @lifetime 3_600_000
 
-  def await_socket(source, context, port, notify) do
+  def await_socket(source, context, claim, notify) do
     receive do
-      {:forward_socket, socket} -> run(socket, source, context, port, notify)
+      {:forward_socket, socket} -> run(socket, source, context, claim, notify)
     after
       @open_timeout -> :ok
     end
   end
 
-  defp run(socket, source, context, port, notify) do
+  defp run(socket, source, context, claim, notify) do
     frontend = %Stream{adapter: __MODULE__, handle: socket}
 
-    case source.dial(context, port, now() + @open_timeout) do
+    case source.dial(context, claim, now() + @open_timeout) do
       {:ok, upstream} ->
         RawTunnel.run(frontend, upstream,
           deadline: now() + @lifetime,
@@ -27,8 +27,8 @@ defmodule Macus.Docker.Forwarding.Relay do
           response_tail: ""
         )
 
-      {:error, _} ->
-        notify.()
+      {:error, reason} ->
+        notify.(reason)
     end
   after
     :gen_tcp.close(socket)

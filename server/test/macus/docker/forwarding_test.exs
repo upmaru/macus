@@ -1,8 +1,11 @@
 defmodule Macus.Docker.ForwardingTest do
   use ExUnit.Case, async: true
 
+  alias Macus.Docker.EngineCatalog
   alias Macus.Docker.Forwarding
   alias Macus.Docker.Forwarding.Inventory
+  alias Macus.Docker.Forwarding.Source, as: ProductionSource
+  alias Macus.TestSupport.{FakeEngine, IncusBackend}
 
   @first String.duplicate("a", 64)
   @second String.duplicate("b", 64)
@@ -46,9 +49,9 @@ defmodule Macus.Docker.ForwardingTest do
       event_loop(notify)
     end
 
-    def dial(context, port, _deadline) do
+    def dial(context, %{port: port, container_id: id}, _deadline) do
       %{test: test, upstream: upstream} = Agent.get(context.control, & &1)
-      send(test, {:dial, context.identity, port})
+      send(test, {:dial, context.identity, port, id})
 
       with {:ok, socket} <-
              :gen_tcp.connect(
@@ -117,7 +120,7 @@ defmodule Macus.Docker.ForwardingTest do
 
     attach_upstream(control)
     assert {:ok, client} = connect(port)
-    assert_receive {:dial, :original, ^port}, 500
+    assert_receive {:dial, :original, ^port, @first}, 500
 
     Agent.update(control, &%{&1 | policy: :disabled})
     assert :ok = Forwarding.invalidate(server)
@@ -185,7 +188,7 @@ defmodule Macus.Docker.ForwardingTest do
     send(replacement, :ready)
     await_status(server, port, "listening")
     assert {:ok, _} = connect(port)
-    assert_receive {:dial, :replacement, ^port}, 1_000
+    assert_receive {:dial, :replacement, ^port, @second}, 1_000
   end
 
   test "enforces the session cap and closes a listener when a distinct mapping becomes ambiguous" do
@@ -216,7 +219,130 @@ defmodule Macus.Docker.ForwardingTest do
     assert {:error, :econnrefused} = connect(port)
   end
 
-  defp start_forwarding(port) do
+  test "does not exec a stale or newly ambiguous publication within the same engine generation" do
+    port = unused_port()
+    {:ok, inventory} = claims(port, @first)
+    [claim] = inventory.ports[port]
+
+    # The guest always reports the same engine image, instance and generation.
+    # Only the exact Docker mapping is changed or joined by a second claim.
+    config = engine_context()
+
+    for rows <- [
+          [container(@second, [binding(port, 5432)])],
+          [container(@first, [binding(port, 5432)]), container(@second, [binding(port, 8443)])]
+        ] do
+      dockerd = FakeEngine.start!(self(), %{{"GET", "/containers/json"} => {200, rows}})
+
+      {:ok, context} =
+        ProductionSource.context(Map.put(config, :dialer, FakeEngine.dialer(dockerd)))
+
+      assert context.identity == {@first, "engine-uuid", "engine-generation"}
+
+      assert {:error, :publication_changed} =
+               ProductionSource.dial(context, claim, System.monotonic_time(:millisecond) + 2_000)
+
+      assert_receive {:engine, "GET", "/containers/json", ""}
+      refute_received {:incus, "POST", "/1.0/instances/engine/exec", _, _}
+    end
+  end
+
+  test "bounds conflict retries and rotates past occupied ports without replacing healthy sockets" do
+    [first, second, free] =
+      for(_ <- 1..3, do: listen({0, 0, 0, 0}))
+      |> Enum.sort_by(&port/1)
+
+    ports = [first_port, second_port, free_port] = Enum.map([first, second, free], &port/1)
+    :gen_tcp.close(free)
+    {server, control, events} = start_forwarding(first_port, interval: 60_000, bind_attempts: 1)
+
+    mappings = Enum.map(ports, &binding(&1, 5432))
+    Agent.update(control, &%{&1 | inventory: Inventory.parse([container(@first, mappings)])})
+    send(events, :ready)
+
+    assert eventually(fn ->
+             listener_reasons(server) == [
+               {first_port, "conflict", "port_in_use"},
+               {second_port, "unavailable", "listener_pending"},
+               {free_port, "unavailable", "listener_pending"}
+             ]
+           end)
+
+    send(events, :change)
+
+    assert eventually(fn ->
+             listener_reasons(server) == [
+               {first_port, "conflict", "port_in_use"},
+               {second_port, "conflict", "port_in_use"},
+               {free_port, "unavailable", "listener_pending"}
+             ]
+           end)
+
+    send(events, :change)
+
+    assert eventually(fn ->
+             listener_reasons(server) == [
+               {first_port, "conflict", "port_in_use"},
+               {second_port, "conflict", "port_in_use"},
+               {free_port, "listening", nil}
+             ]
+           end)
+
+    %{acceptor: healthy} = :sys.get_state(server).listeners[free_port]
+    :gen_tcp.close(first)
+    send(events, :change)
+    assert eventually(fn -> {first_port, "listening", nil} in listener_reasons(server) end)
+    assert :sys.get_state(server).listeners[free_port].acceptor == healthy
+  end
+
+  defp listener_reasons(server),
+    do: Enum.map(Forwarding.status(server).listeners, &{&1.port, &1.status, &1[:reason]})
+
+  defp engine_context do
+    number = System.unique_integer([:positive])
+    socket = Path.join(System.tmp_dir!(), "forward-incus-#{number}.sock")
+
+    IncusBackend.start!(socket, self(),
+      script: fn
+        %{method: "GET", path: "/1.0/instances/engine"} ->
+          {:sync,
+           %{
+             "name" => "engine",
+             "status" => "Running",
+             "config" => %{
+               "volatile.base_image" => @first,
+               "volatile.uuid" => "engine-uuid",
+               "volatile.uuid.generation" => "engine-generation"
+             }
+           }}
+
+        _ ->
+          nil
+      end
+    )
+
+    catalog = %EngineCatalog{
+      id: "fixture",
+      fingerprint: @first,
+      archive_name: "fixture.tar",
+      archive_url: "https://example.invalid",
+      archive_bytes: 1,
+      docker_version: "29.10.0",
+      helper_path: "/usr/local/libexec/opsmaru/exec-socket-bridge",
+      helper_sha256: @second,
+      lock_sha256: @second,
+      build: %{},
+      loopback_tcp: true
+    }
+
+    %{
+      incus_socket: socket,
+      owner_key: "forwarding-fixture-#{number}",
+      catalog: fn -> {:ok, catalog} end
+    }
+  end
+
+  defp start_forwarding(port, overrides \\ []) do
     test = self()
 
     {:ok, control} =
@@ -233,13 +359,10 @@ defmodule Macus.Docker.ForwardingTest do
     server =
       start_supervised!(
         {Forwarding,
-         [
-           name: nil,
-           source: Source,
-           config: control,
-           interval: 150,
-           session_limit: 2
-         ]}
+         Keyword.merge(
+           [name: nil, source: Source, config: control, interval: 150, session_limit: 2],
+           overrides
+         )}
       )
 
     assert_receive {:subscription, :original, events}, 500

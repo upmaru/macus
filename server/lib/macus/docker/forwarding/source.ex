@@ -28,9 +28,7 @@ defmodule Macus.Docker.Forwarding.Source do
   def snapshot(config, expected) do
     with :enabled <- policy(config),
          {:ok, %{identity: ^expected} = context} <- context(config),
-         {:ok, 200, data} <-
-           EngineRequest.json(context, "GET", "/containers/json", nil, now() + @open_timeout),
-         {:ok, inventory} <- Inventory.parse(data),
+         {:ok, inventory} <- inventory(context, now() + @open_timeout),
          {:ok, %{identity: ^expected}} <- context(config) do
       {:ok, inventory}
     else
@@ -56,13 +54,38 @@ defmodule Macus.Docker.Forwarding.Source do
     end
   end
 
-  def dial(context, port, deadline),
-    do:
-      Transport.dial(
-        {ExecBridge, [helper: context.helper, loopback_port: port, keepalive_interval: 30_000]},
-        context.target,
-        deadline
-      )
+  def dial(context, %{port: port} = claim, deadline) do
+    options = [helper: context.helper, loopback_port: port, keepalive_interval: 30_000]
+
+    with :ok <- confirm_publication(context, claim, deadline),
+         {:ok, stream} <- Transport.dial({ExecBridge, options}, context.target, deadline) do
+      case confirm_publication(context, claim, deadline) do
+        :ok ->
+          {:ok, stream}
+
+        {:error, _} = error ->
+          Stream.close(stream)
+          error
+      end
+    end
+  end
+
+  defp confirm_publication(context, %{port: port} = claim, deadline) do
+    with :ok <- Engine.confirm_forwarding_context(context, deadline),
+         {:ok, inventory} <- inventory(context, deadline),
+         [^claim] <- Map.get(inventory.ports, port) do
+      :ok
+    else
+      _ -> {:error, :publication_changed}
+    end
+  end
+
+  defp inventory(context, deadline) do
+    # Include all contenders for the port. Filtering to the original container
+    # alone would accept a binding that has become ambiguous.
+    with {:ok, 200, data} <- EngineRequest.json(context, "GET", "/containers/json", nil, deadline),
+         do: Inventory.parse(data)
+  end
 
   # dockerd emits newline-delimited JSON, independently of its HTTP chunks.
   # A partial record never counts as an event and has a bounded buffer.

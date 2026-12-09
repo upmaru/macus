@@ -415,7 +415,10 @@ defmodule Macus.Docker.Engine do
          target = target(base),
          {:ok, instance} <- existing(target),
          {:ok, identity} <- forwarding_identity(instance, catalog.fingerprint) do
-      connection = %{target.client.connection | stream_timeout: stream_timeout}
+      connection =
+        %{target.client.connection | stream_timeout: stream_timeout}
+        |> Map.put(:websocket_backpressure, true)
+
       target = %{target | client: %{target.client | connection: connection}}
 
       {:ok,
@@ -429,6 +432,21 @@ defmodule Macus.Docker.Engine do
       {:ok, %EngineCatalog{}} -> {:error, :engine_unsupported}
       {:ok, _} -> {:error, :engine_not_ready}
       {:error, _} = error -> error
+    end
+  end
+
+  @doc false
+  def confirm_forwarding_context(%{target: target, identity: {base, _, _} = identity}, deadline) do
+    remaining = deadline - System.monotonic_time(:millisecond)
+
+    with true <- remaining > 0,
+         request <- RequestContext.new!(timeout: remaining),
+         scoped <- %{target | client: Incus.with_context(target.client, request)},
+         {:ok, instance} <- existing(scoped),
+         {:ok, ^identity} <- forwarding_identity(instance, base) do
+      :ok
+    else
+      _ -> {:error, :engine_changed}
     end
   end
 

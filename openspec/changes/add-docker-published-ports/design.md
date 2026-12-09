@@ -24,6 +24,8 @@ A Mac-side bind failure does not undo a Docker mutation. The system reports the 
 
 Under the Docker supervisor, subscribe directly to the configured engine's container events. Subscribe before taking the first snapshot and coalesce signals during a snapshot into another read. Use a bounded periodic full refresh for missed events and occupied-port retries. Read the running-container inventory and the engine-reported effective bindings. Use the actual allocated host port, including for range and ephemeral publications. Avoid deriving a target from a gateway request, an image's exposed ports, or user-supplied labels.
 
+Dockerd sends the event response headers before registering the subscriber. Request its bounded event history so changes during registration can trigger another snapshot. This works even when the guest and Mac clocks differ.
+
 Key ownership by engine generation and immutable container ID along with the actual binding. A successful snapshot replaces the desired set. If two distinct mappings claim the same Mac port, report the ambiguity and close that listener. When engine identity changes or a snapshot fails, close managed listeners and their sessions before reconciling against a fresh snapshot. Fence stale refreshes and dials across a runtime restart or stop. Use serialized listener ownership and bounded retry to avoid duplicate tasks and bind storms. Status records the last confirmed state and distinguishes disabled, unavailable, listening, conflict and unsupported. It reports an upstream connection failure separately from a successful local bind.
 
 This keeps existing Docker mutation replies unchanged and covers publishes created before a server restart or through a different authorized client. A gateway-only hook would miss current engine state and would need to reconstruct Docker's port choices.
@@ -31,6 +33,8 @@ This keeps existing Docker mutation replies unchanged and covers publishes creat
 ### 3. Qualify a dedicated loopback dial through the Incus exec bridge
 
 Prototype an additive mode of the packaged bridge with a validated numeric port and a fixed destination of `127.0.0.1` inside the configured engine instance. Reuse the existing bounded exec stream and explicit end-of-stream framing. Keep the Unix socket dial and the Docker API transport separate in configuration. Only the local forwarding service can invoke the TCP relay, using a currently confirmed mapping from the same engine generation. Use the existing Incus client and a fixed argument vector. Give the helper no arbitrary address, socket path, project, instance or command input from any TCP peer. Accept a connection only while its mapping is current, and bound connection setup, concurrent sessions and queued bytes.
+
+The engine catalog records whether the measured helper implements the TCP mode. Verify the running engine's base image and incarnation before discovery. Check the incarnation and the exact, unambiguous Docker claim on both sides of the relay handshake before forwarding any bytes. The forwarding connection opts into Incus WebSocket receive backpressure so a paused client can stop guest output reads at the socket while buffering stays bounded.
 
 Spiking the existing exec transport avoids shipping a new guest network listener for the first candidate. Directly dialing the engine over the Incus bridge would miss explicit Docker-loopback binds. A guest-local Incus proxy socket remains a candidate if the measured exec overhead or stream behavior fails the gate. Revisit the design before implementation in that case.
 

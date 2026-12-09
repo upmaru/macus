@@ -2,8 +2,8 @@
 
 ## 1. Qualify the data path
 
-- [ ] 1.1 On fresh opt-in Macus state with a disposable managed engine, record dockerd's actual IPv4 publication data for explicit loopback, default binding, multiple mappings and an ephemeral port. Confirm the nested engine's loopback is reachable from within its namespace and use an independent non-loopback interface to confirm the Mac-side listener is not exposed.
-- [ ] 1.2 Prototype a numeric, loopback-only TCP dial with the exec bridge's framing and measure connection setup and sustained transfer. Check both half-close directions, an idle database connection, a paused reader, simultaneous independent Incus and Docker API requests, and relay teardown. Record measurements and the accepted latency and connection budget. Revise the design before production work if the prototype cannot meet those bounds.
+- [x] 1.1 On fresh opt-in Macus state with a disposable managed engine, record dockerd's actual IPv4 publication data for explicit loopback, default binding, multiple mappings and an ephemeral port. Confirm the nested engine's loopback is reachable from within its namespace and use an independent non-loopback interface to confirm the Mac-side listener is not exposed.
+- [x] 1.2 Prototype a numeric, loopback-only TCP dial with the exec bridge's framing and measure connection setup and sustained transfer. Check both half-close directions, an idle database connection, a paused reader, simultaneous independent Incus and Docker API requests, and relay teardown. Record measurements and the accepted latency and connection budget. Revise the design before production work if the prototype cannot meet those bounds.
 
 ## 2. Reconcile and relay
 

@@ -13,6 +13,7 @@ defmodule Macus.Docker.Forwarding do
   @poll 5_000
   @coalesce 100
   @listener_limit 128
+  @bind_attempts 32
   @session_limit 32
   @per_port_limit 8
   @socket_options [
@@ -59,6 +60,8 @@ defmodule Macus.Docker.Forwarding do
        source: Keyword.get(opts, :source, Source),
        interval: Keyword.get(opts, :interval, @poll),
        session_limit: Keyword.get(opts, :session_limit, @session_limit),
+       bind_attempts: Keyword.get(opts, :bind_attempts, @bind_attempts),
+       bind_cursor: 0,
        subscription: nil,
        context: nil,
        refresh: nil,
@@ -90,9 +93,9 @@ defmodule Macus.Docker.Forwarding do
 
   def handle_call({:accept, port, ticket, socket}, {acceptor, _}, state) do
     case state.listeners[port] do
-      %{acceptor: ^acceptor, ticket: ^ticket}
+      %{acceptor: ^acceptor, ticket: ^ticket, claims: [claim]}
       when map_size(state.sessions) < state.session_limit ->
-        admit(state, port, ticket, socket)
+        admit(state, claim, ticket, socket)
 
       _ ->
         {:reply, :reject, state}
@@ -134,7 +137,7 @@ defmodule Macus.Docker.Forwarding do
     end
   end
 
-  def handle_info({:dial_failed, port, ticket}, state) do
+  def handle_info({:dial_failed, port, ticket, reason}, state) do
     listeners =
       case state.listeners[port] do
         %{ticket: ^ticket} = listener ->
@@ -144,7 +147,9 @@ defmodule Macus.Docker.Forwarding do
           state.listeners
       end
 
-    {:noreply, %{state | listeners: listeners}}
+    state = %{state | listeners: listeners}
+    state = if reason == :publication_changed, do: request_snapshot(state), else: state
+    {:noreply, state}
   end
 
   def handle_info({:EXIT, pid, _}, %{subscription: {pid, _}} = state),
@@ -247,28 +252,50 @@ defmodule Macus.Docker.Forwarding do
     listening =
       Enum.count(state.listeners, fn {_, listener} -> listener.status == "listening" end)
 
-    {state, _} =
-      Enum.reduce(Enum.sort(claims), {state, listening}, fn {port, mappings}, {acc, listening} ->
-        listener = acc.listeners[port]
+    # Rotate attempts across busy ports. Healthy sockets stay open and do not
+    # use the per-snapshot attempt budget.
+    {earlier, later} =
+      Enum.split_while(Enum.sort(claims), fn {port, _} -> port <= state.bind_cursor end)
 
-        if match?(%{status: "listening"}, listener) do
-          {acc, listening}
-        else
-          new = open(port, mappings, listening)
-          {%{acc | listeners: Map.put(acc.listeners, port, new)}, listening + opened(new)}
-        end
-      end)
+    {state, _, _} =
+      Enum.reduce(
+        later ++ earlier,
+        {state, listening, state.bind_attempts},
+        &reconcile_listener/2
+      )
 
     %{state | unsupported: unsupported, status: report("ready")}
   end
 
-  defp opened(%{status: "listening"}), do: 1
-  defp opened(_), do: 0
+  defp reconcile_listener({port, mappings}, {state, listening, remaining} = unchanged) do
+    case state.listeners[port] do
+      %{status: "listening"} ->
+        unchanged
 
-  defp open(_port, [_, _ | _] = claims, _),
-    do: entry(claims, "conflict", "ambiguous_claim")
+      listener ->
+        {entry, attempted?} = next_listener(port, mappings, listener, listening, remaining)
+        listeners = Map.put(state.listeners, port, entry)
+        cursor = if attempted?, do: port, else: state.bind_cursor
+        opened = if entry.status == "listening", do: 1, else: 0
+        remaining = if attempted?, do: remaining - 1, else: remaining
+        {%{state | listeners: listeners, bind_cursor: cursor}, listening + opened, remaining}
+    end
+  end
 
-  defp open(port, [claim], listening) when listening < @listener_limit do
+  defp next_listener(_port, [_, _ | _] = claims, _listener, _listening, _remaining),
+    do: {entry(claims, "conflict", "ambiguous_claim"), false}
+
+  defp next_listener(_port, claims, _listener, listening, _remaining)
+       when listening >= @listener_limit,
+       do: {entry(claims, "unavailable", "listener_limit"), false}
+
+  defp next_listener(_port, claims, listener, _listening, 0),
+    do: {listener || entry(claims, "unavailable", "listener_pending"), false}
+
+  defp next_listener(port, [claim], _listener, _listening, _remaining),
+    do: {open(port, claim), true}
+
+  defp open(port, claim) do
     case :gen_tcp.listen(port, @socket_options) do
       {:ok, socket} ->
         owner = self()
@@ -288,8 +315,6 @@ defmodule Macus.Docker.Forwarding do
         entry([claim], "unavailable", "bind_failed")
     end
   end
-
-  defp open(_port, claims, _), do: entry(claims, "unavailable", "listener_limit")
 
   defp entry(claims, status, reason \\ nil),
     do: %{claims: claims, status: status, reason: reason, failures: 0}
@@ -314,15 +339,15 @@ defmodule Macus.Docker.Forwarding do
 
   defp handoff(:reject, socket), do: :gen_tcp.close(socket)
 
-  defp admit(state, port, ticket, socket) do
+  defp admit(state, %{port: port} = claim, ticket, socket) do
     if Enum.count(state.sessions, fn {_, {value, _}} -> value == port end) < @per_port_limit do
       owner = self()
       %{source: source, context: context} = state
 
       pid =
         spawn_link(fn ->
-          Relay.await_socket(source, context, port, fn ->
-            send(owner, {:dial_failed, port, ticket})
+          Relay.await_socket(source, context, claim, fn reason ->
+            send(owner, {:dial_failed, port, ticket, reason})
           end)
         end)
 
@@ -373,6 +398,7 @@ defmodule Macus.Docker.Forwarding do
         refresh: nil,
         requested: nil,
         pending: false,
+        bind_cursor: 0,
         unsupported: []
     }
   end
