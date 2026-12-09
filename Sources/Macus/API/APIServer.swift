@@ -1,9 +1,11 @@
 import Foundation
+import os
 
 @MainActor
 public final class APIServer {
   private let control: UnixListener
   private let incus: UnixListener
+  private let ports: UnixListener?
   public convenience init(service: RuntimeService, paths: RuntimePaths) throws {
     try self.init(service: service, paths: paths, eventsKeepAlive: .seconds(30))
   }
@@ -37,9 +39,19 @@ public final class APIServer {
       control.stop()
       throw error
     }
+    do {
+      ports = try UnixListener(path: paths.portsSocket) { socket in
+        await GuestPortRelay.serve(socket) { try await service.openPortStream() }
+      }
+    } catch {
+      ports = nil
+      let logger = Logger(subsystem: "com.upmaru.macus", category: "unix")
+      logger.warning("Cannot serve private guest ports: \(error.localizedDescription)")
+    }
   }
   public func stop() {
     control.stop()
     incus.stop()
+    ports?.stop()
   }
 }

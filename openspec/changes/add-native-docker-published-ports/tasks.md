@@ -5,7 +5,7 @@
 
 ## 2. Transport and reconciliation
 
-- [ ] 2.1 Add the private numeric guest loopback dial, reuse both directional end-of-stream and flow control, and verify restricted address choice, lifecycle and existing runtime paths.
+- [x] 2.1 Add the private numeric guest loopback dial, reuse both directional end-of-stream and flow control, and verify restricted address choice, lifecycle and existing runtime paths.
 - [ ] 2.2 Combine native and nested claims under the Mac listener owner. Verify virtual-machine and workload retirement, stale dials, independent sources, shared collision handling and cleanup.
 - [ ] 2.3 Run canonical checks and strict OpenSpec validation. Pin only published runtime dependencies in the integrated Macus build.
 
