@@ -72,11 +72,14 @@ A read-only share remains read-only.
 To reach published Docker services from the Mac, run
 `macus docker setup --forward-ports`. Macus mirrors confirmed native and nested
 IPv4 TCP publications made on `127.0.0.1` or `0.0.0.0` to the same port on
-macOS `127.0.0.1`. For example, a nested Compose mapping
-`127.0.0.1:55432:5432` makes PostgreSQL reachable on the Mac at
-`127.0.0.1:55432` when that port is free. Docker-assigned ephemeral ports
-use the number Docker reports. UDP, IPv6, other engine bind addresses and
-Incus publications created outside the Docker API stay in the guest.
+macOS `127.0.0.1`. With `docker run -p 127.0.0.1:55432:5432`, a PostgreSQL
+container that qualifies for native publishing stays on Incus and is reachable
+on the Mac at `127.0.0.1:55432` when that port is free. An Incus proxy device
+handles the guest-side publication. First qualification requires an empty
+Macus native workload project and a state without configured shares.
+Docker-assigned ephemeral ports use the number Docker reports. UDP, IPv6,
+other engine bind addresses and Incus publications created outside the Docker
+API stay in the guest.
 
 `macus docker status` and `macus doctor` report listeners, unsupported
 bindings, and collisions. A port marked `conflict (port in use)` is already
