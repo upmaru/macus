@@ -339,7 +339,13 @@ defmodule MacusWeb.LiveSocketTest do
       first = assert_channels!(first)
       {:ok, second} = live(context, identity: context.incus)
       assert_channels!(second)
-      assert {:error, 403} = live(context, identity: context.incus, token: context.token)
+      # A full socket is a temporary 503, which the app's client retries;
+      # a caller without credentials is still refused with 403 and learns
+      # nothing about the slots.
+      assert {:error, 503} = live(context, identity: context.incus, token: context.token)
+      assert {:error, 503} = live(context, token: context.token)
+      assert {:error, 403} = live(context, [])
+      assert {:error, 403} = live(context, identity: context.docker)
 
       LiveClient.close(first)
       wait_until(fn -> Macus.Live.Sockets.count() == 1 end)
@@ -620,6 +626,87 @@ defmodule MacusWeb.LiveSocketTest do
       assert [^pid] = Macus.Live.Revocation.sweep(sweeper)
       assert_receive {:DOWN, ^ref, :process, ^pid, :killed}, 1_000
     end
+  end
+
+  describe "recorded frames" do
+    @frames Path.expand(
+              "../../../App/Tests/MacusAppCoreTests/Fixtures/live-frames.json",
+              __DIR__
+            )
+
+    # MacusAppCore's channel client replays these frames in its tests
+    # (add-native-app task 4.2). This test checks them against the socket on
+    # every run, so the recording cannot drift from what Phoenix sends;
+    # MACUS_RECORD_LIVE_FRAMES=1 writes them again.
+    test "the frames the app's channel client replays are the frames the socket sends",
+         context do
+      on_exit(fn ->
+        if pid = Macus.Live.Observers.whereis(Macus.Live.Runtime, :runtime),
+          do: Process.exit(pid, :kill)
+      end)
+
+      script = [
+        {:send, ~s([null,"1","phoenix","heartbeat",{}]), 1},
+        # No runtime.sock here: the runtime topic joins as unavailable.
+        {:send, ~s(["2","2","runtime","phx_join",{}]), 1},
+        {:send, ~s(["3","3","instances","phx_join",{}]), 1},
+        {:send, ~s(["4","4","nothing","phx_join",{}]), 1},
+        # Pushes: the observer exits, and its replacement is unavailable.
+        {:server, "observer_exited", 2},
+        # The channel process fails: phx_error, and the client rejoins.
+        {:server, "channel_crashed", 1},
+        {:send, ~s(["5","5","runtime","phx_join",{}]), 1},
+        {:send, ~s(["5","6","runtime","phx_leave",{}]), 2}
+      ]
+
+      {:ok, ws} = live(context, token: context.token)
+
+      {ws, steps} =
+        Enum.reduce(script, {ws, []}, fn
+          {:send, text, count}, {ws, steps} ->
+            ws = LiveClient.send_text(ws, text)
+            {ws, received} = LiveClient.receive_texts(ws, count)
+            {ws, steps ++ [%{"send" => text, "receive" => received}]}
+
+          {:server, action, count}, {ws, steps} ->
+            server_action!(action)
+            {ws, received} = LiveClient.receive_texts(ws, count)
+            {ws, steps ++ [%{"server" => action, "receive" => received}]}
+        end)
+
+      LiveClient.close(ws)
+
+      recording = %{
+        "about" =>
+          "Phoenix Channels V2 frames on /live/websocket for a bearer credential with " <>
+            "runtime.read, recorded by MacusWeb.LiveSocketTest. Do not edit by hand: run " <>
+            "that test with MACUS_RECORD_LIVE_FRAMES=1.",
+        "steps" => steps
+      }
+
+      if System.get_env("MACUS_RECORD_LIVE_FRAMES") == "1",
+        do: File.write!(@frames, Jason.encode!(recording, pretty: true) <> "\n")
+
+      assert Jason.decode!(File.read!(@frames)) == recording
+    end
+  end
+
+  defp server_action!("observer_exited") do
+    observer = Macus.Live.Observers.whereis(Macus.Live.Runtime, :runtime)
+    Process.exit(observer, :kill)
+  end
+
+  defp server_action!("channel_crashed") do
+    wait_until(fn ->
+      case Macus.Live.Observers.whereis(Macus.Live.Runtime, :runtime) do
+        nil -> false
+        observer -> map_size(:sys.get_state(observer).subscribers) == 1
+      end
+    end)
+
+    observer = Macus.Live.Observers.whereis(Macus.Live.Runtime, :runtime)
+    [channel] = Map.keys(:sys.get_state(observer).subscribers)
+    Process.exit(channel, :kill)
   end
 
   # Starts a manual sweeper that sees the certificate `context.incus` (and,
