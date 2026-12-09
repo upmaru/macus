@@ -10,6 +10,7 @@ defmodule Macus.Docker.Forwarding.Source do
   @open_timeout 5_000
   @stream_timeout 3_600_000
   @event_timeout @stream_timeout - 10_000
+  @renew_before 60_000
   # dockerd flushes its headers before it registers the subscriber. Replay
   # its bounded event history to cover that window without trusting the Mac
   # and guest clocks to agree.
@@ -43,8 +44,9 @@ defmodule Macus.Docker.Forwarding.Source do
       try do
         with :ok <- HTTP.send_head(stream, "GET", @events, [], :none, open),
              {:ok, %{status: 200} = response} <- HTTP.receive_head(stream, "GET", open) do
-          notify.(:ready)
-          read_events(%{response | deadline: now() + @event_timeout}, notify, "")
+          deadline = now() + @event_timeout
+          notify.({:ready, deadline - @renew_before})
+          read_events(%{response | deadline: deadline}, notify, "")
         else
           _ -> {:error, :event_subscription_failed}
         end

@@ -41,7 +41,7 @@ defmodule Macus.Docker.ForwardingTest do
 
     defp event_loop(notify) do
       receive do
-        :ready -> notify.(:ready)
+        :ready -> notify.({:ready, nil})
         :change -> notify.(:changed)
         :drop -> exit(:normal)
       end
@@ -189,6 +189,74 @@ defmodule Macus.Docker.ForwardingTest do
     await_status(server, port, "listening")
     assert {:ok, _} = connect(port)
     assert_receive {:dial, :replacement, ^port, @second}, 1_000
+  end
+
+  test "scheduled replacement retains a session until the new source loses verified inventory" do
+    port = unused_port()
+    {server, control, events} = start_forwarding(port, interval: 60_000)
+    upstream = attach_upstream(control)
+    send(events, :ready)
+    assert_receive {:snapshot, :original, _}, 500
+    await_status(server, port, "listening")
+
+    assert {:ok, client} = connect(port)
+    assert {:ok, backend} = :gen_tcp.accept(upstream, 1_000)
+    assert :ok = :gen_tcp.send(client, "before")
+    assert {:ok, "before"} = :gen_tcp.recv(backend, 6, 1_000)
+
+    Agent.update(control, &%{&1 | hold: true})
+    send(events, :change)
+    assert_receive {:snapshot, :original, previous}, 1_000
+    monitor = Process.monitor(events)
+
+    send(server, {:event_renew, events})
+    assert_receive {:subscription, :original, replacement}, 1_000
+    send(replacement, :ready)
+    assert :ok = :gen_tcp.send(backend, "during")
+    assert {:ok, "during"} = :gen_tcp.recv(client, 6, 1_000)
+
+    send(previous, :release)
+    assert_receive {:snapshot, :original, refreshed}, 1_000
+    assert Process.alive?(events)
+    assert Process.alive?(replacement)
+    assert :ok = :gen_tcp.send(client, "overlap")
+    assert {:ok, "overlap"} = :gen_tcp.recv(backend, 7, 1_000)
+
+    send(refreshed, :release)
+    assert_receive {:DOWN, ^monitor, :process, ^events, _}, 1_000
+    await_status(server, port, "listening")
+    assert :ok = :gen_tcp.send(backend, "after")
+    assert {:ok, "after"} = :gen_tcp.recv(client, 5, 1_000)
+    assert {:ok, next} = connect(port)
+    assert {:ok, next_backend} = :gen_tcp.accept(upstream, 1_000)
+    :gen_tcp.close(next)
+    :gen_tcp.close(next_backend)
+
+    Agent.update(control, &%{&1 | hold: false, inventory: {:error, :inventory_unavailable}})
+    send(replacement, :change)
+    assert {:error, :closed} = :gen_tcp.recv(client, 0, 1_000)
+    assert {:error, :econnrefused} = connect(port)
+  end
+
+  test "scheduled replacement revokes when it observes a different engine incarnation" do
+    port = unused_port()
+    {server, control, events} = start_forwarding(port, interval: 60_000)
+    upstream = attach_upstream(control)
+    send(events, :ready)
+    await_status(server, port, "listening")
+    assert {:ok, client} = connect(port)
+    assert {:ok, _} = :gen_tcp.accept(upstream, 1_000)
+
+    Agent.update(control, &%{&1 | identity: :new_engine})
+    send(server, {:event_renew, events})
+    assert_receive {:subscription, :new_engine, replacement}, 1_000
+    send(replacement, :ready)
+
+    assert {:error, :closed} = :gen_tcp.recv(client, 0, 1_000)
+    assert {:error, :econnrefused} = connect(port)
+
+    assert %{state: "unavailable", reason: "engine_replaced", listeners: []} =
+             Forwarding.status(server)
   end
 
   test "enforces the session cap and closes a listener when a distinct mapping becomes ambiguous" do
