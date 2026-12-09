@@ -67,11 +67,13 @@ struct TestIdentity: @unchecked Sendable {
 ///
 /// In `.channels` mode it accepts the WebSocket upgrade with the `phoenix` subprotocol and plays
 /// the server's side of a recording. In `.respond` mode it reads one HTTP request and answers
-/// it with fixed bytes. Either way it records what reached it after the TLS handshake.
+/// it with fixed bytes. In `.stall` mode it reads the request and never answers. Each way it
+/// records what reached it after the TLS handshake.
 final class LiveServerFixture: @unchecked Sendable {
   enum Mode {
     case channels(RecordedPeer)
     case respond(String)
+    case stall
   }
 
   struct Upgrade {
@@ -89,6 +91,7 @@ final class LiveServerFixture: @unchecked Sendable {
   private var bytes = 0
   private var clientLog: [String] = []
   private var accepted = 0
+  private var ended = 0
 
   var url: URL { URL(string: "https://127.0.0.1:\(port)")! }
   /// WebSocket upgrades that reached the server.
@@ -101,6 +104,8 @@ final class LiveServerFixture: @unchecked Sendable {
   var clientCertificates: [String] { lock.withLock { clientLog } }
   /// TCP connections accepted.
   var connections: Int { lock.withLock { accepted } }
+  /// Connections the client closed while the server was still reading.
+  var closed: Int { lock.withLock { ended } }
 
   init(_ mode: Mode, requestClientCertificate: Bool = false) throws {
     identity = try TestIdentity.make("127.0.0.1")
@@ -143,7 +148,7 @@ final class LiveServerFixture: @unchecked Sendable {
           status: .accept, subprotocol: subprotocols.contains("phoenix") ? "phoenix" : nil)
       }
       parameters.defaultProtocolStack.applicationProtocols.insert(websocket, at: 0)
-    case .respond:
+    case .respond, .stall:
       break
     }
     listener = try NWListener(using: parameters)
@@ -158,6 +163,7 @@ final class LiveServerFixture: @unchecked Sendable {
       switch mode {
       case .channels(let peer): self.serve(connection, peer)
       case .respond(let response): self.respond(connection, response, Data())
+      case .stall: self.respond(connection, nil, Data())
       }
     }
     listener.start(queue: queue)
@@ -189,7 +195,11 @@ final class LiveServerFixture: @unchecked Sendable {
     }
   }
 
-  private func respond(_ connection: NWConnection, _ response: String, _ buffer: Data) {
+  /// Reads one request and sends `response`, or with no response keeps reading until the
+  /// client goes away.
+  private func respond(
+    _ connection: NWConnection, _ response: String?, _ buffer: Data, logged: Bool = false
+  ) {
     connection.receive(minimumIncompleteLength: 1, maximumLength: 65_536) {
       [weak self] data, _, complete, error in
       guard let self else { return }
@@ -198,16 +208,21 @@ final class LiveServerFixture: @unchecked Sendable {
         buffer.append(data)
         self.lock.withLock { self.bytes += data.count }
       }
-      if let end = buffer.range(of: Data("\r\n\r\n".utf8)) {
+      var logged = logged
+      if !logged, let end = buffer.range(of: Data("\r\n\r\n".utf8)) {
         let head = String(decoding: buffer[..<end.lowerBound], as: UTF8.self)
         self.lock.withLock { self.requestLog.append(head) }
+        logged = true
+      }
+      if logged, let response {
         connection.send(
           content: Data(response.utf8), isComplete: true,
           completion: .contentProcessed { _ in connection.cancel() })
       } else if complete || error != nil {
+        if response == nil { self.lock.withLock { self.ended += 1 } }
         connection.cancel()
       } else {
-        self.respond(connection, response, buffer)
+        self.respond(connection, response, buffer, logged: logged)
       }
     }
   }

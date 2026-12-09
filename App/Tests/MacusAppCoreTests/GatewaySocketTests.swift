@@ -12,11 +12,11 @@ private let encoded = "bWFjdXMuMDEyMzQ1Njc4OWFiY2RlZi4+Pj4/Pz9+fn4"
 
 private func connector(
   _ server: LiveServerFixture, pin: String? = nil, bearer: String? = bearer,
-  identity: URLCredential? = nil
+  identity: URLCredential? = nil, timeout: TimeInterval = 5
 ) -> GatewaySocketConnector {
   GatewaySocketConnector(
     url: server.url, pin: GatewayPin(fingerprint: pin ?? server.identity.fingerprint),
-    bearer: bearer, clientIdentity: identity, timeout: 5)
+    bearer: bearer, clientIdentity: identity, timeout: timeout)
 }
 
 private func failure(_ connector: GatewaySocketConnector) async -> ChannelFailure? {
@@ -146,4 +146,40 @@ private func failure(_ connector: GatewaySocketConnector) async -> ChannelFailur
       url: url, pin: GatewayPin(fingerprint: fingerprint), bearer: bearer, timeout: 5))
   #expect(gone?.kind == .unreachable)
   #expect(gone?.retryable == true)
+}
+
+// A stalled upgrade must not outlive whoever was waiting for it. The timeout is far longer than
+// the waits below, so only cancellation can close these sockets in time.
+
+@Test func cancellingAConnectDuringAStalledUpgradeClosesTheSocket() async throws {
+  let server = try LiveServerFixture(.stall)
+  defer { server.stop() }
+  let stalled = connector(server, timeout: 60)
+
+  let attempt = Task { await failure(stalled) }
+  await until("the upgrade request") { server.requests.count == 1 }
+  attempt.cancel()
+  let result = await attempt.value
+  #expect(result?.kind == .closed)
+  await until("the socket closed") { server.closed == 1 }
+}
+
+@Test func stoppingTheClientDuringAStalledUpgradeClosesTheSocket() async throws {
+  let server = try LiveServerFixture(.stall)
+  defer { server.stop() }
+  let sleeps = Sleeps()
+  let channels = ChannelClient(connector: connector(server, timeout: 60), sleep: sleeps.sleep)
+
+  await channels.start()
+  await until("the upgrade request") { server.requests.count == 1 }
+  await channels.stop()
+  await until("the socket closed") { server.closed == 1 }
+
+  // Starting again opens one new socket, and stopping closes that one too.
+  await channels.start()
+  await until("the second upgrade request") { server.requests.count == 2 }
+  #expect(server.connections == 2)
+  await channels.stop()
+  await until("both sockets closed") { server.closed == 2 }
+  #expect(sleeps.requested.isEmpty)
 }

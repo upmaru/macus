@@ -86,6 +86,9 @@ public struct GatewaySocketConnector: ChannelConnector {
   static func failure(
     _ error: any Error, task: URLSessionTask, pinned: PinnedGatewayDelegate
   ) -> ChannelFailure {
+    if error is CancellationError {
+      return ChannelFailure(.closed, "The connection attempt was cancelled")
+    }
     if pinned.refusedServer {
       return ChannelFailure(
         .certificateMismatch,
@@ -156,15 +159,21 @@ final class SocketDelegate: NSObject, URLSessionWebSocketDelegate, @unchecked Se
 
   init(pinned: PinnedGatewayDelegate) { self.pinned = pinned }
 
-  /// Resumes `task` and returns once the server has accepted the upgrade.
+  /// Resumes `task` and returns once the server has accepted the upgrade. Cancelling the
+  /// calling task ends the wait and cancels the upgrade, wherever the handshake has got to.
   func open(_ task: URLSessionWebSocketTask) async throws {
-    try await withCheckedThrowingContinuation {
-      (continuation: CheckedContinuation<Void, any Error>) in
-      let done: Result<Void, any Error>? = lock.withLock {
-        if outcome == nil { waiter = continuation }
-        return outcome
+    try await withTaskCancellationHandler {
+      try await withCheckedThrowingContinuation {
+        (continuation: CheckedContinuation<Void, any Error>) in
+        let done: Result<Void, any Error>? = lock.withLock {
+          if outcome == nil { waiter = continuation }
+          return outcome
+        }
+        if let done { continuation.resume(with: done) } else { task.resume() }
       }
-      if let done { continuation.resume(with: done) } else { task.resume() }
+    } onCancel: {
+      finish(.failure(CancellationError()))
+      task.cancel()
     }
   }
 

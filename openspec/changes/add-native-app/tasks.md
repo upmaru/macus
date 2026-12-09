@@ -153,8 +153,9 @@ Planning only. All tasks remain unchecked until implementation and their specifi
     - an unanswered heartbeat reconnects and rejoins with a new join ref;
     - the backoff sequence 1, 2, 4, 8, 16, 30, 30 s and its reset;
     - stale and other topics' frames are ignored;
-    - an unreadable frame is retried.
-  Mutation checks were each caught: accepting any server certificate, a token in the URL, dropping the client certificate, padded base64, matching replies by `join_ref`, delivering stale frames, resetting the backoff without an answer, no heartbeat timeout, and retrying a refusal. The heartbeat is the protocol's keepalive, not a data refresh; task 4.3 adds the no-repeating-timer check.
+    - an unreadable frame is retried;
+    - cancelling a connect or stopping the client while the server stalls the upgrade closes the socket at once, and starting again opens exactly one new socket.
+  Mutation checks were each caught: accepting any server certificate, a token in the URL, dropping the client certificate, padded base64, matching replies by `join_ref`, delivering stale frames, resetting the backoff without an answer, no heartbeat timeout, retrying a refusal, and ignoring cancellation during the upgrade. The heartbeat is the protocol's keepalive, not a data refresh; task 4.3 adds the no-repeating-timer check.
 - [ ] 4.3 Connect when `endpoint.json` is published, using a file-system event source. Verify no repeating timer is scheduled for data anywhere in `MacusAppCore`.
 - [ ] 4.4 Add the app identity: P-256 key and self-signed certificate as 0600 files in a 0700 directory, created once. Verify modes, reuse across launches and refusal of an identity directory that is not owner-private.
 - [ ] 4.5 Add explicit enrollment: bound token with the `incus` scope, native enrollment request, revocation of an unredeemed token. Verify nothing is enrolled before the owner action, the token record carries no other scope, enrollment is idempotent when already trusted, a certificate trust holds as `docker` is reported (409) and not retried, and a socket closed by revocation returns the app to the unconnected state without re-enrolling.
