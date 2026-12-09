@@ -532,6 +532,10 @@ defmodule MacusWeb.LiveTrafficTest do
       requests = RuntimeEventsFixture.requests(context.daemon)
       observers = Observers.count()
       assert observers == 3
+      # The observer closes the exec's input when it starts it. That end
+      # travels on the exec's stdin channel, in no order with the snapshot
+      # on its stdout channel, so it is awaited rather than flushed.
+      assert_receive {:exec_stdin, ""}, 5_000
       flush_incus()
 
       events = [
@@ -626,7 +630,6 @@ defmodule MacusWeb.LiveTrafficTest do
     receive do
       {:incus, _, _, _, _} -> flush_incus()
       {:incus_request_body, _, _, _} -> flush_incus()
-      # The observer closes the exec's input when it starts it.
       {:exec_stdin, _} -> flush_incus()
       {:incus_control, _, _} -> flush_incus()
     after
