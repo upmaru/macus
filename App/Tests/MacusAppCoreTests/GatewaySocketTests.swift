@@ -75,7 +75,9 @@ private func failure(_ connector: GatewaySocketConnector) async -> ChannelFailur
   #expect(!server.requests[1].lowercased().contains("sec-websocket-protocol"))
 }
 
-@Test func anUpgradeAnsweredWithAnotherStatusIsRetried() async throws {
+// The server answers an admitted client that finds every socket slot taken with 503
+// (`MacusWeb.LiveSocketTest` "bounds the number of sockets"), keeping 403 for credentials.
+@Test func aFullSocketIsRetriedNotTreatedAsRefusedCredentials() async throws {
   let server = try LiveServerFixture(
     .respond("HTTP/1.1 503 Service Unavailable\r\ncontent-length: 0\r\nconnection: close\r\n\r\n"))
   defer { server.stop() }
@@ -83,6 +85,20 @@ private func failure(_ connector: GatewaySocketConnector) async -> ChannelFailur
   #expect(busy?.kind == .unavailable)
   #expect(busy?.status == 503)
   #expect(busy?.retryable == true)
+
+  // Through the client: it waits out the backoff and tries again instead of stopping.
+  let sleeps = Sleeps()
+  let channels = ChannelClient(connector: connector(server), sleep: sleeps.sleep)
+  await channels.start()
+  await until("retrying") {
+    if case .retrying(let after, let failure) = await channels.state {
+      return after == .seconds(1) && failure.status == 503
+    }
+    return false
+  }
+  await sleeps.release(.seconds(1))
+  await until("the second attempt") { server.requests.count == 3 }
+  await channels.stop()
 }
 
 @Test func aCertificateMismatchSendsNoCredential() async throws {

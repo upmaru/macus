@@ -339,7 +339,13 @@ defmodule MacusWeb.LiveSocketTest do
       first = assert_channels!(first)
       {:ok, second} = live(context, identity: context.incus)
       assert_channels!(second)
-      assert {:error, 403} = live(context, identity: context.incus, token: context.token)
+      # A full socket is a temporary 503, which the app's client retries;
+      # a caller without credentials is still refused with 403 and learns
+      # nothing about the slots.
+      assert {:error, 503} = live(context, identity: context.incus, token: context.token)
+      assert {:error, 503} = live(context, token: context.token)
+      assert {:error, 403} = live(context, [])
+      assert {:error, 403} = live(context, identity: context.docker)
 
       LiveClient.close(first)
       wait_until(fn -> Macus.Live.Sockets.count() == 1 end)

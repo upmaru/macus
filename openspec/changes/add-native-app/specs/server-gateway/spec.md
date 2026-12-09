@@ -50,6 +50,11 @@ A connection to the live channel SHALL require a valid bearer credential, a clie
 - **WHEN** a client presents neither a valid bearer credential nor a trusted certificate
 - **THEN** the connection is refused
 
+#### Scenario: Socket limit
+
+- **WHEN** a client with valid credentials connects while the maximum number of live connections is open
+- **THEN** the connection is refused with a response that distinguishes the temporary limit from refused credentials, and a client presenting no valid credentials is refused as unauthenticated
+
 #### Scenario: Certificate revoked
 
 - **WHEN** the owner removes a certificate from gateway trust while its live connection is open
