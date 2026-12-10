@@ -37,6 +37,10 @@ public final class StateModel {
   /// launches but not used by this one.
   public private(set) var settingsDirectory: String?
 
+  /// Called after every `refresh()`, including those `choose(_:)` and `useDefault()` make, so a
+  /// connection can follow the selection and its endpoint.
+  @ObservationIgnored public var onChange: (@MainActor () -> Void)?
+
   @ObservationIgnored private let arguments: [String]
   @ObservationIgnored private let environment: [String: String]
   @ObservationIgnored private let settings: any StateSettingsStore
@@ -78,6 +82,7 @@ public final class StateModel {
   public func refresh() {
     selection = Self.select(arguments, settingsDirectory, environment)
     condition = Self.discover(selection)
+    onChange?()
   }
 
   private static func select(

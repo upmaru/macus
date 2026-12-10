@@ -3,43 +3,55 @@ import MacusAppCore
 import SwiftUI
 import UniformTypeIdentifiers
 
-/// The optional Macus client window. Views arrive with tasks 5 to 7 of add-native-app; until
-/// then the window shows the selected state directory and what discovery found there, and
-/// changes nothing.
+/// The optional Macus client window. The Overview shows the selected state's runtime from the
+/// gateway's live channel; instances, processes and the access log arrive with tasks 5.2 to 7
+/// of add-native-app. The app changes nothing.
 @main
 struct MacusApplication: App {
-  @State private var state = StateModel(
-    arguments: Array(CommandLine.arguments.dropFirst()),
-    environment: ProcessInfo.processInfo.environment,
-    settings: DefaultsStateSettings())
+  @State private var connection = ConnectionModel(
+    state: StateModel(
+      arguments: Array(CommandLine.arguments.dropFirst()),
+      environment: ProcessInfo.processInfo.environment,
+      settings: DefaultsStateSettings()))
 
   var body: some Scene {
-    WindowGroup(AppBundle.name) {
-      ConditionView(state: state)
-        .frame(minWidth: 480, minHeight: 320)
+    Window(AppBundle.name, id: "main") {
+      MainView(connection: connection)
+        .frame(minWidth: 720, minHeight: 440)
+        .onAppear { connection.start() }
     }
     Settings {
-      StateSettingsView(state: state)
+      StateSettingsView(state: connection.state)
     }
   }
 }
 
-private struct ConditionView: View {
-  let state: StateModel
+private enum Section: String, Hashable, CaseIterable, Identifiable {
+  case overview = "Overview"
+  var id: Self { self }
+  var symbol: String {
+    switch self {
+    case .overview: "gauge.with.dots.needle.33percent"
+    }
+  }
+}
+
+private struct MainView: View {
+  let connection: ConnectionModel
+  @State private var section: Section? = .overview
 
   var body: some View {
-    VStack(spacing: 8) {
-      Text(state.condition.title).font(.title2)
-      Text(state.condition.detail)
-        .multilineTextAlignment(.center)
-        .foregroundStyle(.secondary)
-        .textSelection(.enabled)
-      if case .success(let selection) = state.selection {
-        Text(selection.directory.path).font(.caption.monospaced()).foregroundStyle(.tertiary)
+    NavigationSplitView {
+      List(Section.allCases, selection: $section) { section in
+        Label(section.rawValue, systemImage: section.symbol)
       }
-      Button("Check Again") { state.refresh() }
+      .navigationSplitViewColumnWidth(min: 160, ideal: 180)
+    } detail: {
+      switch section {
+      case .overview?: OverviewView(connection: connection)
+      case nil: Text("Select a section").foregroundStyle(.secondary)
+      }
     }
-    .padding()
   }
 }
 
