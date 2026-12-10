@@ -109,7 +109,7 @@ through the same listener while Docker continues to publish the port.
 
 The installation pins exOS LTS `exos-26.05-lts-2` and Docker Engine image
 `docker-engine-29.10.0-2` (Docker Engine 29.10.0, API 1.57). It uses
-`opsmaru_containers` 0.5.1, `opsmaru_incus` 0.2.11, and `teals` 0.1.0.
+`opsmaru_containers` 0.5.3, `opsmaru_incus` 0.2.11, and `teals` 0.1.0.
 The client qualification pins are Docker CLI 29.10.0, Compose 5.8.0, and
 Buildx 0.39.1. `macus docker status` reports the detected versions and any drift.
 
