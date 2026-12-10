@@ -1,0 +1,253 @@
+# Spec Delta
+
+## ADDED Requirements
+
+### Requirement: Private exOS transport
+
+The Swift runtime SHALL serve an owner-only Unix socket at `<state-dir>/exos.sock`, with no TCP listener.
+- It SHALL relay each connection as its own stream through the flow-controlled relay to guest vsock port 8446.
+- The guest helper SHALL accept that port only from host CID 2 and connect it to `exos-router` at `/run/exos-router/router.sock`.
+- The relay MUST NOT parse, rewrite or buffer beyond its window the bytes it carries.
+- After a protocol upgrade it SHALL copy bytes in both directions until either side closes, preserving half-close. This covers Incus exec and console WebSockets and Docker attach and exec hijacks.
+- Only the Macus server SHALL open `exos.sock`. Clients reach exOS only through the authenticated gateway.
+
+#### Scenario: Exec through the relay
+
+- **WHEN** an authenticated Incus client opens an exec WebSocket on `incus.macus.internal`
+- **THEN** the handshake crosses `exos.sock` and vsock 8446 to `exos-router`, and after the upgrade the frames and connection lifetime are preserved byte for byte
+
+#### Scenario: Nested guest peer
+
+- **WHEN** a process in a nested instance connects to vsock port 8446
+- **THEN** the guest helper refuses the connection before any byte reaches `exos-router`
+
+#### Scenario: Stalled stream
+
+- **WHEN** one relayed Docker attach stops reading while output is still streaming
+- **THEN** other `exos.sock` streams, control requests and health probes continue, and the stalled stream buffers at most one window in each direction
+
+### Requirement: exOS readiness
+
+Runtime health and status SHALL report exOS readiness separately from VM and server readiness, as `ready`, `starting`, `unavailable` or `incompatible`.
+- Readiness SHALL come from `exos-router`'s readiness route through `exos.sock`, within a bounded deadline.
+- `incompatible` SHALL mean an exOS whose router does not serve the protocol version this Macus requires, and SHALL name `macus runtime upgrade`.
+- A degraded exOS MUST NOT make the outer runtime report not running.
+- A degraded exOS MUST NOT block `/runtime` lifecycle operations.
+
+#### Scenario: exOS starting after boot
+
+- **WHEN** the VM is running and `exos-router` has not yet answered its readiness route
+- **THEN** status reports the runtime running and exOS `starting`, and `/runtime` operations remain available
+
+#### Scenario: Old appliance
+
+- **WHEN** the guest helper does not serve vsock port 8446
+- **THEN** exOS readiness is `incompatible`, status names `macus runtime upgrade`, and no request meant for exOS is sent by another path
+
+### Requirement: No bypass when exOS is unavailable
+
+Once the switchover is complete, Macus SHALL have no path to Incus or a Docker engine that bypasses exOS.
+- While exOS is not `ready`, each surface SHALL fail with the stable code `exos_unavailable` in its own protocol's error shape:
+  - native Incus requests: an Incus error response with status 503;
+  - Docker requests: a Docker error body with status 503;
+  - MCP `execute` and `search` of exOS operations: a tool error.
+- Macus host operations and `/runtime` SHALL keep working.
+- Recovery SHALL be appliance-level, through `/runtime`: restart, root upgrade, rollback to a previous root, and backup and restore. No recovery step SHALL require an Incus or Docker connection from the Mac.
+- Workloads SHALL keep running while exOS is down.
+- Macus MUST NOT retry or replay a request whose bytes reached `exos.sock`.
+
+#### Scenario: exOS crashed
+
+- **WHEN** `exos-router` stops answering and a client lists instances on `incus.macus.internal`
+- **THEN** the client receives an Incus error with status 503 and code `exos_unavailable`, and no request reaches Incus by any other path
+
+#### Scenario: Recovery while exOS is down
+
+- **WHEN** exOS fails after a broken exOS release and the owner runs `macus runtime upgrade` or a root rollback
+- **THEN** the operation runs through `/runtime` without exOS, preserves Incus data, and workloads that were running are still running afterwards
+
+#### Scenario: Interrupted mutation
+
+- **WHEN** the `exos.sock` stream for a Docker `POST /containers/create` breaks after the request body was sent
+- **THEN** Macus returns a failure that says the outcome is unknown and does not send the request again
+
+### Requirement: Signed request assertions
+
+Macus SHALL authenticate every caller before any byte reaches `exos.sock`.
+- It SHALL attach an `exos-assertion` header signed with its gateway key to every request it sends. The assertion SHALL bind:
+  - the principal and the scopes Macus grants it (`incus.native`, `docker.engine`, `workloads.read` and the exOS operation scopes);
+  - the target, method, host and path with query;
+  - a digest of the forwarded headers and the declared body length;
+  - a deadline of at most the caller's remaining budget;
+  - a unique ID.
+- Macus SHALL remove any `exos-assertion`, `exos-body-sha256` and `exos-body-length` headers or trailers a client sent.
+- The gateway public key SHALL be written into the appliance seed, and the private key SHALL stay owner-private on the Mac.
+- For an upgrade, the assertion SHALL cover the handshake request. Afterwards the stream's lifetime SHALL be bounded by revocation, not by the deadline.
+- Macus SHALL close streams whose bearer credential it revokes within its documented bound.
+
+#### Scenario: Forged assertion from a client
+
+- **WHEN** a client sends its own `exos-assertion` header on a Docker request
+- **THEN** Macus discards it and forwards only the assertion it signed for that client's principal
+
+#### Scenario: Unauthenticated caller
+
+- **WHEN** a caller with no valid certificate or bearer credential requests `/1.0/instances`
+- **THEN** Macus denies it and opens no `exos.sock` stream
+
+#### Scenario: Expired deadline
+
+- **WHEN** a request's remaining budget is spent before Macus can open `exos.sock`
+- **THEN** Macus fails it as timed out without sending it
+
+### Requirement: Certificate trust decided by exOS
+
+For `incus.macus.internal` and `docker.macus.internal`, Macus SHALL:
+- request a TLS client certificate and prove possession of its key in the handshake;
+- put the certificate's SHA-256 fingerprint in the assertion;
+- leave trust and enrollment to exOS.
+
+Macus SHALL keep no Incus or Docker client trust store. Enrollment tokens and certificate revocation SHALL be exOS operations that Macus relays for the owner. Bearer credentials for `/runtime`, `/mcp` and `/live` SHALL remain Macus's. Docker requests on the Mac's owner-only Unix socket, the default docker context, SHALL carry the owner principal without a certificate fingerprint.
+
+#### Scenario: Untrusted certificate
+
+- **WHEN** a client presents a certificate exOS has not trusted and requests `/1.0/instances`
+- **THEN** Macus forwards the request with the fingerprint, exOS refuses it, and the client receives Incus's untrusted response
+
+#### Scenario: Enrollment through the gateway
+
+- **WHEN** the owner issues an Incus trust token with `macus server trust token issue`
+- **THEN** Macus relays the issue request to exOS as the owner principal, and a client that later presents that token is trusted by exOS, not by a Macus store
+
+#### Scenario: Revocation closes streams
+
+- **WHEN** exOS revokes a certificate that has an open exec stream
+- **THEN** exOS closes the stream, and Macus propagates the close to the client
+
+### Requirement: Streamed bodies with a digest trailer
+
+Macus MUST NOT buffer a whole request body before forwarding it.
+- A body that fits within the inline bound SHALL have its digest bound in the assertion.
+- A larger or streamed body SHALL be forwarded with chunked framing as it arrives, with a SHA-256 computed in flight. Macus SHALL then send the `exos-body-sha256` and `exos-body-length` trailers, signed under the assertion's unique ID.
+- A client body that ends early, exceeds its declared length or is interrupted SHALL end the upstream stream without valid trailers.
+- exOS and its providers SHALL stage such a body and commit it only when the trailers verify and match. A mismatch SHALL leave no change behind.
+
+#### Scenario: Image import
+
+- **WHEN** a client pushes a 2 GiB image to `/1.0/images` on `incus.macus.internal`
+- **THEN** Macus streams it without holding more than its relay window, sends matching trailers at the end, and the image is committed only after exOS verifies them
+
+#### Scenario: Client disconnects mid-upload
+
+- **WHEN** a Docker build context upload stops halfway
+- **THEN** Macus ends the upstream stream without valid trailers, and no build or image results from the partial body
+
+### Requirement: Workload operations through exOS
+
+MCP `search` SHALL return Macus host operations from Macus's own index, together with exOS results from `POST /catalog/search` for the caller's principal and scopes, each labelled with its source.
+- `execute` of an exOS operation SHALL be sent to `POST /executions` with the caller's assertion, and SHALL report exOS's state truthfully, including denial, pending approval with its execution ID, and failure.
+- `execute` of a Macus host operation SHALL run locally.
+- Macus SHALL NOT index, describe or execute Incus or Docker operations itself.
+- Macus MUST NOT retry an execution whose request reached exOS.
+
+#### Scenario: Agent creates an instance
+
+- **WHEN** an agent executes the exOS operation that creates an instance
+- **THEN** Macus forwards it to `POST /executions`, exOS enforces policy and journals it, and the tool result is exOS's outcome
+
+#### Scenario: Pending approval
+
+- **WHEN** exOS answers an execution with `needs_approval`
+- **THEN** the tool result reports the pending state and execution ID and does not claim success
+
+#### Scenario: Host operation while exOS is down
+
+- **WHEN** exOS is unavailable and an agent runs `macus_network_status`
+- **THEN** the host operation runs locally, and search still returns host operations with exOS results reported unavailable
+
+### Requirement: Live data from exOS Channels
+
+`/live` SHALL keep its read-only contract and its own access checks.
+- Workload topics SHALL relay exOS Phoenix Channels for the caller's principal:
+  - `workloads:{target}` for instance lists;
+  - `workload:{target}:{project}/{name}` for one instance;
+  - `activity:{target}` for activity.
+- The runtime topic SHALL remain Macus's.
+- Macus SHALL NOT observe Incus itself for `/live`.
+- When exOS becomes unavailable, workload topics SHALL report it and resume by resubscribing, without inventing state.
+
+#### Scenario: Instance list
+
+- **WHEN** the native app subscribes to the instances topic on `/live`
+- **THEN** Macus joins `workloads:{target}` with the app principal's assertion and relays its snapshots and updates
+
+#### Scenario: exOS restarts
+
+- **WHEN** exOS restarts while a client watches an instance
+- **THEN** the topic reports that it is unavailable, then resubscribes and sends a fresh snapshot without replaying invented events
+
+### Requirement: Host integration driven by exOS
+
+Published-port forwarding on macOS loopback SHALL follow publication events from exOS's activity feed, and SHALL use the existing guest loopback relay on vsock port 8445.
+- Container DNS records and preview names SHALL come from exOS channels.
+- Macus SHALL provision the shared-folder path table (Mac path, VirtioFS tag, guest path and read-only flag) to exOS whenever shares change and each time exOS becomes ready, so bind mounts are mapped by exOS.
+- A missed event SHALL be repaired by resynchronising from the feed's cursor or a full snapshot.
+
+#### Scenario: Compose publishes a port
+
+- **WHEN** a Compose service publishes port 8080 through `exos-containers-gateway`
+- **THEN** exOS emits the publication, and Macus forwards `127.0.0.1:8080` through vsock 8445 without reading Docker or Incus itself
+
+#### Scenario: Shares changed
+
+- **WHEN** the owner adds a share and restarts the runtime
+- **THEN** Macus provisions the new path table to exOS before Docker bind mounts under that path are accepted
+
+### Requirement: No workload libraries in Macus
+
+After the switchover:
+- The Macus server SHALL depend on neither `opsmaru_incus` nor `opsmaru_containers`.
+- It SHALL contain no Incus or Docker client, executor, observer, trust store, coverage inventory or Docker engine implementation.
+- `tama_dex` SHALL index only the Macus host operations document.
+- The release SHALL be checked so that neither library is present in its lockfile or bundle.
+
+#### Scenario: Release inspection
+
+- **WHEN** the combined release is built after stage 3
+- **THEN** its lockfile and bundled applications contain neither `opsmaru_incus` nor `opsmaru_containers`, and the check fails the build if either appears
+
+### Requirement: Staged switchover with acceptance gates
+
+The switchover SHALL happen in three stages, in order:
+1. Agent operations and live data.
+2. Docker.
+3. Native `/1.0`.
+
+Each stage:
+- SHALL route its surface through exOS while the previous path remains available.
+- SHALL pass fixture tests.
+- SHALL pass explicit opt-in hardware acceptance on isolated state before the old path for that surface is removed.
+
+A stage that fails acceptance SHALL leave the previous path in use and preserve Incus data. Unit and fixture success MUST NOT be reported as hardware acceptance.
+
+#### Scenario: Docker stage fails acceptance
+
+- **WHEN** Docker through `exos-containers-gateway` fails hardware acceptance
+- **THEN** Docker stays on the in-Macus path, `opsmaru_containers` is not removed, and no workload data is changed by the attempt
+
+### Requirement: Upgrade inventory without an Incus bridge
+
+Runtime upgrade SHALL compare the Incus inventory before and after replacing the root, as it does today.
+- It SHALL read the names from a read-only inventory endpoint on the guest helper's host-only port. The endpoint returns project, instance, volume, network and profile names only.
+- It SHALL NOT read them through an Incus bridge or exOS.
+- The endpoint SHALL accept no other request, and SHALL NOT change any workload.
+
+#### Scenario: Upgrade with exOS down
+
+- **WHEN** exOS is unavailable and the owner upgrades the runtime
+- **THEN** the inventory is read from the guest helper before and after, and the comparison reports any missing name as it does today
+
+#### Scenario: Mutation attempt on the inventory endpoint
+
+- **WHEN** a host request other than the inventory read reaches that endpoint
+- **THEN** the helper refuses it without contacting Incus
