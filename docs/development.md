@@ -541,7 +541,7 @@ swift test --no-parallel -Xswiftc -warnings-as-errors
 
 `check.sh` builds, tests and lints it too, and `Integration/scripts/check-app-boundary.sh` checks that `macus` links no UI framework and that the app's targets reference no Virtualization.framework symbol.
 
-To get a `Macus.app` you can open from Finder, assemble it from the release build and sign it ad hoc:
+`Macus.app` needs macOS 26 or later; the rest of Macus keeps the macOS 15 minimum above. To get a `Macus.app` you can open from Finder, assemble it from the release build and sign it ad hoc:
 
 ```sh
 Packaging/app/build-app.sh            # writes App/.build/app/Macus.app
