@@ -107,13 +107,15 @@ defmodule Macus.Docker.EngineCatalog do
   # well-formed entry without real measurements is unmeasured.
   defp shape(entry) do
     with true <- exact?(entry, @keys),
-         true <- exact?(entry["helper"], @helper_keys),
+         helper = entry["helper"],
+         true <- exact?(helper, @helper_keys),
          true <- exact?(entry["build"], @build_keys),
          1 <- entry["schema_version"],
          true <- is_integer(entry["archive_bytes"]),
          true <-
            Enum.all?(@keys -- ~w(schema_version archive_bytes helper build), &string?(entry[&1])),
-         true <- Enum.all?(Map.values(entry["helper"]) ++ Map.values(entry["build"]), &string?/1) do
+         true <- Enum.all?(Map.take(helper, @helper_keys) |> Map.values(), &string?/1),
+         true <- Enum.all?(Map.values(entry["build"]), &string?/1) do
       :ok
     else
       _ -> {:error, :malformed}

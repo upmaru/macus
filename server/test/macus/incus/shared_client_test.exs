@@ -129,13 +129,20 @@ defmodule Macus.Incus.SharedClientTest do
     end
 
     test "Macus has no Incus client of its own" do
-      clients =
-        for file <- Path.wildcard(Path.expand("../../../lib/**/*.ex", __DIR__)),
-            File.read!(file) =~ ~r/Mint\.|:gen_tcp\.connect|:ssl\.connect/,
-            do: Path.relative_to(file, Path.expand("../../..", __DIR__))
+      root = Path.expand("../../..", __DIR__)
 
-      # The only HTTP client is the private runtime.sock client.
-      assert clients == ["lib/macus/runtime/client.ex"]
+      sources =
+        for file <- Path.wildcard(Path.join(root, "lib/**/*.ex")),
+            do: {Path.relative_to(file, root), File.read!(file)}
+
+      http_clients = for {file, source} <- sources, source =~ ~r/Mint\.|:ssl\.connect/, do: file
+      raw_dials = for {file, source} <- sources, source =~ ":gen_tcp.connect", do: {file, source}
+
+      assert http_clients == ["lib/macus/runtime/client.ex"]
+      assert [{"lib/macus/guest_loopback.ex", port_relay}] = raw_dials
+      # The raw dial is the private Unix socket for the numeric port relay.
+      assert [_dial] = :binary.matches(port_relay, ":gen_tcp.connect")
+      assert port_relay =~ ~r/:gen_tcp\.connect\s*\(\s*\{:local,/
     end
   end
 

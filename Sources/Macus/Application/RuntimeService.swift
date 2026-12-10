@@ -785,13 +785,28 @@ public actor RuntimeService {
   func guestStopped() async { await refresh() }
 
   public func openIncusStream() async throws -> GuestStream {
-    guard state == .ready else { throw RuntimeError(.unavailable, "Incus is not ready") }
+    try await openClientStream(port: FlowRelayProtocol.port, unavailable: "Incus is not ready")
+  }
+
+  func openPortStream() async throws -> GuestStream {
+    try await openClientStream(port: GuestPortRelay.port, unavailable: "Guest ports are not ready")
+  }
+
+  private func openClientStream(port: UInt32, unavailable: String) async throws -> GuestStream {
+    guard state == .ready else { throw RuntimeError(.unavailable, unavailable) }
     guard !clientsClosed else { throw Self.closedToClients }
-    let stream = try await driver.openStream(port: FlowRelayProtocol.port)
+    let openedGeneration = generation
+    let stream = try await driver.openStream(port: port)
     guard !clientsClosed else {
       stream.socket.shutdown()
       await stream.release()
       throw Self.closedToClients
+    }
+    // A port request can outlive the VM generation while its vsock connect is pending.
+    if port == GuestPortRelay.port, state != .ready || generation != openedGeneration {
+      stream.socket.shutdown()
+      await stream.release()
+      throw RuntimeError(.unavailable, unavailable)
     }
     nextClientStream += 1
     let id = nextClientStream

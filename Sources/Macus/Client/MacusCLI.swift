@@ -154,10 +154,11 @@ public enum MacusCLI {
 
     Docker:
       docker setup [--docker-cli ABSOLUTE_PATH] [--docker-context NAME] [--docker-set-default]
+                   [--forward-ports | --no-forward-ports]
       docker status [--docker-cli ABSOLUTE_PATH] [--docker-context NAME]
       docker compose enroll [PREFIX]
         Print the new native project name for docker compose -p NAME.
-      start --docker accepts the same Docker setup flags after registering the Incus client.
+      start --docker accepts the Docker CLI and context flags after registering the Incus client.
 
     Server administration (owner-local; never starts services or touches VM disks):
       server config show              Show the gateway listener configuration.
@@ -470,6 +471,11 @@ private func parse(_ arguments: [String]) throws -> Invocation {
     case "--docker-set-default":
       guard !docker.setDefault else { throw UsageError(message: "Duplicate --docker-set-default") }
       docker.setDefault = true
+    case "--forward-ports", "--no-forward-ports":
+      guard docker.forwardPorts == nil else {
+        throw UsageError(message: "Specify at most one of --forward-ports and --no-forward-ports")
+      }
+      docker.forwardPorts = token == "--forward-ports"
     case "--progress":
       guard progress == nil else { throw UsageError(message: "Duplicate --progress") }
       let raw = try value(for: "--progress")
@@ -720,6 +726,14 @@ private func parse(_ arguments: [String]) throws -> Invocation {
         message: "--remote, --set-default and --incus are only valid with start and client setup")
     }
   }
+  if let forwardPorts = docker.forwardPorts {
+    guard case .dockerSetup = command else {
+      throw UsageError(message: "Forwarding flags are only valid with docker setup")
+    }
+    if !forwardPorts && docker.setDefault {
+      throw UsageError(message: "--no-forward-ports cannot change the default Docker context")
+    }
+  }
   if startDocker || !docker.isEmpty {
     switch command {
     case .start: break
@@ -868,13 +882,22 @@ private func execute(
     let object = clientResultObject(result)
     if json { streams.writeOutput(try jsonText(object)) } else { presentation.client(result) }
   case .dockerSetup(let options):
-    let report = try await dockerAdministration(
-      environment: environment, runner: runner, gateway: gateway, overrides: overrides
-    ).setup(options, directory: directory, timeout: timeout)
-    if json {
-      streams.writeOutput(try jsonText(report.object))
+    let docker = dockerAdministration(
+      environment: environment, runner: runner, gateway: gateway, overrides: overrides)
+    if options.forwardPorts == false {
+      let forwarding = try await docker.disableForwarding(directory: directory, timeout: timeout)
+      if json {
+        streams.writeOutput(try jsonText(["forwarding": forwarding.object]))
+      } else {
+        presentation.dockerForwarding(forwarding)
+      }
     } else {
-      presentation.docker(report)
+      let report = try await docker.setup(options, directory: directory, timeout: timeout)
+      if json {
+        streams.writeOutput(try jsonText(report.object))
+      } else {
+        presentation.docker(report)
+      }
     }
   case .dockerStatus(let options):
     let report = try await dockerAdministration(

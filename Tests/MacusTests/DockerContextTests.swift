@@ -47,6 +47,19 @@ struct DockerContextTests {
     let fixture = try DockerContextFixture()
     defer { fixture.remove() }
     fixture.gateway.responder = { method, path, _ in
+      let forwarding: [String: Any] = [
+        "state": "ready",
+        "nested_publications": "guest_only",
+        "listeners": [
+          ["port": 55432, "status": "conflict", "reason": "port_in_use", "upstream_failures": 2]
+        ],
+        "unsupported": [
+          [
+            "port": 5353, "protocol": "udp", "engine_address": "0.0.0.0", "container_port": 53,
+            "container_id": "test",
+          ]
+        ],
+      ]
       switch (method, path) {
       case ("GET", "/runtime/status"):
         return mustJSON(200, publicStatus(state: "ready"))
@@ -55,14 +68,16 @@ struct DockerContextTests {
       case ("GET", "/runtime/health"):
         return mustJSON(200, ["protocol_version": 1])
       case ("POST", "/docker/engine"):
-        return mustJSON(200, ["minimum": "1.24", "maximum": "1.57", "outdated": false])
+        return mustJSON(
+          200, ["minimum": "1.24", "maximum": "1.57", "outdated": false, "forwarding": forwarding])
       case ("GET", "/docker/engine"):
         return mustJSON(
           200,
           [
             "engine": [
               "state": "ready", "minimum": "1.24", "maximum": "1.57", "outdated": true,
-            ]
+            ],
+            "forwarding": forwarding,
           ])
       default:
         return mustJSON(404, [:])
@@ -71,12 +86,19 @@ struct DockerContextTests {
     let setup = StartCapture()
     #expect(
       await fixture.cli(
-        ["--json", "docker", "setup", "--docker-cli", fixture.executable.path], setup) == 0)
+        ["--json", "docker", "setup", "--forward-ports", "--docker-cli", fixture.executable.path],
+        setup) == 0)
     let setupReport = try jsonObject(Data(setup.output.utf8))
     #expect(setupReport["enabled"] as? Bool == true)
     #expect(setupReport["negotiated_api"] as? String == "1.57")
     #expect(
       fixture.gateway.requests().prefix(2).map(\.path) == ["/runtime/status", "/docker/engine"])
+
+    let posting = try #require(fixture.gateway.requests().first { $0.method == "POST" })
+    #expect(try jsonObject(posting.body)["forward_ports"] as? Bool == true)
+    let setupForwarding = try #require(setupReport["forwarding"] as? [String: Any])
+    #expect(setupForwarding["state"] as? String == "ready")
+    #expect(setupForwarding["nested_publications"] as? String == "guest_only")
 
     // The actual owner route persists this after ensuring the engine.
     try fixture.enableDocker()
@@ -88,6 +110,10 @@ struct DockerContextTests {
     let engine = try #require(statusReport["engine"] as? [String: Any])
     #expect(engine["outdated"] as? Bool == true)
     #expect(engine["minimum"] as? String == "1.24")
+    let portStatus = try #require(statusReport["forwarding"] as? [String: Any])
+    #expect(portStatus["nested_publications"] as? String == "guest_only")
+    let listeners = try #require(portStatus["listeners"] as? [[String: Any]])
+    #expect(listeners.first?["upstream_failures"] as? Int == 2)
     #expect(statusReport["context_reachable"] as? Bool == true)
     #expect(statusReport["endpoint"] as? String == "tcp://127.0.0.1:\(fixture.gateway.port)")
 
@@ -96,8 +122,51 @@ struct DockerContextTests {
     #expect(doctor.output.contains("DOCKER_HOST"))
     #expect(doctor.output.contains("DOCKER_CONTEXT"))
     #expect(doctor.output.contains("1.57"))
+    #expect(doctor.output.contains("127.0.0.1:55432"))
+    #expect(doctor.output.contains("conflict (port in use), upstream failures: 2"))
+    #expect(doctor.output.contains("0.0.0.0:5353/udp"))
     #expect(fixture.gateway.requests().filter { $0.method == "POST" }.count == 1)
     #expect(try fixture.contextConfiguration() == fixture.originalConfiguration)
+  }
+
+  @Test func forwardingCanBeDisabledWithoutSettingUpDockerAgain() async throws {
+    let fixture = try DockerContextFixture()
+    defer { fixture.remove() }
+    try fixture.enableDocker()
+    fixture.gateway.responder = { method, path, _ in
+      guard method == "POST", path == "/docker/engine" else { return mustJSON(503, [:]) }
+      let forwarding: [String: Any] = ["state": "disabled", "listeners": [], "unsupported": []]
+      return mustJSON(200, ["forwarding": forwarding])
+    }
+
+    let capture = StartCapture()
+    #expect(await fixture.cli(["--json", "docker", "setup", "--no-forward-ports"], capture) == 0)
+    let report = try jsonObject(Data(capture.output.utf8))
+    let forwarding = try #require(report["forwarding"] as? [String: Any])
+    #expect(forwarding["state"] as? String == "disabled")
+    let requests = fixture.gateway.requests()
+    #expect(requests.map(\.path) == ["/docker/engine"])
+    #expect(requests.map(\.method) == ["POST"])
+    let posting = try #require(requests.first)
+    #expect(try jsonObject(posting.body)["forward_ports"] as? Bool == false)
+    #expect(try fixture.contextConfiguration() == fixture.originalConfiguration)
+    #expect(try fixture.commandLog().isEmpty)
+  }
+
+  @Test func forwardingFlagsRejectConflictingOrUnrelatedCommands() async throws {
+    let fixture = try DockerContextFixture()
+    defer { fixture.remove() }
+
+    for arguments in [
+      ["docker", "setup", "--forward-ports", "--no-forward-ports"],
+      ["docker", "setup", "--no-forward-ports", "--docker-set-default"],
+      ["docker", "status", "--forward-ports"],
+      ["start", "--docker", "--forward-ports"],
+    ] {
+      let capture = StartCapture()
+      #expect(await fixture.cli(arguments, capture) == 2)
+    }
+    #expect(fixture.gateway.requests().isEmpty)
   }
 
   @Test func cliAcceptsDockerContextNamesWithPlusSigns() async throws {

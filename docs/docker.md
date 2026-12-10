@@ -24,10 +24,12 @@ or inspect the native project directly:
 incus list macus: --project macus-containers
 ```
 
-Unenrolled Compose projects use the nested engine. Standalone creates with
-options such as `-it`, `-p`, an explicit `--platform`, user-defined networks,
-or named volumes also use the nested engine. Existing containers stay in
-the engine that created them. A state without a Macus-owned native project can use the
+An eligible standalone container with a supported IPv4 TCP `-p` binding
+stays native when the Macus workload project is qualified for Incus proxy
+devices. Standalone creates with options such as `-it`, an explicit
+`--platform`, user-defined networks, or named volumes use the nested engine.
+Existing containers stay in the engine that created them. A state without a
+Macus-owned native project can use the
 nested engine if the verified shim is unavailable. If the state already
 has a Macus-owned native project, restore the matching Macus installation
 to recover Docker access and preserve cross-engine container names.
@@ -39,9 +41,12 @@ uses additional disk space.
 
 ## Native Compose
 
-On a qualified exOS LTS instance, the owner can enroll a fresh Compose
-project. Save the generated name and use it for every command for that
-project.
+On a fresh exOS LTS installation with qualified native Compose and no
+configured Mac shares, Docker setup enables native placement for new
+projects. Run `docker --context macus compose up` with the usual project name.
+Existing installations keep their placement. Use explicit enrollment there
+to get a fresh native project, and save the generated name for subsequent
+commands.
 
 ```sh
 project_name="$(macus docker compose enroll myapp)"
@@ -50,15 +55,16 @@ docker --context macus compose -p "$project_name" ps
 docker --context macus compose -p "$project_name" down
 ```
 
-First enrollment requires an empty Macus native workload project and a
-state without configured shares. Existing nested projects can keep running.
-Enroll before creating standalone native containers on a fresh state.
+First explicit enrollment requires an empty Macus native workload project and
+a state without configured shares. Existing nested projects can keep running.
 
 The project keeps its placement across Macus restarts. The native engine
 uses Incus-managed IPv4 bridges and ACLs for project traffic, and stores
-native volumes in the guest ZFS pool. An unsupported create returns an
-error for that project. Published ports bind in the guest. macOS localhost
-forwarding is covered by the Docker published-ports work.
+native volumes in the guest ZFS pool. Compose can create resources before it
+encounters an unsupported service option. An unsupported create returns an
+error and keeps the project's placement. `docker compose down` removes its
+containers and networks. Supported IPv4 TCP publications use Incus proxy
+devices and can be mirrored to macOS loopback.
 
 ## Shares and published ports
 
@@ -68,14 +74,42 @@ configured shares. Both engines use the mapped guest path under
 `/mnt/tama-shares/<name>`, which is what `docker inspect` shows for the source.
 A read-only share remains read-only.
 
-Docker publishes `-p` ports inside the nested engine. Those ports are currently
-unavailable through macOS localhost.
+To reach published Docker services from the Mac, run
+`macus docker setup --forward-ports`. Macus mirrors confirmed native IPv4 TCP
+publications made on `127.0.0.1` or `0.0.0.0` to the same port on
+macOS `127.0.0.1`. With `docker run -p 127.0.0.1:55432:5432`, a PostgreSQL
+container that qualifies for native publishing stays on Incus and is reachable
+on the Mac at `127.0.0.1:55432` when that port is free. An Incus proxy device
+handles the guest-side publication. First qualification requires an empty
+Macus native workload project and a state without configured shares.
+Docker-assigned ports use the number Docker reports. Nested Docker published
+ports stay inside exOS. UDP, IPv6, other bind addresses, and Incus publications
+created outside the Docker API have no Macus loopback listener.
+
+Use `docker --context macus compose ps --format json` to see mappings for a
+project. Compare its container IDs with
+`incus list macus: --project macus-containers --format json` using the
+`user.opsmaru.containers.id` instance configuration field. A Docker container with
+no matching native instance belongs to the nested engine. For a project with
+retained nested data, take an application-level backup and bring up an
+eligible Compose project under a fresh name with a free Mac port and its own
+volume. Restore the backup there and verify the data before removing the
+original project or volume.
+
+`macus docker status` and `macus doctor` report listeners, unsupported
+bindings, and collisions. A port marked `conflict (port in use)` is already
+owned by a macOS process. The Docker publication remains active in the
+guest. Run `macus docker setup --no-forward-ports` to close the Macus
+listeners and their open relays while the containers keep running. Macus
+retains the preference across restarts and setup runs that omit both flags.
+A forwarded TCP connection is bounded to one hour. Clients can reconnect
+through the same listener while Docker continues to publish the port.
 
 ## Version pins and stream limits
 
 The installation pins exOS LTS `exos-26.05-lts-2` and Docker Engine image
 `docker-engine-29.10.0-2` (Docker Engine 29.10.0, API 1.57). It uses
-`opsmaru_containers` 0.5.1, `opsmaru_incus` 0.2.11, and `teals` 0.1.0.
+`opsmaru_containers` 0.5.3, `opsmaru_incus` 0.2.11, and `teals` 0.1.0.
 The client qualification pins are Docker CLI 29.10.0, Compose 5.8.0, and
 Buildx 0.39.1. `macus docker status` reports the detected versions and any drift.
 

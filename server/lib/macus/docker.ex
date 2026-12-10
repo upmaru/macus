@@ -36,6 +36,7 @@ defmodule Macus.Docker do
   alias Macus.Docker.{Peer, Readiness, Shares}
   alias Opsmaru.Containers.{Context, Native}
   alias Opsmaru.Containers.Docker.Capabilities
+  alias Opsmaru.Containers.Native.NetworkRegistry
   alias Opsmaru.Containers.Nested.Target
   alias Opsmaru.Incus
 
@@ -129,7 +130,10 @@ defmodule Macus.Docker do
            identity: peer,
            target: target,
            dialer: snapshot.dialer,
-           compose_placements: if(map_size(placements) > 0, do: placements),
+           compose_placements:
+             if(Map.get(snapshot, :compose_placement_store) != nil or map_size(placements) > 0,
+               do: placements
+             ),
            capabilities: capabilities,
            ready?: fresh?
          }}
@@ -183,22 +187,41 @@ defmodule Macus.Docker do
   def authorize(_context, _request), do: :deny
 
   @impl true
+  def place_compose(%Context{identity: %Peer{}}, project, deadline) do
+    case Readiness.current() do
+      {:ok, snapshot, true} -> Macus.Docker.Engine.place_compose(snapshot, project, deadline)
+      _ -> {:error, 503, "Could not confirm Compose placement while Docker is unavailable"}
+    end
+  end
+
+  @impl true
   def select_engine(
-        %Context{compose_placements: placements, target: %Target{native: %Native.Target{}}},
+        %Context{compose_placements: placements, target: %Target{native: native}},
         %{compose_project: project}
       )
       when is_map(placements) do
-    if Map.get(placements, project) == :native, do: :native, else: :nested
+    with :native <- Map.get(placements, project),
+         %Native.Target{
+           network_registry: %NetworkRegistry{},
+           storage_pool: pool,
+           host_gateway: gateway,
+           events?: true
+         }
+         when is_binary(pool) and is_binary(gateway) <- native do
+      :native
+    else
+      _ -> :nested
+    end
   end
 
   def select_engine(
-        %Context{target: %Target{native: %Native.Target{}}},
+        %Context{target: %Target{native: %Native.Target{} = target}},
         %{route: %{"path" => "/containers/create"}, body: body} = request
       )
       when is_map(body) do
     with false <- compose?(body),
          false <- Map.has_key?(URI.decode_query(Map.get(request, :query, "")), "platform"),
-         :ok <- Native.eligibility(body) do
+         :ok <- Native.eligibility(body, target) do
       :native
     else
       _ -> :nested
@@ -206,6 +229,9 @@ defmodule Macus.Docker do
   end
 
   def select_engine(_context, _request), do: :nested
+
+  @impl true
+  def ports_changed(_context, _id, _ports), do: Macus.Docker.Forwarding.native_changed()
 
   # The library and dockerd match body field names case-insensitively.
   defp compose?(body) do

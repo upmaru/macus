@@ -4,9 +4,10 @@ struct DockerOptions: Sendable {
   var executable: String?
   var context: String?
   var setDefault = false
+  var forwardPorts: Bool?
 
   var name: String { context ?? DockerContextClient.defaultName }
-  var isEmpty: Bool { executable == nil && context == nil && !setDefault }
+  var isEmpty: Bool { executable == nil && context == nil && !setDefault && forwardPorts == nil }
 }
 
 struct DockerEngineStatus: Sendable {
@@ -34,9 +35,89 @@ struct DockerEngineStatus: Sendable {
   }
 }
 
+struct DockerForwardingStatus: Sendable {
+  struct Listener: Sendable {
+    let port: Int
+    let status: String
+    let reason: String?
+    let upstreamFailures: Int?
+
+    init?(_ object: [String: Any]) {
+      guard let port = jsonInt(object["port"]), let status = jsonString(object["status"]) else {
+        return nil
+      }
+      self.port = port
+      self.status = status
+      reason = jsonString(object["reason"])
+      upstreamFailures = jsonInt(object["upstream_failures"])
+    }
+
+    var object: [String: Any] {
+      var value: [String: Any] = ["port": port, "status": status]
+      if let reason { value["reason"] = reason }
+      if let upstreamFailures { value["upstream_failures"] = upstreamFailures }
+      return value
+    }
+  }
+
+  struct Unsupported: Sendable {
+    let port: Int
+    let protocolName: String
+    let engineAddress: String
+    let containerPort: Int
+    let containerID: String
+
+    init?(_ object: [String: Any]) {
+      guard let port = jsonInt(object["port"]), let protocolName = jsonString(object["protocol"]),
+        let engineAddress = jsonString(object["engine_address"]),
+        let containerPort = jsonInt(object["container_port"]),
+        let containerID = jsonString(object["container_id"])
+      else { return nil }
+      self.port = port
+      self.protocolName = protocolName
+      self.engineAddress = engineAddress
+      self.containerPort = containerPort
+      self.containerID = containerID
+    }
+
+    var object: [String: Any] {
+      [
+        "port": port, "protocol": protocolName, "engine_address": engineAddress,
+        "container_port": containerPort, "container_id": containerID,
+      ]
+    }
+  }
+
+  let state: String
+  let reason: String?
+  let nestedPublications: String?
+  let listeners: [Listener]
+  let unsupported: [Unsupported]
+
+  init(_ value: Any? = nil, enabled: Bool) {
+    let object = value as? [String: Any] ?? [:]
+    state = jsonString(object["state"]) ?? (enabled ? "unavailable" : "disabled")
+    reason = jsonString(object["reason"])
+    nestedPublications = jsonString(object["nested_publications"])
+    listeners = (object["listeners"] as? [[String: Any]] ?? []).compactMap(Listener.init)
+    unsupported = (object["unsupported"] as? [[String: Any]] ?? []).compactMap(Unsupported.init)
+  }
+
+  var object: [String: Any] {
+    var value: [String: Any] = [
+      "state": state, "listeners": listeners.map(\.object),
+      "unsupported": unsupported.map(\.object),
+    ]
+    if let reason { value["reason"] = reason }
+    if let nestedPublications { value["nested_publications"] = nestedPublications }
+    return value
+  }
+}
+
 struct DockerReport: Sendable {
   let enabled: Bool
   let engine: DockerEngineStatus
+  let forwarding: DockerForwardingStatus
   let context: String
   let endpoint: String?
   let negotiatedAPI: String?
@@ -45,7 +126,8 @@ struct DockerReport: Sendable {
 
   var object: [String: Any] {
     var value: [String: Any] = [
-      "enabled": enabled, "engine": engine.object, "context": context,
+      "enabled": enabled, "engine": engine.object, "forwarding": forwarding.object,
+      "context": context,
       "context_reachable": negotiatedAPI != nil, "warnings": warnings,
     ]
     if let endpoint { value["endpoint"] = endpoint }
@@ -100,13 +182,20 @@ struct DockerAdministration: Sendable {
   let gateway: any GatewayTransport
 
   static func enabled(directory: URL) throws -> Bool {
+    try settings(directory: directory).enabled
+  }
+
+  private static func settings(directory: URL) throws -> (enabled: Bool, forwards: Bool) {
     let url = directory.appendingPathComponent("server/docker.json")
-    guard let data = try GatewayEndpoint.readPrivate(url) else { return false }
+    guard let data = try GatewayEndpoint.readPrivate(url) else { return (false, false) }
     let record = try jsonObject(data)
     guard jsonInt(record["schema_version"]) == 1, let enabled = jsonBool(record["enabled"]) else {
       throw RuntimeError(.invalidConfiguration, "The Docker engine state record is malformed")
     }
-    return enabled
+    guard let forwards = jsonBool(record["forward_ports"] ?? false) else {
+      throw RuntimeError(.invalidConfiguration, "The Docker forwarding preference is malformed")
+    }
+    return (enabled, forwards)
   }
 
   func setup(_ options: DockerOptions, directory: URL, timeout: Int) async throws
@@ -118,10 +207,13 @@ struct DockerAdministration: Sendable {
       )
     }
     let endpoint = try GatewayEndpoint.discover(stateDirectory: directory)
-    let engine = try await step("Ensure engine") {
-      let object = try await request("POST", endpoint: endpoint, timeout: try limit(timeout))
-      return DockerEngineStatus("ready", object)
+    let response = try await step("Ensure engine") {
+      try await request(
+        "POST", endpoint: endpoint, timeout: try limit(timeout), forwardPorts: options.forwardPorts)
     }
+    let engine = DockerEngineStatus("ready", response)
+    let forwarding = DockerForwardingStatus(
+      response["forwarding"], enabled: options.forwardPorts == true)
     let tools = try await step("Prepare Docker CLI") {
       try await contextClient.tools.prepare(
         override: options.executable, timeout: try limit(timeout))
@@ -132,18 +224,32 @@ struct DockerAdministration: Sendable {
         endpoint: endpoint, directory: directory, timeout: try limit(timeout))
     }
     return DockerReport(
-      enabled: true, engine: engine, context: result.name, endpoint: result.endpoint,
+      enabled: true, engine: engine, forwarding: forwarding, context: result.name,
+      endpoint: result.endpoint,
       negotiatedAPI: result.serverVersion, tools: tools,
       warnings: overrideWarnings(name: result.name, expectedAddress: result.endpoint))
+  }
+
+  func disableForwarding(directory: URL, timeout: Int) async throws -> DockerForwardingStatus {
+    let endpoint = try GatewayEndpoint.discover(stateDirectory: directory)
+    let response = try await request(
+      "POST", endpoint: endpoint, timeout: timeout, forwardPorts: false)
+    let forwarding = DockerForwardingStatus(response["forwarding"], enabled: true)
+    guard forwarding.state == "disabled" else {
+      throw RuntimeError(.unavailable, "The Macus server did not confirm forwarding is disabled")
+    }
+    return forwarding
   }
 
   func status(
     _ options: DockerOptions, directory: URL, timeout: Int, inspectDisabledTools: Bool
   ) async throws -> DockerReport {
-    let enabled = try Self.enabled(directory: directory)
-    if !enabled {
+    let settings = try Self.settings(directory: directory)
+    var forwarding = DockerForwardingStatus(enabled: settings.forwards)
+    if !settings.enabled {
       return DockerReport(
-        enabled: false, engine: DockerEngineStatus("not_set_up"), context: options.name,
+        enabled: false, engine: DockerEngineStatus("not_set_up"), forwarding: forwarding,
+        context: options.name,
         endpoint: nil, negotiatedAPI: nil,
         tools: inspectDisabledTools
           ? try? await contextClient.tools.observe(override: options.executable, timeout: timeout)
@@ -160,6 +266,7 @@ struct DockerAdministration: Sendable {
       let response = try await request("GET", endpoint: endpoint, timeout: timeout)
       let object = response["engine"] as? [String: Any] ?? [:]
       engine = DockerEngineStatus(jsonString(object["state"]) ?? "unavailable", object)
+      forwarding = DockerForwardingStatus(response["forwarding"], enabled: settings.forwards)
     } catch is CancellationError {
       throw CancellationError()
     } catch let error as RuntimeError {
@@ -192,17 +299,21 @@ struct DockerAdministration: Sendable {
     }
     warnings += overrideWarnings(name: options.name, expectedAddress: expectedAddress)
     return DockerReport(
-      enabled: true, engine: engine, context: options.name, endpoint: selected,
+      enabled: true, engine: engine, forwarding: forwarding, context: options.name,
+      endpoint: selected,
       negotiatedAPI: api, tools: tools, warnings: warnings)
   }
 
   func limit(_ timeout: Int) throws -> Int { try contextClient.tools.limit(timeout) }
 
-  private func request(_ method: String, endpoint: GatewayEndpoint, timeout: Int) async throws
-    -> [String: Any]
-  {
+  private func request(
+    _ method: String, endpoint: GatewayEndpoint, timeout: Int, forwardPorts: Bool? = nil
+  ) async throws -> [String: Any] {
+    let body =
+      try forwardPorts.map { try JSONSerialization.data(withJSONObject: ["forward_ports": $0]) }
+      ?? Data()
     let response = try await gateway.request(
-      endpoint, method: method, path: "/docker/engine", body: Data(), timeout: timeout)
+      endpoint, method: method, path: "/docker/engine", body: body, timeout: timeout)
     let object = try jsonObject(response.body)
     if let message = jsonString(object["message"]), !(200...299).contains(response.status) {
       throw RuntimeError(
@@ -257,6 +368,7 @@ extension HumanPresentation {
       field("Context API", report.negotiatedAPI)
     }
     if let message = report.engine.diagnostic { field("Diagnostic", message) }
+    dockerForwarding(report.forwarding)
     for (tool, version, qualified) in report.qualifiedVersions {
       let observed =
         version.version.map { $0 == qualified ? $0 : "\($0) (qualified \(qualified))" }
@@ -264,5 +376,30 @@ extension HumanPresentation {
       field(tool, observed)
     }
     for message in report.warnings { field("Warning", message) }
+  }
+
+  func dockerForwarding(_ status: DockerForwardingStatus) {
+    field("Native published ports", status.state.capitalized)
+    if status.nestedPublications == "guest_only" {
+      field("Nested published ports", "Guest only")
+    }
+    if let reason = status.reason {
+      field("Forwarding diagnostic", reason.replacingOccurrences(of: "_", with: " "))
+    }
+    for listener in status.listeners {
+      var detail = listener.status
+      if let reason = listener.reason {
+        detail += " (\(reason.replacingOccurrences(of: "_", with: " ")))"
+      }
+      if let count = listener.upstreamFailures, count > 0 {
+        detail += ", upstream failures: \(count)"
+      }
+      field("127.0.0.1:\(listener.port)", detail)
+    }
+    for binding in status.unsupported {
+      let address =
+        binding.engineAddress.contains(":") ? "[\(binding.engineAddress)]" : binding.engineAddress
+      field("Unsupported publish", "\(address):\(binding.port)/\(binding.protocolName)")
+    }
   }
 }

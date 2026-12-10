@@ -166,7 +166,7 @@ struct ByteQueue {
 }
 
 public enum FlowControlledRelay {
-  /// Relays `client` (an incus.sock connection) and `guest` (a flow-protocol vsock stream)
+  /// Relays a private local client and a flow-protocol guest vsock stream
   /// until both directions end, either side fails, or the task is cancelled.
   public static func relay(client: SocketDescriptor, guest: SocketDescriptor) async {
     let relay = FlowRelayConnection(client: client, guest: guest)

@@ -1,0 +1,103 @@
+defmodule Macus.Docker.Forwarding.Native do
+  @moduledoc false
+
+  alias Macus.Docker.Engine
+  alias Macus.Docker.Forwarding.{Inventory, Relay}
+  alias Macus.GuestLoopback
+  alias Opsmaru.Containers.Native, as: Containers
+  alias Opsmaru.Containers.Transport.Stream
+
+  @open_timeout 5_000
+
+  def snapshot(config) do
+    deadline = now() + @open_timeout
+
+    with {:ok, context} <- Engine.native_forwarding_context(config, deadline),
+         :ok <- probe(context.socket, deadline),
+         {:ok, inventory} <- inventory(context, deadline) do
+      {:ok, context, inventory}
+    end
+  end
+
+  defp probe(path, deadline) do
+    with {:ok, socket} <- open(path, 0, deadline) do
+      :gen_tcp.close(socket)
+    end
+  end
+
+  def dial(context, %{port: port} = claim, deadline) do
+    with :ok <- confirm(context, claim, deadline),
+         {:ok, socket} <- open(context.socket, port, deadline) do
+      verify_open(socket, context, claim, deadline)
+    end
+  end
+
+  defp verify_open(socket, context, claim, deadline) do
+    case confirm(context, claim, deadline) do
+      :ok -> {:ok, %Stream{adapter: Relay, handle: socket}}
+      {:error, reason} -> close(socket, reason)
+    end
+  end
+
+  defp open(path, port, deadline) do
+    case GuestLoopback.connect(path, port, deadline) do
+      {:ok, socket} -> {:ok, socket}
+      {:error, _} -> {:error, :native_proxy_unavailable}
+    end
+  end
+
+  defp confirm(context, %{port: port} = claim, deadline) do
+    with {:ok, inventory} <- inventory(context, deadline),
+         [^claim] <- Map.get(inventory.ports, port) do
+      :ok
+    else
+      _ -> {:error, :publication_changed}
+    end
+  end
+
+  defp inventory(context, deadline) do
+    with remaining when remaining > 0 <- timeout(deadline),
+         {:ok, rows} <- Containers.published_ports(context.target, timeout: remaining) do
+      parse(rows)
+    else
+      _ -> {:error, :native_inventory_unavailable}
+    end
+  end
+
+  @doc false
+  def parse(rows) when is_list(rows) do
+    identities =
+      Map.new(
+        rows,
+        &{&1.container_id, Map.take(&1, [:instance, :instance_uuid, :instance_generation])}
+      )
+
+    containers =
+      for row <- rows, do: %{"Id" => row.container_id, "State" => "running", "Ports" => row.ports}
+
+    with true <- map_size(identities) == length(rows),
+         {:ok, inventory} <- Inventory.parse(containers) do
+      tag = fn claim ->
+        claim
+        |> Map.merge(Map.fetch!(identities, claim.container_id))
+        |> Map.put(:source, :native)
+      end
+
+      {:ok,
+       %{
+         ports: Map.new(inventory.ports, fn {port, claims} -> {port, Enum.map(claims, tag)} end),
+         unsupported: Enum.map(inventory.unsupported, tag)
+       }}
+    else
+      _ -> {:error, :native_inventory_unavailable}
+    end
+  end
+
+  defp close(socket, reason) do
+    :gen_tcp.close(socket)
+    {:error, reason}
+  end
+
+  defp timeout(deadline), do: max(deadline - now(), 0)
+  defp now, do: System.monotonic_time(:millisecond)
+end

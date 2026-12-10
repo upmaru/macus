@@ -9,12 +9,15 @@ defmodule Macus.Docker.Compose do
     NetworkCreate,
     NetworkRegistry,
     NetworkRemove,
-    Networks
+    Networks,
+    Volume
   }
 
   @label "com.docker.compose.project"
   @network_owner "user.opsmaru.containers.owner"
   @prefix ~r/\A[a-z0-9][a-z0-9_-]{0,31}\z/
+
+  @type ownership :: :unused | :native | :nested | :mixed | :unconfirmed
 
   def prefix(body) when byte_size(body) <= 256 do
     case Jason.decode(body, objects: :ordered_objects) do
@@ -43,12 +46,38 @@ defmodule Macus.Docker.Compose do
 
     with {:ok, native} <- configured(snapshot.target.native),
          false <- Map.has_key?(placements, name),
-         :ok <- nested_clear(snapshot, name, deadline),
-         :ok <- native_clear(native, name, deadline) do
+         :unused <- classify(snapshot, native, name, deadline) do
       {:ok, name, Map.put(record, :compose_placements, Map.put(placements, name, :native))}
     else
-      true -> {:error, :project_in_use}
+      occupied when occupied in [true, :native, :nested, :mixed] -> {:error, :project_in_use}
+      :unconfirmed -> {:error, :inventory_unconfirmed}
       {:error, _} = error -> error
+    end
+  end
+
+  @doc "Reads the two engines' inventories for the exact Compose project label."
+  @spec classify(map(), String.t(), integer()) :: ownership()
+  def classify(%{target: %{native: native}} = snapshot, project, deadline)
+      when is_binary(project) and byte_size(project) > 0 do
+    case configured(native) do
+      {:ok, qualified} -> classify(snapshot, qualified, project, deadline)
+      {:error, _} -> :unconfirmed
+    end
+  end
+
+  def classify(_, _, _), do: :unconfirmed
+
+  defp classify(snapshot, native, project, deadline) do
+    with {:ok, nested?} <- nested_present(snapshot, project, deadline),
+         {:ok, native?} <- native_present(native, project, deadline) do
+      case {nested?, native?} do
+        {false, false} -> :unused
+        {false, true} -> :native
+        {true, false} -> :nested
+        {true, true} -> :mixed
+      end
+    else
+      _ -> :unconfirmed
     end
   end
 
@@ -61,7 +90,7 @@ defmodule Macus.Docker.Compose do
 
   defp configured(_), do: {:error, :compose_unavailable}
 
-  defp nested_clear(snapshot, project, deadline) do
+  defp nested_present(snapshot, project, deadline) do
     api = snapshot.capabilities.maximum
 
     with {:ok, 200, containers} when is_list(containers) <-
@@ -72,7 +101,7 @@ defmodule Macus.Docker.Compose do
            EngineRequest.json(snapshot, "GET", "/v#{api}/volumes", nil, deadline),
          true <- response["Warnings"] in [nil, []] do
       rows = containers ++ networks ++ (volumes || [])
-      rows |> Enum.map(&nested_labels/1) |> labels_clear(project)
+      rows |> Enum.map(&nested_labels/1) |> labels_present(project)
     else
       _ -> {:error, :inventory_unconfirmed}
     end
@@ -82,16 +111,16 @@ defmodule Macus.Docker.Compose do
   defp nested_labels(%{"Labels" => %{} = labels}), do: labels
   defp nested_labels(_), do: :invalid
 
-  defp native_clear(native, project, deadline) do
-    with {:ok, instances} <- native.backend.list_instances(native.client, deadline),
-         :ok <- instances |> Enum.map(&instance_labels/1) |> labels_clear(project),
-         {:ok, volumes} <-
+  defp native_present(native, project, deadline) do
+    with {:ok, instances} when is_list(instances) <-
+           native.backend.list_instances(native.client, deadline),
+         {:ok, instances?} <- instances |> Enum.map(&instance_labels/1) |> labels_present(project),
+         {:ok, volumes} when is_list(volumes) <-
            native.backend.list_volumes(native.client, native.storage_pool, deadline),
-         :ok <- volumes |> Enum.map(& &1.labels) |> labels_clear(project),
-         :ok <- network_clear(native.network_registry, project, deadline) do
-      :ok
+         {:ok, volumes?} <- volumes |> Enum.map(&volume_labels/1) |> labels_present(project),
+         {:ok, networks?} <- network_present(native.network_registry, project, deadline) do
+      {:ok, instances? or volumes? or networks?}
     else
-      {:error, :project_in_use} = error -> error
       _ -> {:error, :inventory_unconfirmed}
     end
   end
@@ -109,17 +138,21 @@ defmodule Macus.Docker.Compose do
 
   defp instance_labels(_), do: :invalid
 
-  defp network_clear(registry, project, deadline) do
+  defp volume_labels(%Volume{labels: labels}), do: labels
+  defp volume_labels(_), do: :invalid
+
+  defp network_present(registry, project, deadline) do
     with {:ok, config} <- NetworkRegistry.workload(registry, deadline),
          {:ok, []} <- NetworkCreate.reference_claims(config),
          {:ok, []} <- NetworkRemove.reference_claims(config),
-         {:ok, networks} <- registry.backend.list_networks(registry.client, deadline) do
+         {:ok, networks} when is_list(networks) <-
+           registry.backend.list_networks(registry.client, deadline) do
       access = MapSet.new(NetworkRegistry.access(config))
 
       with :ok <- verify_access(networks, registry.project, access) do
         networks
         |> Enum.map(&network_labels(&1, registry.project, access))
-        |> labels_clear(project)
+        |> labels_present(project)
       end
     else
       _ -> {:error, :inventory_unconfirmed}
@@ -150,15 +183,16 @@ defmodule Macus.Docker.Compose do
   defp network_labels(%{"config" => config}, _, _) when is_map(config), do: %{}
   defp network_labels(_, _, _), do: :invalid
 
-  defp labels_clear(labels, project) do
-    Enum.reduce_while(labels, :ok, fn
-      %{@label => ^project}, :ok ->
-        {:halt, {:error, :project_in_use}}
+  defp labels_present(labels, project) do
+    Enum.reduce_while(labels, {:ok, false}, fn
+      %{} = row, {:ok, present?} ->
+        if valid_labels?(row) do
+          {:cont, {:ok, present? or Map.get(row, @label) == project}}
+        else
+          {:halt, {:error, :inventory_unconfirmed}}
+        end
 
-      %{} = valid, :ok ->
-        if valid_labels?(valid), do: {:cont, :ok}, else: {:halt, {:error, :inventory_unconfirmed}}
-
-      _, :ok ->
+      _, _ ->
         {:halt, {:error, :inventory_unconfirmed}}
     end)
   end

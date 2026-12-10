@@ -41,6 +41,44 @@ defmodule Macus.Docker.StateTest do
     end
   end
 
+  test "forwarding is an optional boolean independent of Compose placement", ctx do
+    refute Map.has_key?(ctx.path |> File.read!() |> Jason.decode!(), "forward_ports")
+
+    for enabled <- [true, false] do
+      record =
+        Map.merge(@record, %{forward_ports: enabled, compose_placements: %{"shop" => :native}})
+
+      assert :ok = State.write(ctx.state, ctx.uid, record)
+      assert {:ok, ^record} = State.load(ctx.state, ctx.uid)
+
+      assert %{"forward_ports" => ^enabled, "compose_placements" => %{"shop" => "native"}} =
+               ctx.path |> File.read!() |> Jason.decode!()
+    end
+  end
+
+  test "invalid forwarding values and duplicate settings fail closed", ctx do
+    original = File.read!(ctx.path)
+
+    for value <- [nil, 1, "true"] do
+      assert {:error, :unwritable} =
+               State.write(ctx.state, ctx.uid, Map.put(@record, :forward_ports, value))
+
+      assert File.read!(ctx.path) == original
+    end
+
+    prefix = original |> String.trim_trailing() |> String.trim_trailing("}")
+
+    for fields <- [
+          ~s("forward_ports":null),
+          ~s("forward_ports":1),
+          ~s("forward_ports":"true"),
+          ~s("forward_ports":true,"forward_ports":false)
+        ] do
+      File.write!(ctx.path, prefix <> "," <> fields <> "}")
+      assert {:error, :invalid} = State.load(ctx.state, ctx.uid), fields
+    end
+  end
+
   test "malformed placements and duplicates fail even when another entry is valid", ctx do
     original = ctx.path |> File.read!() |> String.trim_trailing() |> String.trim_trailing("}")
 
@@ -60,6 +98,20 @@ defmodule Macus.Docker.StateTest do
       File.write!(ctx.path, original <> "," <> fields <> "}")
       assert {:error, :invalid} = State.load(ctx.state, ctx.uid), fields
     end
+  end
+
+  test "automatic placement is explicit in state and rejects malformed or duplicate values",
+       ctx do
+    automatic = Map.put(@record, :compose_default_native, true)
+    assert :ok = State.write(ctx.state, ctx.uid, automatic)
+    assert {:ok, ^automatic} = State.load(ctx.state, ctx.uid)
+
+    original = ctx.path |> File.read!() |> String.trim_trailing() |> String.trim_trailing("}")
+    File.write!(ctx.path, original <> ~s(,"compose_default_native":false}))
+    assert {:error, :invalid} = State.load(ctx.state, ctx.uid)
+
+    malformed = Map.put(@record, :compose_default_native, "true")
+    assert {:error, :unwritable} = State.write(ctx.state, ctx.uid, malformed)
   end
 
   test "writing malformed or oversized placement leaves a usable record in place", ctx do

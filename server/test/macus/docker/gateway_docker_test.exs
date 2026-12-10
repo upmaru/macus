@@ -62,6 +62,7 @@ defmodule Macus.Docker.GatewayDockerTest do
         ),
       script: fn request ->
         (compose && ComposeGuest.request(compose.guest, request)) ||
+          forwarding_guest(test[:forwarding_owner], request) ||
           guest(guest, test[:native_project], request)
       end
     )
@@ -77,7 +78,11 @@ defmodule Macus.Docker.GatewayDockerTest do
       incus_socket: socket,
       dialer: FakeEngine.dialer(engine),
       shares: fn ->
-        {:ok, if(compose, do: [], else: [%{name: "code", path: share, read_only: false}])}
+        {:ok,
+         if(compose || test[:forwarding_owner],
+           do: [],
+           else: [%{name: "code", path: share, read_only: false}]
+         )}
       end
     )
 
@@ -110,6 +115,11 @@ defmodule Macus.Docker.GatewayDockerTest do
 
   defp restore(key, nil), do: Application.delete_env(:macus, key)
   defp restore(key, value), do: Application.put_env(:macus, key, value)
+
+  defp forwarding_guest(true, %{method: "GET", path: "/1.0/projects/macus-docker"}),
+    do: {:sync, %{"name" => "macus-docker"}}
+
+  defp forwarding_guest(_, _), do: nil
 
   # The guest: the engine instance in macus-docker, in the Agent's status.
   defp guest(status, _native_project, %{method: "GET", path: "/1.0/instances/engine" <> rest}) do
@@ -755,6 +765,177 @@ defmodule Macus.Docker.GatewayDockerTest do
       assert_received {:engine, "POST", "/v1.57/containers/create", _}
     end
 
+    @tag compose: true
+    test "Compose creates persist qualified placement before their first concurrent writes",
+         context do
+      Agent.update(context.compose.guest, fn world ->
+        update_in(world.project["config"], fn config ->
+          Map.merge(config, %{
+            "user.macus.docker.compose" => "true",
+            "restricted" => "true",
+            "restricted.containers.privilege" => "isolated",
+            "restricted.devices.nic" => "managed",
+            "restricted.devices.disk" => "managed",
+            "restricted.devices.proxy" => "allow",
+            "restricted.networks.access" => "incusbr0"
+          })
+        end)
+      end)
+
+      assert {:ok, record} = State.load(context.state, context.uid)
+
+      assert :ok =
+               State.write(
+                 context.state,
+                 context.uid,
+                 Map.put(record, :compose_default_native, true)
+               )
+
+      served = serve!(context)
+      labels = %{@compose_label => "shop"}
+
+      assert {200, _} = request(served, "GET", "/v1.57/volumes")
+      assert {:ok, stored} = State.load(context.state, context.uid)
+      refute Map.has_key?(stored, :compose_placements)
+
+      network =
+        Task.async(fn ->
+          request(served, "POST", "/v1.57/networks/create",
+            body: %{"Name" => "shop_default", "Driver" => "bridge", "Labels" => labels}
+          )
+        end)
+
+      volume =
+        Task.async(fn ->
+          request(served, "POST", "/v1.57/volumes/create",
+            body: %{"Name" => "shop_data", "Labels" => labels}
+          )
+        end)
+
+      assert {201, %{"Id" => _}} = Task.await(network)
+      assert {201, %{"Name" => "shop_data"}} = Task.await(volume)
+
+      assert {:ok, %{compose_placements: %{"shop" => :native}}} =
+               State.load(context.state, context.uid)
+
+      assert :ok = Readiness.clear()
+
+      body = %{
+        "Image" => "busybox",
+        "Labels" => labels,
+        "ExposedPorts" => %{"5432/tcp" => %{}},
+        "HostConfig" => %{
+          "NetworkMode" => "bridge",
+          "PortBindings" => %{"5432/tcp" => [%{"HostIp" => "127.0.0.1", "HostPort" => "55433"}]}
+        }
+      }
+
+      assert {400, %{"message" => message}} =
+               request(served, "POST", "/v1.57/containers/create?platform=linux/amd64",
+                 body: body
+               )
+
+      assert message =~ "platform"
+      assert {201, %{"Id" => _}} = request(served, "POST", "/v1.57/containers/create", body: body)
+
+      assert [%{"devices" => %{"port-tcp-5432-0" => proxy}}] =
+               Agent.get(context.compose.guest, &Map.values(&1.containers))
+
+      assert %{
+               "type" => "proxy",
+               "bind" => "host",
+               "listen" => "tcp:127.0.0.1:55433",
+               "connect" => "tcp:127.0.0.1:5432"
+             } = proxy
+
+      refute_received {:engine, "POST", "/v1.57/containers/create", _}
+      refute_received {:engine, "POST", "/v1.57/networks/create", _}
+      refute_received {:engine, "POST", "/v1.57/volumes/create", _}
+
+      # A prior state replacement can land before the caller sees success.
+      # Preserve the on-disk decision while readiness still has the older map.
+      assert {:ok, %{compose_placements: %{"shop" => :native}}} = Readiness.check()
+      assert {:ok, current} = State.load(context.state, context.uid)
+      updated = put_in(current.compose_placements["retained"], :nested)
+      assert :ok = State.write(context.state, context.uid, updated)
+
+      retry = %{"Image" => "busybox", "Labels" => %{@compose_label => "retained"}}
+
+      assert {201, %{"Id" => "def"}} =
+               request(served, "POST", "/v1.57/containers/create", body: retry)
+
+      assert_received {:engine, "POST", "/v1.57/containers/create", _}
+
+      assert {:ok, %{compose_placements: %{"shop" => :native, "retained" => :nested}}} =
+               Readiness.check()
+    end
+
+    @tag compose: true
+    test "adding a share keeps nested image and build routes ready and refuses native Compose creates",
+         context do
+      opts = Application.fetch_env!(:macus, Macus.Docker)
+      share = %{name: "code", path: context.share, read_only: false}
+
+      Application.put_env(
+        :macus,
+        Macus.Docker,
+        Keyword.put(opts, :shares, fn -> {:ok, [share]} end)
+      )
+
+      assert {:ok, record} = State.load(context.state, context.uid)
+      placements = %{"shop" => :native, "legacy" => :nested}
+      saved = Map.merge(record, %{compose_default_native: true, compose_placements: placements})
+      assert :ok = State.write(context.state, context.uid, saved)
+      served = serve!(context)
+
+      assert {:ok, snapshot} = Readiness.check()
+      assert snapshot.shares == [share]
+      assert snapshot.compose_placements == placements
+      assert %Target{network_registry: nil} = snapshot.target.native
+
+      assert {200, %{"Architecture" => "arm64"}} =
+               request(served, "GET", "/v1.57/images/busybox/json")
+
+      assert_received {:engine, "GET", "/v1.57/images/busybox/json", _}
+
+      assert {404, %{"message" => "page not found"}} =
+               request(served, "POST", "/v1.57/build", body: "fixture build context")
+
+      assert_received {:engine, "POST", "/v1.57/build", "fixture build context"}
+
+      for {route, body} <- [
+            {"/containers/create", %{"Image" => "busybox"}},
+            {"/networks/create", %{"Name" => "shop_default", "Driver" => "bridge"}},
+            {"/volumes/create", %{"Name" => "shop_data"}}
+          ] do
+        path = "/v1.57" <> route
+        retained = Map.put(body, "Labels", %{@compose_label => "shop"})
+        new = Map.put(body, "Labels", %{@compose_label => "new"})
+
+        assert {status, %{"message" => message}} = request(served, "POST", path, body: retained)
+        assert status in [400, 503]
+        assert message =~ "native engine"
+
+        assert {503, %{"message" => "Could not confirm placement for Compose project " <> _}} =
+                 request(served, "POST", path, body: new)
+
+        refute_received {:engine, "POST", ^path, _}
+      end
+
+      world = Agent.get(context.compose.guest, & &1)
+      assert world.containers == %{}
+      assert world.networks == %{}
+      assert world.volumes == %{}
+      assert {:ok, ^saved} = State.load(context.state, context.uid)
+
+      legacy = %{"Image" => "busybox", "Labels" => %{@compose_label => "legacy"}}
+
+      assert {201, %{"Id" => "def"}} =
+               request(served, "POST", "/v1.57/containers/create", body: legacy)
+
+      assert_received {:engine, "POST", "/v1.57/containers/create", _}
+    end
+
     test "the Docker status API keeps owner-local placement private", context do
       assert {:ok, record} = State.load(context.state, context.uid)
       record = Map.put(record, :compose_placements, %{"demo" => :native})
@@ -777,6 +958,80 @@ defmodule Macus.Docker.GatewayDockerTest do
                "catalog_id" => "docker-engine-29.10.0-1",
                "fingerprint" => @fingerprint
              }
+    end
+
+    @tag :forwarding_owner
+    test "only the owner-local credential can persist forwarding or disable it when the engine stops",
+         context do
+      assert {:ok, record} = State.load(context.state, context.uid)
+      placements = %{"demo" => :nested}
+      before = Map.put(record, :compose_placements, placements)
+      assert :ok = State.write(context.state, context.uid, before)
+
+      AuthFixtures.configure!(context.state.state_dir, context.uid)
+      scopes = ["runtime.read", "runtime.write"]
+      {local_token, local_credential} = AuthFixtures.token!(scopes, principal: "macus-local-cli")
+      {remote_token, remote_credential} = AuthFixtures.token!(scopes)
+      AuthFixtures.store!(context.state.state_dir, [local_credential, remote_credential])
+      local = [{"authorization", "Bearer " <> local_token}]
+      remote = [{"authorization", "Bearer " <> remote_token}]
+
+      served = serve!(context)
+
+      assert {403, %{"error" => "forbidden"}} =
+               request(served, "POST", "/docker/engine",
+                 headers: remote,
+                 body: %{"forward_ports" => true}
+               )
+
+      for body <- [
+            %{"forward_ports" => "true"},
+            ~s({"forward_ports":true,"forward_ports":false})
+          ] do
+        assert {400, %{"error" => "invalid_request"}} =
+                 request(served, "POST", "/docker/engine", headers: local, body: body)
+      end
+
+      assert {:ok, ^before} = State.load(context.state, context.uid)
+
+      assert {200, %{"minimum" => "1.24", "maximum" => "1.57", "forwarding" => %{}}} =
+               request(served, "POST", "/docker/engine",
+                 headers: local,
+                 body: %{"forward_ports" => true}
+               )
+
+      assert {:ok, %{forward_ports: true, compose_placements: ^placements}} =
+               State.load(context.state, context.uid)
+
+      assert {200, %{"minimum" => "1.24", "maximum" => "1.57"}} =
+               request(served, "POST", "/docker/engine", headers: local, body: %{})
+
+      assert {:ok, %{forward_ports: true}} = State.load(context.state, context.uid)
+
+      Agent.update(context.guest, fn _ -> "Stopped" end)
+      Readiness.invalidate()
+
+      assert {200, %{"forwarding" => %{"state" => "disabled", "listeners" => []}}} =
+               request(served, "POST", "/docker/engine",
+                 headers: local,
+                 body: %{"forward_ports" => false}
+               )
+
+      assert {:ok, %{forward_ports: false, compose_placements: ^placements}} =
+               State.load(context.state, context.uid)
+
+      assert {200,
+              %{
+                "engine" => %{"state" => "engine_stopped"},
+                "forwarding" => %{"state" => "disabled", "nested_publications" => "guest_only"}
+              }} = request(served, "GET", "/docker/engine", headers: local)
+
+      assert {200, report} = request(served, "GET", "/docker/engine", headers: remote)
+      refute Map.has_key?(report, "forwarding")
+
+      for method <- ["POST", "PUT", "PATCH", "DELETE"] do
+        refute_received {:incus, ^method, _, _, _}
+      end
     end
 
     test "a detached exec start stays on the Plug path; a raw route without Upgrade is refused",

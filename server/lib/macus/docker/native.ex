@@ -115,6 +115,31 @@ defmodule Macus.Docker.Native do
 
   def compose(_, _, _, _), do: {:error, :compose_unavailable}
 
+  # Standalone port support uses the same restricted project policy as Compose.
+  # A legacy project with workloads keeps its original capability until it
+  # can be safely qualified by setup.
+  def qualify_ports(%Incus{} = base, %Target{} = native, [], mode) do
+    with true <- same_workload?(base, native.client),
+         {:ok, shim} <- Target.shim(native, "aarch64"),
+         true <- Target.mounts_supported?(shim),
+         {:ok, _gateway} <- compose_guest_resources(base),
+         registry = base |> Incus.project("default") |> clear_request_context(),
+         options = [
+           proxy_registry: registry,
+           storage_pool: @pool,
+           log: native.log,
+           ports: native.ports
+         ],
+         {:ok, target} <- Target.new(native.client, %{"aarch64" => shim.path}, options),
+         :ok <- compose_project(base, mode) do
+      target
+    else
+      _ -> native
+    end
+  end
+
+  def qualify_ports(_, native, _, _), do: native
+
   defp same_workload?(
          %Incus{
            connection: %Connection{
@@ -151,13 +176,14 @@ defmodule Macus.Docker.Native do
     client = base |> Incus.project(@project) |> clear_request_context()
     registry = base |> Incus.project("default") |> clear_request_context()
 
-    options =
-      Enum.into(Map.take(native, [:log, :ports]),
-        network_registry: registry,
-        storage_pool: @pool,
-        host_gateway: gateway,
-        events: true
-      )
+    options = [
+      network_registry: registry,
+      storage_pool: @pool,
+      host_gateway: gateway,
+      events: true,
+      log: native.log,
+      ports: native.ports
+    ]
 
     with {:ok, target} <- Target.new(client, %{"aarch64" => shim.path}, options),
          %{
