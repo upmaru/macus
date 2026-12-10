@@ -528,14 +528,21 @@ defmodule MacusWeb.LiveTrafficTest do
           System.monotonic_time(:millisecond) + 5_000
         )
 
+      # The observers also reach the Incus fixture on their own, apart from
+      # the snapshot awaited above: the runtime observer reads GET /1.0 and
+      # GET /1.0/resources once access opens, and the instance observer
+      # closes its exec's input when it starts the exec. That end travels on
+      # the exec's stdin channel, in no order with the snapshot on its
+      # stdout channel, and the fixture reports it once. Both are awaited
+      # before the requests are read and the flush, so a late one is not
+      # taken below for something a client event dispatched.
+      wait_until(&runtime_read?/0)
+      assert_receive {:exec_stdin, ""}, 5_000
+
       # Everything the observers asked for so far, and what runs now.
       requests = RuntimeEventsFixture.requests(context.daemon)
       observers = Observers.count()
       assert observers == 3
-      # The observer closes the exec's input when it starts it. That end
-      # travels on the exec's stdin channel, in no order with the snapshot
-      # on its stdout channel, so it is awaited rather than flushed.
-      assert_receive {:exec_stdin, ""}, 5_000
       flush_incus()
 
       events = [
@@ -623,6 +630,15 @@ defmodule MacusWeb.LiveTrafficTest do
         )
 
       LiveClient.close(ws)
+    end
+  end
+
+  # The runtime observer has finished the Incus read it starts when access
+  # opens: its value no longer says it is reading.
+  defp runtime_read? do
+    case Observers.whereis(Macus.Live.Runtime, :runtime) do
+      nil -> false
+      pid -> match?({:value, %{"incus" => %{"state" => "open"}}}, :sys.get_state(pid).current)
     end
   end
 
