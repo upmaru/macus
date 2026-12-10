@@ -36,6 +36,7 @@ defmodule Macus.Docker do
   alias Macus.Docker.{Peer, Readiness, Shares}
   alias Opsmaru.Containers.{Context, Native}
   alias Opsmaru.Containers.Docker.Capabilities
+  alias Opsmaru.Containers.Native.NetworkRegistry
   alias Opsmaru.Containers.Nested.Target
   alias Opsmaru.Incus
 
@@ -195,11 +196,22 @@ defmodule Macus.Docker do
 
   @impl true
   def select_engine(
-        %Context{compose_placements: placements, target: %Target{native: %Native.Target{}}},
+        %Context{compose_placements: placements, target: %Target{native: native}},
         %{compose_project: project}
       )
       when is_map(placements) do
-    if Map.get(placements, project) == :native, do: :native, else: :nested
+    with :native <- Map.get(placements, project),
+         %Native.Target{
+           network_registry: %NetworkRegistry{},
+           storage_pool: pool,
+           host_gateway: gateway,
+           events?: true
+         }
+         when is_binary(pool) and is_binary(gateway) <- native do
+      :native
+    else
+      _ -> :nested
+    end
   end
 
   def select_engine(

@@ -870,6 +870,72 @@ defmodule Macus.Docker.GatewayDockerTest do
                Readiness.check()
     end
 
+    @tag compose: true
+    test "adding a share keeps nested image and build routes ready and refuses native Compose creates",
+         context do
+      opts = Application.fetch_env!(:macus, Macus.Docker)
+      share = %{name: "code", path: context.share, read_only: false}
+
+      Application.put_env(
+        :macus,
+        Macus.Docker,
+        Keyword.put(opts, :shares, fn -> {:ok, [share]} end)
+      )
+
+      assert {:ok, record} = State.load(context.state, context.uid)
+      placements = %{"shop" => :native, "legacy" => :nested}
+      saved = Map.merge(record, %{compose_default_native: true, compose_placements: placements})
+      assert :ok = State.write(context.state, context.uid, saved)
+      served = serve!(context)
+
+      assert {:ok, snapshot} = Readiness.check()
+      assert snapshot.shares == [share]
+      assert snapshot.compose_placements == placements
+      assert %Target{network_registry: nil} = snapshot.target.native
+
+      assert {200, %{"Architecture" => "arm64"}} =
+               request(served, "GET", "/v1.57/images/busybox/json")
+
+      assert_received {:engine, "GET", "/v1.57/images/busybox/json", _}
+
+      assert {404, %{"message" => "page not found"}} =
+               request(served, "POST", "/v1.57/build", body: "fixture build context")
+
+      assert_received {:engine, "POST", "/v1.57/build", "fixture build context"}
+
+      for {route, body} <- [
+            {"/containers/create", %{"Image" => "busybox"}},
+            {"/networks/create", %{"Name" => "shop_default", "Driver" => "bridge"}},
+            {"/volumes/create", %{"Name" => "shop_data"}}
+          ] do
+        path = "/v1.57" <> route
+        retained = Map.put(body, "Labels", %{@compose_label => "shop"})
+        new = Map.put(body, "Labels", %{@compose_label => "new"})
+
+        assert {status, %{"message" => message}} = request(served, "POST", path, body: retained)
+        assert status in [400, 503]
+        assert message =~ "native engine"
+
+        assert {503, %{"message" => "Could not confirm placement for Compose project " <> _}} =
+                 request(served, "POST", path, body: new)
+
+        refute_received {:engine, "POST", ^path, _}
+      end
+
+      world = Agent.get(context.compose.guest, & &1)
+      assert world.containers == %{}
+      assert world.networks == %{}
+      assert world.volumes == %{}
+      assert {:ok, ^saved} = State.load(context.state, context.uid)
+
+      legacy = %{"Image" => "busybox", "Labels" => %{@compose_label => "legacy"}}
+
+      assert {201, %{"Id" => "def"}} =
+               request(served, "POST", "/v1.57/containers/create", body: legacy)
+
+      assert_received {:engine, "POST", "/v1.57/containers/create", _}
+    end
+
     test "the Docker status API keeps owner-local placement private", context do
       assert {:ok, record} = State.load(context.state, context.uid)
       record = Map.put(record, :compose_placements, %{"demo" => :native})

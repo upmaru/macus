@@ -171,7 +171,9 @@ defmodule Macus.Docker.Engine do
     result =
       run_mutation(remaining, fn timeout ->
         with :ok <- authorize_forwarding(request) do
-          if enabled, do: ensure_locked(config, timeout, request), else: disable_forwarding(config)
+          if enabled,
+            do: ensure_locked(config, timeout, request),
+            else: disable_forwarding(config)
         end
       end)
 
@@ -415,6 +417,9 @@ defmodule Macus.Docker.Engine do
       {:ok, snapshot(config, %{target | native: native}, range, shares, record)}
     end
   end
+
+  defp observe_compose(%{native: native}, [_ | _], %{compose_default_native: true}),
+    do: {:ok, native}
 
   defp observe_compose(target, shares, record) do
     if record[:compose_default_native] == true or Compose.enrolled?(record),
