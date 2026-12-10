@@ -541,6 +541,17 @@ swift test --no-parallel -Xswiftc -warnings-as-errors
 
 `check.sh` builds, tests and lints it too, and `Integration/scripts/check-app-boundary.sh` checks that `macus` links no UI framework and that the app's targets reference no Virtualization.framework symbol.
 
+To get a `Macus.app` you can open from Finder, assemble it from the release build and sign it ad hoc:
+
+```sh
+Packaging/app/build-app.sh            # writes App/.build/app/Macus.app
+open App/.build/app/Macus.app
+```
+
+`--output ABSOLUTE_DIRECTORY` writes the bundle elsewhere. The bundle needs no entitlements: it is not sandboxed, because it reads the state directory, and it never uses Virtualization.framework. An ad-hoc signature is a development signature, so Gatekeeper will not open a copy built on another Mac without the owner's override. `check.sh` assembles it too. Building or opening it changes no state, launchd job or gateway trust, and the Homebrew formula never builds it.
+
+The app watches the selected state's `server/` directory and connects when a server publishes `endpoint.json`, so it can be opened before `macus start`. Its live channel is part of the server release built from this checkout: the Homebrew release before add-native-app has no `/live` route. To try it against real data, install from the checkout with `Packaging/install-local.sh` on an isolated state directory, run `macus start` there with that state's `INCUS_CONF` exported, and open the app with `--state-dir` (`open App/.build/app/Macus.app --args --state-dir DIR`) or choose the directory in its Settings.
+
 Unit tests never boot VMs. `Integration/scripts/check.sh` runs debug/release builds of both packages, Swift tests, strict formatting, shell syntax, Python compilation and guest-listener regression tests. GitHub Actions runs these and pinned OpenSpec strict validation on the `xcode-27` macOS ARM64 runner. Hardware acceptance stays opt-in on a physical supported Mac with the virtualization entitlement; hosted CI success does not establish hardware acceptance.
 
 ## ZFS qualification

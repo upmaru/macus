@@ -1,0 +1,230 @@
+import Foundation
+import Macus
+import MacusAppCore
+import Testing
+
+// add-native-app tasks 4.3 and 5.1: the app connects when the server publishes its endpoint,
+// joins the `runtime` topic only while the Overview is visible, and marks what it holds as not
+// current when the connection is lost.
+
+@MainActor
+private final class MemorySettings: StateSettingsStore {
+  var stateDirectory: String?
+}
+
+/// Hands each new client a connector the test scripts.
+@MainActor
+private final class Clients {
+  let sleeps = Sleeps()
+  private(set) var connectors: [ScriptedConnector] = []
+  private(set) var endpoints: [GatewayEndpoint] = []
+  var next: [Result<MemoryConnection, ChannelFailure>] = []
+
+  func connect(_ endpoint: GatewayEndpoint) -> ChannelClient {
+    let connector = ScriptedConnector(next)
+    next = []
+    connectors.append(connector)
+    endpoints.append(endpoint)
+    return ChannelClient(connector: connector, sleep: sleeps.sleep)
+  }
+}
+
+@MainActor
+private func model(_ directory: URL, _ clients: Clients) -> ConnectionModel {
+  let state = StateModel(
+    arguments: ["--state-dir", directory.path], environment: [:], settings: MemorySettings())
+  return ConnectionModel(state: state, connect: clients.connect)
+}
+
+private let joinRuntime = #"["1","1","runtime","phx_join",{}]"#
+
+private func reply(_ ref: String, _ response: String) -> String {
+  #"["\#(ref)","\#(ref)","runtime","phx_reply",{"status":"ok","response":\#(response)}]"#
+}
+
+private let stopped =
+  #"{"status":{"state":"stopped","ready":false,"operation":null,"phase":null,"elapsed_seconds":0,"last_error":null,"incus_access":"closed"},"incus":{"state":"closed"},"v":1}"#
+
+private let starting =
+  #"{"status":{"state":"starting","ready":false,"operation":"start","phase":"booting","elapsed_seconds":3,"last_error":null,"incus_access":"closed"},"incus":{"state":"closed"},"v":1}"#
+
+@MainActor
+@Test func theServerPublishingLaterIsConnectedToWithoutARefresh() async throws {
+  let state = try StateFixture(endpoint: false)
+  let clients = Clients()
+  let connection = MemoryConnection()
+  clients.next = [.success(connection)]
+  let model = model(state.directory, clients)
+  model.start()
+  model.showRuntime(true)
+  defer { model.stop() }
+
+  guard case .notSetUp(.notSetUp) = model.overview else {
+    Issue.record("not reported as not set up: \(model.overview)")
+    return
+  }
+  #expect(clients.connectors.isEmpty)
+
+  // The server starts and publishes; the model connects with no call from the test.
+  try await Task.sleep(for: .milliseconds(50))
+  try publish(state)
+  await until("a client for the published endpoint") {
+    await MainActor.run { !clients.connectors.isEmpty }
+  }
+  await until("the runtime join") { connection.sent.contains(joinRuntime) }
+  #expect(clients.endpoints.first?.fingerprint == StateFixture.fingerprint)
+
+  connection.deliver(reply("1", stopped))
+  await until("the status shown") {
+    await MainActor.run {
+      if case .runtime(let value, _, true) = model.overview {
+        value.headline == "Stopped"
+      } else {
+        false
+      }
+    }
+  }
+
+  // A change is pushed and shown without the app asking for it.
+  connection.deliver(#"["1",null,"runtime","status",\#(starting)]"#)
+  await until("the pushed status shown") {
+    await MainActor.run {
+      if case .runtime(let value, _, true) = model.overview {
+        value.headline == "Starting" && value.phaseText == "Booting"
+      } else {
+        false
+      }
+    }
+  }
+}
+
+@MainActor
+@Test func theRuntimeTopicIsJoinedOnlyWhileShown() async throws {
+  let state = try StateFixture()
+  let clients = Clients()
+  let connection = MemoryConnection()
+  clients.next = [.success(connection)]
+  let model = model(state.directory, clients)
+  model.start()
+  defer { model.stop() }
+
+  await until("connected") { await MainActor.run { model.link == .connected } }
+  try await Task.sleep(for: .milliseconds(50))
+  #expect(!connection.sent.contains(joinRuntime), "joined with no view showing the runtime")
+
+  model.showRuntime(true)
+  await until("the runtime join") { connection.sent.contains(joinRuntime) }
+  connection.deliver(reply("1", stopped))
+  await until("the status shown") {
+    await MainActor.run { if case .runtime(_, _, true) = model.overview { true } else { false } }
+  }
+
+  model.showRuntime(false)
+  await until("the runtime leave") {
+    connection.sent.contains(#"["1","2","runtime","phx_leave",{}]"#)
+  }
+  guard case .runtime(_, _, false) = model.overview else {
+    Issue.record("still current after leaving: \(model.overview)")
+    return
+  }
+}
+
+@MainActor
+@Test func aLostConnectionMarksTheRuntimeNotCurrentAndTheServerNotRunning() async throws {
+  let state = try StateFixture()
+  let clients = Clients()
+  let connection = MemoryConnection()
+  clients.next = [.success(connection)]
+  let model = model(state.directory, clients)
+  model.start()
+  model.showRuntime(true)
+  defer { model.stop() }
+
+  await until("the runtime join") { connection.sent.contains(joinRuntime) }
+  connection.deliver(reply("1", stopped))
+  await until("the status shown") {
+    await MainActor.run { if case .runtime(_, _, true) = model.overview { true } else { false } }
+  }
+
+  // The server goes away: the socket ends and the next connection is refused.
+  clients.connectors[0].add(.failure(ChannelFailure(.unreachable, "connection refused")))
+  connection.fail(ChannelFailure(.closed, "ended"))
+  await until("reconnecting, with what was held not current") {
+    await MainActor.run {
+      if case .reconnecting(_, let last?) = model.overview {
+        last.headline == "Stopped"
+      } else {
+        false
+      }
+    }
+  }
+  await clients.sleeps.release(.seconds(1))
+  await until("reported as not running") {
+    await MainActor.run {
+      if case .serverNotRunning(let last?) = model.overview {
+        last.headline == "Stopped"
+      } else {
+        false
+      }
+    }
+  }
+}
+
+@MainActor
+@Test func aRepublishedEndpointIsConnectedToWithoutWaitingForBackoff() async throws {
+  let state = try StateFixture()
+  let clients = Clients()
+  clients.next = [.failure(ChannelFailure(.unreachable, "connection refused"))]
+  let model = model(state.directory, clients)
+  model.start()
+  defer { model.stop() }
+
+  await until("retrying") {
+    await MainActor.run { if case .retrying = model.link { true } else { false } }
+  }
+  #expect(clients.sleeps.waiting(.seconds(1)))
+  let connector = clients.connectors[0]
+  #expect(connector.connects == 1)
+
+  // The server restarts and replaces endpoint.json; the backoff sleep is never released.
+  let connection = MemoryConnection()
+  connector.add(.success(connection))
+  try publish(state)
+  await until("connected again") { await MainActor.run { model.link == .connected } }
+  #expect(connector.connects == 2)
+  #expect(clients.connectors.count == 1, "the same endpoint keeps its client")
+}
+
+@MainActor
+@Test func refusedCredentialsAreNotRetried() async throws {
+  let state = try StateFixture()
+  let clients = Clients()
+  clients.next = [.failure(ChannelFailure(.refused, "forbidden", status: 403))]
+  let model = model(state.directory, clients)
+  model.start()
+  defer { model.stop() }
+
+  await until("refused") {
+    await MainActor.run { if case .refused = model.overview { true } else { false } }
+  }
+  try await Task.sleep(for: .milliseconds(50))
+  #expect(clients.connectors[0].connects == 1)
+  #expect(clients.sleeps.requested.isEmpty)
+}
+
+@MainActor
+@Test func theModelChangesNothingInTheStateDirectory() async throws {
+  let state = try StateFixture()
+  let before = state.snapshot()
+  let clients = Clients()
+  clients.next = [.failure(ChannelFailure(.unreachable, "connection refused"))]
+  let model = model(state.directory, clients)
+  model.start()
+  model.showRuntime(true)
+  await until("retrying") {
+    await MainActor.run { if case .retrying = model.link { true } else { false } }
+  }
+  model.refresh()
+  model.stop()
+  #expect(state.snapshot() == before)
+}
