@@ -88,7 +88,7 @@ import os
 
   try FileManager.default.removeItem(at: legacy)
   let server = try ScriptedSocket(name: "runtime.sock") { method, path, _ in
-    if path == "/v1/runtime/progress" {
+    if path == "/runtime/progress" {
       return mustJSON(200, ["api_version": 1, "ready": false, "state": "stopped"])
     }
     return mustJSON(
@@ -150,10 +150,10 @@ import os
     if method == "POST" {
       return mustJSON(500, ["error": ["code": "io", "message": "unexpected mutation"]])
     }
-    if path == "/v1/runtime/progress" {
+    if path == "/runtime/progress" {
       return mustJSON(200, ["api_version": 1, "ready": true, "state": "ready", "phase": "ready"])
     }
-    if path == "/v1/runtime/health" {
+    if path == "/runtime/health" {
       return mustJSON(
         200,
         [
@@ -161,7 +161,7 @@ import os
           "kvm": false,
         ])
     }
-    if path == "/v1/runtime/capabilities" { return capabilitiesResponse }
+    if path == "/runtime/capabilities" { return capabilitiesResponse }
     return mustJSON(200, statusObject(state: "ready", incus: socketPath.value))
   }
   socketPath.value = server.socket.url.path
@@ -231,15 +231,15 @@ import os
     if method == "POST" {
       return mustJSON(500, ["error": ["code": "io", "message": "unexpected mutation"]])
     }
-    if path == "/v1/runtime/progress" {
+    if path == "/runtime/progress" {
       return mustJSON(200, ["api_version": 1, "ready": true, "state": "ready"])
     }
-    if path == "/v1/runtime/health" {
+    if path == "/runtime/health" {
       return mustJSON(
         200, ["protocol_version": 1, "incus_version": "test", "api_extensions": [], "kvm": false]
       )
     }
-    if path == "/v1/runtime/capabilities" { return capabilities }
+    if path == "/runtime/capabilities" { return capabilities }
     return mustJSON(200, statusObject(state: "ready", incus: socketPath.value))
   }
   socketPath.value = server.socket.url.path
@@ -621,6 +621,57 @@ private final class BudgetRunner: LocalCommandRunner, @unchecked Sendable {
   #expect(launch.bootstrapped.isEmpty)
   #expect(try Data(contentsOf: plist) == before)
   #expect(capture.error.contains("will not replace"))
+}
+
+/// A daemon that answers 404 for the runtime routes (an older package still running, for
+/// example) serves this state but is not compatible: start refuses at once rather than waiting
+/// out its deadline or registering a second daemon beside it.
+@Test func daemonWithoutTheseRoutesIsRefusedPromptly() async throws {
+  let tools = try StartTools()
+  defer { tools.remove() }
+  let directory = URL(fileURLWithPath: "/tmp/macus-old-\(UUID().uuidString.prefix(8))")
+  try FileManager.default.createDirectory(
+    at: directory, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+  defer { try? FileManager.default.removeItem(at: directory) }
+  try FileManager.default.createDirectory(
+    at: directory.appendingPathComponent("runtime"), withIntermediateDirectories: true)
+  try Data("root".utf8).write(to: directory.appendingPathComponent("runtime/root.raw"))
+  try Data("data".utf8).write(to: directory.appendingPathComponent("runtime/data.raw"))
+  try Data("{\"appliance_manifest_path\":\"/tmp/manifest.json\"}".utf8).write(
+    to: directory.appendingPathComponent("config.json"))
+  let server = try ScriptedSocket(name: "runtime.sock", directory: directory) { _, _, _ in
+    mustJSON(404, ["error": ["code": "not_found", "message": "Unknown route"]])
+  }
+  defer { server.stop() }
+
+  for registered in [false, true] {
+    let executable = "/usr/bin/true"
+    let label = LaunchAgentPlan.label(stateDirectory: directory, home: tools.root)
+    let launch = FakeLaunchControl()
+    if registered {
+      _ = try LaunchAgentPlan.write(
+        stateDirectory: directory, home: tools.root,
+        launchAgents: tools.root.appendingPathComponent("LaunchAgents"), executable: executable)
+      launch.jobs[label] = LaunchJob(
+        label: label, loaded: true, executable: executable,
+        programArguments: LaunchAgentPlan.arguments(
+          executable: executable, stateDirectory: directory))
+    }
+    let capture = StartCapture()
+    let began = Date()
+    let status = await MacusCLI.run(
+      arguments: [
+        "--state-dir", directory.path, "--json", "--progress", "none", "--timeout", "60",
+        "--incus", tools.incus, "start",
+      ],
+      environment: tools.environment, streams: capture.streams,
+      overrides: tools.overrides(downloader: RecordingDownloader(), launchControl: launch))
+    #expect(status == 1, "registered: \(registered)")
+    #expect(Date().timeIntervalSince(began) < 30, "registered: \(registered)")
+    #expect(capture.error.contains("incompatible daemon"), "registered: \(registered)")
+    #expect(launch.bootstrapped.isEmpty)
+  }
+  #expect(server.requests().contains { $0.method != "GET" } == false)
 }
 
 @Test func neverReadyLoadedJobTimesOutWithoutBootstrap() async throws {
@@ -1070,14 +1121,14 @@ func readyRuntime(method: String, path: String, directory: URL) -> Data {
   if method == "POST" {
     return mustJSON(500, ["error": ["code": "io", "message": "unexpected mutation"]])
   }
-  if path == "/v1/runtime/progress" {
+  if path == "/runtime/progress" {
     return mustJSON(200, ["api_version": 1, "ready": true, "state": "ready", "phase": "ready"])
   }
-  if path == "/v1/runtime/health" {
+  if path == "/runtime/health" {
     return mustJSON(
       200, ["protocol_version": 1, "incus_version": "test", "api_extensions": [], "kvm": false])
   }
-  if path == "/v1/runtime/capabilities" {
+  if path == "/runtime/capabilities" {
     let encoded = try? JSON.encoder().encode(
       RuntimeCapabilities(
         host: HostCapabilities(supported: true, nestedVirtualization: false),

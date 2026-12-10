@@ -33,7 +33,7 @@ import Testing
   let reads = requests.filter { $0.method == "GET" }.map(\.path)
   #expect(reads.contains("/runtime/health") && reads.contains("/runtime/capabilities"))
   // The private runtime received exactly the one relayed boot.
-  #expect(daemon.requests().filter { $0.method != "GET" }.map(\.path) == ["/v1/runtime/start"])
+  #expect(daemon.requests().filter { $0.method != "GET" }.map(\.path) == ["/runtime/start"])
 }
 
 @Test func failedDockerStageKeepsIncusReadyAndFirstFailureDoesNotOptIn() async throws {
@@ -113,7 +113,7 @@ import Testing
   #expect(requests.filter { $0.method == "POST" }.count == 1)
   #expect(requests.contains { $0.path == "/runtime/progress" })
   #expect(requests.filter { $0.path == "/runtime/status" }.count > 6)
-  #expect(daemon.requests().filter { $0.method != "GET" }.map(\.path) == ["/v1/runtime/start"])
+  #expect(daemon.requests().filter { $0.method != "GET" }.map(\.path) == ["/runtime/start"])
   #expect(script.reads >= 6)
 }
 
@@ -193,7 +193,7 @@ import Testing
   // The observed state comes from the gateway; the guest is left booting.
   #expect(capture.error.contains("Observed runtime state is starting"))
   #expect(capture.error.contains("not force-stopped"))
-  #expect(daemon.requests().filter { $0.method != "GET" }.map(\.path) == ["/v1/runtime/start"])
+  #expect(daemon.requests().filter { $0.method != "GET" }.map(\.path) == ["/runtime/start"])
 }
 
 /// A private runtime that is stopped until it receives a boot, then reports `starting` (with
@@ -229,13 +229,13 @@ final class BootScript: @unchecked Sendable {
   private func answer(_ method: String, _ path: String, _ body: Data) -> Data {
     let incus = state.appendingPathComponent("incus.sock").path
     switch (method, path) {
-    case ("POST", "/v1/runtime/start"):
+    case ("POST", "/runtime/start"):
       let state: String = lock.withLock {
         phase = remaining > 0 ? "starting" : "ready"
         return phase
       }
       return mustJSON(200, status(state, incus))
-    case ("GET", "/v1/runtime/status"):
+    case ("GET", "/runtime/status"):
       let state: String = lock.withLock {
         if phase == "starting" {
           count += 1
@@ -246,7 +246,7 @@ final class BootScript: @unchecked Sendable {
         return phase
       }
       return mustJSON(200, status(state, incus))
-    case ("GET", "/v1/runtime/progress"):
+    case ("GET", "/runtime/progress"):
       let state = lock.withLock { phase }
       if state == "starting" {
         return mustJSON(

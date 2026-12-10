@@ -7,7 +7,7 @@ See [proposal.md](proposal.md) for motivation and scope. **Revision 2026-10-13:*
 Observed integration points:
 
 - `Sources/Macus/API/APIServer.swift` owns two private listeners. `runtime.sock` routes HTTP/JSON through `RuntimeRoutes`; `incus.sock` opens a guest stream and relays bytes. Swift remains the direct Apple VZ owner.
-- `Sources/Macus/Bootstrap/StartupCoordinator.swift` activates one Swift job, calls private `/v1/runtime/*` routes and configures a `unix:` remote. It already has a serialized bootstrap, one total deadline, explicit cancellation and safe runtime preservation.
+- `Sources/Macus/Bootstrap/StartupCoordinator.swift` activates one Swift job, calls private `/runtime/*` routes and configures a `unix:` remote. It already has a serialized bootstrap, one total deadline, explicit cancellation and safe runtime preservation.
 - `Sources/Macus/Bootstrap/LaunchAgent.swift` validates launchctl's actual executable and arguments, distinguishes stopped jobs, and isolates nondefault state directories. Its service identity and conflict protections must extend to the second job rather than be replaced.
 - `Packaging/install-local.sh`, `Packaging/homebrew/Formula/macus.rb.in` and `Packaging/homebrew/candidate.py` now build, install and verify both components — the Swift executable and the paired bundled-ERTS release — with real revision/checksum/bottle evidence and passive package checks (tasks 9.2–9.5, 9.7). The active `add-homebrew-tap` change was reconciled with that delivery on 2026-11-20 (task 9.6); its tap-publication, installed-package hardware-acceptance and integration-review tasks stay open there and must not be marked complete by this proposal.
 - Historical (2026-10-13): the maintained TamaMCP checkout inspected at revision `33ead37c798a33059dbaf62ddbdb3c10d984671b` declared package version 0.1.1; Macus now locks `tama_mcp` 0.2.1. Its transport is a framework-neutral Plug supporting the 2026-07-28 protocol, tools, durable task contracts and bounded SSE subscriptions. It does not provide a web server, persistence, stdio, resources, prompts or old-protocol compatibility. Its authorization, validator cache, task store and execution handoff are application-owned adapters.
@@ -95,7 +95,7 @@ Public routing:
 
 | Public route | Handling |
 | --- | --- |
-| `/runtime` and `/runtime/*` | Allowlisted control methods mapped to `/v1/runtime` and its private routes |
+| `/runtime` and `/runtime/*` | Allowlisted control methods forwarded to the private route with the same path |
 | `/`, `/1.0`, `/1.0/*` | Native Incus discovery/API, identity/trust mediation, HTTP bodies and upgrade streams |
 | `/mcp` | Maintained TamaMCP transport with exactly two tools, `search` and `execute`, over the combined `:opsmaru_incus` and Macus runtime operation catalogue; host auth and the library operations host |
 

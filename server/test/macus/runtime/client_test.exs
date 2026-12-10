@@ -21,36 +21,36 @@ defmodule Macus.Runtime.ClientTest do
     config = %{"version" => 1, "cpu_count" => 4}
 
     calls = [
-      {fn -> Runtime.status(context.client) end, "GET", "/v1/runtime/status", ""},
-      {fn -> Runtime.capabilities(context.client) end, "GET", "/v1/runtime/capabilities", ""},
-      {fn -> Runtime.health(context.client) end, "GET", "/v1/runtime/health", ""},
-      {fn -> Runtime.config(context.client) end, "GET", "/v1/runtime/config", ""},
-      {fn -> Runtime.progress(context.client) end, "GET", "/v1/runtime/progress", ""},
-      {fn -> Runtime.create(context.client, config) end, "POST", "/v1/runtime/create",
+      {fn -> Runtime.status(context.client) end, "GET", "/runtime/status", ""},
+      {fn -> Runtime.capabilities(context.client) end, "GET", "/runtime/capabilities", ""},
+      {fn -> Runtime.health(context.client) end, "GET", "/runtime/health", ""},
+      {fn -> Runtime.config(context.client) end, "GET", "/runtime/config", ""},
+      {fn -> Runtime.progress(context.client) end, "GET", "/runtime/progress", ""},
+      {fn -> Runtime.create(context.client, config) end, "POST", "/runtime/create",
        Jason.encode!(config)},
-      {fn -> Runtime.update(context.client, config) end, "PUT", "/v1/runtime/config",
+      {fn -> Runtime.update(context.client, config) end, "PUT", "/runtime/config",
        Jason.encode!(config)},
-      {fn -> Runtime.start(context.client) end, "POST", "/v1/runtime/start", ""},
+      {fn -> Runtime.start(context.client) end, "POST", "/runtime/start", ""},
       {fn -> Runtime.start(context.client, %{remaining_seconds: 29}) end, "POST",
-       "/v1/runtime/start", ~s({"remaining_seconds":29})},
-      {fn -> Runtime.stop(context.client) end, "POST", "/v1/runtime/stop", ""},
-      {fn -> Runtime.stop(context.client, %{force: true}) end, "POST", "/v1/runtime/stop",
+       "/runtime/start", ~s({"remaining_seconds":29})},
+      {fn -> Runtime.stop(context.client) end, "POST", "/runtime/stop", ""},
+      {fn -> Runtime.stop(context.client, %{force: true}) end, "POST", "/runtime/stop",
        ~s({"force":true})},
-      {fn -> Runtime.restart(context.client) end, "POST", "/v1/runtime/restart", ""},
-      {fn -> Runtime.delete(context.client, %{confirm: true}) end, "DELETE", "/v1/runtime",
+      {fn -> Runtime.restart(context.client) end, "POST", "/runtime/restart", ""},
+      {fn -> Runtime.delete(context.client, %{confirm: true}) end, "DELETE", "/runtime",
        ~s({"confirm":true})},
-      {fn -> Runtime.upgrade_plan(context.client) end, "POST", "/v1/runtime/upgrade/plan", ""},
+      {fn -> Runtime.upgrade_plan(context.client) end, "POST", "/runtime/upgrade/plan", ""},
       {fn -> Runtime.upgrade(context.client, %{staging_id: "20261124T120000Z-0a1b2c3d"}) end,
-       "POST", "/v1/runtime/upgrade", ~s({"staging_id":"20261124T120000Z-0a1b2c3d"})},
+       "POST", "/runtime/upgrade", ~s({"staging_id":"20261124T120000Z-0a1b2c3d"})},
       {fn -> Runtime.rollback(context.client, %{discard_data_since_upgrade: false}) end, "POST",
-       "/v1/runtime/upgrade/rollback", ~s({"discard_data_since_upgrade":false})},
-      {fn -> Runtime.backups(context.client) end, "GET", "/v1/runtime/backups", ""},
+       "/runtime/upgrade/rollback", ~s({"discard_data_since_upgrade":false})},
+      {fn -> Runtime.backups(context.client) end, "GET", "/runtime/backups", ""},
       {fn ->
          Runtime.prune_backup(context.client, %{
            "backup_id" => "20261124T120000Z-0a1b2c3d",
            "confirm" => false
          })
-       end, "POST", "/v1/runtime/backups/prune",
+       end, "POST", "/runtime/backups/prune",
        ~s({"backup_id":"20261124T120000Z-0a1b2c3d","confirm":false})}
     ]
 
@@ -82,11 +82,11 @@ defmodule Macus.Runtime.ClientTest do
     for {method, path, body, opts} <- [
           {"POST", "/1.0/instances", "", []},
           # The events stream is read only by the runtime observer, never by a request.
-          {"GET", "/v1/runtime/events", "", []},
-          {"GET", "/v1/runtime/status\r\nX: injected", "", []},
-          {"POST", "/v1/runtime/create", :binary.copy("x", 1_048_577), []},
-          {"GET", "/v1/runtime/status", "", [timeout_ms: 0]},
-          {"GET", "/v1/runtime/status", "", [timeout_ms: 3_600_001]}
+          {"GET", "/runtime/events", "", []},
+          {"GET", "/runtime/status\r\nX: injected", "", []},
+          {"POST", "/runtime/create", :binary.copy("x", 1_048_577), []},
+          {"GET", "/runtime/status", "", [timeout_ms: 0]},
+          {"GET", "/runtime/status", "", [timeout_ms: 3_600_001]}
         ] do
       assert {:error, %Error{code: :invalid_request, outcome: :not_dispatched}} =
                Client.request(context.client, method, path, body, opts)
@@ -102,7 +102,7 @@ defmodule Macus.Runtime.ClientTest do
     body = :binary.copy("x", 1_048_576)
 
     assert {:ok, %Response{status: 400}} =
-             Client.request(context.client, "POST", "/v1/runtime/create", body)
+             Client.request(context.client, "POST", "/runtime/create", body)
 
     assert [%{body: ^body}] = HTTPFixture.requests(fixture)
   end
@@ -189,7 +189,7 @@ defmodule Macus.Runtime.ClientTest do
     observer = self()
 
     fixture(context, fn request ->
-      if request.target == "/v1/runtime/start" do
+      if request.target == "/runtime/start" do
         send(observer, {:start_waiting, self()})
 
         receive do

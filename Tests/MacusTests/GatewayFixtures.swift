@@ -271,7 +271,7 @@ func publicStatus(state: String, url: String = "https://127.0.0.1:8443") -> [Str
 
 /// Stands in for the Macus server: answers the probe as a serving (or absent) server and counts
 /// asks, and serves the public `/runtime` API the way the gateway does, relaying each request to
-/// the state's private `runtime.sock` beneath `/v1/runtime` and projecting the status.
+/// the state's private `runtime.sock` beneath `/runtime` and projecting the status.
 ///
 /// With `publishes`, a serving answer also publishes `server/endpoint.json` for that state (the
 /// credential is the one `macus start` prepared), so gateway discovery succeeds.
@@ -358,7 +358,7 @@ final class FakeServerProbe: ServerProbe, GatewayTransport, @unchecked Sendable 
     let response: LocalHTTPResponse
     do {
       response = try await UnixHTTPClient().request(
-        socket: socket, method: method, path: "/v1" + path,
+        socket: socket, method: method, path: path,
         body: Self.privateBody(path: path, body: body), timeout: timeout)
     } catch let error as RuntimeError where error.code == .invalidRequest {
       throw error

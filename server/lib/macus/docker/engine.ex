@@ -573,9 +573,7 @@ defmodule Macus.Docker.Engine do
   def runtime_shares(config) do
     with {:ok, client} <- Macus.Runtime.Client.new(config.state, config.uid),
          {:ok, %{status: 200, body: body}} <-
-           Macus.Runtime.Client.request(client, "GET", "/v1/runtime/config", "",
-             timeout_ms: 5_000
-           ),
+           Macus.Runtime.Client.request(client, "GET", "/runtime/config", "", timeout_ms: 5_000),
          {:ok, %{"shares" => shares}} <- Jason.decode(body) do
       {:ok, Shares.parse(shares)}
     else

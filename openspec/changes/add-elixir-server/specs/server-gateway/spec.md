@@ -18,7 +18,7 @@ Macus SHALL expose /runtime, native discovery and /1.0/*, and one composed /mcp 
 #### Scenario: Public runtime path
 
 - **WHEN** a client requests `/runtime/status` or deletes `/runtime` with explicit confirmation
-- **THEN** the server uses the corresponding private `/v1/runtime` route without requiring a version in the public URL
+- **THEN** the server uses the corresponding private `/runtime` route without requiring a version in the public URL
 
 ### Requirement: Authenticated local and remote HTTPS
 

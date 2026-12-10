@@ -673,12 +673,12 @@ private func observations(in log: URL) throws -> [GuestObservation] {
   let routes = RuntimeRoutes(service: service)
   let invalid = await routes.handle(
     HTTPRequest(
-      method: "POST", path: "/v1/runtime/start", body: Data("{\"remaining_seconds\":0}".utf8)))
+      method: "POST", path: "/runtime/start", body: Data("{\"remaining_seconds\":0}".utf8)))
   #expect(invalid.status == 400)
   #expect(await driver.startCount == 0)
   #expect(try Data(contentsOf: fixture.paths.config) == before)
   let empty = await routes.handle(
-    HTTPRequest(method: "POST", path: "/v1/runtime/start", body: Data()))
+    HTTPRequest(method: "POST", path: "/runtime/start", body: Data()))
   #expect(empty.status == 200)
   #expect(try Data(contentsOf: fixture.paths.config) == before)
 }
@@ -757,7 +757,7 @@ private func observations(in log: URL) throws -> [GuestObservation] {
   #expect(progress.state == .starting)
   let routes = RuntimeRoutes(service: service)
   let response = await routes.handle(
-    HTTPRequest(method: "GET", path: "/v1/runtime/progress", body: Data()))
+    HTTPRequest(method: "GET", path: "/runtime/progress", body: Data()))
   #expect(response.status == 200)
   let object = try JSONSerialization.jsonObject(with: response.body) as? [String: Any]
   #expect(object?["ready"] as? Bool == false)

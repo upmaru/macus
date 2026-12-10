@@ -16,22 +16,22 @@ defmodule Macus.Runtime.Client do
   @header_limit 16_384
   @response_limit 16 * 1_048_576
   @routes [
-    {"GET", "/v1/runtime/status"},
-    {"GET", "/v1/runtime/capabilities"},
-    {"GET", "/v1/runtime/health"},
-    {"GET", "/v1/runtime/config"},
-    {"GET", "/v1/runtime/progress"},
-    {"POST", "/v1/runtime/create"},
-    {"POST", "/v1/runtime/start"},
-    {"POST", "/v1/runtime/stop"},
-    {"POST", "/v1/runtime/restart"},
-    {"PUT", "/v1/runtime/config"},
-    {"DELETE", "/v1/runtime"},
-    {"POST", "/v1/runtime/upgrade/plan"},
-    {"POST", "/v1/runtime/upgrade"},
-    {"POST", "/v1/runtime/upgrade/rollback"},
-    {"GET", "/v1/runtime/backups"},
-    {"POST", "/v1/runtime/backups/prune"}
+    {"GET", "/runtime/status"},
+    {"GET", "/runtime/capabilities"},
+    {"GET", "/runtime/health"},
+    {"GET", "/runtime/config"},
+    {"GET", "/runtime/progress"},
+    {"POST", "/runtime/create"},
+    {"POST", "/runtime/start"},
+    {"POST", "/runtime/stop"},
+    {"POST", "/runtime/restart"},
+    {"PUT", "/runtime/config"},
+    {"DELETE", "/runtime"},
+    {"POST", "/runtime/upgrade/plan"},
+    {"POST", "/runtime/upgrade"},
+    {"POST", "/runtime/upgrade/rollback"},
+    {"GET", "/runtime/backups"},
+    {"POST", "/runtime/backups/prune"}
   ]
 
   @enforce_keys [:socket, :owner_uid]
@@ -255,7 +255,7 @@ defmodule Macus.Runtime.Client do
   end
 
   @doc """
-  Opens `GET /v1/runtime/events` in active mode: the calling process
+  Opens `GET /runtime/events` in active mode: the calling process
   receives the socket's messages and passes each to `event_message/2`.
   The route is private and served only to the runtime observer.
   """
@@ -276,7 +276,7 @@ defmodule Macus.Runtime.Client do
         {:ok, conn} ->
           headers = [{"host", "localhost"}, {"accept", "application/x-ndjson"}]
 
-          case Mint.HTTP.request(conn, "GET", "/v1/runtime/events", headers, nil) do
+          case Mint.HTTP.request(conn, "GET", "/runtime/events", headers, nil) do
             {:ok, conn, ref} ->
               {:ok, %EventStream{conn: conn, ref: ref}}
 
