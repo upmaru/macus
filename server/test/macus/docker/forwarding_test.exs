@@ -1,9 +1,14 @@
 defmodule Macus.Docker.ForwardingTest do
   use ExUnit.Case, async: true
 
-  alias Macus.Docker.Forwarding
+  alias Macus.Docker.{Engine, Forwarding}
   alias Macus.Docker.Forwarding.{Inventory, Native}
   alias Macus.GuestLoopback
+  alias Macus.TestSupport.IncusBackend
+  alias Opsmaru.Containers.Native, as: Containers
+  alias Opsmaru.Containers.Native.{Container, NetworkRegistry, Ports, Target}
+  alias Opsmaru.Containers.Nested.Target, as: EngineTarget
+  alias Opsmaru.Incus
 
   @first String.duplicate("a", 64)
   @second String.duplicate("b", 64)
@@ -246,16 +251,40 @@ defmodule Macus.Docker.ForwardingTest do
     assert {:error, :econnrefused} = connect(port)
   end
 
-  test "shared guest connection consumes the acknowledgement before passing bytes" do
-    path = Path.join(System.tmp_dir!(), "fwd-#{System.unique_integer([:positive])}.sock")
-    on_exit(fn -> File.rm(path) end)
+  test "Native.dial rejects a replaced publication before connecting to the guest" do
+    {context, claim, listener, instances} = native_dial_fixture()
+    Agent.update(instances, fn _ -> [native_instance(claim.port, "replacement")] end)
 
-    {:ok, listener} =
-      :gen_tcp.listen(0, [
-        :binary,
-        ifaddr: {:local, String.to_charlist(path)},
-        active: false
-      ])
+    deadline = System.monotonic_time(:millisecond) + 2_000
+    assert {:error, :publication_changed} = Native.dial(context, claim, deadline)
+    assert_receive {:incus, "GET", "/1.0/instances", _, _}
+    assert {:error, :timeout} = :gen_tcp.accept(listener, 100)
+  end
+
+  test "Native.dial closes the opened guest socket when the publication vanishes at ACK" do
+    {context, claim, listener, instances} = native_dial_fixture()
+    port = claim.port
+
+    guest =
+      Task.async(fn ->
+        assert {:ok, socket} = :gen_tcp.accept(listener, 2_000)
+        assert {:ok, <<^port::16>>} = :gen_tcp.recv(socket, 2, 2_000)
+
+        Agent.update(instances, fn _ -> [] end)
+
+        assert :ok = :gen_tcp.send(socket, <<0>>)
+        assert {:error, :closed} = :gen_tcp.recv(socket, 0, 2_000)
+      end)
+
+    deadline = System.monotonic_time(:millisecond) + 3_000
+    assert {:error, :publication_changed} = Native.dial(context, claim, deadline)
+    assert_receive {:incus, "GET", "/1.0/instances", _, _}
+    assert_receive {:incus, "GET", "/1.0/instances", _, _}
+    Task.await(guest)
+  end
+
+  test "shared guest connection consumes the acknowledgement before passing bytes" do
+    {path, listener} = guest_listener()
 
     proxy =
       Task.async(fn ->
@@ -323,6 +352,113 @@ defmodule Macus.Docker.ForwardingTest do
     Forwarding.native_changed(server)
     assert eventually(fn -> {first_port, "listening", nil} in listener_reasons(server) end)
     assert :sys.get_state(server).listeners[free_port].acceptor == healthy
+  end
+
+  defp native_dial_fixture do
+    port = 55_433
+    {socket, listener} = guest_listener()
+    instances = start_supervised!({Agent, fn -> [native_instance(port, "original")] end})
+    incus_socket = Path.rootname(socket) <> "-i.sock"
+
+    IncusBackend.start!(incus_socket, self(),
+      extensions: ~w(instances projects),
+      script: fn
+        %{method: "GET", path: "/1.0/projects/macus-containers"} ->
+          {:sync,
+           %{
+             "name" => "macus-containers",
+             "config" => %{
+               "features.networks" => "false",
+               "restricted" => "true",
+               "restricted.devices.nic" => "managed",
+               "restricted.devices.proxy" => "allow",
+               "restricted.networks.access" => "incusbr0"
+             }
+           }}
+
+        %{method: "GET", path: "/1.0/instances", qs: query} ->
+          assert URI.decode_query(query)["project"] == "macus-containers"
+          {:sync, Agent.get(instances, & &1)}
+
+        _ ->
+          nil
+      end
+    )
+
+    {connection, context} =
+      Engine.connection(%{incus_socket: incus_socket, owner_key: "forwarding-" <> socket})
+
+    assert {:ok, base} = Incus.connect(connection, context)
+    client = Incus.project(base, "macus-containers")
+    {:ok, registry} = NetworkRegistry.new(Incus.project(base, "default"), client)
+
+    native = %Target{
+      client: client,
+      proxy_registry: registry,
+      init: %{
+        "aarch64" => %{path: "/fixture/native-init", sha256: Target.digests()["aarch64"]}
+      }
+    }
+
+    target = %EngineTarget{
+      client: Incus.project(base, "macus-docker"),
+      instance: "engine",
+      native: native
+    }
+
+    # Derive the saved claim from the same verified inventory used by production.
+    assert {:ok, rows} = Containers.published_ports(target)
+    assert_receive {:incus, "GET", "/1.0/instances", _, _}
+    assert {:ok, %{ports: %{^port => [claim]}}} = Native.parse(rows)
+    {%{target: target, socket: socket}, claim, listener, instances}
+  end
+
+  defp native_instance(port, generation) do
+    entries = [
+      %{
+        "address" => "127.0.0.1",
+        "container_port" => 5432,
+        "protocol" => "tcp",
+        "first" => port,
+        "last" => port,
+        "assigned" => port
+      }
+    ]
+
+    config =
+      Container.keys(%{
+        id: @first,
+        name: "postgres-fixture",
+        created: ~U[2026-12-01 12:00:00Z],
+        image_id: "sha256:" <> @second,
+        image_ref: "postgres:fixture",
+        labels: %{},
+        config: %{},
+        init: Target.digests()["aarch64"],
+        autoremove: false
+      })
+      |> Map.merge(Ports.config(entries))
+      |> Map.merge(%{"volatile.uuid" => "fixture-uuid", "volatile.uuid.generation" => generation})
+
+    devices = Ports.devices(entries)
+
+    %{
+      "name" => Container.instance_name(@first),
+      "status" => "Running",
+      "config" => config,
+      "devices" => devices,
+      "expanded_devices" => devices
+    }
+  end
+
+  defp guest_listener do
+    path = Path.join(System.tmp_dir!(), "fwd-#{System.unique_integer([:positive])}.sock")
+    on_exit(fn -> File.rm(path) end)
+
+    {:ok, listener} =
+      :gen_tcp.listen(0, [:binary, ifaddr: {:local, String.to_charlist(path)}, active: false])
+
+    {path, listener}
   end
 
   defp listener_reasons(server),
