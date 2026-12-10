@@ -1,6 +1,6 @@
 # Local API contract
 
-The bundled `macus` client calls the [public runtime API](#public-runtime-api) over the Macus server's pinned HTTPS endpoint for `runtime`, `doctor`, setup readiness and every lifecycle, progress and health request of `macus start`, reads the control socket only to identify an already-serving daemon while `macus start` activates the services, and registers the standard Incus CLI with the server's HTTPS endpoint. See [the CLI reference](cli.md). It does not add daemon routes or implement workload operations. Behind the server, the Swift daemon serves two owner-only Unix sockets in its state directory, default `~/.tama/incus-mac`. `runtime.sock` controls the outer VM ([private runtime API](#private-runtime-api-v1)). `incus.sock` carries unmodified Incus HTTP, WebSockets, exec, events and streaming operations. They are the server's backend, not a client interface. Possession of either socket grants privileged control of the Linux appliance, so keep them owner-only. The daemon opens no TCP listener and no SSH is used. The server opens the HTTPS gateway on loopback by default and may also open opt-in nested Docker port mirrors on loopback.
+The bundled `macus` client calls the [public runtime API](#public-runtime-api) over the Macus server's pinned HTTPS endpoint for `runtime`, `doctor`, setup readiness and every lifecycle, progress and health request of `macus start`, reads the control socket only to identify an already-serving daemon while `macus start` activates the services, and registers the standard Incus CLI with the server's HTTPS endpoint. See [the CLI reference](cli.md). It does not add daemon routes or implement workload operations. Behind the server, the Swift daemon serves two owner-only Unix sockets in its state directory, default `~/.tama/incus-mac`. `runtime.sock` controls the outer VM ([private runtime API](#private-runtime-api-v1)). `incus.sock` carries unmodified Incus HTTP, WebSockets, exec, events and streaming operations. They are the server's backend, not a client interface. Possession of either socket grants privileged control of the Linux appliance, so keep them owner-only. The daemon opens no TCP listener and no SSH is used. The server opens the HTTPS gateway on loopback by default and may also open opt-in native Docker port mirrors on loopback.
 
 ## Docker Engine API
 
@@ -17,7 +17,8 @@ for the owner-local CLI also accepts `{"forward_ports":true}` to enable
 forwarding during setup or `{"forward_ports":false}` to persist disablement
 and close the Macus listeners. That credential receives an additional
 `forwarding` object with `state` (`disabled`, `unavailable`, or `ready`),
-optional `reason`, and the `listeners` and `unsupported` arrays. Each listener
+optional `reason`, the `listeners` and `unsupported` arrays, and
+`nested_publications: "guest_only"`. Each listener
 reports its Mac port, status, and optional reason and upstream failure count.
 See [published ports](docker.md#shares-and-published-ports).
 

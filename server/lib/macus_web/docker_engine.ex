@@ -216,7 +216,12 @@ defmodule MacusWeb.DockerEngine do
 
   defp respond(conn, document, owner) do
     document =
-      if owner.local?, do: Map.put(document, "forwarding", Forwarding.status()), else: document
+      if owner.local? do
+        forwarding = Map.put(Forwarding.status(), :nested_publications, "guest_only")
+        Map.put(document, "forwarding", forwarding)
+      else
+        document
+      end
 
     send_resp(conn, 200, Jason.encode!(document))
   end

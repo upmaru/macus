@@ -63,8 +63,8 @@ uses Incus-managed IPv4 bridges and ACLs for project traffic, and stores
 native volumes in the guest ZFS pool. Compose can create resources before it
 encounters an unsupported service option. An unsupported create returns an
 error and keeps the project's placement. `docker compose down` removes its
-containers and networks. Published ports bind in the guest. macOS localhost
-forwarding is covered by the Docker published-ports work.
+containers and networks. Supported IPv4 TCP publications use Incus proxy
+devices and can be mirrored to macOS loopback.
 
 ## Shares and published ports
 
@@ -75,16 +75,26 @@ configured shares. Both engines use the mapped guest path under
 A read-only share remains read-only.
 
 To reach published Docker services from the Mac, run
-`macus docker setup --forward-ports`. Macus mirrors confirmed native and nested
-IPv4 TCP publications made on `127.0.0.1` or `0.0.0.0` to the same port on
+`macus docker setup --forward-ports`. Macus mirrors confirmed native IPv4 TCP
+publications made on `127.0.0.1` or `0.0.0.0` to the same port on
 macOS `127.0.0.1`. With `docker run -p 127.0.0.1:55432:5432`, a PostgreSQL
 container that qualifies for native publishing stays on Incus and is reachable
 on the Mac at `127.0.0.1:55432` when that port is free. An Incus proxy device
 handles the guest-side publication. First qualification requires an empty
 Macus native workload project and a state without configured shares.
-Docker-assigned ephemeral ports use the number Docker reports. UDP, IPv6,
-other engine bind addresses and Incus publications created outside the Docker
-API stay in the guest.
+Docker-assigned ports use the number Docker reports. Nested Docker published
+ports stay inside exOS. UDP, IPv6, other bind addresses, and Incus publications
+created outside the Docker API have no Macus loopback listener.
+
+Use `docker --context macus compose ps --format json` to see mappings for a
+project. Compare its container IDs with
+`incus list macus: --project macus-containers --format json` using the
+`user.opsmaru.containers.id` instance configuration field. A Docker container with
+no matching native instance belongs to the nested engine. For a project with
+retained nested data, take an application-level backup and bring up an
+eligible Compose project under a fresh name with a free Mac port and its own
+volume. Restore the backup there and verify the data before removing the
+original project or volume.
 
 `macus docker status` and `macus doctor` report listeners, unsupported
 bindings, and collisions. A port marked `conflict (port in use)` is already

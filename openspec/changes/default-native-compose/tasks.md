@@ -15,5 +15,5 @@
 ## 3. Cutover
 
 - [ ] 3.1 On authorized disposable exOS LTS state, use stock `docker compose up` without enrollment. Verify a locally built image runs natively, service DNS and bind mounts work, Postgres persists data in a named volume, and fixed and assigned ports reach Mac loopback through exact Incus proxy devices. Reboot, query the data again, and verify `down` releases the listeners with OrbStack untouched.
-- [ ] 3.2 On a disposable legacy state, report nested projects and their affected Mac ports, then verify a migration with a retained data volume, a fresh native project name, and an unused host port. Document the steps and retain the old data until the native service is confirmed.
-- [ ] 3.3 Once the native release and migration checks pass, remove the nested Mac forwarding source and its exclusive dependencies. Keep nested image builds and guest mappings, report the latter as guest-only, and validate the reconciled OpenSpec requirements and release checks.
+- [ ] 3.2 Document how to identify nested projects and their guest-only mappings. Verify migration on disposable legacy state with a retained data volume, a fresh native project name, and an unused host port.
+- [ ] 3.3 Supersede the unpublished nested Mac forwarding source and its exclusive dependencies. Keep nested image builds and guest mappings, report the latter as guest-only, and validate the reconciled OpenSpec requirements and release checks.

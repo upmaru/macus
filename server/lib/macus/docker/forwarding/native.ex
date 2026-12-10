@@ -3,19 +3,11 @@ defmodule Macus.Docker.Forwarding.Native do
 
   alias Macus.Docker.Engine
   alias Macus.Docker.Forwarding.{Inventory, Relay}
+  alias Macus.GuestLoopback
   alias Opsmaru.Containers.Native, as: Containers
   alias Opsmaru.Containers.Transport.Stream
 
   @open_timeout 5_000
-  @socket_options [
-    :binary,
-    packet: :raw,
-    active: false,
-    exit_on_close: false,
-    buffer: 16_384,
-    send_timeout: 30_000,
-    send_timeout_close: true
-  ]
 
   def snapshot(config) do
     deadline = now() + @open_timeout
@@ -28,22 +20,15 @@ defmodule Macus.Docker.Forwarding.Native do
   end
 
   defp probe(path, deadline) do
-    with {:ok, socket} <- connect(path, deadline) do
-      try do
-        open(socket, 0, deadline)
-      after
-        :gen_tcp.close(socket)
-      end
+    with {:ok, socket} <- open(path, 0, deadline) do
+      :gen_tcp.close(socket)
     end
   end
 
   def dial(context, %{port: port} = claim, deadline) do
     with :ok <- confirm(context, claim, deadline),
-         {:ok, socket} <- connect(context.socket, deadline) do
-      case open(socket, port, deadline) do
-        :ok -> verify_open(socket, context, claim, deadline)
-        {:error, reason} -> close(socket, reason)
-      end
+         {:ok, socket} <- open(context.socket, port, deadline) do
+      verify_open(socket, context, claim, deadline)
     end
   end
 
@@ -54,24 +39,10 @@ defmodule Macus.Docker.Forwarding.Native do
     end
   end
 
-  defp connect(path, deadline) do
-    case :gen_tcp.connect(
-           {:local, String.to_charlist(path)},
-           0,
-           @socket_options,
-           timeout(deadline)
-         ) do
+  defp open(path, port, deadline) do
+    case GuestLoopback.connect(path, port, deadline) do
       {:ok, socket} -> {:ok, socket}
       {:error, _} -> {:error, :native_proxy_unavailable}
-    end
-  end
-
-  defp open(socket, port, deadline) do
-    with :ok <- :gen_tcp.send(socket, <<port::16>>),
-         {:ok, <<0>>} <- :gen_tcp.recv(socket, 1, timeout(deadline)) do
-      :ok
-    else
-      _ -> {:error, :native_proxy_unavailable}
     end
   end
 

@@ -957,7 +957,7 @@ defmodule Macus.Docker.GatewayDockerTest do
       assert {200,
               %{
                 "engine" => %{"state" => "engine_stopped"},
-                "forwarding" => %{"state" => "disabled"}
+                "forwarding" => %{"state" => "disabled", "nested_publications" => "guest_only"}
               }} = request(served, "GET", "/docker/engine", headers: local)
 
       assert {200, report} = request(served, "GET", "/docker/engine", headers: remote)

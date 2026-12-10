@@ -49,6 +49,7 @@ struct DockerContextTests {
     fixture.gateway.responder = { method, path, _ in
       let forwarding: [String: Any] = [
         "state": "ready",
+        "nested_publications": "guest_only",
         "listeners": [
           ["port": 55432, "status": "conflict", "reason": "port_in_use", "upstream_failures": 2]
         ],
@@ -97,6 +98,7 @@ struct DockerContextTests {
     #expect(try jsonObject(posting.body)["forward_ports"] as? Bool == true)
     let setupForwarding = try #require(setupReport["forwarding"] as? [String: Any])
     #expect(setupForwarding["state"] as? String == "ready")
+    #expect(setupForwarding["nested_publications"] as? String == "guest_only")
 
     // The actual owner route persists this after ensuring the engine.
     try fixture.enableDocker()
@@ -109,6 +111,7 @@ struct DockerContextTests {
     #expect(engine["outdated"] as? Bool == true)
     #expect(engine["minimum"] as? String == "1.24")
     let portStatus = try #require(statusReport["forwarding"] as? [String: Any])
+    #expect(portStatus["nested_publications"] as? String == "guest_only")
     let listeners = try #require(portStatus["listeners"] as? [[String: Any]])
     #expect(listeners.first?["upstream_failures"] as? Int == 2)
     #expect(statusReport["context_reachable"] as? Bool == true)

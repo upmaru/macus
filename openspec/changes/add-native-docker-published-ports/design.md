@@ -1,6 +1,6 @@
 ## Context
 
-Native Compose already creates Incus-managed proxies. A host-bound Incus device belongs to the exOS VM, so its explicit loopback binding is a different endpoint from the loopback inside nested dockerd. The existing macOS listener owner and its nested relay are the basis for this extension.
+Native Compose already creates Incus-managed proxies. A host-bound Incus device belongs to the exOS VM, so its explicit loopback binding is a different endpoint from the loopback inside nested dockerd. Reuse the macOS listener owner and give it a single verified native publication source.
 
 ## Decisions
 
@@ -12,7 +12,7 @@ Use the existing verified native port plan, exact Incus proxy devices and alloca
 
 ### Reuse one host listener registry
 
-Observe native claims through the native container inventory and confirmed installed proxy device records. A lifecycle notification wakes the same reconciler, and periodic reads repair missed events. Bind each active supported claim only on macOS IPv4 loopback using the existing owner preference. Preserve each healthy source through a transient failure of the other source, and release the failed source's sockets and sessions. A distinct native or nested owner claiming the same Mac port is ambiguous. The listener registry releases that port and reports the conflict.
+Observe native claims through the native container inventory and confirmed installed proxy device records. A lifecycle notification wakes the same reconciler, and periodic reads repair missed events. Bind each active supported claim only on macOS IPv4 loopback using the existing owner preference. Release the native sockets and sessions when an inventory cannot be verified. Distinct native owners claiming the same Mac port are ambiguous. The listener registry releases that port and reports the conflict.
 
 Fence accepts with the immutable workload identity and exact publication. Re-observe the claim before and after dialing. An absent, changed or mismatched proxy device cannot authorize a relay. Native publication observation and guest dial do not depend on the nested engine's optional TCP bridge capability.
 

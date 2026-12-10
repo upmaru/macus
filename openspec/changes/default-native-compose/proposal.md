@@ -16,8 +16,8 @@ leaving two ways to publish ports to the Mac.
 - Use Incus proxy devices and the Macus localhost relay for native publications.
   Qualify a Compose project with a locally built image, a named volume, and a
   bind mount from an existing Macus share.
-- Retire nested macOS port forwarding after the native path and the migration
-  procedure pass acceptance. Existing projects that stay nested retain their
+- Supersede the unpublished nested macOS forwarding candidate. Verify the
+  native path and document how to migrate an existing project. Existing projects that stay nested retain their
   guest-side port mappings.
 
 ## Capabilities

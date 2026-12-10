@@ -176,13 +176,14 @@ defmodule Macus.Docker.Native do
     client = base |> Incus.project(@project) |> clear_request_context()
     registry = base |> Incus.project("default") |> clear_request_context()
 
-    options =
-      Enum.into(Map.take(native, [:log, :ports]),
-        network_registry: registry,
-        storage_pool: @pool,
-        host_gateway: gateway,
-        events: true
-      )
+    options = [
+      network_registry: registry,
+      storage_pool: @pool,
+      host_gateway: gateway,
+      events: true,
+      log: native.log,
+      ports: native.ports
+    ]
 
     with {:ok, target} <- Target.new(client, %{"aarch64" => shim.path}, options),
          %{

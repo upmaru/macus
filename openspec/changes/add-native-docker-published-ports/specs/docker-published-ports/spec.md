@@ -28,12 +28,7 @@ When owner-local forwarding is enabled, Macus SHALL mirror a confirmed native IP
 - **WHEN** either the native workload stops or another Mac process occupies the published socket
 - **THEN** Macus releases or declines the affected listener and preserves any incumbent process
 
-#### Scenario: Separate source failures
+#### Scenario: Ambiguous native publications
 
-- **WHEN** an otherwise healthy native publication remains confirmed and the nested source fails
-- **THEN** Macus keeps forwarding the confirmed native publication
-
-#### Scenario: Multiple publication sources claim one Mac port
-
-- **WHEN** distinct native and nested publications claim the same loopback port
+- **WHEN** distinct native publications claim the same loopback port
 - **THEN** Macus revokes the ambiguous listener and its sessions and reports the conflict

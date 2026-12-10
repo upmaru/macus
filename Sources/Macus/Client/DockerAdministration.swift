@@ -90,6 +90,7 @@ struct DockerForwardingStatus: Sendable {
 
   let state: String
   let reason: String?
+  let nestedPublications: String?
   let listeners: [Listener]
   let unsupported: [Unsupported]
 
@@ -97,6 +98,7 @@ struct DockerForwardingStatus: Sendable {
     let object = value as? [String: Any] ?? [:]
     state = jsonString(object["state"]) ?? (enabled ? "unavailable" : "disabled")
     reason = jsonString(object["reason"])
+    nestedPublications = jsonString(object["nested_publications"])
     listeners = (object["listeners"] as? [[String: Any]] ?? []).compactMap(Listener.init)
     unsupported = (object["unsupported"] as? [[String: Any]] ?? []).compactMap(Unsupported.init)
   }
@@ -107,6 +109,7 @@ struct DockerForwardingStatus: Sendable {
       "unsupported": unsupported.map(\.object),
     ]
     if let reason { value["reason"] = reason }
+    if let nestedPublications { value["nested_publications"] = nestedPublications }
     return value
   }
 }
@@ -376,7 +379,10 @@ extension HumanPresentation {
   }
 
   func dockerForwarding(_ status: DockerForwardingStatus) {
-    field("Published ports", status.state.capitalized)
+    field("Native published ports", status.state.capitalized)
+    if status.nestedPublications == "guest_only" {
+      field("Nested published ports", "Guest only")
+    }
     if let reason = status.reason {
       field("Forwarding diagnostic", reason.replacingOccurrences(of: "_", with: " "))
     }

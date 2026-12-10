@@ -20,8 +20,8 @@ archival order.
 
 - Run supported projects natively with the stock Docker Compose command.
 - Keep an exact project name on one engine through requests and restarts.
-- Use the same localhost relay for eligible native standalone and Compose
-  publications, and remove the nested forwarding source after qualification.
+- Use one localhost relay for eligible native standalone and Compose
+  publications. Supersede the unpublished nested forwarding candidate.
 
 ## Decisions
 
@@ -77,7 +77,7 @@ Treat native Compose qualification separately from nested engine readiness.
 A share change that makes native Compose temporarily unavailable must leave
 image and build operations available and preserve the existing placement.
 
-### Reuse the native publisher and retire the nested source last
+### Reuse the native publisher for all Mac localhost ports
 
 Use the existing Incus proxy lifecycle and Macus localhost relay. The initial
 contract is fixed and Docker-assigned IPv4 TCP on Mac loopback. Verify that
@@ -87,8 +87,8 @@ listener and connection cleanup. Unsupported transport or host address
 requests should report why the Mac cannot publish the port.
 
 Projects already placed on nested Docker keep their resources and guest-side
-bindings. Before removing Mac forwarding, provide a way to list their
-affected projects and ports. Document recreating a project natively under a
+bindings. Report the scope of nested mappings as guest-only. Document how to
+identify affected projects and ports with the existing clients. Document recreating a project natively under a
 fresh name, copying data only on the owner's instruction, and verifying the
 new service before retiring the source. The example must cover a named volume
 and a free destination port so the two projects can coexist during migration.

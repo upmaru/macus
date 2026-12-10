@@ -6,7 +6,7 @@ A standalone Docker create with a supported TCP publication currently falls back
 
 - Keep eligible standalone Docker IPv4 TCP publications on the native Incus OCI path in a qualified Macus workload project.
 - Reuse the native Compose proxy device allocation and lifecycle for guest publications.
-- Include verified native publications in the existing opt-in host listener registry and report conflicts with the existing nested source.
+- Use verified native publications in the opt-in host listener registry and report collisions on the Mac.
 - Connect to the Incus proxy inside exOS through a private, flow-controlled vsock relay.
 - Verify native Postgres, its actual Incus proxy device and a macOS SQL connection on an isolated exOS LTS VM.
 

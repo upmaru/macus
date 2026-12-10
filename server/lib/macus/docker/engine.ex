@@ -495,66 +495,6 @@ defmodule Macus.Docker.Engine do
   end
 
   @doc false
-  def forwarding_context(config, stream_timeout) do
-    with {:ok, %EngineCatalog{loopback_tcp: true} = catalog} <- catalog(config),
-         {:ok, base} <- connect(config),
-         target = target(base),
-         {:ok, instance} <- existing(target),
-         {:ok, identity} <- forwarding_identity(instance, catalog.fingerprint) do
-      connection =
-        %{target.client.connection | stream_timeout: stream_timeout}
-        |> Map.put(:websocket_backpressure, true)
-
-      target = %{target | client: %{target.client | connection: connection}}
-
-      {:ok,
-       %{
-         identity: identity,
-         target: target,
-         dialer: probe_dialer(config),
-         helper: catalog.helper_path
-       }}
-    else
-      {:ok, %EngineCatalog{}} -> {:error, :engine_unsupported}
-      {:ok, _} -> {:error, :engine_not_ready}
-      {:error, _} = error -> error
-    end
-  end
-
-  @doc false
-  def confirm_forwarding_context(%{target: target, identity: {base, _, _} = identity}, deadline) do
-    remaining = deadline - System.monotonic_time(:millisecond)
-
-    with true <- remaining > 0,
-         request <- RequestContext.new!(timeout: remaining),
-         scoped <- %{target | client: Incus.with_context(target.client, request)},
-         {:ok, instance} <- existing(scoped),
-         {:ok, ^identity} <- forwarding_identity(instance, base) do
-      :ok
-    else
-      _ -> {:error, :engine_changed}
-    end
-  end
-
-  defp forwarding_identity(
-         %{
-           "status" => "Running",
-           "config" => %{
-             "volatile.base_image" => base,
-             "volatile.uuid" => uuid,
-             "volatile.uuid.generation" => generation
-           }
-         },
-         base
-       )
-       when is_binary(uuid) and byte_size(uuid) > 0 and is_binary(generation) and
-              byte_size(generation) > 0,
-       do: {:ok, {base, uuid, generation}}
-
-  defp forwarding_identity(%{"status" => "Running"}, _), do: {:error, :engine_unsupported}
-  defp forwarding_identity(_, _), do: {:error, :engine_not_ready}
-
-  @doc false
   def connection(config) do
     socket =
       Map.get_lazy(config, :incus_socket, fn -> Configuration.incus_socket(config.state) end)

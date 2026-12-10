@@ -1,11 +1,9 @@
 defmodule Macus.Docker.ForwardingTest do
   use ExUnit.Case, async: true
 
-  alias Macus.Docker.EngineCatalog
   alias Macus.Docker.Forwarding
-  alias Macus.Docker.Forwarding.Inventory
-  alias Macus.Docker.Forwarding.Source, as: ProductionSource
-  alias Macus.TestSupport.{FakeEngine, IncusBackend}
+  alias Macus.Docker.Forwarding.{Inventory, Native}
+  alias Macus.GuestLoopback
 
   @first String.duplicate("a", 64)
   @second String.duplicate("b", 64)
@@ -17,12 +15,9 @@ defmodule Macus.Docker.ForwardingTest do
 
     def policy(control), do: Agent.get(control, & &1.policy)
 
-    def context(control),
-      do: {:ok, %{identity: Agent.get(control, & &1.identity), control: control}}
-
-    def snapshot(control, identity) do
+    def snapshot(control) do
       state = Agent.get(control, & &1)
-      send(state.test, {:snapshot, identity, self()})
+      send(state.test, {:snapshot, self()})
 
       if state.hold do
         receive do
@@ -30,28 +25,15 @@ defmodule Macus.Docker.ForwardingTest do
         end
       end
 
-      state.inventory
-    end
-
-    def events(context, notify) do
-      test = Agent.get(context.control, & &1.test)
-      send(test, {:subscription, context.identity, self()})
-      event_loop(notify)
-    end
-
-    defp event_loop(notify) do
-      receive do
-        :ready -> notify.({:ready, nil})
-        :change -> notify.(:changed)
-        :drop -> exit(:normal)
+      case state.inventory do
+        {:ok, inventory} -> {:ok, %{control: control}, inventory}
+        error -> error
       end
-
-      event_loop(notify)
     end
 
     def dial(context, %{port: port, container_id: id}, _deadline) do
       %{test: test, upstream: upstream} = Agent.get(context.control, & &1)
-      send(test, {:dial, context.identity, port, id})
+      send(test, {:dial, port, id})
 
       with {:ok, socket} <-
              :gen_tcp.connect(
@@ -68,74 +50,6 @@ defmodule Macus.Docker.ForwardingTest do
         {:ok, %Stream{adapter: Relay, handle: socket}}
       end
     end
-  end
-
-  defmodule NativeSource do
-    def snapshot(control) do
-      case Agent.get(control, &Map.get(&1, :native_inventory)) do
-        {:ok, inventory} -> {:ok, %{identity: :native, control: control}, inventory}
-        _ -> {:error, :native_inventory_unavailable}
-      end
-    end
-
-    defdelegate dial(context, claim, deadline), to: Source
-  end
-
-  test "a confirmed native listener and established relay survive loss of the nested source" do
-    nested_port = unused_port()
-    native_port = unused_port()
-
-    {server, control, events} =
-      start_forwarding(nested_port, interval: 60_000, native_source: NativeSource)
-
-    upstream = attach_upstream(control)
-    Agent.update(control, &Map.put(&1, :native_inventory, native_claims(native_port)))
-    Forwarding.native_changed(server)
-    send(events, :ready)
-
-    assert eventually(fn ->
-             Enum.all?(
-               [native_port, nested_port],
-               &({&1, "listening", nil} in listener_reasons(server))
-             )
-           end)
-
-    {:ok, client} = connect(native_port)
-    assert_receive {:dial, :native, ^native_port, @second}, 1_000
-    {:ok, backend} = :gen_tcp.accept(upstream, 1_000)
-    send(events, :drop)
-    await_status(server, native_port, "listening")
-    assert {:error, :econnrefused} = connect(nested_port)
-    assert :ok = :gen_tcp.send(client, "still native")
-    assert {:ok, "still native"} = :gen_tcp.recv(backend, 12, 1_000)
-
-    Agent.update(
-      control,
-      &Map.put(&1, :native_inventory, {:error, :native_inventory_unavailable})
-    )
-
-    Forwarding.native_changed(server)
-    assert eventually(fn -> listener_reasons(server) == [] end)
-    assert {:error, :closed} = :gen_tcp.recv(client, 0, 1_000)
-  end
-
-  test "a native and a nested claim for one Mac port share one conflict" do
-    port = unused_port()
-
-    {server, control, events} =
-      start_forwarding(port, interval: 60_000, native_source: NativeSource)
-
-    send(events, :ready)
-    await_status(server, port, "listening")
-
-    Agent.update(control, &Map.put(&1, :native_inventory, native_claims(port)))
-    Forwarding.native_changed(server)
-    await_status(server, port, "conflict", "ambiguous_claim")
-    assert {:error, :econnrefused} = connect(port)
-
-    Agent.update(control, &Map.put(&1, :native_inventory, {:ok, %{ports: %{}, unsupported: []}}))
-    Forwarding.native_changed(server)
-    await_status(server, port, "listening")
   end
 
   test "parses allocated and duplicate claims and reports unsupported bindings" do
@@ -165,14 +79,12 @@ defmodule Macus.Docker.ForwardingTest do
              Inventory.parse([container(@first, [binding("55432", 5432)])])
   end
 
-  test "subscribes before snapshot, retries an incumbent wildcard, and revokes on disable" do
+  test "polls native inventory, retries a wildcard incumbent and revokes on disable" do
     incumbent = listen({0, 0, 0, 0})
     port = port(incumbent)
-    {server, control, events} = start_forwarding(port)
+    {server, control} = start_forwarding(port, interval: 200)
 
-    refute_receive {:snapshot, _, _}, 80
-    send(events, :ready)
-    assert_receive {:snapshot, :original, _}, 500
+    assert_receive {:snapshot, _}, 500
     await_status(server, port, "conflict", "port_in_use")
 
     {:ok, incumbent_client} = connect(port)
@@ -186,9 +98,10 @@ defmodule Macus.Docker.ForwardingTest do
     :gen_tcp.close(incumbent)
     await_status(server, port, "listening")
 
-    attach_upstream(control)
+    upstream = attach_upstream(control)
     assert {:ok, client} = connect(port)
-    assert_receive {:dial, :original, ^port, @first}, 500
+    assert_receive {:dial, ^port, @first}, 500
+    assert {:ok, _} = :gen_tcp.accept(upstream, 1_000)
 
     Agent.update(control, &%{&1 | policy: :disabled})
     assert :ok = Forwarding.invalidate(server)
@@ -197,11 +110,21 @@ defmodule Macus.Docker.ForwardingTest do
     assert {:error, :econnrefused} = connect(port)
   end
 
+  test "disabled owner policy does not query native inventory on a mutation" do
+    {server, control} = start_forwarding(unused_port(), policy_state: :disabled)
+
+    Forwarding.native_changed(server)
+    refute_receive {:snapshot, _}, 200
+
+    Agent.update(control, &%{&1 | policy: :enabled})
+    assert :ok = Forwarding.invalidate(server)
+    assert_receive {:snapshot, _}, 500
+  end
+
   test "relays binary bytes and independently propagates each half-close" do
     port = unused_port()
-    {server, control, events} = start_forwarding(port)
+    {server, control} = start_forwarding(port)
     upstream = attach_upstream(control)
-    send(events, :ready)
     await_status(server, port, "listening")
 
     {:ok, client} = connect(port)
@@ -225,113 +148,81 @@ defmodule Macus.Docker.ForwardingTest do
     assert {:error, :closed} = :gen_tcp.recv(backend, 0, 1_000)
   end
 
-  test "revokes old sessions and fences a refresh when a subscription drops" do
+  test "keeps a relay on confirmed refresh and revokes it when inventory becomes unavailable" do
     port = unused_port()
-    {server, control, events} = start_forwarding(port)
+    {server, control} = start_forwarding(port)
     upstream = attach_upstream(control)
-    send(events, :ready)
+    assert_receive {:snapshot, _}, 500
     await_status(server, port, "listening")
-    assert_receive {:snapshot, :original, _}, 500
     {:ok, client} = connect(port)
     {:ok, backend} = :gen_tcp.accept(upstream, 1_000)
-    assert :ok = :gen_tcp.send(client, "old")
-    assert {:ok, "old"} = :gen_tcp.recv(backend, 3, 1_000)
 
     Agent.update(control, &%{&1 | hold: true})
-    send(events, :change)
-    assert_receive {:snapshot, :original, refresh}, 1_000
-    monitor = Process.monitor(refresh)
-
-    Agent.update(
-      control,
-      &%{&1 | identity: :replacement, hold: false, inventory: claims(port, @second)}
-    )
-
-    send(events, :drop)
-
-    assert_receive {:DOWN, ^monitor, :process, _, _}, 1_000
-    assert {:error, :closed} = :gen_tcp.recv(client, 0, 1_000)
-    assert {:error, :econnrefused} = connect(port)
-    assert_receive {:subscription, :replacement, replacement}, 1_000
-    send(replacement, :ready)
-    await_status(server, port, "listening")
-    assert {:ok, _} = connect(port)
-    assert_receive {:dial, :replacement, ^port, @second}, 1_000
-  end
-
-  test "scheduled replacement retains a session until the new source loses verified inventory" do
-    port = unused_port()
-    {server, control, events} = start_forwarding(port, interval: 60_000)
-    upstream = attach_upstream(control)
-    send(events, :ready)
-    assert_receive {:snapshot, :original, _}, 500
-    await_status(server, port, "listening")
-
-    assert {:ok, client} = connect(port)
-    assert {:ok, backend} = :gen_tcp.accept(upstream, 1_000)
+    Forwarding.native_changed(server)
+    assert_receive {:snapshot, worker}, 500
     assert :ok = :gen_tcp.send(client, "before")
     assert {:ok, "before"} = :gen_tcp.recv(backend, 6, 1_000)
 
-    Agent.update(control, &%{&1 | hold: true})
-    send(events, :change)
-    assert_receive {:snapshot, :original, previous}, 1_000
-    monitor = Process.monitor(events)
+    # A mutation during an outstanding snapshot must get a subsequent read.
+    Agent.update(control, fn state ->
+      %{state | hold: false, inventory: {:error, :native_inventory_unavailable}}
+    end)
 
-    send(server, {:event_renew, events})
-    assert_receive {:subscription, :original, replacement}, 1_000
-    send(replacement, :ready)
-    assert :ok = :gen_tcp.send(backend, "during")
-    assert {:ok, "during"} = :gen_tcp.recv(client, 6, 1_000)
-
-    send(previous, :release)
-    assert_receive {:snapshot, :original, refreshed}, 1_000
-    assert Process.alive?(events)
-    assert Process.alive?(replacement)
-    assert :ok = :gen_tcp.send(client, "overlap")
-    assert {:ok, "overlap"} = :gen_tcp.recv(backend, 7, 1_000)
-
-    send(refreshed, :release)
-    assert_receive {:DOWN, ^monitor, :process, ^events, _}, 1_000
-    await_status(server, port, "listening")
-    assert :ok = :gen_tcp.send(backend, "after")
-    assert {:ok, "after"} = :gen_tcp.recv(client, 5, 1_000)
-    assert {:ok, next} = connect(port)
-    assert {:ok, next_backend} = :gen_tcp.accept(upstream, 1_000)
-    :gen_tcp.close(next)
-    :gen_tcp.close(next_backend)
-
-    Agent.update(control, &%{&1 | hold: false, inventory: {:error, :inventory_unavailable}})
-    send(replacement, :change)
+    Forwarding.native_changed(server)
+    assert :sys.get_state(server).pending
+    send(worker, :release)
+    assert_receive {:snapshot, _}, 500
     assert {:error, :closed} = :gen_tcp.recv(client, 0, 1_000)
     assert {:error, :econnrefused} = connect(port)
+
+    assert %{state: "unavailable", reason: "native_inventory_unavailable", listeners: []} =
+             Forwarding.status(server)
   end
 
-  test "scheduled replacement revokes when it observes a different engine incarnation" do
+  test "a new native instance generation revokes the old session on the same port" do
     port = unused_port()
-    {server, control, events} = start_forwarding(port, interval: 60_000)
+    {server, control} = start_forwarding(port)
     upstream = attach_upstream(control)
-    send(events, :ready)
     await_status(server, port, "listening")
     assert {:ok, client} = connect(port)
     assert {:ok, _} = :gen_tcp.accept(upstream, 1_000)
 
-    Agent.update(control, &%{&1 | identity: :new_engine})
-    send(server, {:event_renew, events})
-    assert_receive {:subscription, :new_engine, replacement}, 1_000
-    send(replacement, :ready)
+    Agent.update(control, &%{&1 | inventory: claims(port, @first, "replacement")})
+    Forwarding.native_changed(server)
 
     assert {:error, :closed} = :gen_tcp.recv(client, 0, 1_000)
-    assert {:error, :econnrefused} = connect(port)
+    await_status(server, port, "listening")
+    assert {:ok, _} = connect(port)
+    assert {:ok, _} = :gen_tcp.accept(upstream, 1_000)
 
-    assert %{state: "unavailable", reason: "engine_replaced", listeners: []} =
-             Forwarding.status(server)
+    Agent.update(control, &%{&1 | inventory: Native.parse([])})
+    Forwarding.native_changed(server)
+    assert eventually(fn -> Forwarding.status(server).listeners == [] end)
+    assert {:error, :econnrefused} = connect(port)
+  end
+
+  test "policy invalidation fences an in-flight snapshot and queued mutations" do
+    port = unused_port()
+    {server, control} = start_forwarding(port, hold: true)
+    assert_receive {:snapshot, stale}, 500
+    monitor = Process.monitor(stale)
+
+    Agent.update(control, &%{&1 | policy: :disabled})
+    assert :ok = Forwarding.invalidate(server)
+    assert_receive {:DOWN, ^monitor, :process, ^stale, _}, 1_000
+
+    {:ok, previously_confirmed} = claims(port, @first)
+    send(server, {:snapshot, stale, {:ok, %{control: control}, previously_confirmed}})
+    Forwarding.native_changed(server)
+    refute_receive {:snapshot, _}, 200
+    assert %{state: "disabled", listeners: []} = Forwarding.status(server)
+    assert {:error, :econnrefused} = connect(port)
   end
 
   test "enforces the session cap and closes a listener when a distinct mapping becomes ambiguous" do
     port = unused_port()
-    {server, control, events} = start_forwarding(port)
+    {server, control} = start_forwarding(port)
     upstream = attach_upstream(control)
-    send(events, :ready)
     await_status(server, port, "listening")
 
     for _ <- 1..2 do
@@ -344,43 +235,45 @@ defmodule Macus.Docker.ForwardingTest do
     assert {:error, :timeout} = :gen_tcp.accept(upstream, 100)
 
     duplicate =
-      Inventory.parse([
-        container(@first, [binding(port, 5432)]),
-        container(@second, [binding(port, 8443)])
+      Native.parse([
+        native_row(@first, [binding(port, 5432)]),
+        native_row(@second, [binding(port, 8443)])
       ])
 
     Agent.update(control, &%{&1 | inventory: duplicate})
-    send(events, :change)
+    Forwarding.native_changed(server)
     await_status(server, port, "conflict", "ambiguous_claim")
     assert {:error, :econnrefused} = connect(port)
   end
 
-  test "does not exec a stale or newly ambiguous publication within the same engine generation" do
-    port = unused_port()
-    {:ok, inventory} = claims(port, @first)
-    [claim] = inventory.ports[port]
+  test "shared guest connection consumes the acknowledgement before passing bytes" do
+    path = Path.join(System.tmp_dir!(), "fwd-#{System.unique_integer([:positive])}.sock")
+    on_exit(fn -> File.rm(path) end)
 
-    # The guest always reports the same engine image, instance and generation.
-    # Only the exact Docker mapping is changed or joined by a second claim.
-    config = engine_context()
+    {:ok, listener} =
+      :gen_tcp.listen(0, [
+        :binary,
+        ifaddr: {:local, String.to_charlist(path)},
+        active: false
+      ])
 
-    for rows <- [
-          [container(@second, [binding(port, 5432)])],
-          [container(@first, [binding(port, 5432)]), container(@second, [binding(port, 8443)])]
-        ] do
-      dockerd = FakeEngine.start!(self(), %{{"GET", "/containers/json"} => {200, rows}})
+    proxy =
+      Task.async(fn ->
+        for {port, response} <- [{0, <<0>>}, {55_432, <<0, 1, 2>>}, {1, <<1>>}] do
+          assert {:ok, socket} = :gen_tcp.accept(listener, 1_000)
+          assert {:ok, <<^port::16>>} = :gen_tcp.recv(socket, 2, 1_000)
+          assert :ok = :gen_tcp.send(socket, response)
+          :gen_tcp.close(socket)
+        end
+      end)
 
-      {:ok, context} =
-        ProductionSource.context(Map.put(config, :dialer, FakeEngine.dialer(dockerd)))
-
-      assert context.identity == {@first, "engine-uuid", "engine-generation"}
-
-      assert {:error, :publication_changed} =
-               ProductionSource.dial(context, claim, System.monotonic_time(:millisecond) + 2_000)
-
-      assert_receive {:engine, "GET", "/containers/json", ""}
-      refute_received {:incus, "POST", "/1.0/instances/engine/exec", _, _}
-    end
+    deadline = System.monotonic_time(:millisecond) + 2_000
+    assert {:ok, probe} = GuestLoopback.connect(path, 0, deadline)
+    assert :ok = :gen_tcp.close(probe)
+    assert {:ok, data} = GuestLoopback.connect(path, 55_432, deadline)
+    assert {:ok, <<1, 2>>} = :gen_tcp.recv(data, 2, 1_000)
+    assert {:error, :guest_loopback_unavailable} = GuestLoopback.connect(path, 1, deadline)
+    Task.await(proxy)
   end
 
   test "bounds conflict retries and rotates past occupied ports without replacing healthy sockets" do
@@ -390,11 +283,12 @@ defmodule Macus.Docker.ForwardingTest do
 
     ports = [first_port, second_port, free_port] = Enum.map([first, second, free], &port/1)
     :gen_tcp.close(free)
-    {server, control, events} = start_forwarding(first_port, interval: 60_000, bind_attempts: 1)
 
-    mappings = Enum.map(ports, &binding(&1, 5432))
-    Agent.update(control, &%{&1 | inventory: Inventory.parse([container(@first, mappings)])})
-    send(events, :ready)
+    {server, _control} =
+      start_forwarding(first_port,
+        bind_attempts: 1,
+        inventory: Native.parse([native_row(@first, Enum.map(ports, &binding(&1, 5432)))])
+      )
 
     assert eventually(fn ->
              listener_reasons(server) == [
@@ -404,7 +298,7 @@ defmodule Macus.Docker.ForwardingTest do
              ]
            end)
 
-    send(events, :change)
+    Forwarding.native_changed(server)
 
     assert eventually(fn ->
              listener_reasons(server) == [
@@ -414,7 +308,7 @@ defmodule Macus.Docker.ForwardingTest do
              ]
            end)
 
-    send(events, :change)
+    Forwarding.native_changed(server)
 
     assert eventually(fn ->
              listener_reasons(server) == [
@@ -426,57 +320,13 @@ defmodule Macus.Docker.ForwardingTest do
 
     %{acceptor: healthy} = :sys.get_state(server).listeners[free_port]
     :gen_tcp.close(first)
-    send(events, :change)
+    Forwarding.native_changed(server)
     assert eventually(fn -> {first_port, "listening", nil} in listener_reasons(server) end)
     assert :sys.get_state(server).listeners[free_port].acceptor == healthy
   end
 
   defp listener_reasons(server),
     do: Enum.map(Forwarding.status(server).listeners, &{&1.port, &1.status, &1[:reason]})
-
-  defp engine_context do
-    number = System.unique_integer([:positive])
-    socket = Path.join(System.tmp_dir!(), "forward-incus-#{number}.sock")
-
-    IncusBackend.start!(socket, self(),
-      script: fn
-        %{method: "GET", path: "/1.0/instances/engine"} ->
-          {:sync,
-           %{
-             "name" => "engine",
-             "status" => "Running",
-             "config" => %{
-               "volatile.base_image" => @first,
-               "volatile.uuid" => "engine-uuid",
-               "volatile.uuid.generation" => "engine-generation"
-             }
-           }}
-
-        _ ->
-          nil
-      end
-    )
-
-    catalog = %EngineCatalog{
-      id: "fixture",
-      fingerprint: @first,
-      archive_name: "fixture.tar",
-      archive_url: "https://example.invalid",
-      archive_bytes: 1,
-      docker_version: "29.10.0",
-      helper_path: "/usr/local/libexec/opsmaru/exec-socket-bridge",
-      helper_sha256: @second,
-      lock_sha256: @second,
-      build: %{},
-      loopback_tcp: true
-    }
-
-    %{
-      incus_socket: socket,
-      owner_key: "forwarding-fixture-#{number}",
-      catalog: fn -> {:ok, catalog} end
-    }
-  end
 
   defp start_forwarding(port, overrides \\ []) do
     test = self()
@@ -485,10 +335,9 @@ defmodule Macus.Docker.ForwardingTest do
       Agent.start_link(fn ->
         %{
           test: test,
-          policy: :enabled,
-          identity: :original,
-          hold: false,
-          inventory: claims(port, @first)
+          policy: Keyword.get(overrides, :policy_state, :enabled),
+          hold: Keyword.get(overrides, :hold, false),
+          inventory: Keyword.get_lazy(overrides, :inventory, fn -> claims(port, @first) end)
         }
       end)
 
@@ -496,27 +345,32 @@ defmodule Macus.Docker.ForwardingTest do
       start_supervised!(
         {Forwarding,
          Keyword.merge(
-           [name: nil, source: Source, config: control, interval: 150, session_limit: 2],
-           overrides
+           [
+             name: nil,
+             native_source: Source,
+             policy: fn source -> Agent.get(source, & &1.policy) end,
+             config: control,
+             interval: 60_000,
+             session_limit: 2
+           ],
+           Keyword.take(overrides, [:interval, :bind_attempts])
          )}
       )
 
-    assert_receive {:subscription, :original, events}, 500
-    {server, control, events}
+    {server, control}
   end
 
-  defp claims(port, id), do: Inventory.parse([container(id, [binding(port, 5432)])])
+  defp claims(port, id, generation \\ "native-generation"),
+    do: Native.parse([native_row(id, [binding(port, 5432)], generation)])
 
-  defp native_claims(port) do
-    Forwarding.Native.parse([
-      %{
-        container_id: @second,
-        instance: "oc-" <> @second,
-        instance_uuid: "native-uuid",
-        instance_generation: "native-generation",
-        ports: [binding(port, 5432)]
-      }
-    ])
+  defp native_row(id, ports, generation \\ "native-generation") do
+    %{
+      container_id: id,
+      instance: "oc-" <> id,
+      instance_uuid: "native-uuid",
+      instance_generation: generation,
+      ports: ports
+    }
   end
 
   defp container(id, ports), do: %{"State" => "running", "Id" => id, "Ports" => ports}
