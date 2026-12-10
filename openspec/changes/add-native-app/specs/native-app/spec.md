@@ -4,7 +4,7 @@
 
 ### Requirement: Optional client application
 
-Macus SHALL provide an optional native macOS application for macOS 15 and later on Apple Silicon. The application SHALL be a client only: it MUST NOT use Virtualization.framework, own or supervise the VM, register or control launchd jobs, or be required to install, start or operate the runtime. Launching, quitting or removing the application MUST NOT change runtime, service, credential or workload state.
+Macus SHALL provide an optional native macOS application for macOS 26 and later on Apple Silicon. The application SHALL be a client only: it MUST NOT use Virtualization.framework, own or supervise the VM, register or control launchd jobs, or be required to install, start or operate the runtime. Launching, quitting or removing the application MUST NOT change runtime, service, credential or workload state.
 
 #### Scenario: Quit while running
 

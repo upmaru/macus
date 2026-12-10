@@ -39,6 +39,14 @@ The runtime status (`RuntimeProgress`) carries a `state` (`absent`, `stopped`, `
 | Tauri/Electron | Rejected. A second runtime and none of the Swift reuse. |
 | Terminal UI in `macus` | Rejected. Grows the executable that is meant to stay small. |
 
+**macOS 26 and Liquid Glass.** The app's package targets macOS 26 (owner decision, 2026-12-10). The root package keeps macOS 15, so the runtime, the services and `macus` are unaffected; a package may depend on one with a lower minimum. The interface follows Apple's SwiftUI conventions and gets Liquid Glass from system containers rather than custom drawing:
+
+- `NavigationSplitView` for the sidebar, `.toolbar` for actions, `.inspector` for side panels, `.sheet` for confirmations, `Picker` with the segmented style for view switches, `Table` for records and `ContentUnavailableView` for empty and unavailable states.
+- `.glassEffect` in a `GlassEffectContainer`, `.buttonStyle(.glass)` and `.buttonStyle(.glassProminent)` only for custom controls that float above content.
+- Content such as tables, details and figures is not drawn on glass, and views add no hand-made backgrounds or materials behind the system's chrome.
+
+Keeping macOS 15 with `#available` fallbacks was rejected: the app is optional and built locally, and a second appearance would double what has to be checked.
+
 Targets of `App/Package.swift` (package `macus-app`, depending on `.package(name: "macus", path: "..")`):
 
 - `MacusAppCore` (library): discovery, channel client, native transport, exec, log tailing, and `@Observable` view models. Depends on `Macus`. No SwiftUI or AppKit, so it is unit-testable.
@@ -200,7 +208,7 @@ For the files it uses the reader `add-gateway-access-log` adds for `macus server
 
 ### 10. Building and delivering
 
-`swift build -c release --product MacusApp` in `App/` produces a plain executable. `Packaging/app/build-app.sh` assembles `Macus.app` (executable, `Info.plist` with bundle identifier `com.upmaru.macus.app` and `LSMinimumSystemVersion` 15.0, icon), then ad-hoc signs it. No entitlements are needed: the app is not sandboxed (it must read the state directory) and uses no VZ.
+`swift build -c release --product MacusApp` in `App/` produces a plain executable. `Packaging/app/build-app.sh` assembles `Macus.app` (executable, `Info.plist` with bundle identifier `com.upmaru.macus.app` and `LSMinimumSystemVersion` 26.0, icon), then ad-hoc signs it. No entitlements are needed: the app is not sandboxed (it must read the state directory) and uses no VZ.
 
 The Homebrew formula keeps installing only `macus` and the server release. Installing or removing the app never touches state, launchd jobs or gateway trust; removing its trust entry is done by the owner with a standard Incus client (`incus config trust remove`), which the gateway serves from its own trust store.
 
