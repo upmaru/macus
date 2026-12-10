@@ -24,12 +24,12 @@ or inspect the native project directly:
 incus list macus: --project macus-containers
 ```
 
-Unenrolled Compose projects use the nested engine. An eligible standalone
-container with a supported IPv4 TCP `-p` binding stays native when the
-Macus workload project is qualified for Incus proxy devices. Standalone
-creates with options such as `-it`, an explicit `--platform`, user-defined
-networks, or named volumes use the nested engine. Existing containers stay in
-the engine that created them. A state without a Macus-owned native project can use the
+An eligible standalone container with a supported IPv4 TCP `-p` binding
+stays native when the Macus workload project is qualified for Incus proxy
+devices. Standalone creates with options such as `-it`, an explicit
+`--platform`, user-defined networks, or named volumes use the nested engine.
+Existing containers stay in the engine that created them. A state without a
+Macus-owned native project can use the
 nested engine if the verified shim is unavailable. If the state already
 has a Macus-owned native project, restore the matching Macus installation
 to recover Docker access and preserve cross-engine container names.
@@ -41,9 +41,12 @@ uses additional disk space.
 
 ## Native Compose
 
-On a qualified exOS LTS instance, the owner can enroll a fresh Compose
-project. Save the generated name and use it for every command for that
-project.
+On a fresh exOS LTS installation with qualified native Compose and no
+configured Mac shares, Docker setup enables native placement for new
+projects. Run `docker --context macus compose up` with the usual project name.
+Existing installations keep their placement. Use explicit enrollment there
+to get a fresh native project, and save the generated name for subsequent
+commands.
 
 ```sh
 project_name="$(macus docker compose enroll myapp)"
@@ -52,14 +55,16 @@ docker --context macus compose -p "$project_name" ps
 docker --context macus compose -p "$project_name" down
 ```
 
-First enrollment requires an empty Macus native workload project and a
-state without configured shares. Existing nested projects can keep running.
-Enroll before creating standalone native containers on a fresh state.
+First explicit enrollment requires an empty Macus native workload project and
+a state without configured shares. Existing nested projects can keep running.
 
 The project keeps its placement across Macus restarts. The native engine
 uses Incus-managed IPv4 bridges and ACLs for project traffic, and stores
-native volumes in the guest ZFS pool. An unsupported create returns an
-error for that project. Native published ports bind inside the guest.
+native volumes in the guest ZFS pool. Compose can create resources before it
+encounters an unsupported service option. An unsupported create returns an
+error and keeps the project's placement. `docker compose down` removes its
+containers and networks. Published ports bind in the guest. macOS localhost
+forwarding is covered by the Docker published-ports work.
 
 ## Shares and published ports
 

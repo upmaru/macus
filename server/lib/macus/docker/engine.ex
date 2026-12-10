@@ -5,8 +5,8 @@ defmodule Macus.Docker.Engine do
   `macus-docker`, created from the pinned catalog image through
   `Opsmaru.Containers.Nested.ensure/3`.
 
-  Every mutation runs through this one process, so calls for the target
-  are serialized. `ensure/2` runs only from the owner route
+  Setup, explicit enrollment and Docker create requests share a mutation
+  lock. `ensure/2` runs only from the owner route
   `POST /docker/engine`:
 
   1. load the pinned catalog entry (`Macus.Docker.EngineCatalog`); without a
@@ -113,6 +113,43 @@ defmodule Macus.Docker.Engine do
     )
   end
 
+  @doc false
+  # Runs in the Docker request that already owns the create mutation lock.
+  def place_compose(%{compose_placement_store: {state, uid}} = snapshot, project, deadline) do
+    with {:ok, %{enabled: true, compose_default_native: true} = record} <- State.load(state, uid),
+         placements = Map.get(record, :compose_placements, %{}),
+         {:ok, engine} <- choose_project(placements, snapshot, project, deadline),
+         updated = Map.put(record, :compose_placements, Map.put(placements, project, engine)),
+         {:ok, ^snapshot, true} <- Readiness.current(),
+         true <- System.monotonic_time(:millisecond) < deadline,
+         :ok <- commit_placement(%{state: state, uid: uid}, Readiness, updated, snapshot) do
+      {:ok, engine}
+    else
+      {:error, :mixed_project} ->
+        {:error, 409, "Compose project #{inspect(project)} has resources in both Docker engines"}
+
+      _ ->
+        {:error, 503, "Could not confirm placement for Compose project #{inspect(project)}"}
+    end
+  end
+
+  def place_compose(_snapshot, _project, _deadline), do: {:ok, :nested}
+
+  defp choose_project(placements, snapshot, project, deadline) do
+    case Map.fetch(placements, project) do
+      {:ok, engine} ->
+        {:ok, engine}
+
+      :error ->
+        case Compose.classify(snapshot, project, deadline) do
+          kind when kind in [:unused, :native] -> {:ok, :native}
+          :nested -> {:ok, :nested}
+          :mixed -> {:error, :mixed_project}
+          :unconfirmed -> {:error, :inventory_unconfirmed}
+        end
+    end
+  end
+
   @doc "The project and instance names."
   def project, do: @project
   def instance, do: @instance
@@ -122,18 +159,23 @@ defmodule Macus.Docker.Engine do
 
   @impl true
   def handle_call(:ensure, _from, config) do
-    {:reply, ensure_engine(config, nil), config}
+    timeout = Map.get(config, :ensure_timeout, @ensure_timeout)
+    result = run_mutation(timeout, &ensure_locked(config, &1, nil))
+    {:reply, strip(result), config}
   end
 
   def handle_call({:forward_ports, enabled, authorization, deadline}, {caller, _}, config) do
     request = {{caller, authorization}, deadline}
+    remaining = deadline - System.monotonic_time(:millisecond)
 
     result =
-      with :ok <- authorize_forwarding(request) do
-        if enabled, do: ensure_engine(config, request), else: disable_forwarding(config)
-      end
+      run_mutation(remaining, fn timeout ->
+        with :ok <- authorize_forwarding(request) do
+          if enabled, do: ensure_locked(config, timeout, request), else: disable_forwarding(config)
+        end
+      end)
 
-    {:reply, result, config}
+    {:reply, strip(result), config}
   end
 
   def handle_call({:enroll_compose, prefix, authorization, deadline}, {caller, _}, config) do
@@ -141,24 +183,28 @@ defmodule Macus.Docker.Engine do
     remaining = deadline - System.monotonic_time(:millisecond)
 
     result =
-      case Mutations.run(remaining, fn _ -> enroll(config, prefix, request, deadline) end) do
-        {:ok, outcome} -> outcome
-        :busy -> {:error, :busy}
-      end
+      run_mutation(remaining, fn _ -> enroll(config, prefix, request, deadline) end)
 
     {:reply, result, config}
   end
 
-  defp ensure_engine(config, forwarding) do
+  defp run_mutation(timeout, fun) do
+    case Mutations.run(timeout, fun) do
+      {:ok, outcome} -> outcome
+      :busy -> {:error, :busy}
+    end
+  end
+
+  defp ensure_locked(config, timeout, forwarding) do
     if readiness = Map.get(config, :readiness), do: Readiness.clear(readiness)
-    result = run_ensure(config, forwarding)
+    result = run_ensure(config, timeout, forwarding)
 
     with {:ok, %{snapshot: snapshot}} <- result,
          readiness when not is_nil(readiness) <- Map.get(config, :readiness) do
       Readiness.put(readiness, snapshot)
     end
 
-    strip(result)
+    result
   end
 
   defp disable_forwarding(config) do
@@ -192,7 +238,7 @@ defmodule Macus.Docker.Engine do
          snapshot = with_native(snapshot, native),
          {:ok, project, updated} <- Compose.reserve(record, snapshot, prefix, deadline),
          :ok <- authorize_enrollment(request, deadline),
-         :ok <- commit_enrollment(config, readiness, updated, snapshot),
+         :ok <- commit_placement(config, readiness, updated, snapshot),
          :ok <- confirm_enrollment(readiness, project, deadline) do
       {:ok, %{"project" => project}}
     else
@@ -200,7 +246,7 @@ defmodule Macus.Docker.Engine do
     end
   end
 
-  defp commit_enrollment(config, readiness, record, snapshot) do
+  defp commit_placement(config, readiness, record, snapshot) do
     # Clear the previous generation before the write. An ambiguous rename
     # can have landed, so no older snapshot may authorize subsequent creates.
     with :ok <- Readiness.clear(readiness),
@@ -260,8 +306,8 @@ defmodule Macus.Docker.Engine do
   defp strip({:ok, status}), do: {:ok, Map.delete(status, :snapshot)}
   defp strip(error), do: error
 
-  defp run_ensure(config, forwarding) do
-    lifetime = RequestContext.new!(timeout: Map.get(config, :ensure_timeout, @ensure_timeout))
+  defp run_ensure(config, timeout, forwarding) do
+    lifetime = RequestContext.new!(timeout: timeout)
     Process.put({__MODULE__, :lifetime}, lifetime)
 
     try do
@@ -295,9 +341,10 @@ defmodule Macus.Docker.Engine do
            catalog_id: catalog.id,
            fingerprint: fingerprint
          },
-         updated = Map.merge(record || %{}, ensured),
+         scoped = %{target | native: native, client: Incus.with_context(target.client, lifetime)},
+         {:ok, native, attrs} <- setup_compose(scoped, shares, record, existing),
+         updated = Map.merge(attrs, ensured),
          updated = if(forwarding, do: Map.put(updated, :forward_ports, true), else: updated),
-         {:ok, native} <- observe_compose(%{target | native: native}, shares, updated),
          :ok <- authorize_forwarding(forwarding),
          :ok <- write_record(config, record, updated) do
       {:ok,
@@ -310,6 +357,20 @@ defmodule Macus.Docker.Engine do
          snapshot: snapshot(config, %{target | native: native}, range, shares, updated)
        }}
     end
+  end
+
+  defp setup_compose(target, shares, nil, nil) do
+    case configure_compose(target, shares, :enable) do
+      {:ok, qualified} -> {:ok, qualified, %{compose_default_native: true}}
+      {:error, _} -> {:ok, target.native, %{}}
+    end
+  end
+
+  defp setup_compose(target, shares, record, _existing) do
+    attrs = record || %{}
+
+    with {:ok, native} <- observe_compose(target, shares, attrs),
+         do: {:ok, native, attrs}
   end
 
   # The engine image an existing engine came from: its recorded base image,
@@ -356,7 +417,7 @@ defmodule Macus.Docker.Engine do
   end
 
   defp observe_compose(target, shares, record) do
-    if Compose.enrolled?(record),
+    if record[:compose_default_native] == true or Compose.enrolled?(record),
       do: configure_compose(target, shares, :observe),
       else: {:ok, target.native}
   end
@@ -400,6 +461,8 @@ defmodule Macus.Docker.Engine do
       dialer: dialer(config),
       shares: shares,
       compose_placements: Map.get(record, :compose_placements, %{}),
+      compose_placement_store:
+        if(record[:compose_default_native], do: {config.state, config.uid}),
       capabilities: %Capabilities{
         target: target,
         minimum: range.minimum,

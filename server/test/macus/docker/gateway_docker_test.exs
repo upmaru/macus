@@ -765,6 +765,111 @@ defmodule Macus.Docker.GatewayDockerTest do
       assert_received {:engine, "POST", "/v1.57/containers/create", _}
     end
 
+    @tag compose: true
+    test "Compose creates persist qualified placement before their first concurrent writes",
+         context do
+      Agent.update(context.compose.guest, fn world ->
+        update_in(world.project["config"], fn config ->
+          Map.merge(config, %{
+            "user.macus.docker.compose" => "true",
+            "restricted" => "true",
+            "restricted.containers.privilege" => "isolated",
+            "restricted.devices.nic" => "managed",
+            "restricted.devices.disk" => "managed",
+            "restricted.devices.proxy" => "allow",
+            "restricted.networks.access" => "incusbr0"
+          })
+        end)
+      end)
+
+      assert {:ok, record} = State.load(context.state, context.uid)
+
+      assert :ok =
+               State.write(
+                 context.state,
+                 context.uid,
+                 Map.put(record, :compose_default_native, true)
+               )
+
+      served = serve!(context)
+      labels = %{@compose_label => "shop"}
+
+      assert {200, _} = request(served, "GET", "/v1.57/volumes")
+      assert {:ok, stored} = State.load(context.state, context.uid)
+      refute Map.has_key?(stored, :compose_placements)
+
+      network =
+        Task.async(fn ->
+          request(served, "POST", "/v1.57/networks/create",
+            body: %{"Name" => "shop_default", "Driver" => "bridge", "Labels" => labels}
+          )
+        end)
+
+      volume =
+        Task.async(fn ->
+          request(served, "POST", "/v1.57/volumes/create",
+            body: %{"Name" => "shop_data", "Labels" => labels}
+          )
+        end)
+
+      assert {201, %{"Id" => _}} = Task.await(network)
+      assert {201, %{"Name" => "shop_data"}} = Task.await(volume)
+
+      assert {:ok, %{compose_placements: %{"shop" => :native}}} =
+               State.load(context.state, context.uid)
+
+      assert :ok = Readiness.clear()
+
+      body = %{
+        "Image" => "busybox",
+        "Labels" => labels,
+        "ExposedPorts" => %{"5432/tcp" => %{}},
+        "HostConfig" => %{
+          "NetworkMode" => "bridge",
+          "PortBindings" => %{"5432/tcp" => [%{"HostIp" => "127.0.0.1", "HostPort" => "55433"}]}
+        }
+      }
+
+      assert {400, %{"message" => message}} =
+               request(served, "POST", "/v1.57/containers/create?platform=linux/amd64",
+                 body: body
+               )
+
+      assert message =~ "platform"
+      assert {201, %{"Id" => _}} = request(served, "POST", "/v1.57/containers/create", body: body)
+
+      assert [%{"devices" => %{"port-tcp-5432-0" => proxy}}] =
+               Agent.get(context.compose.guest, &Map.values(&1.containers))
+
+      assert %{
+               "type" => "proxy",
+               "bind" => "host",
+               "listen" => "tcp:127.0.0.1:55433",
+               "connect" => "tcp:127.0.0.1:5432"
+             } = proxy
+
+      refute_received {:engine, "POST", "/v1.57/containers/create", _}
+      refute_received {:engine, "POST", "/v1.57/networks/create", _}
+      refute_received {:engine, "POST", "/v1.57/volumes/create", _}
+
+      # A prior state replacement can land before the caller sees success.
+      # Preserve the on-disk decision while readiness still has the older map.
+      assert {:ok, %{compose_placements: %{"shop" => :native}}} = Readiness.check()
+      assert {:ok, current} = State.load(context.state, context.uid)
+      updated = put_in(current.compose_placements["retained"], :nested)
+      assert :ok = State.write(context.state, context.uid, updated)
+
+      retry = %{"Image" => "busybox", "Labels" => %{@compose_label => "retained"}}
+
+      assert {201, %{"Id" => "def"}} =
+               request(served, "POST", "/v1.57/containers/create", body: retry)
+
+      assert_received {:engine, "POST", "/v1.57/containers/create", _}
+
+      assert {:ok, %{compose_placements: %{"shop" => :native, "retained" => :nested}}} =
+               Readiness.check()
+    end
+
     test "the Docker status API keeps owner-local placement private", context do
       assert {:ok, record} = State.load(context.state, context.uid)
       record = Map.put(record, :compose_placements, %{"demo" => :native})

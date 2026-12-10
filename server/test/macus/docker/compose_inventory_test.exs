@@ -3,7 +3,16 @@ defmodule Macus.Docker.ComposeInventoryTest do
 
   alias Macus.Docker.{Compose, Engine}
   alias Macus.TestSupport.{FakeEngine, HTTPFixture, IncusBackend}
-  alias Opsmaru.Containers.Native.{Container, NetworkRegistry, Target, Volume}
+
+  alias Opsmaru.Containers.Native.{
+    Container,
+    NetworkCreate,
+    NetworkRegistry,
+    NetworkRemove,
+    Target,
+    Volume
+  }
+
   alias Opsmaru.Containers.Transport.Stream
   alias Opsmaru.Incus
 
@@ -58,6 +67,114 @@ defmodule Macus.Docker.ComposeInventoryTest do
     assert_native_reads()
   end
 
+  test "classifies an unused exact name when only neighboring project names exist" do
+    %{snapshot: snapshot, nested: nested} = fixture()
+
+    assert :unused = Compose.classify(snapshot, "old", deadline())
+
+    assert_nested_reads(nested)
+    assert_native_reads()
+  end
+
+  test "classifies a project retained only by a nested volume" do
+    %{snapshot: snapshot} = fixture(nested_containers: [])
+
+    assert :nested = Compose.classify(snapshot, "old-docker", deadline())
+  end
+
+  test "classifies a native project retained only by a stopped container" do
+    %{snapshot: snapshot} = fixture(native_volumes: [])
+
+    assert :native = Compose.classify(snapshot, "old-native-container-project", deadline())
+  end
+
+  test "classifies a native project retained only by a volume" do
+    %{snapshot: snapshot} = fixture(native_instances: [])
+
+    assert :native = Compose.classify(snapshot, "old-native-volume-project", deadline())
+  end
+
+  test "classifies a native project retained only by an owned bridge" do
+    %{snapshot: snapshot} = fixture(native_instances: [], native_volumes: [])
+
+    assert :native = Compose.classify(snapshot, "old-native-bridge-project", deadline())
+  end
+
+  test "classifies a project with an owned bridge and a nested stopped container as mixed" do
+    %{snapshot: snapshot} =
+      fixture(
+        nested_containers: [
+          %{"State" => "exited", "Labels" => %{@label => "old-native-bridge-project"}}
+        ]
+      )
+
+    assert :mixed = Compose.classify(snapshot, "old-native-bridge-project", deadline())
+  end
+
+  test "a confirmed nested match does not hide a malformed native container" do
+    invalid = %{"name" => "invalid", "config" => %{Container.role_key() => "container"}}
+    %{snapshot: snapshot} = fixture(native_instances: [invalid])
+
+    assert :unconfirmed = Compose.classify(snapshot, "old-docker", deadline())
+  end
+
+  test "a matching row does not hide invalid labels in the same inventory" do
+    %{snapshot: snapshot} =
+      fixture(
+        nested_containers: [
+          %{"State" => "exited", "Labels" => %{@label => "old-docker"}},
+          %{"State" => "exited", "Labels" => %{@label => 1}}
+        ]
+      )
+
+    assert :unconfirmed = Compose.classify(snapshot, "old-docker", deadline())
+  end
+
+  test "unavailable qualification or an incomplete backend reply cannot prove absence" do
+    %{snapshot: snapshot, nested: nested} = fixture(owned_bridges: [])
+    unavailable = put_in(snapshot.target.native, nil)
+
+    assert :unconfirmed = Compose.classify(unavailable, "old", deadline())
+    assert HTTPFixture.requests(nested) == []
+    assert :unconfirmed = Compose.classify(snapshot, "old", deadline())
+  end
+
+  test "pending bridge creation or cleanup makes placement unconfirmed" do
+    id = String.duplicate("a", 64)
+    name = "unrelated_default"
+    hash = Base.encode16(:crypto.hash(:sha256, name), case: :lower)
+
+    pending = %{
+      (@key <> "network_pending." <> hash) =>
+        Jason.encode!(%{
+          "id" => id,
+          "name" => name,
+          "step" => "acl",
+          "digest" => String.duplicate("1", 64),
+          "created" => "2026-12-01T12:00:00Z"
+        })
+    }
+
+    removal = %{
+      (@key <> "network_removal." <> id) =>
+        Jason.encode!(%{
+          "id" => id,
+          "name" => name,
+          "step" => "acl",
+          "bridge" => @bridge,
+          "acl" => @bridge <> "-acl"
+        })
+    }
+
+    assert {:ok, [%{name: ^name}]} = NetworkCreate.reference_claims(pending)
+    assert {:ok, [%{name: ^name}]} = NetworkRemove.reference_claims(removal)
+
+    for claims <- [pending, removal] do
+      %{snapshot: snapshot} = fixture(project_config: claims)
+      assert :unconfirmed = Compose.classify(snapshot, "new-project", deadline())
+    end
+  end
+
   defp fixture(opts \\ []) do
     scope = Path.join(System.tmp_dir!(), "ci-#{System.unique_integer([:positive])}")
     File.mkdir!(scope)
@@ -66,17 +183,15 @@ defmodule Macus.Docker.ComposeInventoryTest do
     nested =
       start_supervised!(
         {HTTPFixture,
-         transport: :gen_tcp,
-         path: Path.join(scope, "d.sock"),
-         handler: &nested_reply(&1, Keyword.get(opts, :warnings, []))}
+         transport: :gen_tcp, path: Path.join(scope, "d.sock"), handler: &nested_reply(&1, opts)},
+        id: {HTTPFixture, scope}
       )
 
     socket = Path.join(scope, "i.sock")
-    bridges = Keyword.get_lazy(opts, :owned_bridges, fn -> [owned_bridge()] end)
 
     IncusBackend.start!(socket, self(),
       extensions: ~w(projects network storage),
-      script: &incus_reply(&1, bridges)
+      script: &incus_reply(&1, opts)
     )
 
     {connection, context} =
@@ -106,10 +221,14 @@ defmodule Macus.Docker.ComposeInventoryTest do
     %{snapshot: snapshot, nested: nested}
   end
 
-  defp nested_reply(%{method: "GET", target: target}, warnings) do
+  defp nested_reply(%{method: "GET", target: target}, opts) do
     case target do
       "/v1.57/containers/json?all=1" ->
-        docker_ok([%{"State" => "exited", "Labels" => %{@label => "old-docker"}}])
+        docker_ok(
+          Keyword.get(opts, :nested_containers, [
+            %{"State" => "exited", "Labels" => %{@label => "old-docker"}}
+          ])
+        )
 
       "/v1.57/networks" ->
         docker_ok([%{"Name" => "bridge", "Labels" => nil}])
@@ -117,7 +236,7 @@ defmodule Macus.Docker.ComposeInventoryTest do
       "/v1.57/volumes" ->
         docker_ok(%{
           "Volumes" => [%{"Labels" => %{@label => "old-docker"}}],
-          "Warnings" => warnings
+          "Warnings" => Keyword.get(opts, :warnings, [])
         })
 
       _ ->
@@ -130,40 +249,40 @@ defmodule Macus.Docker.ComposeInventoryTest do
 
   defp incus_reply(%{method: "GET", path: "/1.0"}, _), do: nil
 
-  defp incus_reply(%{method: "GET", path: "/1.0/instances"}, _),
-    do: {:sync, [native_instance()]}
+  defp incus_reply(%{method: "GET", path: "/1.0/instances"}, opts),
+    do: {:sync, Keyword.get_lazy(opts, :native_instances, fn -> [native_instance()] end)}
 
-  defp incus_reply(%{method: "GET", path: "/1.0/projects/" <> @project}, _) do
+  defp incus_reply(%{method: "GET", path: "/1.0/projects/" <> @project}, opts) do
+    config = %{
+      "features.storage.volumes" => "true",
+      "features.networks" => "false",
+      "restricted" => "true",
+      "restricted.devices.nic" => "managed",
+      "restricted.networks.access" => "incusbr0," <> @bridge
+    }
+
     {:sync,
-     %{
-       "name" => @project,
-       "config" => %{
-         "features.storage.volumes" => "true",
-         "features.networks" => "false",
-         "restricted" => "true",
-         "restricted.devices.nic" => "managed",
-         "restricted.networks.access" => "incusbr0," <> @bridge
-       }
-     }}
+     %{"name" => @project, "config" => Map.merge(config, Keyword.get(opts, :project_config, %{}))}}
   end
 
-  defp incus_reply(%{method: "GET", path: "/1.0/storage-pools/default/volumes"}, _) do
-    {:ok, volume} = Volume.prepare("old-native-volume", %{@label => "old-native"})
-
-    row =
-      volume
-      |> Volume.create_body()
-      |> Map.merge(%{"project" => @project, "used_by" => []})
-
-    {:sync, [row]}
+  defp incus_reply(%{method: "GET", path: "/1.0/storage-pools/default/volumes"}, opts) do
+    {:sync, Keyword.get_lazy(opts, :native_volumes, fn -> [native_volume()] end)}
   end
 
-  defp incus_reply(%{method: "GET", path: "/1.0/networks"}, owned_bridges) do
+  defp incus_reply(%{method: "GET", path: "/1.0/networks"}, opts) do
     bridge = %{"name" => "incusbr0", "type" => "bridge", "managed" => true, "config" => %{}}
-    {:sync, [bridge | owned_bridges]}
+    {:sync, [bridge | Keyword.get_lazy(opts, :owned_bridges, fn -> [owned_bridge()] end)]}
   end
 
   defp incus_reply(_, _), do: {:error, 404, "unexpected fixture request"}
+
+  defp native_volume do
+    {:ok, volume} = Volume.prepare("old-native-volume", %{@label => "old-native-volume-project"})
+
+    volume
+    |> Volume.create_body()
+    |> Map.merge(%{"project" => @project, "used_by" => []})
+  end
 
   defp native_instance do
     id = String.duplicate("b", 64)
@@ -176,7 +295,7 @@ defmodule Macus.Docker.ComposeInventoryTest do
       image_ref: "example:latest",
       init: String.duplicate("d", 64),
       autoremove: false,
-      labels: %{@label => "old-native"},
+      labels: %{@label => "old-native-container-project"},
       config: %{}
     }
 
@@ -200,7 +319,7 @@ defmodule Macus.Docker.ComposeInventoryTest do
         (@key <> "id") => String.duplicate("a", 64),
         (@key <> "name") => "old-native_default",
         (@key <> "created") => "2026-12-01T12:00:00Z",
-        (@key <> "labels") => Jason.encode!(%{@label => "old-native"}),
+        (@key <> "labels") => Jason.encode!(%{@label => "old-native-bridge-project"}),
         (@key <> "ipam") => ~s({"Driver":"default","Config":[]})
       }
     }
