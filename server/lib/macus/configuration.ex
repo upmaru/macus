@@ -29,4 +29,7 @@ defmodule Macus.Configuration do
 
   @spec incus_socket(t()) :: String.t()
   def incus_socket(%__MODULE__{state_dir: path}), do: Path.join(path, "incus.sock")
+
+  @spec ports_socket(t()) :: String.t()
+  def ports_socket(%__MODULE__{state_dir: path}), do: Path.join(path, "ports.sock")
 end

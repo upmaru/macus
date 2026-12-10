@@ -62,6 +62,7 @@ defmodule Macus.Docker.GatewayDockerTest do
         ),
       script: fn request ->
         (compose && ComposeGuest.request(compose.guest, request)) ||
+          forwarding_guest(test[:forwarding_owner], request) ||
           guest(guest, test[:native_project], request)
       end
     )
@@ -77,7 +78,11 @@ defmodule Macus.Docker.GatewayDockerTest do
       incus_socket: socket,
       dialer: FakeEngine.dialer(engine),
       shares: fn ->
-        {:ok, if(compose, do: [], else: [%{name: "code", path: share, read_only: false}])}
+        {:ok,
+         if(compose || test[:forwarding_owner],
+           do: [],
+           else: [%{name: "code", path: share, read_only: false}]
+         )}
       end
     )
 
@@ -110,6 +115,11 @@ defmodule Macus.Docker.GatewayDockerTest do
 
   defp restore(key, nil), do: Application.delete_env(:macus, key)
   defp restore(key, value), do: Application.put_env(:macus, key, value)
+
+  defp forwarding_guest(true, %{method: "GET", path: "/1.0/projects/macus-docker"}),
+    do: {:sync, %{"name" => "macus-docker"}}
+
+  defp forwarding_guest(_, _), do: nil
 
   # The guest: the engine instance in macus-docker, in the Agent's status.
   defp guest(status, _native_project, %{method: "GET", path: "/1.0/instances/engine" <> rest}) do
@@ -777,6 +787,80 @@ defmodule Macus.Docker.GatewayDockerTest do
                "catalog_id" => "docker-engine-29.10.0-1",
                "fingerprint" => @fingerprint
              }
+    end
+
+    @tag :forwarding_owner
+    test "only the owner-local credential can persist forwarding or disable it when the engine stops",
+         context do
+      assert {:ok, record} = State.load(context.state, context.uid)
+      placements = %{"demo" => :nested}
+      before = Map.put(record, :compose_placements, placements)
+      assert :ok = State.write(context.state, context.uid, before)
+
+      AuthFixtures.configure!(context.state.state_dir, context.uid)
+      scopes = ["runtime.read", "runtime.write"]
+      {local_token, local_credential} = AuthFixtures.token!(scopes, principal: "macus-local-cli")
+      {remote_token, remote_credential} = AuthFixtures.token!(scopes)
+      AuthFixtures.store!(context.state.state_dir, [local_credential, remote_credential])
+      local = [{"authorization", "Bearer " <> local_token}]
+      remote = [{"authorization", "Bearer " <> remote_token}]
+
+      served = serve!(context)
+
+      assert {403, %{"error" => "forbidden"}} =
+               request(served, "POST", "/docker/engine",
+                 headers: remote,
+                 body: %{"forward_ports" => true}
+               )
+
+      for body <- [
+            %{"forward_ports" => "true"},
+            ~s({"forward_ports":true,"forward_ports":false})
+          ] do
+        assert {400, %{"error" => "invalid_request"}} =
+                 request(served, "POST", "/docker/engine", headers: local, body: body)
+      end
+
+      assert {:ok, ^before} = State.load(context.state, context.uid)
+
+      assert {200, %{"minimum" => "1.24", "maximum" => "1.57", "forwarding" => %{}}} =
+               request(served, "POST", "/docker/engine",
+                 headers: local,
+                 body: %{"forward_ports" => true}
+               )
+
+      assert {:ok, %{forward_ports: true, compose_placements: ^placements}} =
+               State.load(context.state, context.uid)
+
+      assert {200, %{"minimum" => "1.24", "maximum" => "1.57"}} =
+               request(served, "POST", "/docker/engine", headers: local, body: %{})
+
+      assert {:ok, %{forward_ports: true}} = State.load(context.state, context.uid)
+
+      Agent.update(context.guest, fn _ -> "Stopped" end)
+      Readiness.invalidate()
+
+      assert {200, %{"forwarding" => %{"state" => "disabled", "listeners" => []}}} =
+               request(served, "POST", "/docker/engine",
+                 headers: local,
+                 body: %{"forward_ports" => false}
+               )
+
+      assert {:ok, %{forward_ports: false, compose_placements: ^placements}} =
+               State.load(context.state, context.uid)
+
+      assert {200,
+              %{
+                "engine" => %{"state" => "engine_stopped"},
+                "forwarding" => %{"state" => "disabled"}
+              }} = request(served, "GET", "/docker/engine", headers: local)
+
+      assert {200, report} = request(served, "GET", "/docker/engine", headers: remote)
+      refute Map.has_key?(report, "forwarding")
+
+      for method <- ["POST", "PUT", "PATCH", "DELETE"] do
+        refute_received {:incus, ^method, _, _, _}
+      end
     end
 
     test "a detached exec start stays on the Plug path; a raw route without Upgrade is refused",

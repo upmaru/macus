@@ -46,6 +46,7 @@ defmodule Macus.Docker.Supervisor do
       {Macus.Docker.Readiness,
        observe: fn -> Macus.Docker.Engine.observe(config) end, exchange_events: true},
       {Macus.Docker.Engine, config: config},
+      {Macus.Docker.Forwarding, config: config, native_source: Macus.Docker.Forwarding.Native},
       {Macus.Docker.Revocation, registry: Macus.Docker.registry()}
     ]
 
