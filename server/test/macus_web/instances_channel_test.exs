@@ -31,6 +31,12 @@ defmodule MacusWeb.InstancesChannelTest do
 
   @open %{"state" => "ready", "ready" => true, "phase" => "ready", "incus_access" => "open"}
 
+  # Every push waits on observer work in other processes: the runtime line,
+  # the instances observer's Incus subscription, list or refetch, and
+  # PubSub. ExUnit's 100 ms default is shorter than that under load, so
+  # each push gets this bound instead.
+  @push 2_000
+
   setup do
     kill_observers()
     root = DexFixtures.private_root!()
@@ -140,7 +146,7 @@ defmodule MacusWeb.InstancesChannelTest do
     ws = open(context)
 
     # The first list replaces whatever the client held.
-    assert_push "upsert", %{"v" => 1, "complete" => true, "instances" => instances}
+    assert_push "upsert", %{"v" => 1, "complete" => true, "instances" => instances}, @push
 
     assert instances == [
              %{
@@ -177,7 +183,8 @@ defmodule MacusWeb.InstancesChannelTest do
     send(ws, {:event, lifecycle("instance-started", "c2")})
 
     assert_push "upsert",
-                %{"v" => 1, "instances" => [%{"name" => "c2", "status" => "Running"}]} = push
+                %{"v" => 1, "instances" => [%{"name" => "c2", "status" => "Running"}]} = push,
+                @push
 
     refute Map.has_key?(push, "complete")
 
@@ -185,16 +192,18 @@ defmodule MacusWeb.InstancesChannelTest do
     Agent.update(context.backend, &Map.delete(&1, {"macus-containers", "docker-engine"}))
     send(ws, {:event, lifecycle("instance-deleted", "docker-engine", "macus-containers")})
 
-    assert_push "remove", %{
-      "v" => 1,
-      "instances" => [%{"project" => "macus-containers", "name" => "docker-engine"}]
-    }
+    assert_push "remove",
+                %{
+                  "v" => 1,
+                  "instances" => [%{"project" => "macus-containers", "name" => "docker-engine"}]
+                },
+                @push
   end
 
   test "unavailable while Incus is closed, then the whole list again", context do
     {:ok, _, _socket} = subscribe_and_join(live(%{certificate: @certificate}), "instances", %{})
     open(context)
-    assert_push "upsert", %{"complete" => true}
+    assert_push "upsert", %{"complete" => true}, @push
 
     RuntimeEventsFixture.status(context.daemon, %{
       "state" => "ready",
@@ -204,7 +213,7 @@ defmodule MacusWeb.InstancesChannelTest do
       "incus_access" => "closed"
     })
 
-    assert_push "unavailable", %{"v" => 1, "reason" => "incus_closed"}
+    assert_push "unavailable", %{"v" => 1, "reason" => "incus_closed"}, @push
 
     # Removed while closed: the next list replaces the client's.
     Agent.update(context.backend, &Map.delete(&1, {"default", "c1"}))
@@ -212,7 +221,7 @@ defmodule MacusWeb.InstancesChannelTest do
 
     assert_push "upsert",
                 %{"complete" => true, "instances" => [%{"name" => "docker-engine"}]},
-                2_000
+                @push
   end
 
   test "a bearer alone or a docker certificate is refused with no Incus request", context do
@@ -231,7 +240,7 @@ defmodule MacusWeb.InstancesChannelTest do
   test "client events on the topic are refused", context do
     {:ok, _, socket} = subscribe_and_join(live(%{certificate: @certificate}), "instances", %{})
     open(context)
-    assert_push "upsert", %{"complete" => true}
+    assert_push "upsert", %{"complete" => true}, @push
 
     for event <- ["upsert", "remove", "exec"] do
       ref = push(socket, event, %{"name" => "c1"})
