@@ -44,13 +44,52 @@ defmodule Macus.Live.AccessTest do
 
   test "a record waits at most 100 ms for its batch, and a burst is one batch", context do
     collector = Collector.start!()
-    started = System.monotonic_time(:millisecond)
-    lines = publish(context.prefix, 1..30)
-    Collector.await(collector, &(&1 != []))
-    elapsed = System.monotonic_time(:millisecond) - started
 
+    # The messages the process handles and every timer it arms, in the
+    # order it does both: how long a record waits is the timer the first
+    # record of its batch arms, whatever a loaded host then does to the
+    # scheduling of this test.
+    access = Process.whereis(Access)
+    patterns = [{Access, :handle_info, 2}, {:erlang, :send_after, :_}]
+    for pattern <- patterns, do: :erlang.trace_pattern(pattern, true, [:local])
+    :erlang.trace(access, true, [:call])
+
+    on_exit(fn ->
+      :erlang.trace(access, false, [:call])
+      for pattern <- patterns, do: :erlang.trace_pattern(pattern, false, [:local])
+    end)
+
+    started = System.monotonic_time()
+    [first | rest] = lines = publish(context.prefix, 1..30)
+    Collector.await(collector, &(&1 != []))
+    waited = System.monotonic_time() - started
+    batch_ms = Access.batch_ms()
+
+    # The first record arms one flush of batch_ms, and the rest of the
+    # burst neither arms another nor defers it.
+    assert traced_until_flush(access) ==
+             [{:handled, {:record, first}}, {:armed, [batch_ms, access, :flush]}] ++
+               for(line <- rest, do: {:handled, {:record, line}})
+
+    # That flush sends the whole burst as one batch, and nothing sooner.
     assert Collector.batches(collector) == [lines]
-    assert elapsed >= Access.batch_ms() - 5 and elapsed < Access.batch_ms() + 200
+    assert waited >= System.convert_time_unit(batch_ms, :millisecond, :native)
+  end
+
+  # What `access` handled and armed before it handled a flush.
+  defp traced_until_flush(access, events \\ []) do
+    receive do
+      {:trace, ^access, :call, {Access, :handle_info, [:flush, _]}} ->
+        Enum.reverse(events)
+
+      {:trace, ^access, :call, {Access, :handle_info, [message, _]}} ->
+        traced_until_flush(access, [{:handled, message} | events])
+
+      {:trace, ^access, :call, {:erlang, :send_after, args}} ->
+        traced_until_flush(access, [{:armed, args} | events])
+    after
+      3_000 -> flunk("no flush traced, after: #{inspect(Enum.reverse(events))}")
+    end
   end
 
   test "a subscriber joining while a batch is pending gets it in its reply, never twice",

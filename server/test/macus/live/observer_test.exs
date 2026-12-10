@@ -124,6 +124,10 @@ defmodule Macus.Live.ObserverTest do
 
     send(first, :leave)
     assert_receive {:left, ^first}
+    # While one subscriber remains, the grace period has not started.
+    assert eventually(fn -> map_size(:sys.get_state(observer).subscribers) == 1 end)
+    assert :sys.get_state(observer).idle == nil
+
     # A subscriber that exits counts as leaving.
     left_at = now()
     Process.exit(second, :kill)
@@ -259,24 +263,42 @@ defmodule Macus.Live.ObserverTest do
   end
 
   test "repeated failures back off to the maximum and a value resets it", context do
+    # Every restart the observer arms. The delays are the backoff itself,
+    # whatever a loaded host then does to when the restarts run. The first
+    # start traces its own observer, before its failure arms anything.
+    test = self()
+    pattern = {:erlang, :send_after, 3}
+    :erlang.trace_pattern(pattern, [{[:_, :_, :restart], [], []}], [:local])
+    on_exit(fn -> :erlang.trace_pattern(pattern, false, [:local]) end)
+
     opts =
       opts(context,
         max_backoff: 320,
-        init: fn count -> if count < 5, do: {:error, "down"}, else: :ok end
+        init: fn count ->
+          if count == 0, do: :erlang.trace(self(), true, [:call, {:tracer, test}])
+          if count < 5, do: {:error, "down"}, else: :ok
+        end
       )
 
     {:ok, subscription} = Live.subscribe(Source, context.key, opts)
+    observer = subscription.observer
 
     starts =
       for _ <- 1..6 do
-        assert_receive {:source_started, _, _, at}, 1_000
+        assert_receive {:source_started, _, ^observer, at}, 1_000
         at
       end
 
+    # Doubling from 40 ms and held at the 320 ms maximum.
+    delays = for _ <- 1..5, do: armed(observer)
+    assert delays == [40, 80, 160, 320, 320]
+
+    # A timer never fires early, so each restart came at least its delay
+    # after the start that failed.
     gaps = starts |> Enum.chunk_every(2, 1, :discard) |> Enum.map(fn [a, b] -> b - a end)
-    # Doubling from 40 ms and held at the 320 ms maximum, within scheduling slack.
-    for {gap, expected} <- Enum.zip(gaps, [40, 80, 160, 320, 320]) do
-      assert gap >= expected and gap < expected + 150, "gaps #{inspect(gaps)}"
+
+    for {gap, delay} <- Enum.zip(gaps, delays) do
+      assert gap >= delay, "gaps #{inspect(gaps)}"
     end
 
     assert subscription.current in [:pending, {:unavailable, "down"}]
@@ -286,9 +308,20 @@ defmodule Macus.Live.ObserverTest do
     # The next failure starts again from the first delay, not the maximum.
     failed_at = System.monotonic_time(:millisecond)
     emit(subscription, {:error, "down"})
-    assert_receive {:source_started, _, _, at}, 1_000
+    assert_receive {:source_started, _, ^observer, at}, 1_000
+    # Read before next/1, which drops what the subscription ignores.
+    assert armed(observer) == 40
     {_, {:unavailable, "down"}} = next(subscription)
-    assert at - failed_at >= 40 and at - failed_at < 200
+    assert at - failed_at >= 40
+  end
+
+  # The delay of the next restart `observer` armed.
+  defp armed(observer) do
+    receive do
+      {:trace, ^observer, :call, {:erlang, :send_after, [delay, ^observer, :restart]}} -> delay
+    after
+      1_000 -> flunk("no restart armed")
+    end
   end
 
   test "an unavailable source keeps running and resumes with a fresh value", context do

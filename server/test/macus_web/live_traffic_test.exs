@@ -532,6 +532,10 @@ defmodule MacusWeb.LiveTrafficTest do
       requests = RuntimeEventsFixture.requests(context.daemon)
       observers = Observers.count()
       assert observers == 3
+      # The observer closes the exec's input when it starts it. That end
+      # travels on the exec's stdin channel, in no order with the snapshot
+      # on its stdout channel, so it is awaited rather than flushed.
+      assert_receive {:exec_stdin, ""}, 5_000
       flush_incus()
 
       events = [
@@ -626,7 +630,6 @@ defmodule MacusWeb.LiveTrafficTest do
     receive do
       {:incus, _, _, _, _} -> flush_incus()
       {:incus_request_body, _, _, _} -> flush_incus()
-      # The observer closes the exec's input when it starts it.
       {:exec_stdin, _} -> flush_incus()
       {:incus_control, _, _} -> flush_incus()
     after
@@ -665,35 +668,29 @@ defmodule MacusWeb.LiveTrafficTest do
 
         # The stalled client reads nothing from here on. Snapshots of about
         # 600 kB each fill the TCP buffers until the server's socket process
-        # is blocked writing to it, with pushes queued behind.
-        pumper = spawn_link(fn -> pump(stdout, test, 1) end)
+        # is blocked writing to it, with pushes queued behind. Each is sent
+        # once the healthy subscriber has the one before, so the other
+        # subscriber is shown to get every snapshot, and the server never
+        # holds a backlog of them, however slow the host: none of that work
+        # is still running when the exchanges are timed below.
+        deadline = System.monotonic_time(:millisecond) + 30_000
+        n = pump_until_stalled(stdout, healthy, socket_pid, 1, deadline)
 
-        wait_until(
-          fn ->
-            match?(
-              {:message_queue_len, n} when n >= 4,
-              Process.info(socket_pid, :message_queue_len)
-            )
-          end,
-          System.monotonic_time(:millisecond) + 30_000
-        )
+        # The stall is real, and the other subscriber is still pushed the
+        # next snapshot promptly.
+        assert stalled?(socket_pid)
+        send(stdout, {:frame, snapshot(1_200, n + 1)})
+        assert_receive {:healthy_snapshot, ^healthy, ticks} when ticks == 101 + n, 5_000
+        assert stalled?(socket_pid)
 
-        # The stall is real: the socket process is still waiting to write.
-        assert Process.alive?(socket_pid)
-        {:message_queue_len, queued} = Process.info(socket_pid, :message_queue_len)
-        assert queued >= 4
-
-        # Under that load, relayed exchanges keep their responses and stay
+        # While it lasts, relayed exchanges keep their responses and stay
         # within the bound they have without it.
         stalled_ms = timed(fn -> exchanges(context) end)
 
         assert stalled_ms < max(3 * baseline, 2_000),
                "#{stalled_ms} ms stalled, #{baseline} ms before"
 
-        # The other subscriber is still pushed every new snapshot promptly.
-        send(pumper, {:last, self()})
-        assert_receive {:pumped, last}, 5_000
-        assert_receive {:healthy_snapshot, ^healthy, ^last}, 5_000
+        assert stalled?(socket_pid)
 
         # The stalled socket is still open; when its client goes, the server
         # releases it.
@@ -862,13 +859,27 @@ defmodule MacusWeb.LiveTrafficTest do
     end
   end
 
-  defp pump(stdout, test, n) do
-    send(stdout, {:frame, snapshot(1_200, n)})
+  # Whether the socket process is blocked in its transport's send, with at
+  # least four pushes queued behind it.
+  defp stalled?(socket_pid) do
+    {:current_stacktrace, stack} = Process.info(socket_pid, :current_stacktrace)
+    {:message_queue_len, queued} = Process.info(socket_pid, :message_queue_len)
 
-    receive do
-      {:last, _} -> send(test, {:pumped, 100 + n})
-    after
-      50 -> pump(stdout, test, n + 1)
+    queued >= 4 and match?([{:gen, :do_call, 4, _} | _], stack) and
+      Enum.any?(stack, &match?({:cowboy_websocket, :handler_call, 6, _}, &1))
+  end
+
+  # Sends snapshot `n`, then each next one once the healthy subscriber has
+  # the one before, until the stalled socket process is blocked writing
+  # (`stalled?/1`); returns the number of the last one sent.
+  defp pump_until_stalled(stdout, healthy, socket_pid, n, deadline) do
+    send(stdout, {:frame, snapshot(1_200, n)})
+    assert_receive {:healthy_snapshot, ^healthy, ticks} when ticks == 100 + n, 5_000
+
+    cond do
+      stalled?(socket_pid) -> n
+      System.monotonic_time(:millisecond) > deadline -> flunk("the socket never stalled")
+      true -> pump_until_stalled(stdout, healthy, socket_pid, n + 1, deadline)
     end
   end
 
