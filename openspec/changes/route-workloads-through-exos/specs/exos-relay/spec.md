@@ -145,10 +145,24 @@ Macus MUST NOT buffer a whole request body before forwarding it.
 ### Requirement: Workload operations through exOS
 
 MCP `search` SHALL return Macus host operations from Macus's own index, together with exOS results from `POST /catalog/search` for the caller's principal and scopes, each labelled with its source.
+- Macus SHALL send every search to exOS when it is made and SHALL NOT cache or index exOS catalog results.
+- Each source SHALL be searched with the caller's full result limit.
+- Results SHALL be ordered with every host result first, then every exOS result, each source keeping its own index's order. Macus SHALL NOT compare or combine relevance scores across sources.
+- Every result SHALL keep its source and operation ID, and `execute` SHALL route by that source.
 - `execute` of an exOS operation SHALL be sent to `POST /executions` with the caller's assertion, and SHALL report exOS's state truthfully, including denial, pending approval with its execution ID, and failure.
 - `execute` of a Macus host operation SHALL run locally.
 - Macus SHALL NOT index, describe or execute Incus or Docker operations itself.
 - Macus MUST NOT retry an execution whose request reached exOS.
+
+#### Scenario: Search across both sources
+
+- **WHEN** an agent searches "network" with a limit of 10, Macus's index has 2 matches and exOS returns 10
+- **THEN** the result lists the 2 host operations first and then the 10 exOS operations in exOS's order, each labelled with its source, and no host result is dropped to make room
+
+#### Scenario: Catalog change takes effect at once
+
+- **WHEN** exOS withdraws a provider or the caller's scopes change between two searches
+- **THEN** the second search reflects it, because Macus asked exOS again instead of answering from a copy
 
 #### Scenario: Agent creates an instance
 

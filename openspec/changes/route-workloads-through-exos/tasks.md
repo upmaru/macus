@@ -42,7 +42,7 @@ The exOS side is `add-routed-workload-providers` in upmaru/exos, building on upm
 ## 2. Stage 1: agent operations and live data through exOS
 
 - [ ] 2.1 MCP:
-  - `search` merges host operations with exOS `POST /catalog/search`, labelled by source;
+  - `search` asks Macus's index and exOS `POST /catalog/search` on every call, each with the full limit, and returns host results first, then exOS results, each in its own order and labelled by source (design decision 11);
   - `execute` forwards exOS operations to `POST /executions` and reports denial, `needs_approval` and failure truthfully;
   - host operations stay local.
 - [ ] 2.2 Using the 1.4 Channels client, `/live` workload topics relay `workloads:{target}`, `workload:{target}:{project}/{name}` and `activity:{target}` with `workloads.read` assertions. On exOS restart, resubscribe and send a fresh snapshot.

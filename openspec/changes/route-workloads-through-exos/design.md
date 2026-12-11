@@ -199,6 +199,22 @@ Slipstream was considered and rejected: it connects only to a host and port take
 
 **One supervised connection per channel set.** A process under the server's supervisor owns the exOS socket and its joins, and fans events out to `/live` subscribers. When exOS restarts, the process rejoins and `/live` sends a fresh snapshot (task 2.2).
 
+### 11. Search merges two indexes without comparing scores
+
+Macus's index holds only its host operations after stage 1, and exOS's index holds the provider operations. A search asks both every time: exOS is not cached, so a policy change, a provider activation or withdrawal, or a scope change shows in the next search, and exOS stays the only place that decides what a caller may see.
+
+The two indexes score results independently, so their scores are not comparable. Results are therefore ordered by a fixed rule:
+- each source is searched with the caller's full limit;
+- host results come first, then exOS results, each in its own index's order;
+- each result keeps its source and operation ID, and `execute` routes by source.
+
+Host results go first because they are few and always available, and an agent asking about the runtime should not lose them behind workload operations.
+
+**Alternatives considered:**
+- *Interleave by score.* Rejected: it would look precise while mixing unrelated scales.
+- *Split one limit between the sources.* Rejected: a fixed split would drop relevant host results, or an adaptive one would depend on scores again.
+- *Copy the exOS catalog into Macus's index.* Rejected: it would go stale and would make Macus decide what a caller may see.
+
 ## Risks and trade-offs
 
 - **exOS is a single point of management failure.** This is accepted by design. Readiness, the `exos_unavailable` errors and `/runtime` recovery keep it diagnosable and recoverable, and workloads keep running.
