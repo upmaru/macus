@@ -28,5 +28,5 @@ None. The `/runtime` route and `/live` channel gain read-only resources under th
 
 - **Prerequisites:** macus#86 (`route-workloads-through-exos`) for the Macus-to-ExOS path, and upmaru/exos#13 (`add-agent-gateway`).
 - **Swift:** a vsock listener in `Sources/Macus/Virtualization`.
-- **Server:** key storage, sealing, the `macus models` runtime-socket commands and the read-only resources.
+- **Server:** key storage, sealing, the `macus models` control-socket commands and the read-only resources.
 - **App:** a read-only Models page.

@@ -1,6 +1,6 @@
 # Tasks
 
-Start after upmaru/exos#13 `add-policy-drafts` provides drafts in ExOS, and after `add-first-run-onboarding` provides the `delegation` profile. Unit, protocol and app tests do not establish guest behavior; hardware acceptance uses isolated state directories.
+Start after upmaru/exos#13 `add-policy-drafts` provides drafts in ExOS, after `add-server-store` provides the control socket, and after `add-first-run-onboarding` provides the `delegation` profile. Unit, protocol and app tests do not establish guest behavior; hardware acceptance uses isolated state directories.
 
 ## 1. Rules
 
@@ -9,7 +9,7 @@ Start after upmaru/exos#13 `add-policy-drafts` provides drafts in ExOS, and afte
 ## 2. Server and CLI
 
 - [ ] 2.1 Index the ExOS policy operations for `/mcp` and add `policy.read` and `policy.propose` to the `delegation` profile. Verification: protocol tests for search visibility by scope.
-- [ ] 2.2 Add `macus policy show` and `macus policy drafts list|show|apply|reject` over `runtime.sock` with owner assertions and digest binding. Verification: tests against an ExOS fixture for apply, reject with a note, a changed digest and `draft_stale`, and a test that no gateway route reaches the decision.
+- [ ] 2.2 Add `macus policy show` and `macus policy drafts list|show|apply|reject` over the server's control socket with owner assertions and digest binding. Verification: tests against an ExOS fixture for apply, reject with a note, a changed digest and `draft_stale`, and a test that no gateway route reaches the decision.
 - [ ] 2.3 Serve the `policy` live topic. Verification: protocol tests for authorization and a pushed revision.
 
 ## 3. App and skill

@@ -32,17 +32,17 @@ The bridge SHALL refuse to start unless the token file is a regular file owned b
 
 ### Requirement: Agent client tokens
 
-`macus mcp client add NAME [--expires-in DURATION] [--json]` SHALL issue a token with principal `agent:NAME`, the `delegation` profile and a default expiry of 90 days, SHALL write the secret owner-only to `STATE/clients/NAME.token` and metadata without the secret to `STATE/clients/NAME.json`, SHALL revoke the client's previous token after the new file is in place, and SHALL print the command for that agent: for `claude`, `claude mcp add macus -- macus mcp --token-file <path>`; for `codex`, `codex mcp add macus -- macus mcp --token-file <path>`; for other names, the bridge command. `macus mcp client remove NAME` SHALL revoke the token and delete both files, and `macus mcp client list` SHALL show names, scopes and expiry.
+`macus mcp client add NAME [--expires-in DURATION] [--json]` SHALL issue a token with principal `agent:NAME`, the `delegation` profile and a default expiry of 90 days, SHALL write the secret owner-only to `STATE/clients/NAME.token` and record the client without the secret in the server store, SHALL revoke the client's previous token after the new file is in place, and SHALL print the command for that agent: for `claude`, `claude mcp add macus -- macus mcp --token-file <path>`; for `codex`, `codex mcp add macus -- macus mcp --token-file <path>`; for other names, the bridge command. `macus mcp client remove NAME` SHALL revoke the token, mark the client removed and delete the token file, and `macus mcp client list` SHALL show names, scopes and expiry.
 
 #### Scenario: Add Codex
 
 - **WHEN** the owner runs `macus mcp client add codex`
-- **THEN** `STATE/clients/codex.token` exists with mode `0600`, the metadata file holds no secret, and the output is `codex mcp add macus -- macus mcp --token-file <path>`.
+- **THEN** `STATE/clients/codex.token` exists with mode `0600`, the stored client holds no secret, and the output is `codex mcp add macus -- macus mcp --token-file <path>`.
 
 #### Scenario: Remove
 
 - **WHEN** the owner runs `macus mcp client remove codex`
-- **THEN** Codex's bridge gets `token_invalid` on its next request and both files are gone.
+- **THEN** Codex's bridge gets `token_invalid` on its next request, the client is `removed` and the token file is gone.
 
 ### Requirement: Delegation scope profile
 

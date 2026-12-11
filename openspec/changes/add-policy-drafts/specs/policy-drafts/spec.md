@@ -17,7 +17,7 @@ Macus SHALL expose ExOS's `policy.get` and `policy.drafts.propose|get|withdraw` 
 
 ### Requirement: Local decisions only
 
-Macus SHALL apply or reject a draft only through `macus policy drafts apply|reject` over `runtime.sock`, asserting the designated owner principal to ExOS and binding the draft ID, revision and digest. `apply` SHALL refuse a digest that is not the draft's current digest. No gateway route SHALL apply or reject a draft, and no token scope SHALL map to the owner principal.
+Macus SHALL apply or reject a draft only through `macus policy drafts apply|reject` over the server's control socket, asserting the designated owner principal to ExOS and binding the draft ID, revision and digest. `apply` SHALL refuse a digest that is not the draft's current digest. No gateway route SHALL apply or reject a draft, and no token scope SHALL map to the owner principal.
 
 #### Scenario: Agent cannot apply
 

@@ -1,12 +1,12 @@
 # Tasks
 
-Start after macus#86 stage 1 connects Macus to ExOS and upmaru/exos#13 provides the `models` context. Unit and protocol tests do not establish guest behavior; hardware acceptance uses isolated state directories.
+Start after `add-server-store` provides the store and control socket and macus#86 stage 1 connects Macus to ExOS and upmaru/exos#13 provides the `models` context. Unit and protocol tests do not establish guest behavior; hardware acceptance uses isolated state directories.
 
 All of this change is in the first release (`add-agent-provisioning`, design decision 9). The sign-in slot fields of the view stay empty until slots land.
 
 ## 1. Registry and custody
 
-- [ ] 1.1 Add `macus models add|set|remove` over `runtime.sock`, reading keys from stdin. Verification: CLI tests, including refusal of a key argument.
+- [ ] 1.1 Add `macus models add|set|remove` over the server's control socket (`add-server-store`), reading keys from stdin. Verification: CLI tests, including refusal of a key argument.
 - [ ] 1.2 Store keys encrypted and owner-only, and return fingerprints only. Verification: tests that no route, log or event carries a key.
 
 ## 2. Provisioning

@@ -7,7 +7,7 @@ The owner should be able to ask the agent they already use, Claude Code or Codex
 ## What Changes
 
 - **Agents propose through `/mcp`.** ExOS's `policy.get` and `policy.drafts.*` appear in Macus `search` and run through `execute` for tokens with `policy.read` and `policy.propose`. The `delegation` profile (`add-first-run-onboarding`) gains both. Nothing on `/mcp` can apply a draft.
-- **The owner decides locally.** `macus policy drafts list|show|apply|reject` reaches ExOS over `runtime.sock` as the designated owner. Apply binds the draft ID, revision and digest the owner saw. No gateway route applies or rejects a draft, and no token scope allows it.
+- **The owner decides locally.** `macus policy drafts list|show|apply|reject` reaches ExOS over the server's control socket as the designated owner. Apply binds the draft ID, revision and digest the owner saw. No gateway route applies or rejects a draft, and no token scope allows it.
 - **The Policy page shows drafts live.** A `policy` topic on `/live` pushes the active owner-grant revision and open drafts with ExOS's diff, widening marks and refusals. The page shows each draft as a diff over the current grants, marks widening entries before the agent's explanations, and updates as the agent revises it.
 - **Apply and Reject from the app.** Both buttons run the bundled `macus policy drafts apply|reject`, like the app's other owner actions (`add-app-distribution` decision 4). A draft with widening entries asks for Touch ID or the login password first.
 - **Delegation skill.** The skill tells agents to draft policy when the owner asks, to read `policy.get` first, and to say that the owner applies it in Macus.
@@ -29,6 +29,6 @@ Not required for delegation to pi, but small once ExOS drafts exist. It follows 
 ## Impact
 
 - **CLI:** `macus policy drafts …` and `macus policy show`.
-- **Server:** the `policy` live topic and owner-principal assertions for apply and reject over `runtime.sock` only.
+- **Server:** the `policy` live topic and owner-principal assertions for apply and reject over the server's control socket only.
 - **App:** the draft view on the Policy page and the two decision buttons. The app's earlier edit buttons on the Policy page are replaced by this flow.
 - **Rules:** `AGENTS.md` adds deciding policy drafts to the app's bundled-`macus` actions.

@@ -9,7 +9,7 @@ Claude Code ── macus mcp ── /mcp ──▶ exOS policy.get, policy.draft
 Macus server ◀── activity channel ── policy.draft_proposed
 Macus.app Policy page ◀── /live topic "policy" (draft, diff, marks, refusals)
 Owner clicks Apply ─ Touch ID (if widening) ─▶ bundled macus policy drafts apply ID --digest D
-macus ── runtime.sock ──▶ Macus server ── owner assertion ──▶ exOS POST /policy/drafts/{id}/apply
+macus ── control.sock ──▶ Macus server ── owner assertion ──▶ exOS POST /policy/drafts/{id}/apply
 Claude Code: policy.drafts.get ──▶ applied
 ```
 
@@ -33,7 +33,7 @@ ExOS publishes `policy.get` and `policy.drafts.propose|get|withdraw` in core's c
 
 ### 2. Deciding is local only
 
-- `macus policy drafts apply ID --digest D [--revision N]` and `macus policy drafts reject ID [--note TEXT]` reach the server over `runtime.sock`, which only the owner's user can open. The server asserts the designated owner principal to ExOS, binding draft ID, revision and digest.
+- `macus policy drafts apply ID --digest D [--revision N]` and `macus policy drafts reject ID [--note TEXT]` reach the server over its control socket (`add-server-store`), which only the owner's user can open. The server asserts the designated owner principal to ExOS, binding draft ID, revision and digest.
 - `apply` refuses a digest that is not the draft's current one, so a draft revised after the owner looked is never applied by mistake. ExOS separately refuses a stale base (`draft_stale`).
 - The gateway has no apply or reject route, and no token profile or scope maps to the owner principal.
 - `macus policy drafts list` and `show ID` print the drafts and diffs for terminal users. `macus policy show` prints the active grants.

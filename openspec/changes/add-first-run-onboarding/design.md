@@ -86,9 +86,9 @@ A `failed` event or result shows the failed stage expanded with the runtime's la
 
 ### 8. Agent client tokens and the `delegation` profile
 
-- `macus mcp client add NAME [--expires-in DURATION]` issues a token through the same owner-local issuance as `macus server token issue`, with principal `agent:NAME`, the `delegation` profile and a default expiry of 90 days. It writes the secret atomically to `STATE/clients/NAME.token` (`0600`, directory `0700`) and its metadata (token ID, scopes, expiry, never the secret) to `STATE/clients/NAME.json`. If the client already had a token, that token is revoked after the new file is in place.
+- `macus mcp client add NAME [--expires-in DURATION]` issues a token through the same owner-local issuance as `macus server token issue`, with principal `agent:NAME`, the `delegation` profile and a default expiry of 90 days. It writes the secret atomically to `STATE/clients/NAME.token` (`0600`, directory `0700`) and records the client (token ID, scopes, expiry, never the secret) as a governed agent client in the server store (`add-server-store`). If the client already had a token, that token is revoked after the new file is in place.
 - It prints the command for that agent. Known names: `claude` prints `claude mcp add macus -- macus mcp --token-file …`; `codex` prints `codex mcp add macus -- macus mcp --token-file …`. Any other name prints the bridge command alone. `--json` prints the same fields.
-- `macus mcp client remove NAME` revokes the token and deletes both files. `macus mcp client list` shows names, scopes and expiry.
+- `macus mcp client remove NAME` revokes the token, moves the client to `removed` and deletes the token file. `macus mcp client list` shows names, scopes and expiry.
 - The `delegation` profile is a fixed list: `runtime.read`, `incus.read`, and the ExOS grants an outside agent needs to delegate (`models.read`, `instance.mounts`, `agents.provision`, `agents.tasks`), as `search` names them. It never includes `runtime.write`, `runtime.delete`, `incus.write`, `incus.exec`, `incus.delete` or any `incus.native.*` scope. New instances and writable mounts still need the owner's approval under ExOS policy.
 
 ### 9. Ready

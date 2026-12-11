@@ -27,7 +27,7 @@ The app is a gateway client that changes nothing apart from its own enrollment a
 
 ### 2. Key custody
 
-The server stores keys in an owner-only (0600) file in Macus state, encrypted with a key held in the owner's login Keychain. No route returns a key. Responses, logs and events carry a SHA-256 fingerprint prefix.
+The server stores providers as governed records in its store (`add-server-store`). Keys are kept encrypted with a key held in the owner's login Keychain; only ciphertext reaches the database, and never an event. No route returns a key. Responses, logs and events carry a SHA-256 fingerprint prefix.
 
 ### 3. Sealed provisioning
 

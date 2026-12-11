@@ -1,6 +1,6 @@
 # Tasks
 
-Start after `add-app-distribution` provides the bundled `macus`, Set Up and the command line tool, `add-model-providers` provides `macus models add`, and `add-agent-provisioning` provides the delegation skill. Unit, CLI and app tests do not establish guest behavior; hardware acceptance uses isolated state directories.
+Start after `add-server-store` provides the store and control socket, `add-app-distribution` provides the bundled `macus`, Set Up and the command line tool, `add-model-providers` provides `macus models add`, and `add-agent-provisioning` provides the delegation skill. Unit, CLI and app tests do not establish guest behavior; hardware acceptance uses isolated state directories.
 
 This change is in the first release (`add-agent-provisioning`, design decision 9).
 
@@ -16,7 +16,7 @@ This change is in the first release (`add-agent-provisioning`, design decision 9
 ## 3. Bridge and tokens
 
 - [ ] 3.1 Add `macus mcp` with pinned TLS, per-request token reads, eight requests in flight, event-stream replies and `macus_unavailable`. Verification: tests against a gateway fixture for search, execute, a notification, a restart on a new port, a revoked token and that no body reaches stderr or logs.
-- [ ] 3.2 Add `macus mcp client add|remove|list` and the `delegation` profile, and confirm the printed commands against pinned Claude Code and Codex versions. Verification: CLI tests for modes, metadata without secrets, revocation of the previous token, and a `delegation` token refused `incus_instance_exec` and native routes.
+- [ ] 3.2 Add `macus mcp client add|remove|list` and the `delegation` profile, and confirm the printed commands against pinned Claude Code and Codex versions. Verification: CLI tests for modes, no secret in the stored client, revocation of the previous token, and a `delegation` token refused `incus_instance_exec` and native routes.
 
 ## 4. App
 
