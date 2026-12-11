@@ -61,7 +61,7 @@ The flow can be reopened from the Help menu ("Connect an Agent…"), which opens
 
 ### 4. What the progress shows
 
-- **Steps:** the stages from the plan, in order. Titles and one-sentence explanations are the app's own words ("Download the Linux appliance: a small Alpine Linux system with Incus, ZFS and QEMU…"). `client_setup` appears only when the app did not pass `--without-client`.
+- **Steps:** the stages from the plan, in order. Titles and one-sentence explanations are the app's own words ("Download the exOS appliance: a small NixOS-based system with Incus, ZFS and QEMU…"). `client_setup` appears only when the app did not pass `--without-client`.
 - **State:** pending, active (spinner, elapsed time), complete (duration), skipped ("Already done", for example a cached appliance), failed.
 - **Detail:** the download's bytes, speed and time left from `completed_bytes`/`total_bytes`; the guest phase during first boot from `detail`, with `readableDetail`'s wording.
 - **Overall bar:** stages are weighted by typical duration (constants in the app, tuned from hardware acceptance records), with the download weighted by its measured bytes. The time left is labelled "about" and never counts backwards past zero; when a stage overruns, the estimate grows rather than lying.
