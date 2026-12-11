@@ -176,7 +176,8 @@ defmodule Macus.Store do
   """
   @spec child_specs(t()) :: [Supervisor.child_spec()]
   def child_specs(%__MODULE__{} = store) do
-    [repo_spec(store)] ++ Macus.Store.Boot.child_specs(store)
+    [repo_spec(store)] ++
+      Macus.Store.Boot.child_specs(store) ++ Macus.Store.Expiry.child_specs(store)
   end
 
   @doc "The repo child for a prepared store, registered under its state."
