@@ -29,11 +29,11 @@ Today the Swift CLI writes `bearer-tokens.json` and `trust-tokens.json` with loc
 ### 1. Repo and file
 
 - `Macus.Repo` with `Ecto.Adapters.SQLite3`, database `STATE/server/macus.db`, `journal_mode: :wal`, `busy_timeout: 5_000`, foreign keys on, a small pool. The file and its `-wal`/`-shm` are created `0600` in the `0700` `server/` directory; the server refuses to open a database owned by another user or readable by others.
-- The repo starts only when the server serves a state, from the state directory in its configuration, before the gateway, live sockets and control socket. Tests use the Ecto SQL sandbox on temporary files.
+- The repo starts only when the server serves a state, from the state directory in its configuration, before the gateway, live sockets and control socket. Tests start an isolated store per temporary state directory instead of a shared sandboxed database, because the gateway, live and Docker suites reach the store from many processes.
 
 ### 2. Migrations and backups
 
-- Migrations live in `server/priv/repo/migrations` and run through `Ecto.Migrator` at start. Before running any pending migration the server writes `VACUUM INTO STATE/server/backups/macus-<from>-<to>-<time>.db` and keeps the three newest.
+- Migrations are compiled modules listed in `Macus.Store.Migrations` (so a release never compiles code at start) and run through `Ecto.Migrator` at start. Before running any pending migration the server writes `VACUUM INTO STATE/server/backups/macus-<from>-<to>-<time>.db` and keeps the three newest.
 - If the database records a migration this build does not know (a newer Macus ran on it), the server refuses to start with `store_too_new`, naming the version, and changes nothing.
 - A failed migration rolls back its transaction, keeps the backup and stops the server with the failed version.
 

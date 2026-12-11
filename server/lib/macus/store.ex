@@ -45,7 +45,7 @@ defmodule Macus.Store do
           uid: non_neg_integer(),
           path: String.t(),
           account: String.t() | nil,
-          migrations: String.t() | nil
+          migrations: [{pos_integer(), module()}] | nil
         }
 
   @doc "The registry the store repos are registered in."
@@ -60,7 +60,8 @@ defmodule Macus.Store do
   Checks the gateway directory and the database files for owner `uid` and
   creates a missing database empty with mode 0600. Changes nothing else.
   Options: `:account` (the owner's short name, default from the system user
-  database) and `:migrations` (the migrations, for later tasks).
+  database) and `:migrations` (`{version, module}` pairs, default
+  `Macus.Store.Migrations.all/0`).
   """
   @spec prepare(Configuration.t(), non_neg_integer(), keyword()) :: {:ok, t()} | {:error, term()}
   def prepare(%Configuration{} = state, uid, opts \\ []) when is_integer(uid) and uid >= 0 do
@@ -170,11 +171,12 @@ defmodule Macus.Store do
   end
 
   @doc """
-  The store's children, in start order: the repo for the prepared database.
+  The store's children, in start order: the repo for the prepared database,
+  then `Macus.Store.Boot` (migrations and the start steps).
   """
   @spec child_specs(t()) :: [Supervisor.child_spec()]
   def child_specs(%__MODULE__{} = store) do
-    [repo_spec(store)]
+    [repo_spec(store)] ++ Macus.Store.Boot.child_specs(store)
   end
 
   @doc "The repo child for a prepared store, registered under its state."
@@ -234,6 +236,7 @@ defmodule Macus.Store do
   def describe({:unsafe_directory, path}),
     do: "#{path} must be a 0700 directory owned by this user"
 
+  def describe({:store, reason}), do: Macus.Store.Boot.describe(reason)
   def describe(other), do: "unexpected store failure: #{inspect(other)}"
 
   defp octal(mode), do: "0" <> String.pad_leading(Integer.to_string(mode, 8), 3, "0")
