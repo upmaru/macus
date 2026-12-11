@@ -54,9 +54,24 @@ Macus SHALL show each `agents.sign_in_required` event in Waiting for you with th
 - **WHEN** the owner deletes a slot that an agent holds
 - **THEN** ExOS refuses and the CLI reports the holder.
 
+### Requirement: Delegation through MCP
+
+Macus SHALL expose ExOS `instance.mounts.add`, `instance.mounts.remove`, `agents.tasks.start`, `agents.tasks.send`, `agents.tasks.interrupt` and `agents.tasks.get` through its MCP `search` and `execute`. For `instance.mounts.add`, Macus SHALL accept a Mac path, map it to a share-relative source with the rules it applies to Docker bind mounts, and refuse a path outside every share, one reached through a symbolic link that leaves its share, or a relative or non-normalized path, before anything reaches ExOS.
+
+#### Scenario: Prepare, mount, start, delegate
+
+- **WHEN** Claude on the Mac creates `/Users/me/src/app-pi-1` inside the share `src`, then executes one batch that mounts it writable at `/work` in a new instance, provisions pi on `local-spark` and starts a task
+- **THEN** the owner sees one plan listing the Mac path, the instance path, the program, the model and the task
+- **AND** after approval Claude can steer the task and read its result through `agents.tasks.*`.
+
+#### Scenario: Folder outside the shares
+
+- **WHEN** an outside agent asks to mount `/Users/me/Documents/taxes`
+- **THEN** Macus refuses before ExOS receives anything.
+
 ### Requirement: Provisioned agents on the Agents graph
 
-The Agents graph SHALL show each provisioned agent with its program, model or subscription account, spend today, home instance and requesting agent.
+The Agents graph SHALL show each provisioned agent with its program, model or subscription account, spend today, home instance and requesting agent, and SHALL show a running delegated task on the edge between the requesting agent and the provisioned agent.
 
 #### Scenario: Lineage
 

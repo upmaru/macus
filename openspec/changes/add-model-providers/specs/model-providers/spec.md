@@ -64,12 +64,22 @@ Macus SHALL let the owner set per-agent daily and total budgets and an overall d
 
 ### Requirement: Local model bridge
 
-The Swift runtime SHALL listen on guest-to-host vsock port 8447 and SHALL forward a connection only to the loopback base URL of the `local` provider named in its path, through the flow-controlled relay. Connections naming no registered `local` provider, or any non-loopback endpoint, SHALL be closed without forwarding.
+The Swift runtime SHALL listen on guest-to-host vsock port 8447 and SHALL forward a connection only to the base URL of the `local` provider named in its path, through the flow-controlled relay. A `local` provider's URL SHALL resolve, when added and on every connection, to a loopback address or an address on the Mac's local network (private IPv4, IPv6 unique-local or link-local). Connections naming no registered `local` provider, or resolving to any other address, SHALL be closed without forwarding. Macus SHALL hold at most the provider's `max_concurrency` connections open to it and close extras with `provider_busy`.
 
 #### Scenario: Ollama on the Mac
 
 - **WHEN** the agent gateway forwards `/llm/local-ollama/` over vsock 8447
 - **THEN** Macus forwards it to the owner's registered Ollama loopback URL.
+
+#### Scenario: DGX Spark on the network
+
+- **WHEN** the owner adds `local-spark` at `http://spark.local:8000/v1` with `--max-concurrency 2` and the agent gateway forwards `/llm/local-spark/`
+- **THEN** Macus resolves `spark.local` to its private address and forwards the request.
+
+#### Scenario: Name pointing at the internet
+
+- **WHEN** a registered local provider's name resolves to a public address at connection time
+- **THEN** Macus closes the connection without forwarding.
 
 #### Scenario: Unregistered target
 

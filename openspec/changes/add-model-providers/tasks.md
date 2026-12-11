@@ -18,5 +18,5 @@ Start after macus#86 stage 1 connects Macus to ExOS and upmaru/exos#13 provides 
 
 ## 4. Local bridge
 
-- [ ] 4.1 Add the vsock 8447 listener in `Sources/Macus/Virtualization` with the loopback-only rule. Verification: unit tests for refused targets.
-- [ ] 4.2 On isolated appliance state, run pi in an instance against a local model on the Mac and against a relayed provider. Verification: hardware acceptance record with spend shown on the Models page.
+- [ ] 4.1 Add the vsock 8447 listener in `Sources/Macus/Virtualization` with the loopback-or-local-network rule, resolution on every connection and `max_concurrency`. Verification: unit tests for public, rebinding and unregistered targets and for `provider_busy`.
+- [ ] 4.2 On isolated appliance state, run pi in an instance against a model server on the local network, against one on the Mac and against a relayed provider. Verification: hardware acceptance record with spend shown on the Models page.

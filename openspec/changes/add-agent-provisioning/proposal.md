@@ -7,10 +7,12 @@ An external agent working through Macus `/mcp` sometimes wants a helper that liv
 ## What Changes
 
 - **Provisioning through MCP.** ExOS `agents.provision`, `agents.access.enable|disable`, `agents.sign_in.start`, `agents.slots.create|delete` and `agents.revoke` appear in Macus `search` and run through `execute`, so an external agent can request a program, a provider and model or a subscription account, an instance and a budget.
+- **Delegation through MCP.** ExOS `instance.mounts.add|remove` and `agents.tasks.start|send|interrupt|get` appear in Macus MCP. An outside agent prepares work on the Mac (a git worktree per task), mounts it, provisions or starts a pi agent on a chosen model, starts the task, steers it and reads the result, all from its own MCP session; the setup can be one batch with one approval.
+- **Mac paths for mounts.** An outside agent names a Mac folder; Macus maps it to the share path with the same `map_bind_source` rules as Docker bind mounts and refuses folders outside the owner's shares.
 - **One approval.** The owner approves the provisioning plan where approvals are shown, with the program, model, instance and budget on one sheet.
 - **Sign-in requests.** `agents.sign_in_required` appears in Waiting for you as, for example, "Sign in Codex · slot 1 (in codex-1)". Its one action is **Open terminal**, which attaches the instance terminal to the official program's own login. The owner finishes it in their own browser. Macus never reads, shows, opens or keeps the sign-in link, code or credential.
 - **Slots.** The owner signs in once per slot, and later agents borrow a signed-in slot. `macus agents slot create <program> [--label]` and `macus agents slot delete <slot>` manage them; the Models page lists them with their holder and state.
-- **Agents graph.** Provisioned agents show their program, model or subscription account, spend, home instance and the agent that requested them.
+- **Agents graph.** Provisioned agents show their program, model or subscription account, spend, home instance and the agent that requested them, and a running delegated task shows on the edge between the two agents.
 - **Revocation.** `macus agents revoke <instance>` revokes MCP access and model access and releases the agent's slot for the next agent.
 
 ## Capabilities

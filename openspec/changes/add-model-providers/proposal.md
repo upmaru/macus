@@ -12,7 +12,7 @@ upmaru/exos#13 (`add-agent-gateway`) adds a model relay to the appliance: it hol
 - **Sealed provisioning.** Macus seals each key to the ExOS agent gateway's public key and provisions it to the ExOS `models` context with base URL, enabled models and prices. ExOS core never sees the key.
 - **Budgets.** Per-agent daily and total budgets in tokens or cost, and an overall cap, provisioned as ExOS model grants.
 - **Read-only view.** `GET /runtime/models` and a `models` topic on `/live` give providers, fingerprints, enabled models, budgets, spend per agent and sign-in slots with their holder, state and expiry. The app shows them on a Models page and points the owner to `macus models` for changes.
-- **Local model bridge.** The Swift runtime listens on guest-to-host vsock port 8447 and forwards only to owner-configured loopback endpoints on the Mac, so instance agents can use Mac-hosted models.
+- **Local model bridge.** The Swift runtime listens on guest-to-host vsock port 8447 and forwards only to the URLs of owner-registered `local` providers: a model server on the Mac (Ollama, LM Studio) or on the owner's local network (vLLM, llama.cpp or SGLang on a Mac Studio or DGX Spark). Each has a concurrency limit, so a small server is not overloaded.
 
 ## Capabilities
 

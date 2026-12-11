@@ -23,7 +23,7 @@ The app is a gateway client that changes nothing apart from its own enrollment a
 
 ### 1. Configuration through the CLI
 
-`macus models add <id> --kind anthropic|openai|openrouter|openai-compatible|local --base-url <url> --models <list>` reads the key from stdin. `set` changes models, prices and budgets; `remove` deletes. The commands use the private owner-only `runtime.sock`, like other owner configuration. Keys are never accepted as arguments, so they do not land in shell history.
+`macus models add <id> --kind anthropic|openai|openrouter|openai-compatible|local --base-url <url> --models <list> [--max-concurrency <n>]` reads the key from stdin (a `local` server without a key reads none). `set` changes models, prices and budgets; `remove` deletes. The commands use the private owner-only `runtime.sock`, like other owner configuration. Keys are never accepted as arguments, so they do not land in shell history.
 
 ### 2. Key custody
 
@@ -43,12 +43,17 @@ Budgets are per agent per day, per agent total, and an overall daily cap, each i
 
 ### 6. Local model bridge
 
-The Swift runtime registers a `VZVirtioSocketListener` on port 8447. Each connection may only reach a provider registered with kind `local`, by ID in the first request line's path (`/llm/local-<id>/`), forwarded to that provider's loopback base URL. Anything else is closed. Endpoints must be `127.0.0.1` or `::1`. Connections go through the flow-controlled relay so one slow model stream cannot stall the vsock device.
+The Swift runtime registers a `VZVirtioSocketListener` on port 8447. Each connection may only reach a provider registered with kind `local`, by ID in the first request line's path (`/llm/local-<id>/`), forwarded to that provider's base URL. Anything else is closed.
+
+- **Where a local server may be.** On the Mac (`127.0.0.1`, `::1`) or on the Mac's local network: private IPv4 ranges, IPv6 unique-local and link-local addresses, or a `.local` name. The name is resolved when each connection opens and the address must still be loopback or private, so a name cannot later point at the internet. Public addresses are refused when the provider is added and when connecting.
+- **Concurrency.** Each local provider has `max_concurrency` (default 2). Macus holds at most that many connections open to it and closes extras with `provider_busy`; the agent gateway queues before that point, so this is a backstop.
+- **Keys.** A local server may need a key (vLLM `--api-key`). It is sealed and relayed like any other provider key.
+- Connections go through the flow-controlled relay so one slow model stream cannot stall the vsock device.
 
 ## Risks
 
 - **Keys on two machines.** The appliance now holds sealed and encrypted copies. Removal on the Mac deletes both.
-- **Guest-initiated vsock.** Port 8447 is the first guest-to-host listener. It forwards only to owner-registered loopback model endpoints, and ExOS denies containers `AF_VSOCK`.
+- **Guest-initiated vsock.** Port 8447 is the first guest-to-host listener. It forwards only to owner-registered model servers on the Mac or its local network, never to public addresses, and ExOS denies containers `AF_VSOCK`.
 
 ## Migration
 
