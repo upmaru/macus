@@ -1,0 +1,285 @@
+{
+  "schema_version": 2,
+  "task": "add-server-store 4.2",
+  "recorded_at": "2026-12-11T19:01:57Z",
+  "scope": "Opt-in Homebrew package upgrade of an isolated state from the release before the server store to the add-server-store candidate, with active, revoked and expiring bearer tokens, issued, revoked and redeemed trust tokens and a Docker engine; then removal",
+  "host": {
+    "macos": "27.2.1",
+    "architecture": "arm64"
+  },
+  "candidates": {
+    "old": {
+      "source_commit": "3f424d098f01477538abc4d647558c49047cf6e8",
+      "version": "0.0.0-dev.20261211183659.3f424d098f01",
+      "macus_version": "0.1.0",
+      "opsmaru_incus": "0.2.11",
+      "bottle": {
+        "tag": "arm64_golden_gate",
+        "sha256": "29e3df482accaacc1142a4226962ec1074ae6787f238b36b6df3cacf72b68530"
+      },
+      "package": {
+        "source_build_succeeded": true,
+        "poured_from_bottle": true,
+        "passive_installation": true
+      },
+      "note": "develop at the add-server-store branch point (JSON credential stores)"
+    },
+    "new": {
+      "source_commit": "2e1b90c8d68b314fb1b25b3eaecc72fec6698468",
+      "version": "0.0.0-dev.20261211183659.2e1b90c8d68b",
+      "macus_version": "0.1.0",
+      "opsmaru_incus": "0.2.11",
+      "bottle": {
+        "tag": "arm64_golden_gate",
+        "sha256": "7a35ab39febb7f064c56ab2ae27e133fcdff3a0e46b1f6ad62950c02131334df"
+      },
+      "package": {
+        "source_build_succeeded": true,
+        "poured_from_bottle": true,
+        "passive_installation": true
+      },
+      "note": "feature/server-store (server store, one-time import)"
+    }
+  },
+  "isolation": {
+    "root": "/private/tmp/mb42.oFf2",
+    "incus_conf": "ROOT/client",
+    "docker_config": "ROOT/docker (Docker CLI from PATH, compose and buildx linked from OrbStack so setup installed nothing)",
+    "remote": "macus-brew",
+    "service_label": "com.upmaru.macus.f3317a057a46",
+    "server_label": "com.upmaru.macus.server.f3317a057a46",
+    "gateway_port": 63010,
+    "ordinary_runtime_touched": false
+  },
+  "seeded_on_old_package": {
+    "bearer_tokens": {
+      "hb-active": "active",
+      "hb-revoked": "revoked",
+      "hb-expiring": "active, expires 2026-12-11T19:00:16Z",
+      "macus-local-cli": "active"
+    },
+    "trust_tokens": {
+      "hb-trust-issued": "issued (default 1 h expiry, 19:45:16Z)",
+      "hb-trust-issued-long": "issued (2 h)",
+      "hb-trust-revoked": "revoked",
+      "hb-trust-redeemed": "redeemed by a second Incus client",
+      "incus-remote-macus-brew": "redeemed by macus start",
+      "docker-context": "redeemed by docker setup (docker scope)"
+    },
+    "docker_engine": "pinned docker-engine-29.10.0-2 imported, docker setup with context macus: enabled, ready",
+    "checks": {
+      "bearer": {
+        "hb-active": 200,
+        "hb-revoked": 401,
+        "hb-expiring": 200,
+        "local-cli": 200
+      },
+      "trust_redemption": {
+        "hb-trust-redeemed": "refused",
+        "hb-trust-revoked": "refused"
+      },
+      "redeemed_client_lists": true,
+      "docker_version": "29.10.0",
+      "docker_ps": true,
+      "checked_at": "2026-12-11T18:45:26Z"
+    }
+  },
+  "sequence": [
+    {
+      "phase": "start (old)",
+      "result": "pass: both starts ready on the isolated port, marker container written"
+    },
+    {
+      "phase": "seed credentials and Docker (old)",
+      "result": "pass: active 200, revoked 401, redeemed and revoked trust tokens refused, Docker 29.10.0 reachable"
+    },
+    {
+      "phase": "stop for upgrade (old)",
+      "result": "pass after two interruptions, see observations: records recorded from the JSON stores (4 bearer, 6 trust, Docker engine ready)"
+    },
+    {
+      "phase": "package change",
+      "result": "brew uninstall of the old keg and untap, the new candidate poured"
+    },
+    {
+      "phase": "resume (new)",
+      "result": "pass: two starts ready, marker unchanged, disks and credentials retained, server plist re-registered, credential records identical, import evidence holds"
+    },
+    {
+      "phase": "credentials before expiry (new)",
+      "result": "pass",
+      "checks": {
+        "bearer": {
+          "hb-active": 200,
+          "hb-revoked": 401,
+          "hb-expiring": 200,
+          "local-cli": 200
+        },
+        "trust_redemption": {
+          "hb-trust-redeemed": "refused",
+          "hb-trust-revoked": "refused"
+        },
+        "redeemed_client_lists": true,
+        "docker_version": "29.10.0",
+        "docker_ps": true,
+        "checked_at": "2026-12-11T18:49:43Z"
+      }
+    },
+    {
+      "phase": "credentials after expiry (new)",
+      "result": "pass",
+      "checks": {
+        "bearer": {
+          "hb-active": 200,
+          "hb-revoked": 401,
+          "hb-expiring": 401,
+          "local-cli": 200
+        },
+        "trust_redemption": {
+          "hb-trust-redeemed": "refused",
+          "hb-trust-revoked": "refused",
+          "hb-trust-issued": "enrolled",
+          "hb-trust-issued-long": "enrolled"
+        },
+        "redeemed_client_lists": true,
+        "docker_version": "29.10.0",
+        "docker_ps": true,
+        "checked_at": "2026-12-11T19:01:57Z"
+      }
+    },
+    {
+      "phase": "stop for removal, brew uninstall, removed (new)",
+      "result": "pass after the same shutdown interruption: no job or owned plist, data and credential records unchanged"
+    }
+  ],
+  "store_after_upgrade": {
+    "imported_at": "2026-12-11T18:49:04.354341Z",
+    "bearer_tokens": {
+      "macus-local-cli": "active",
+      "hb-active": "active",
+      "hb-revoked": "revoked",
+      "hb-expiring": "expired"
+    },
+    "trust_tokens": {
+      "incus-remote-macus-brew": "redeemed",
+      "hb-trust-issued": "redeemed",
+      "hb-trust-revoked": "revoked",
+      "hb-trust-redeemed": "redeemed",
+      "docker-context": "redeemed",
+      "hb-trust-issued-long": "redeemed"
+    },
+    "docker_engine": "ready",
+    "events": {
+      "bearer_tokens:macus-local-cli": [
+        [
+          "import",
+          "system:macus"
+        ]
+      ],
+      "bearer_tokens:hb-active": [
+        [
+          "import",
+          "system:macus"
+        ]
+      ],
+      "bearer_tokens:hb-revoked": [
+        [
+          "import",
+          "system:macus"
+        ]
+      ],
+      "bearer_tokens:hb-expiring": [
+        [
+          "import",
+          "system:macus"
+        ],
+        [
+          "expire",
+          "system:macus"
+        ]
+      ],
+      "trust_tokens:incus-remote-macus-brew": [
+        [
+          "import",
+          "system:macus"
+        ]
+      ],
+      "trust_tokens:hb-trust-issued": [
+        [
+          "import",
+          "system:macus"
+        ],
+        [
+          "redeem",
+          "system:macus"
+        ]
+      ],
+      "trust_tokens:hb-trust-revoked": [
+        [
+          "import",
+          "system:macus"
+        ]
+      ],
+      "trust_tokens:hb-trust-redeemed": [
+        [
+          "import",
+          "system:macus"
+        ]
+      ],
+      "trust_tokens:docker-context": [
+        [
+          "import",
+          "system:macus"
+        ]
+      ],
+      "trust_tokens:hb-trust-issued-long": [
+        [
+          "import",
+          "system:macus"
+        ],
+        [
+          "redeem",
+          "system:macus"
+        ]
+      ],
+      "docker_engine:engine": [
+        [
+          "import",
+          "system:macus"
+        ]
+      ]
+    }
+  },
+  "import_evidence": {
+    "files_renamed_unchanged": [
+      "bearer-tokens.json",
+      "trust-tokens.json",
+      "trust-token-redemptions.json",
+      "docker.json"
+    ],
+    "one_import_event_by_system_macus_per_record": true,
+    "second_start_did_not_import": true
+  },
+  "checks": {
+    "isolated_gateway_port": true,
+    "first_and_repeated_start": true,
+    "marker_start": true,
+    "stopped_and_unloaded": true,
+    "marker_resume": true,
+    "imported_json_stores": true,
+    "retained_credential_records": true,
+    "retained_disks_and_credentials": true,
+    "uninstall_preserves_data": true
+  },
+  "observations": [
+    "runtime stop timed out on both packages (\"Graceful shutdown timed out\") with the Docker engine and a container running; the guest finished shutting down shortly after, and a second graceful runtime stop recorded it stopped. No force stop was used. This predates the store change.",
+    "The runner refused this state's own plists because macus records /private/tmp states as /tmp; owned_plist now accepts the standardized path (fixed before any job was unloaded).",
+    "The credential helper first expected hb-trust-issued to have expired; its expiry was one hour (the issue command's default), so its redemption after the upgrade is correct and the expectation was corrected.",
+    "No unredeemed trust token had expired before the upgrade, so expired trust-token refusal was not exercised; expired bearer refusal and the system:macus expire event were."
+  ],
+  "homebrew": {
+    "before": "no macus keg; a stale upmaru/macus-local tap of a removed checkout",
+    "after": "restored: no macus keg, the same tap restored from a backup"
+  },
+  "success": true
+}
