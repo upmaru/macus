@@ -72,6 +72,8 @@ private final class StartContext: @unchecked Sendable {
   var serverForeground = false
   /// Both jobs were serving and the public endpoint was read; failures after this leave them.
   var servicesEstablished = false
+  /// The local CLI credential was prepared through the control socket during this start.
+  var localCredentialReady = false
   var endpoint: GatewayEndpoint?
   var startDispatched = false
   var currentStage: StartupStage = .preflight
@@ -93,8 +95,6 @@ private final class StartContext: @unchecked Sendable {
       try paths.prepare()
       let lock = try BootstrapLock(directory: paths.directory)
       defer { lock.release() }
-      // The local CLI's own server credential, prepared once and never printed.
-      try BearerTokenStore(stateDirectory: paths.directory).prepareLocalCredential()
       serviceLabel = LaunchAgentPlan.label(
         stateDirectory: paths.directory, home: dependencies.homeDirectory)
       serverLabel = LaunchAgentPlan.label(
@@ -166,7 +166,6 @@ private final class StartContext: @unchecked Sendable {
       try paths.prepare()
       let lock = try BootstrapLock(directory: paths.directory)
       do {
-        try BearerTokenStore(stateDirectory: paths.directory).prepareLocalCredential()
         serviceLabel = LaunchAgentPlan.label(
           stateDirectory: paths.directory, home: dependencies.homeDirectory)
         serverLabel = LaunchAgentPlan.label(
@@ -427,9 +426,22 @@ private final class StartContext: @unchecked Sendable {
   }
 
   private func serverServing(_ paths: RuntimePaths) async throws -> Bool {
+    guard try await localCredentialPrepared(paths) else { return false }
     let remaining = try budget.remainingSeconds(at: dependencies.now())
     return try await dependencies.server.serving(
       stateDirectory: paths.directory, timeout: min(remaining, 5))
+  }
+
+  /// The local CLI's own server credential, prepared once per start through the server's
+  /// control socket and never printed. The server must run for it, and the authenticated
+  /// probe needs it, so it is prepared as soon as the control socket answers. False while no
+  /// server answers there.
+  private func localCredentialPrepared(_ paths: RuntimePaths) async throws -> Bool {
+    if !localCredentialReady {
+      localCredentialReady = try await dependencies.server.prepareLocalCredential(
+        stateDirectory: paths.directory)
+    }
+    return localCredentialReady
   }
 
   private func waitForServer(_ paths: RuntimePaths) async throws {

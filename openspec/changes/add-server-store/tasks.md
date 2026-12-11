@@ -17,7 +17,7 @@ Unit and protocol tests do not establish guest behavior; hardware acceptance use
 ## 3. Control socket and CLI
 
 - [x] 3.1 Serve `control.sock` with the peer UID check and the `/control` routes. Verification: tests for another user's connection, gateway requests for `/control` and a secret returned only at issuance.
-- [ ] 3.2 Make `BearerTokenStore` and `TrustTokenStore` control-socket clients, with the server-not-running message. Verification: CLI tests against a server fixture.
+- [x] 3.2 Make `BearerTokenStore` and `TrustTokenStore` control-socket clients, with the server-not-running message. Verification: CLI tests against a server fixture.
 
 ## 4. Import and acceptance
 

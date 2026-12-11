@@ -15,7 +15,12 @@ final class PrivateUNIXSocket: @unchecked Sendable {
   private let accepted = NSLock()
   private var acceptCount = 0
 
-  init(name: String = "endpoint.sock", directory: URL? = nil) throws {
+  /// Whether `stop()` removes `directory` as well as the socket.
+  private let removesDirectory: Bool
+
+  init(name: String = "endpoint.sock", directory: URL? = nil, removesDirectory: Bool = true) throws
+  {
+    self.removesDirectory = removesDirectory
     if let directory {
       self.directory = directory
     } else {
@@ -107,7 +112,7 @@ final class PrivateUNIXSocket: @unchecked Sendable {
     if descriptor >= 0 { Darwin.close(descriptor) }
     if started { _ = finished.wait(timeout: .now() + 2) }
     unlink(url.path)
-    try? FileManager.default.removeItem(at: directory)
+    if removesDirectory { try? FileManager.default.removeItem(at: directory) }
   }
 
   func sleepOrStop(_ seconds: Double) -> Bool {
@@ -218,10 +223,11 @@ final class ScriptedSocket: @unchecked Sendable {
   var delay: Double = 0
 
   init(
-    name: String, directory: URL? = nil,
+    name: String, directory: URL? = nil, removesDirectory: Bool = true,
     responder: @escaping @Sendable (String, String, Data) -> Data
   ) throws {
-    socket = try PrivateUNIXSocket(name: name, directory: directory)
+    socket = try PrivateUNIXSocket(
+      name: name, directory: directory, removesDirectory: removesDirectory)
     self.responder = responder
     socket.serve { [self] descriptor in
       do {

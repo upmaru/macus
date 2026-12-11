@@ -181,15 +181,16 @@ struct DockerAdministration: Sendable {
   let contextClient: DockerContextClient
   let gateway: any GatewayTransport
 
-  static func enabled(directory: URL) throws -> Bool {
-    try settings(directory: directory).enabled
+  /// Whether the server's store records an enabled Docker engine. Needs the running server.
+  static func enabled(directory: URL) async throws -> Bool {
+    try await settings(directory: directory).enabled
   }
 
-  private static func settings(directory: URL) throws -> (enabled: Bool, forwards: Bool) {
-    let url = directory.appendingPathComponent("server/docker.json")
-    guard let data = try GatewayEndpoint.readPrivate(url) else { return (false, false) }
-    let record = try jsonObject(data)
-    guard jsonInt(record["schema_version"]) == 1, let enabled = jsonBool(record["enabled"]) else {
+  private static func settings(directory: URL) async throws -> (enabled: Bool, forwards: Bool) {
+    guard let record = try await ControlClient(stateDirectory: directory).dockerEngine() else {
+      return (false, false)
+    }
+    guard let enabled = jsonBool(record["enabled"]) else {
       throw RuntimeError(.invalidConfiguration, "The Docker engine state record is malformed")
     }
     guard let forwards = jsonBool(record["forward_ports"] ?? false) else {
@@ -244,7 +245,7 @@ struct DockerAdministration: Sendable {
   func status(
     _ options: DockerOptions, directory: URL, timeout: Int, inspectDisabledTools: Bool
   ) async throws -> DockerReport {
-    let settings = try Self.settings(directory: directory)
+    let settings = try await Self.settings(directory: directory)
     var forwarding = DockerForwardingStatus(enabled: settings.forwards)
     if !settings.enabled {
       return DockerReport(

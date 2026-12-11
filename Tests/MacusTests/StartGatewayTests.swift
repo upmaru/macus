@@ -63,8 +63,7 @@ import Testing
   #expect(pair.probe.requests.filter { $0.path == "/docker/engine" }.count == 1)
 
   // Simulate the owner route having persisted a previous successful engine ensure.
-  let record = pair.state.appendingPathComponent("server/docker.json")
-  try writePrivate(Data(#"{"schema_version":1,"enabled":true}"#.utf8), to: record)
+  pair.probe.control?.setDockerEngine(["enabled": true, "state": "ready"])
   #expect(await pair.run(arguments) == 1)
   #expect(pair.probe.requests.filter { $0.path == "/docker/engine" }.count == 2)
   #expect(try pair.tools.remoteAddresses()["macus"] != nil)
