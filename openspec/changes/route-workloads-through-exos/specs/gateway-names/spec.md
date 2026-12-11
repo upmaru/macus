@@ -9,12 +9,19 @@ When names are enabled, the Macus server SHALL listen on `127.0.0.1:443` and `[:
 - a registered preview name SHALL be passed through undecrypted;
 - any other name, or no SNI, SHALL be refused with the TLS `unrecognized_name` alert and closed.
 
+After TLS terminates for a control name, every request on that connection SHALL carry a `Host` (or HTTP/2 `:authority`) equal to the SNI name, compared without case and ignoring an explicit `:443`. A request whose host differs SHALL be refused with `421 Misdirected Request` and SHALL NOT be relayed, so the API a request reaches is always the one whose name the client's TLS handshake named.
+
 The listener SHALL run without root. If the port is occupied, names SHALL be reported unavailable. Macus MUST NOT fall back to another port, or fail the gateway port, runtime or MCP. The configured gateway port and remote listener SHALL keep their existing path routes.
 
 #### Scenario: Unknown name
 
 - **WHEN** a client connects to `127.0.0.1:443` with SNI `example.com`
 - **THEN** the handshake is refused with `unrecognized_name` and nothing is relayed
+
+#### Scenario: Host differs from SNI
+
+- **WHEN** a client completes TLS with SNI `incus.macus.internal` and then sends a request with `Host: docker.macus.internal`
+- **THEN** Macus answers `421 Misdirected Request` and opens no `exos.sock` stream for it
 
 #### Scenario: Port in use
 

@@ -81,6 +81,7 @@ Macus SHALL authenticate every caller before any byte reaches `exos.sock`.
   - a deadline of at most the caller's remaining budget;
   - a unique ID.
 - Macus SHALL remove any `exos-assertion`, `exos-body-sha256` and `exos-body-length` headers or trailers a client sent.
+- The host Macus signs and sends SHALL be the canonical name of the API the request belongs to, whichever entry point the client used: `incus.<domain>` for native Incus and `docker.<domain>` for Docker, whether the request came on a control name, the gateway port or the Mac Unix socket. Macus SHALL replace the client's `Host` with that name before relaying, so the signed host and the exOS router's choice always agree.
 - The gateway public key SHALL be written into the appliance seed, and the private key SHALL stay owner-private on the Mac.
 - For an upgrade, the assertion SHALL cover the handshake request. Afterwards the stream's lifetime SHALL be bounded by revocation, not by the deadline.
 - Macus SHALL close streams whose bearer credential it revokes within its documented bound.
@@ -89,6 +90,16 @@ Macus SHALL authenticate every caller before any byte reaches `exos.sock`.
 
 - **WHEN** a client sends its own `exos-assertion` header on a Docker request
 - **THEN** Macus discards it and forwards only the assertion it signed for that client's principal
+
+#### Scenario: Native Incus on the gateway port
+
+- **WHEN** a trusted Incus client requests `GET /1.0/instances` on `127.0.0.1:8443`
+- **THEN** Macus signs and sends the request with host `incus.macus.internal`, and the exOS router delivers it to `exos-incus-gateway`
+
+#### Scenario: Docker over the Mac socket
+
+- **WHEN** the docker CLI sends `GET /containers/json` with `Host: docker` over the Mac Unix socket
+- **THEN** Macus signs and sends it with host `docker.macus.internal` as the owner principal
 
 #### Scenario: Unauthenticated caller
 

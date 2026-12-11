@@ -119,6 +119,10 @@ macOS lets unprivileged processes bind ports below 1024, so the server can liste
 
 The gateway port and the optional remote listener keep their path routes, so `/runtime`, `/1.0`, `/mcp`, `/live` and the Docker routes keep working without names or the resolver.
 
+**Host must match SNI.** On a control name, a request whose `Host` differs from the SNI name gets `421 Misdirected Request`. Otherwise a client could complete TLS for `incus.macus.internal` and send a Docker request inside it, and the identity Macus checked would not belong to the API the request reached.
+
+**One canonical host per API.** The exOS router routes by host and the assertion signs the host, so Macus always relays native Incus as `incus.<domain>` and Docker as `docker.<domain>`. On the gateway port it picks the name from the path route; on the Mac socket it is always `docker.<domain>`. The client's own `Host`, such as `127.0.0.1:8443` or `docker`, is replaced, never forwarded. The signed host and the router's choice therefore agree whatever entry point the client used.
+
 **Name answers.** The DNS name server from `add-container-dns` answers:
 - control names and previews with `127.0.0.1`;
 - automatic names with their bridge addresses.

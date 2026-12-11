@@ -23,12 +23,13 @@ The exOS side is `add-routed-workload-providers` in upmaru/exos, building on upm
   - an `exos.sock` client on Mint (design decision 10) that never retries a sent request;
   - a Phoenix Channels V2 client on `mint_web_socket` over `exos.sock`, with join replies, heartbeat, capped reconnect and rejoin from the last cursor;
   - removal of client-supplied `exos-*` headers and trailers;
+  - the canonical host for each API (`incus.<domain>`, `docker.<domain>`) signed and sent whatever the entry point;
   - inline body digests, and the `exos-body-sha256` and `exos-body-length` trailers on chunked streams.
 
   Tests with a fixture router that verifies assertions and trailers and rejects forged and expired ones.
 - [ ] 1.5 Server:
   - root CA and control-name leaves;
-  - the `:443` SNI listener with `unrecognized_name` refusal;
+  - the `:443` SNI listener with `unrecognized_name` refusal, and `421` when a request's host differs from the SNI name;
   - `macus.internal` serving `/runtime`, `/mcp` and `/live`;
   - the port-in-use report.
 
