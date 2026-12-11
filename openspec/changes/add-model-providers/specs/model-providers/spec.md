@@ -73,7 +73,7 @@ The Swift runtime SHALL listen on guest-to-host vsock port 8447 and SHALL forwar
 
 #### Scenario: DGX Spark on the network
 
-- **WHEN** the owner adds `local-spark` at `http://spark.local:8000/v1` with `--max-concurrency 2` and the agent gateway forwards `/llm/local-spark/`
+- **WHEN** the owner adds `local-spark` at `http://spark.local:8000/v1` serving `qwen4-35b-a3b` with `--max-concurrency 2` and the agent gateway forwards `/llm/local-spark/`
 - **THEN** Macus resolves `spark.local` to its private address and forwards the request.
 
 #### Scenario: Name pointing at the internet

@@ -7,6 +7,7 @@ ExOS runs `agents.provision` as one plan: create or adopt an instance, borrow a 
 ## Goals
 
 - An external agent can ask for a pi, Codex or Claude Code agent with a chosen model in one call.
+- A developer can delegate from Claude Code or Codex on the first try, with a skill that knows the steps.
 - The owner approves once and sees exactly what will be created and spent.
 - Subscription sign-in is done by the owner in the official program, once per slot, never through Macus.
 
@@ -57,11 +58,27 @@ The main use is an outside agent handing work to a pi agent on the owner's own m
 - **One batch.** The outside agent can send the mount, provisioning and task start as one `execute` batch (macus `add-batch-execute`), so the owner approves once.
 - **Shown to the owner.** The Agents graph draws a running task on the edge from the outside agent to the pi agent, with its state, and the activity panel shows the task's progress.
 
+### 8. Delegation skill
+
+The MCP surface is only `search` and `execute`, so an outside agent has to discover the delegation steps and their order. A skill gives it that once, in the developer's own tool.
+
+- **What it says.** When to consider delegating (a bounded task with a command that checks it), the steps (create a git worktree inside a share, list providers, send the mount, provisioning and task start as one batch, wait with `agents.tasks.get`, steer when the work drifts, review the diff and run the checks, commit, unmount, remove the worktree), a template for the task brief (goal, files, the check to run, when to stop and report), and what to do on `agent_busy`, `provider_busy` and `runner_disconnected`.
+- **Models from the owner's setup.** The skill names no model. It reads `models.providers.list` and suggests a provider from what the owner registered: local servers such as Qwen4 35B-A3B on a DGX Spark for bounded, checkable work, a cloud API when the owner prefers. The developer's own instructions (their `CLAUDE.md` or `AGENTS.md`) override every suggestion.
+- **Installation.** The skill ships inside the Macus package. `macus skill install claude` writes it to `~/.claude/skills/macus-delegate/`, `macus skill install codex` to Codex's user skills folder, and `--dir` to any folder. `macus skill show` prints it for owners who manage skills themselves. Installing never runs at setup or upgrade by itself. An unmodified older copy is replaced; a copy the owner changed is left alone with a message unless `--force` is given.
+- **Kept honest.** A check in Macus's test suite fails if the skill names an operation, argument or error that Macus `search` does not expose.
+- The app does not install the skill; it is a CLI step the owner runs.
+
+### 9. First release
+
+- **In:** `add-model-providers`; `add-batch-execute`; tasks 1.1 (pi only), 1.4, 1.5, 2.1 (plan sheet) and 2.2 here; acceptance 3.2.
+- **After:** Codex and Claude Code provisioning, sign-in requests and slots (tasks 1.2, 1.3, the sign-in and slot parts of 2.1, and acceptance 3.1). The Models page shows no slot section until slots land.
+
 ## Risks
 
 - **Phishing through sign-in.** An agent could print a convincing fake link in the terminal. Mitigation: Macus never presents links as its own; the owner signs in only on the provider's site, and the program's own status command, not the terminal, decides whether a slot is signed in.
 - **Subscription use limits.** Plans assume ordinary, individual use. Mitigation: the plan sheet labels subscription mode as the owner's own account, and API-key mode stays the default for unattended or parallel work.
 - **Writes reach the Mac.** A writable mount lets the delegated agent change files on the Mac. Mitigation: owner approval for writable mounts, one worktree per task, and the outside agent reviews before merging.
+- **A stale skill.** A skill that lags Macus would teach wrong calls. Mitigation: it ships with the package, the suite checks it against `search`, and `macus skill install` replaces unmodified copies.
 - **Approval fatigue.** Provisioning always needs approval at first. Standing grants are a later change.
 
 ## Migration

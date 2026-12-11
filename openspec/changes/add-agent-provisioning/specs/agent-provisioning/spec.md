@@ -69,6 +69,25 @@ Macus SHALL expose ExOS `instance.mounts.add`, `instance.mounts.remove`, `agents
 - **WHEN** an outside agent asks to mount `/Users/me/Documents/taxes`
 - **THEN** Macus refuses before ExOS receives anything.
 
+### Requirement: Delegation skill
+
+Macus SHALL ship a `macus-delegate` skill and SHALL provide `macus skill install claude|codex [--dir PATH] [--force]` and `macus skill show`. The skill SHALL describe the delegation steps, a task brief template and error handling, and SHALL choose models only from `models.providers.list`, naming no model of its own. Installing SHALL happen only when the owner runs the command, SHALL replace an unmodified older copy, and SHALL leave a modified copy in place unless `--force` is given. Macus's test suite SHALL fail if the skill names an operation, argument or error that Macus `search` does not expose.
+
+#### Scenario: Install for Claude Code
+
+- **WHEN** the owner runs `macus skill install claude`
+- **THEN** `~/.claude/skills/macus-delegate/SKILL.md` exists, and Claude Code asked to "hand the flaky test fix to pi" follows the skill's steps.
+
+#### Scenario: Recommendation from the owner's providers
+
+- **WHEN** the skill runs with `local-spark` serving `qwen4-35b-a3b` and an Anthropic API provider registered
+- **THEN** it suggests `local-spark` for a bounded task with a test command, and follows the developer's instruction when they name a different provider.
+
+#### Scenario: Owner edited the skill
+
+- **WHEN** the owner changed their installed copy and runs `macus skill install claude` after an upgrade
+- **THEN** Macus leaves the copy unchanged and says how to replace it with `--force`.
+
 ### Requirement: Provisioned agents on the Agents graph
 
 The Agents graph SHALL show each provisioned agent with its program, model or subscription account, spend today, home instance and requesting agent, and SHALL show a running delegated task on the edge between the requesting agent and the provisioned agent.
