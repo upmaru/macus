@@ -9,7 +9,8 @@ defmodule Macus.Store.Migrations do
   @migrations [
     {20_261_211_000_001, Macus.Store.Migrations.CreateStoreInfo},
     {20_261_211_000_002, Macus.Store.Migrations.CreateActors},
-    {20_261_211_000_003, Macus.Store.Migrations.CreateTokens}
+    {20_261_211_000_003, Macus.Store.Migrations.CreateTokens},
+    {20_261_211_000_004, Macus.Store.Migrations.CreateDockerAndSetup}
   ]
 
   @doc "Every migration this build knows."

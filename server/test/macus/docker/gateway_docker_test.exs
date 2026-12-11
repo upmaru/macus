@@ -30,6 +30,7 @@ defmodule Macus.Docker.GatewayDockerTest do
     server = Path.join(state_dir, "server")
     File.mkdir!(server)
     File.chmod!(server, 0o700)
+    Macus.TestSupport.StoreFixtures.start!(state, uid)
 
     share = Path.join(root, "code")
     File.mkdir_p!(Path.join(share, "app"))
@@ -1211,12 +1212,12 @@ defmodule Macus.Docker.GatewayDockerTest do
       assert {200, _} = request(served, "GET", "/1.0/certificates", as: served.incus)
     end
 
-    test "a bad docker.json is a named 503 and leaves Incus serving", context do
-      File.write!(State.path(context.state), "{not json")
+    test "an unavailable store is a named 503 and leaves Incus serving", context do
       served = serve!(context)
+      stop_supervised!({Macus.Repo, Macus.Configuration.gateway_dir(context.state)})
 
       assert {503, %{"message" => message}} = request(served, "GET", "/_ping")
-      assert message =~ "docker.json"
+      assert message =~ "server store"
       assert {200, _} = request(served, "GET", "/1.0/certificates", as: served.incus)
     end
   end

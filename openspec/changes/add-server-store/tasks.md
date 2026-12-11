@@ -11,7 +11,7 @@ Unit and protocol tests do not establish guest behavior; hardware acceptance use
 ## 2. Records
 
 - [x] 2.1 Move bearer tokens and trust tokens into governed records, with verification through the repo, the cache and throttled `last_used_at`. Verification: tests for each graph's full transition list, `state_changed` under concurrency, and existing bearer and enrollment tests unchanged.
-- [ ] 2.2 Move Docker engine state and add setup runs. Verification: graph tests and import of a recorded progress file.
+- [x] 2.2 Move Docker engine state and add setup runs. Verification: graph tests and import of a recorded progress file.
 - [ ] 2.3 Add the expiry job. Verification: tests that verification refuses at expiry before the job runs.
 
 ## 3. Control socket and CLI

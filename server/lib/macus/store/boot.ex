@@ -1,8 +1,9 @@
 defmodule Macus.Store.Boot do
   @moduledoc """
   Brings a started store to service before anything else of the server
-  starts: pending migrations (`Macus.Store.Migrator`), then the owner and
-  system actors (`Macus.Store.Actor`). A failure stops the
+  starts: pending migrations (`Macus.Store.Migrator`), the owner and system
+  actors (`Macus.Store.Actor`) and finished setup runs
+  (`Macus.Store.SetupRuns`). A failure stops the
   application's start, logged with the reason, and changes nothing more.
 
   It runs once in its `init/1` and returns `:ignore`, so no process stays.
@@ -46,7 +47,8 @@ defmodule Macus.Store.Boot do
 
     Store.run(store.state, fn ->
       with {:ok, _migrated} <- Store.Migrator.migrate(store, now),
-           :ok <- Store.Actor.ensure(store.uid, store.account || "uid-#{store.uid}") do
+           :ok <- Store.Actor.ensure(store.uid, store.account || "uid-#{store.uid}"),
+           {:ok, _runs} <- Store.SetupRuns.import(store.state, store.uid) do
         :ok
       end
     end)
