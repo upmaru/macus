@@ -4,7 +4,7 @@ defmodule Macus.Store.MigratorTest.AddWidgets do
 
   def change do
     create table(:widgets) do
-      add(:name, :string)
+      add :name, :string
     end
   end
 end
@@ -15,10 +15,10 @@ defmodule Macus.Store.MigratorTest.Broken do
 
   def up do
     create table(:half_done) do
-      add(:name, :string)
+      add :name, :string
     end
 
-    execute("THIS IS NOT SQL")
+    execute "THIS IS NOT SQL"
   end
 
   def down, do: :ok

@@ -4,7 +4,7 @@ defmodule Macus.Store.ActorTest.CreateGadgets do
 
   def change do
     create table(:gadgets) do
-      add(:current_state, :string, null: false)
+      add :current_state, :string, null: false
     end
 
     Macus.Store.Migrations.Events.create_events(:gadget_events, :gadgets, :gadget_id)

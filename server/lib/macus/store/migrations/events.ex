@@ -15,19 +15,19 @@ defmodule Macus.Store.Migrations.Events do
   @doc "Creates an append-only event table for `parent_table`."
   def create_events(table, parent_table, parent_key) do
     create table(table) do
-      add(parent_key, references(parent_table, on_delete: :restrict), null: false)
-      add(:actor_id, references(:actors, on_delete: :restrict), null: false)
-      add(:domain, :string, null: false)
-      add(:name, :string, null: false)
-      add(:metadata, :map, null: false)
-      timestamps(type: :utc_datetime_usec)
+      add parent_key, references(parent_table, on_delete: :restrict), null: false
+      add :actor_id, references(:actors, on_delete: :restrict), null: false
+      add :domain, :string, null: false
+      add :name, :string, null: false
+      add :metadata, :map, null: false
+      timestamps type: :utc_datetime_usec
     end
 
-    create(index(table, [parent_key]))
-    create(index(table, [:actor_id]))
+    create index(table, [parent_key])
+    create index(table, [:actor_id])
 
     for {up, down} <- Macus.Store.Migrations.append_only(Atom.to_string(table)) do
-      execute(up, down)
+      execute up, down
     end
   end
 end

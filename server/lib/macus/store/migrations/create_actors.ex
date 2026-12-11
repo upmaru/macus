@@ -6,16 +6,16 @@ defmodule Macus.Store.Migrations.CreateActors do
 
   def change do
     create table(:actors) do
-      add(:kind, :string, null: false)
-      add(:key, :string, null: false)
-      add(:display_name, :string, null: false)
-      timestamps(type: :utc_datetime_usec)
+      add :kind, :string, null: false
+      add :key, :string, null: false
+      add :display_name, :string, null: false
+      timestamps type: :utc_datetime_usec
     end
 
-    create(unique_index(:actors, [:key]))
+    create unique_index(:actors, [:key])
 
     for {up, down} <- Macus.Store.Migrations.append_only("actors", [:delete]) do
-      execute(up, down)
+      execute up, down
     end
   end
 end

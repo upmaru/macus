@@ -6,9 +6,9 @@ defmodule Macus.Store.Migrations.CreateStoreInfo do
 
   def change do
     create table(:store_info, primary_key: false) do
-      add(:key, :string, primary_key: true)
-      add(:value, :string, null: false)
-      timestamps(type: :utc_datetime_usec)
+      add :key, :string, primary_key: true
+      add :value, :string, null: false
+      timestamps type: :utc_datetime_usec
     end
   end
 end
