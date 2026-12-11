@@ -11,7 +11,7 @@ All of this change is in the first release (`add-agent-provisioning`, design dec
 
 ## 2. Provisioning
 
-- [ ] 2.1 Seal keys to the recipient key and provision providers, budgets and prices to ExOS. Verification: tests against an ExOS fixture for add, re-seal on recipient change, pending while unavailable, and delete.
+- [ ] 2.1 Seal keys to the recipient key with X-Wing in `exos-seal/1` and provision providers, budgets and prices to ExOS. Verification: tests against an ExOS fixture and exOS's seal test vectors for add, re-seal on recipient change, pending while unavailable, delete, and `recipient_not_post_quantum` for a classical recipient.
 
 ## 3. View
 

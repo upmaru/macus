@@ -27,7 +27,12 @@ Macus SHALL store provider keys owner-private and encrypted, and SHALL NOT retur
 
 ### Requirement: Sealed provisioning to ExOS
 
-Macus SHALL seal each provider key to the ExOS agent gateway's recipient key from `GET /models/recipient` and provision it with `PUT /models/providers/{id}`, re-sealing when the recipient key changes, and SHALL send `DELETE` when the owner removes the provider.
+Macus SHALL seal each provider key to the ExOS agent gateway's recipient key from `GET /models/recipient` and provision it with `PUT /models/providers/{id}`, re-sealing when the recipient key changes, and SHALL send `DELETE` when the owner removes the provider. The seal SHALL be exOS's `exos-seal/1` with the X-Wing KEM (ML-KEM-768 + X25519); Macus SHALL refuse a recipient key that is not X-Wing with `recipient_not_post_quantum` and send nothing.
+
+#### Scenario: Classical recipient key
+
+- **WHEN** `GET /models/recipient` returns an X25519-only key
+- **THEN** Macus refuses with `recipient_not_post_quantum`, sends no key, and the provider stays pending.
 
 #### Scenario: Gateway reinstalled
 

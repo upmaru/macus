@@ -31,7 +31,7 @@ The server stores providers as governed records in its store (`add-server-store`
 
 ### 3. Sealed provisioning
 
-On add, change or reconnect, the server fetches `GET /models/recipient`, seals the key with an X25519 sealed box and sends `PUT /models/providers/{id}`. A changed recipient key (the gateway was reinstalled) triggers re-sealing. Removal sends `DELETE`.
+On add, change or reconnect, the server fetches `GET /models/recipient`, seals the key in exOS's `exos-seal/1` envelope (the X-Wing KEM, ML-KEM-768 combined with X25519, then HKDF-SHA-256 and AES-256-GCM; upmaru/exos#13) and sends `PUT /models/providers/{id}`. A recipient key that is not X-Wing is refused with `recipient_not_post_quantum`, and nothing is sent (`adopt-post-quantum-crypto`, macus#91). A changed recipient key (the gateway was reinstalled) triggers re-sealing. Removal sends `DELETE`.
 
 ### 4. Budgets and prices
 
