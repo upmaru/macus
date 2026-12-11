@@ -72,6 +72,8 @@ Each record type has its own event table (`bearer_token_events`, …) created by
 
 On the first start with the store, inside one transaction: create the owner and system actors, import each bearer token (verifier, principal, scopes, expiry, revocation into the matching state, with a creation event `import` by `system:macus`), each trust token and the Docker state, then commit and rename the files to `*.imported`. Nothing is deleted. A malformed file aborts the transaction, leaves every file in place and stops the server with the file and reason. A later start with both the database and an un-imported file refuses, so two sources never diverge.
 
+As built, the actors exist before the import (created by their own boot step) and the import's transaction also records `imported` in `store_info`. `trust-token-redemptions.json` is imported with the trust tokens, so a redeemed token is `redeemed` by its recorded certificate. An imported token past its expiry stays `active` or `issued` until the expiry job records `expire` as `system:macus`; verification refuses it meanwhile. A file that is not an owner-private regular file counts as malformed, and an existing `*.imported` beside a file aborts the import rather than being replaced.
+
 ### 8. Verification on the request path
 
 Bearer verification reads the token by verifier through the repo, with an in-memory cache invalidated on any token transition. `last_used_at` is written at most once a minute per token, outside eventful, since it is not a state change.

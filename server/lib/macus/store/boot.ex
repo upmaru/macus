@@ -2,7 +2,8 @@ defmodule Macus.Store.Boot do
   @moduledoc """
   Brings a started store to service before anything else of the server
   starts: pending migrations (`Macus.Store.Migrator`), the owner and system
-  actors (`Macus.Store.Actor`) and finished setup runs
+  actors (`Macus.Store.Actor`), the one-time import of the earlier JSON
+  stores (`Macus.Store.Import`) and finished setup runs
   (`Macus.Store.SetupRuns`). A failure stops the
   application's start, logged with the reason, and changes nothing more.
 
@@ -48,6 +49,7 @@ defmodule Macus.Store.Boot do
     Store.run(store.state, fn ->
       with {:ok, _migrated} <- Store.Migrator.migrate(store, now),
            :ok <- Store.Actor.ensure(store.uid, store.account || "uid-#{store.uid}"),
+           {:ok, _imported} <- Store.Import.run(store.state, store.uid, now),
            {:ok, _runs} <- Store.SetupRuns.import(store.state, store.uid) do
         :ok
       end
@@ -68,5 +70,5 @@ defmodule Macus.Store.Boot do
     do: "the backup #{path} could not be written; no migration ran"
 
   def describe(:store_unavailable), do: "the store's repo is not running"
-  def describe(other), do: Store.describe(other)
+  def describe(other), do: Store.Import.describe(other) || Store.describe(other)
 end

@@ -21,5 +21,5 @@ Unit and protocol tests do not establish guest behavior; hardware acceptance use
 
 ## 4. Import and acceptance
 
-- [ ] 4.1 Import the JSON files on first start. Verification: tests for valid files, a malformed file leaving everything in place, and a second start refusing an un-imported file.
+- [x] 4.1 Import the JSON files on first start. Verification: tests for valid files, a malformed file leaving everything in place, and a second start refusing an un-imported file.
 - [ ] 4.2 Upgrade an isolated state from the previous release with issued, revoked and trust tokens and a Docker engine, and confirm every credential behaves as before. Verification: hardware acceptance record.
