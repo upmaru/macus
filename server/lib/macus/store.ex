@@ -194,8 +194,10 @@ defmodule Macus.Store do
   @doc "The running repo of the selected state, or nil."
   @spec repo(Configuration.t()) :: pid() | nil
   def repo(%Configuration{} = state) do
+    # The registry removes an exited repo's entry asynchronously, so a lookup
+    # right after it stops can still return its pid: that store is not running.
     case Registry.lookup(@registry, key(state)) do
-      [{pid, _}] -> pid
+      [{pid, _}] -> if Process.alive?(pid), do: pid
       [] -> nil
     end
   end
