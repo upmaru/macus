@@ -115,6 +115,32 @@ defmodule Macus.StoreTest do
     end
   end
 
+  # Migrating a brand-new WAL database through a pool can log one transient
+  # "database is locked" when the pool's connections race for the first WAL
+  # switch (noted with eventful's SQLite support). Macus switches the file to
+  # WAL once before the pool opens, so every first start migrates cleanly.
+  test "a first start on a new database migrates without a lock error", context do
+    root = Path.dirname(context.gateway)
+
+    log =
+      ExUnit.CaptureLog.capture_log([level: :debug], fn ->
+        for index <- 1..20 do
+          state_dir = Path.join(root, "first-#{index}")
+          File.mkdir_p!(Path.join(state_dir, "server"))
+          File.chmod!(state_dir, 0o700)
+          File.chmod!(Path.join(state_dir, "server"), 0o700)
+          {:ok, state} = Configuration.new(state_dir)
+          StoreFixtures.start!(state, context.uid)
+
+          assert Store.run(state, fn ->
+                   Macus.Repo.query!("SELECT count(*) FROM schema_migrations").rows
+                 end) == [[length(Macus.Store.Migrations.all())]]
+        end
+      end)
+
+    refute log =~ ~r/database is locked|database busy/i
+  end
+
   test "run/2 without a store for the state is unavailable", context do
     assert Store.run(context.state, fn -> :ran end) == {:error, :store_unavailable}
   end

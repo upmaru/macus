@@ -4,11 +4,11 @@ defmodule Macus.Store.Governed do
 
   Every governed schema has `current_state` and `lock_version`, `use
   Eventful.Transitable` and `governs(:current_state, on: Event, lock:
-  :lock_version)`. The lock is required: eventful 3.3's update does not
-  compare the previous state (zacksiri/eventful#15), so without it two
-  transitions from the same state could both commit. With it, the later one
-  matches no row, rolls back with its event, and returns `{:error,
-  :state_changed}`.
+  :lock_version)`. Since 3.4, eventful updates a row only while the governed
+  field still holds the state the transition started from; the lock is a
+  second check on the same update. When two transitions start from the same
+  state, the later one matches no row, rolls back with its event, and returns
+  `{:error, :state_changed}`.
 
   A state changes only through `transition/5`, which calls
   `Eventful.Transit.perform/4`: the event (name, actor, the governed

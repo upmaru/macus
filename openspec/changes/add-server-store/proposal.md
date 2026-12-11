@@ -31,6 +31,6 @@ In the first release, because agent client tokens and model providers depend on 
 
 ## Impact
 
-- **Dependencies:** `ecto_sql`, `ecto_sqlite3` and `eventful ~> 3.3` in `server/mix.exs`.
+- **Dependencies:** `ecto_sql`, `ecto_sqlite3` and `eventful ~> 3.4` in `server/mix.exs`.
 - **Swift CLI:** `BearerTokenStore` and `TrustTokenStore` become control-socket clients. Owner administration needs the server running and says so when it is not.
 - **State:** `STATE/server/macus.db`, `-wal`/`-shm` and `STATE/server/backups/`.

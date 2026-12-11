@@ -88,7 +88,7 @@ defmodule Macus.MixProject do
       {:ecto_sqlite3, "~> 0.22"},
       # State machines with an append-only event trail for every record with
       # a lifecycle. Hex is its only distribution route.
-      {:eventful, "~> 3.3"}
+      {:eventful, "~> 3.4"}
     ]
   end
 

@@ -346,7 +346,7 @@ Task 4.3 of `add-homebrew-tap` passed [opt-in hardware acceptance](testing/homeb
 Task 4.2 of `add-server-store` passed [opt-in hardware acceptance](testing/server-store-upgrade-acceptance.json) on ARM64 macOS 27.2.1. It used two verified candidates installed by Homebrew from a local tap:
 
 - **Old:** `3f424d09`, `develop` at the branch point, which keeps credentials in the JSON stores. Bottle `29e3df48…`.
-- **New:** `2e1b90c8` on `feature/server-store`, with the server store and the one-time import. Bottle `7a35ab39…`.
+- **New:** `2e1b90c8` on `feature/server-store`, with the server store and the one-time import, on eventful 3.3.0. Bottle `7a35ab39…`. The branch later moved to eventful 3.4.0, and that bump was verified by the Mix suite only.
 
 Both were built from source and then poured, with passive installation. `homebrew-acceptance.py` ran the phases against one isolated state at `/private/tmp/mb42.oFf2`, with its own `INCUS_CONF`, remote `macus-brew`, gateway port 63010, hashed labels and its own `DOCKER_CONFIG`. The ordinary runtime, client state and LaunchAgents were not touched.
 

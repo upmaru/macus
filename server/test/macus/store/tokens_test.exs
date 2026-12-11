@@ -151,6 +151,20 @@ defmodule Macus.Store.TokensTest do
       end)
     end
 
+    test "eventful checks the previous state even when the lock version matches", context do
+      run(context, fn ->
+        {:ok, _token, record} = BearerTokens.issue(context.uid, "ci", ["incus.read"])
+        owner = Actor.owner(context.uid)
+        assert {:ok, revoked} = Governed.transition(record, owner, "revoke")
+        # The current lock version with a state the row no longer holds: only eventful's own
+        # previous-state check (3.4) refuses it.
+        stale = %{revoked | current_state: "active"}
+        assert Governed.transition(stale, owner, "expire") == {:error, :state_changed}
+        assert Repo.get!(BearerToken, record.id).current_state == "revoked"
+        assert length(events(BearerToken.Event, :bearer_token_id, record.id)) == 2
+      end)
+    end
+
     test "concurrent revocations from the same state: one commits, one event", context do
       {:ok, _token, record} =
         run(context, fn -> BearerTokens.issue(context.uid, "ci", ["incus.read"]) end)

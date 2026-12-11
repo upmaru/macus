@@ -10,7 +10,7 @@ agents ── gateway /mcp, /runtime (no admin routes) ───┘     └─ o
 
 Today the Swift CLI writes `bearer-tokens.json` and `trust-tokens.json` with locking and atomic replacement (`GatewayDocument`), and the server re-reads them. `docker.json` records engine state. The server has no private administration socket: `runtime.sock` belongs to the Swift runtime.
 
-`eventful` (3.3.0, MIT) attaches state machines to Ecto schemas. A `Transitions` module declares `from`/`to`/`via` transitions; `governs(:current_state, on: Event, lock: field)` binds a field to them; `Eventful.Transit.perform(resource, actor, event_name, opts)` inserts an event (`name`, `domain`, `metadata` with the changed fields, comment and parameters, the parent and the actor) and updates the resource in one `Ecto.Multi` transaction, then runs any trigger in the same transaction.
+`eventful` (3.4.0, MIT) attaches state machines to Ecto schemas. A `Transitions` module declares `from`/`to`/`via` transitions; `governs(:current_state, on: Event, lock: field)` binds a field to them; `Eventful.Transit.perform(resource, actor, event_name, opts)` inserts an event (`name`, `domain`, `metadata` with the changed fields, comment and parameters, the parent and the actor) and updates the resource in one `Ecto.Multi` transaction, then runs any trigger in the same transaction.
 
 ## Goals
 
@@ -39,7 +39,7 @@ Today the Swift CLI writes `bearer-tokens.json` and `trust-tokens.json` with loc
 
 ### 3. State machines
 
-- Every record with a lifecycle has `current_state` and `lock_version`, `use Eventful.Transitable` and `governs(:current_state, on: <Record>.Event, lock: :lock_version)`. The optimistic lock is required: eventful 3.3's update does not compare the previous state, so without it two concurrent transitions from the same state could both commit (zacksiri/eventful#15). Keep the lock after that lands.
+- Every record with a lifecycle has `current_state` and `lock_version`, `use Eventful.Transitable` and `governs(:current_state, on: <Record>.Event, lock: :lock_version)`. Since 3.4, eventful updates a row only while the governed field still holds the state the transition started from (zacksiri/eventful#15), so of two concurrent transitions from the same state only the first commits. The optimistic lock stays as a second check on the same update.
 - Transitions change only governed fields, so an event's recorded changes are the state's `from` and `to`. Other fields change through ordinary changesets in the same transaction. Event `comment` and `parameters` are bounded (1 KiB comment, 4 KiB parameters) and never hold secrets, verifiers or ciphertext.
 - Graphs:
   - **bearer token:** `active` → `revoked` (revoke), `active` → `expired` (expire).
@@ -80,17 +80,17 @@ Bearer verification reads the token by verifier through the repo, with an in-mem
 
 ## Eventful requests
 
-- zacksiri/eventful#15: check the previous state in the update.
-- zacksiri/eventful#16: test and document SQLite.
-- zacksiri/eventful#12: return an `Ecto.Multi`, so a transition can commit with other writes.
-- zacksiri/eventful#17: README fixes.
+All four are resolved in eventful 3.4.0, which this change uses:
 
-None blocks this change: the lock covers #15, and Macus has no journal that must share a transaction.
+- zacksiri/eventful#15: every transition checks the previous state in its update.
+- zacksiri/eventful#16: SQLite is tested in CI and documented.
+- zacksiri/eventful#12: `Event.multi/3` returns an `Ecto.Multi`, so a transition can commit with other writes. Macus does not need it yet: it has no journal that must share a transaction.
+- zacksiri/eventful#17: README fixes and `mix eventful.gen.migration`.
 
 ## Risks
 
 - **The server must run for administration.** Mitigation: tokens are useless without the server; the CLI explains and `macus start` brings it up.
-- **Concurrent transitions.** Mitigation: the required `lock_version`; a stale transition fails with `state_changed` and the caller re-reads.
+- **Concurrent transitions.** Mitigation: eventful's previous-state check and the `lock_version`; a stale transition fails with `state_changed` and the caller re-reads.
 - **Database damage.** Mitigation: WAL, owner-only files, backups before migrations, and the imported JSON kept beside it.
 
 ## Migration
