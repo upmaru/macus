@@ -1,0 +1,22 @@
+# Tasks
+
+Start after macus#86 stage 1 connects Macus to ExOS and upmaru/exos#13 provides the `models` context. Unit and protocol tests do not establish guest behavior; hardware acceptance uses isolated state directories.
+
+## 1. Registry and custody
+
+- [ ] 1.1 Add `macus models add|set|remove` over `runtime.sock`, reading keys from stdin. Verification: CLI tests, including refusal of a key argument.
+- [ ] 1.2 Store keys encrypted and owner-only, and return fingerprints only. Verification: tests that no route, log or event carries a key.
+
+## 2. Provisioning
+
+- [ ] 2.1 Seal keys to the recipient key and provision providers, budgets and prices to ExOS. Verification: tests against an ExOS fixture for add, re-seal on recipient change, pending while unavailable, and delete.
+
+## 3. View
+
+- [ ] 3.1 Serve `GET /runtime/models` and the `models` topic. Verification: protocol tests for authorization and pushed usage.
+- [ ] 3.2 Add the read-only Models page to the app. Verification: app tests that no control changes providers.
+
+## 4. Local bridge
+
+- [ ] 4.1 Add the vsock 8447 listener in `Sources/Macus/Virtualization` with the loopback-only rule. Verification: unit tests for refused targets.
+- [ ] 4.2 On isolated appliance state, run pi in an instance against a local model on the Mac and against a relayed provider. Verification: hardware acceptance record with spend shown on the Models page.
