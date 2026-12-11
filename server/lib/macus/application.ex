@@ -11,33 +11,57 @@ defmodule Macus.Application do
   def start(_type, _args) do
     # The public listener starts only when serving and after its preflight;
     # a failed preflight stops startup instead of falling back.
-    case Macus.Gateway.serving() do
-      {:ok, gateway} ->
-        children =
-          [
-            MacusWeb.Telemetry,
-            {Phoenix.PubSub, name: Macus.PubSub}
-          ] ++
-            access_log_children(gateway) ++
-            Macus.Auth.Streams.child_specs() ++
-            Macus.Live.child_specs() ++
-            Macus.Proxy.child_specs() ++
-            Macus.Incus.child_specs(gateway) ++
-            dex_children(gateway) ++
-            Macus.Docker.child_specs(gateway) ++
-            [MacusWeb.Endpoint] ++
-            Macus.Gateway.children(gateway)
-
-        # See https://elixir.hexdocs.pm/Supervisor.html
-        # for other strategies and supported options
-        opts = [strategy: :one_for_one, name: Macus.Supervisor]
-        Supervisor.start_link(children, opts)
-
-      {:error, reason} ->
+    with {:gateway, {:ok, gateway}} <- {:gateway, Macus.Gateway.serving()},
+         {:store, {:ok, store}} <- {:store, store(gateway)} do
+      # See https://elixir.hexdocs.pm/Supervisor.html
+      # for other strategies and supported options
+      opts = [strategy: :one_for_one, name: Macus.Supervisor]
+      Supervisor.start_link(children(gateway, store), opts)
+    else
+      {:gateway, {:error, reason}} ->
         Logger.error("Macus gateway did not start: " <> Macus.Gateway.describe(reason))
         {:error, {:gateway, reason}}
+
+      {:store, {:error, reason}} ->
+        Logger.error("Macus store did not start: " <> Macus.Store.describe(reason))
+        {:error, {:store, reason}}
     end
   end
+
+  # The store is prepared (its file checked or created 0600) only when a
+  # state is served, after the gateway preflight and before any child starts.
+  defp store(nil), do: {:ok, nil}
+
+  defp store(%Macus.Gateway{state: state, uid: uid}),
+    do: Macus.Store.prepare(state, uid, Application.get_env(:macus, Macus.Store, []))
+
+  @doc """
+  The application children in start order. The store (its repo, migrations,
+  import and actors) starts before the access log, live sockets, Docker,
+  the endpoint and the gateway listeners, so no request reaches a handler
+  before the store is ready.
+  """
+  @spec children(Macus.Gateway.t() | nil, Macus.Store.t() | nil) :: [Supervisor.child_spec()]
+  def children(gateway, store) do
+    [
+      MacusWeb.Telemetry,
+      {Phoenix.PubSub, name: Macus.PubSub},
+      {Registry, keys: :unique, name: Macus.Store.registry()}
+    ] ++
+      store_children(store) ++
+      access_log_children(gateway) ++
+      Macus.Auth.Streams.child_specs() ++
+      Macus.Live.child_specs() ++
+      Macus.Proxy.child_specs() ++
+      Macus.Incus.child_specs(gateway) ++
+      dex_children(gateway) ++
+      Macus.Docker.child_specs(gateway) ++
+      [MacusWeb.Endpoint] ++
+      Macus.Gateway.children(gateway)
+  end
+
+  defp store_children(nil), do: []
+  defp store_children(%Macus.Store{} = store), do: Macus.Store.child_specs(store)
 
   # The access log records native exchanges only while serving. It is a
   # temporary child that returns `:ignore` when STATE/logs is unsafe, so

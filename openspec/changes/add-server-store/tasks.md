@@ -4,7 +4,7 @@ Unit and protocol tests do not establish guest behavior; hardware acceptance use
 
 ## 1. Store
 
-- [ ] 1.1 Add `ecto_sql`, `ecto_sqlite3` and `eventful ~> 3.3`, `Macus.Repo`, the owner-only file checks, WAL settings and the test sandbox. Verification: tests for file modes, a foreign owner and start order.
+- [x] 1.1 Add `ecto_sql`, `ecto_sqlite3` and `eventful ~> 3.3`, `Macus.Repo`, the owner-only file checks, WAL settings and the test sandbox. Verification: tests for file modes, a foreign owner and start order.
 - [ ] 1.2 Run migrations at start with backups and `store_too_new`. Verification: tests for a pending migration, a failed migration keeping its backup and a newer database refused.
 - [ ] 1.3 Add actors and the event table shape with append-only triggers. Verification: tests that updates and deletes on events are refused and that the owner actor matches the gateway's owner.
 
