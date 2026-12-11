@@ -2,7 +2,7 @@
 
 ## Why
 
-The first release is delegation: Claude Code or Codex on the Mac hands work to a pi agent in an instance. Getting there today takes a terminal: `macus start`, which can run for minutes while it downloads and boots the appliance, then a bearer token, an MCP client configured with the token as a header, and the gateway's self-signed certificate trusted by that client. Each step is documented, but together they lose developers before the first delegation. Claude Code and Codex reject the certificate unless the developer adds it as a trusted authority by hand, so a copied URL is not enough.
+An external MCP client on the Mac can drive governed work in plain containers under owner-authorized grants. Onboarding connects the client with the narrower delegation profile for the optional workflow of handing a task to pi. Connecting a client today takes several terminal steps, starting with `macus start`, which can run for minutes while it downloads and boots the appliance, then a bearer token, an MCP client configured with the token as a header, and the gateway's self-signed certificate trusted by that client. Each step is documented, but together they lose developers before the first delegation. Claude Code and Codex reject the certificate unless the developer adds it as a trusted authority by hand, so a copied URL is not enough.
 
 `add-app-distribution` already lets `Macus.app` run its bundled `macus start` for an explicit owner action and show its progress. This change turns that into a first-run flow that ends with the agent connected.
 

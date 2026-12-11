@@ -26,7 +26,7 @@ Macus adds no provisioning logic of its own. `agents.*` are ExOS operations; Mac
 
 ### 2. The plan sheet
 
-The approval shows: program, model and provider (or subscription account), new or existing instance, budget per day and total, the optional task, and the requesting agent.
+The approval shows: program, model and provider (or subscription account), new or existing instance, budget per day and total, any mount (Mac path, container path and access mode), the optional task and working directory, and the requesting agent.
 
 ### 3. Sign-in requests and slots
 
@@ -49,20 +49,20 @@ Provisioned agents appear as agents homed in their instance, with program, model
 
 `macus agents revoke <instance>` executes `agents.revoke` as the owner. The app shows revoke as the CLI command, consistent with its read-only boundary.
 
-### 7. Delegation
+### 7. External orchestration and delegation
 
-The main use is an outside agent handing work to a pi agent on the owner's own model server (upmaru/exos#13, `add-agent-delegation`).
+An outside agent can create or select a plain container, independently mount its worktree and call governed commands and file operations through Macus. Macus forwards the external principal and exposes the outcomes so the caller can choose the next operation. The owner authorizes the relevant ExOS grants separately. The onboarding delegation profile alone does not authorize direct exec. No model discovery, runner or instance agent gateway participates in this path.
 
-- **Mounts.** `instance.mounts.add` accepts a Mac path from an outside agent. Macus maps it with `map_bind_source` (macus `add-docker-engine`, decision 6) to the source relative to `/mnt/tama-shares` and forwards that. Folders outside every share, symbolic links leaving a share and non-normalized paths are refused before ExOS sees them. The plan sheet shows the Mac path, the instance path and whether it is writable.
+- **Mounts.** Both standalone `instance.mounts.add` and the mount in `agents.provision` accept a Mac path from an outside agent. Macus maps it with `map_bind_source` (macus `add-docker-engine`, decision 6) to the source relative to `/mnt/tama-shares` and forwards that. Folders outside every share, symbolic links leaving a share and non-normalized paths are refused before ExOS sees them. The plan sheet shows the Mac path, the instance path and whether it is writable.
 - **Tasks.** `agents.tasks.*` are forwarded like other ExOS operations. `agents.tasks.get` long-polls for up to 30 seconds, so an outside agent waits in one call instead of polling.
-- **One batch.** The outside agent can send the mount, provisioning and task start as one `execute` batch (macus `add-batch-execute`), so the owner approves once.
+- **One approval for delegation.** Forward one pi `agents.provision` with the mapped mount and initial task. ExOS binds the inputs to the approval, provisions pi, mounts the worktree and starts the task when ready. Macus reports the execution and task IDs for recovery and steering. A failed mount leaves the task unstarted.
 - **Shown to the owner.** The Agents graph draws a running task on the edge from the outside agent to the pi agent, with its state, and the activity panel shows the task's progress.
 
 ### 8. Delegation skill
 
 The MCP surface is only `search` and `execute`, so an outside agent has to discover the delegation steps and their order. A skill gives it that once, in the developer's own tool.
 
-- **What it says.** When to consider delegating (a bounded task with a command that checks it), the steps (create a git worktree inside a share, list providers, send the mount, provisioning and task start as one batch, wait with `agents.tasks.get`, steer when the work drifts, review the diff and run the checks, commit, unmount, remove the worktree), a template for the task brief (goal, files, the check to run, when to stop and report), and what to do on `agent_busy`, `provider_busy` and `runner_disconnected`.
+- **What it says.** When to consider delegating (a bounded task with a command that checks it), the steps (create a git worktree inside a share, list providers, request pi with the mount and initial task in one provisioning plan, wait with `agents.tasks.get`, steer when the work drifts, review the diff and run the checks, commit, unmount, remove the worktree), a template for the task brief (goal, files, the check to run, when to stop and report), and what to do on `agent_busy`, `provider_busy` and `runner_disconnected`.
 - **Models from the owner's setup.** The skill names no model. It reads `models.providers.list` and suggests a provider from what the owner registered: local servers such as Qwen4 35B-A3B on a DGX Spark for bounded, checkable work, a cloud API when the owner prefers. The developer's own instructions (their `CLAUDE.md` or `AGENTS.md`) override every suggestion.
 - **Installation.** The skill ships inside the Macus package. `macus skill install claude` writes it to `~/.claude/skills/macus-delegate/`, `macus skill install codex` to Codex's user skills folder, and `--dir` to any folder. `macus skill show` prints it for owners who manage skills themselves. Installing never runs at setup or upgrade by itself. An unmodified older copy is replaced; a copy the owner changed is left alone with a message unless `--force` is given.
 - **Kept honest.** A check in Macus's test suite fails if the skill names an operation, argument or error that Macus `search` does not expose.
@@ -70,7 +70,7 @@ The MCP surface is only `search` and `execute`, so an outside agent has to disco
 
 ### 9. First release
 
-- **In:** `add-server-store`; `add-model-providers`; `add-batch-execute`; `add-first-run-onboarding`; tasks 1.1 (pi only), 1.4, 1.5, 2.1 (plan sheet) and 2.2 here; acceptance 3.2.
+- **In:** `add-server-store`; `add-model-providers`; `add-batch-execute`; `add-first-run-onboarding`; tasks 1.1 (pi only), 1.4, 1.5, 2.1 (plan sheet) and 2.2 here; acceptance 3.2 (direct) and 3.3 (delegated).
 - **After:** Codex and Claude Code provisioning, sign-in requests and slots (tasks 1.2, 1.3, the sign-in and slot parts of 2.1, and acceptance 3.1). The Models page shows no slot section until slots land.
 
 ## Risks

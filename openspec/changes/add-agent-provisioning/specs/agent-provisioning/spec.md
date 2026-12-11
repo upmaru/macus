@@ -18,7 +18,7 @@ Macus SHALL expose ExOS `agents.provision`, `agents.access.enable`, `agents.acce
 
 ### Requirement: Provisioning approval
 
-The approval for an `agents.provision` plan SHALL show the program, the model and provider or subscription account, the instance, the budgets, the optional task and the requesting agent.
+The approval for an `agents.provision` plan SHALL show the program, the model and provider or subscription account, the instance, the budgets, any mount (Mac path, destination and access mode), the optional task and working directory, and the requesting agent.
 
 #### Scenario: Owner reviews
 
@@ -54,15 +54,29 @@ Macus SHALL show each `agents.sign_in_required` event in Waiting for you with th
 - **WHEN** the owner deletes a slot that an agent holds
 - **THEN** ExOS refuses and the CLI reports the holder.
 
+### Requirement: External orchestration through MCP
+
+Macus SHALL expose governed container create, mount, command and file operations to an authorized external principal through MCP. The caller SHALL be able to drive a plain container with the instance agent gateway disabled and no model provider configured. Macus SHALL forward the caller's identity to ExOS for each decision.
+
+#### Scenario: Work in a plain container
+
+- **WHEN** an external agent creates or selects a plain container, mounts a worktree, runs a permitted build and receives a failure
+- **THEN** it can inspect the result, edit the source through governed file access, rerun the build and see the successful result without provisioning an instance agent.
+
+#### Scenario: Direct exec requires its own grant
+
+- **WHEN** an external caller with only the onboarding delegation profile requests a governed command
+- **THEN** execution is refused and the container runs no command.
+
 ### Requirement: Delegation through MCP
 
-Macus SHALL expose ExOS `instance.mounts.add`, `instance.mounts.remove`, `agents.tasks.start`, `agents.tasks.send`, `agents.tasks.interrupt` and `agents.tasks.get` through its MCP `search` and `execute`. For `instance.mounts.add`, Macus SHALL accept a Mac path, map it to a share-relative source with the rules it applies to Docker bind mounts, and refuse a path outside every share, one reached through a symbolic link that leaves its share, or a relative or non-normalized path, before anything reaches ExOS.
+Macus SHALL expose ExOS `instance.mounts.add`, `instance.mounts.remove`, `agents.tasks.start`, `agents.tasks.send`, `agents.tasks.interrupt` and `agents.tasks.get` through its MCP `search` and `execute`. For standalone `instance.mounts.add` and the optional `mount` of a pi `agents.provision` request, Macus SHALL accept a Mac path, map it to a share-relative source with the rules it applies to Docker bind mounts, and refuse a path outside every share, one reached through a symbolic link that leaves its share, or a relative or non-normalized path, before anything reaches ExOS.
 
-#### Scenario: Prepare, mount, start, delegate
+#### Scenario: Delegate from a shared worktree
 
-- **WHEN** Claude on the Mac creates `/Users/me/src/app-pi-1` inside the share `src`, then executes one batch that mounts it writable at `/work` in a new instance, provisions pi on `local-spark` and starts a task
+- **WHEN** Claude on the Mac creates `/Users/me/src/app-pi-1` inside the share `src`, then requests pi on `local-spark` in a new instance with that worktree mounted writable at `/work` and an initial task in that directory
 - **THEN** the owner sees one plan listing the Mac path, the instance path, the program, the model and the task
-- **AND** after approval Claude can steer the task and read its result through `agents.tasks.*`.
+- **AND** after one approval ExOS provisions pi, mounts the worktree, and starts the task. Claude can steer and read its result using the returned task ID through `agents.tasks.*`.
 
 #### Scenario: Folder outside the shares
 
@@ -71,7 +85,7 @@ Macus SHALL expose ExOS `instance.mounts.add`, `instance.mounts.remove`, `agents
 
 ### Requirement: Delegation skill
 
-Macus SHALL ship a `macus-delegate` skill and SHALL provide `macus skill install claude|codex [--dir PATH] [--force]` and `macus skill show`. The skill SHALL describe the delegation steps, a task brief template and error handling, and SHALL choose models only from `models.providers.list`, naming no model of its own. Installing SHALL happen only when the owner runs the command, SHALL replace an unmodified older copy, and SHALL leave a modified copy in place unless `--force` is given. Macus's test suite SHALL fail if the skill names an operation, argument or error that Macus `search` does not expose.
+Macus SHALL ship a `macus-delegate` skill and SHALL provide `macus skill install claude|codex [--dir PATH] [--force]` and `macus skill show`. The skill SHALL explain that an outside agent can drive a plain container directly under its own grants. For optional delegation it SHALL describe the provisioning steps, a task brief template and error handling, and SHALL choose models only from `models.providers.list`, naming no model of its own. Installing SHALL happen only when the owner runs the command, SHALL replace an unmodified older copy, and SHALL leave a modified copy in place unless `--force` is given. Macus's test suite SHALL fail if the skill names an operation, argument or error that Macus `search` does not expose.
 
 #### Scenario: Install for Claude Code
 
