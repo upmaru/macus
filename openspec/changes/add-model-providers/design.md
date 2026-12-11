@@ -16,7 +16,7 @@ The app is a gateway client that changes nothing apart from its own enrollment a
 ## Non-Goals
 
 - Translating between provider APIs.
-- Holding subscription credentials (those sign in inside the instance, see `add-agent-provisioning`).
+- Holding subscription credentials (the owner signs in on a slot inside the appliance, see `add-agent-provisioning`).
 - Editing providers from the app.
 
 ## Decisions
@@ -39,7 +39,7 @@ Budgets are per agent per day, per agent total, and an overall daily cap, each i
 
 ### 5. Read-only view
 
-`GET /runtime/models` (bearer `runtime.read`) returns providers, kinds, fingerprints, enabled models, prices, budgets, spend today and in total per agent, and linked subscription accounts per instance. The `models` topic on `/live` pushes usage and budget changes. The app's Models page renders both and shows the `macus models` command for each change.
+`GET /runtime/models` (bearer `runtime.read`) returns providers, kinds, fingerprints, enabled models, prices, budgets, spend today and in total per agent, and sign-in slots with their holder, state and expiry. The `models` topic on `/live` pushes usage and budget changes. The app's Models page renders both and shows the `macus models` command for each change.
 
 ### 6. Local model bridge
 

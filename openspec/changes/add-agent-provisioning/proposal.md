@@ -2,15 +2,16 @@
 
 ## Why
 
-An external agent working through Macus `/mcp` sometimes wants a helper that lives next to the code: a pi, Codex or Claude Code agent inside an instance, on a model the owner chooses. upmaru/exos#13 adds the `agents.*` operations that provision such agents as one approved plan, and a sign-in flow for programs that use a ChatGPT or Claude subscription instead of an API key. Macus has to surface those operations to external agents and show the owner what needs them: approvals, sign-in links and the agents themselves.
+An external agent working through Macus `/mcp` sometimes wants a helper that lives next to the code: a pi, Codex or Claude Code agent inside an instance, on a model the owner chooses. upmaru/exos#13 adds the `agents.*` operations that provision such agents as one approved plan, and sign-in slots for programs that use a ChatGPT or Claude subscription instead of an API key. Macus has to surface those operations to external agents and show the owner what needs them: approvals, slots that need signing in, and the agents themselves.
 
 ## What Changes
 
-- **Provisioning through MCP.** ExOS `agents.provision`, `agents.access.enable|disable`, `agents.sign_in.start` and `agents.revoke` appear in Macus `search` and run through `execute`, so an external agent can request a program, a provider and model or a subscription account, an instance and a budget.
+- **Provisioning through MCP.** ExOS `agents.provision`, `agents.access.enable|disable`, `agents.sign_in.start`, `agents.slots.create|delete` and `agents.revoke` appear in Macus `search` and run through `execute`, so an external agent can request a program, a provider and model or a subscription account, an instance and a budget.
 - **One approval.** The owner approves the provisioning plan where approvals are shown, with the program, model, instance and budget on one sheet.
-- **Sign-in requests.** `agents.sign_in_required` appears in Waiting for you with **Open sign-in**, which opens the allowlisted verification URL in the owner's browser and shows the code, and **Open terminal** for programs that ask for a pasted code. Macus refuses to open a URL whose host is not on the program's allowlist.
+- **Sign-in requests.** `agents.sign_in_required` appears in Waiting for you as, for example, "Sign in Codex · slot 1 (in codex-1)". Its one action is **Open terminal**, which attaches the instance terminal to the official program's own login. The owner finishes it in their own browser. Macus never reads, shows, opens or keeps the sign-in link, code or credential.
+- **Slots.** The owner signs in once per slot, and later agents borrow a signed-in slot. `macus agents slot create <program> [--label]` and `macus agents slot delete <slot>` manage them; the Models page lists them with their holder and state.
 - **Agents graph.** Provisioned agents show their program, model or subscription account, spend, home instance and the agent that requested them.
-- **Revocation.** `macus agents revoke <instance>` revokes MCP access, model access and the stored subscription sign-in.
+- **Revocation.** `macus agents revoke <instance>` revokes MCP access and model access and releases the agent's slot for the next agent.
 
 ## Capabilities
 
@@ -25,5 +26,5 @@ None.
 ## Impact
 
 - **Prerequisites:** macus#86 (`route-workloads-through-exos`), upmaru/exos#13 (`add-agent-gateway`) and `add-model-providers`.
-- **App:** shows sign-in requests and provisioned agents. Opening a link in the browser and typing in the instance terminal are the only actions, within the app's existing boundary.
-- **Credentials:** Macus never reads, stores or copies subscription tokens, and never copies the Mac's own Codex or Claude credentials into an instance.
+- **App:** shows sign-in requests, slots and provisioned agents. Typing in the instance terminal is its only action here, within the app's existing boundary.
+- **Credentials and terms:** Macus never reads, stores, forwards or copies subscription credentials or sign-in links, never copies the Mac's own Codex or Claude credentials into an instance, and never offers a Claude or ChatGPT sign-in of its own. This follows the providers' published terms summarised in upmaru/exos#13, design decision 6.

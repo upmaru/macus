@@ -4,7 +4,7 @@
 
 ### Requirement: Provisioning through MCP
 
-Macus SHALL expose ExOS `agents.provision`, `agents.access.enable`, `agents.access.disable`, `agents.sign_in.start` and `agents.revoke` through its MCP `search` and `execute`, subject to ExOS policy. A request naming a relayed provider that is not registered and provisioned in Macus SHALL be refused with `provider_not_configured` before it reaches ExOS.
+Macus SHALL expose ExOS `agents.provision`, `agents.access.enable`, `agents.access.disable`, `agents.sign_in.start`, `agents.slots.create`, `agents.slots.delete` and `agents.revoke` through its MCP `search` and `execute`, subject to ExOS policy. A request naming a relayed provider that is not registered and provisioned in Macus SHALL be refused with `provider_not_configured` before it reaches ExOS.
 
 #### Scenario: External agent requests Codex
 
@@ -27,23 +27,32 @@ The approval for an `agents.provision` plan SHALL show the program, the model an
 
 ### Requirement: Sign-in requests
 
-Macus SHALL show each `agents.sign_in_required` event in Waiting for you with the instance, program, account kind, code and expiry. Opening the sign-in SHALL open the verification URL in the owner's browser only when its host is on the program's allowlist, and SHALL be refused otherwise. The request SHALL clear when ExOS reports the account linked or the request expires. Macus SHALL NOT read, store or copy subscription tokens, and SHALL NOT copy the Mac's own credentials into an instance.
+Macus SHALL show each `agents.sign_in_required` event in Waiting for you with the slot, program, account label, holder and reason, with one action, Open terminal, which SHALL execute `agents.sign_in.start` and attach the instance terminal to the session it opens. Macus SHALL NOT parse, extract links from, display outside the terminal, or keep that session's content, and SHALL NOT read, store, forward or copy subscription credentials, sign-in links or codes. Macus SHALL NOT copy the Mac's own Codex or Claude credentials into an instance and SHALL NOT offer a Claude or ChatGPT sign-in of its own. The request SHALL clear when ExOS reports the account linked.
 
-#### Scenario: Owner signs in Codex
+#### Scenario: Owner signs in a slot
 
-- **WHEN** the owner chooses Open sign-in for a Codex request
-- **THEN** the OpenAI verification page opens in their browser with the code shown
+- **WHEN** the owner chooses Open terminal on "Sign in Codex · slot 1 (in codex-1)"
+- **THEN** the instance terminal shows Codex's own device-code login
 - **AND** the request clears when ExOS journals `agent_account_linked`.
 
-#### Scenario: Non-allowlisted link
+#### Scenario: Nothing kept
 
-- **WHEN** a sign-in request carries a URL whose host is not on the program's allowlist
-- **THEN** Macus refuses to open it and reports the refusal.
+- **WHEN** the owner runs `claude setup-token` in a sign-in session
+- **THEN** Macus's logs, access log and `/live` topics contain no part of its output.
 
-#### Scenario: Paste-code login
+#### Scenario: Reused slot
 
-- **WHEN** the program asks for a pasted code
-- **THEN** Open terminal opens the instance terminal on the login session.
+- **WHEN** an external agent provisions a second Codex agent after the first was revoked
+- **THEN** no sign-in request appears, because the new agent borrows the signed-in slot.
+
+### Requirement: Slots
+
+`macus agents slot create <program> [--label]` and `macus agents slot delete <slot>` SHALL execute `agents.slots.create` and `agents.slots.delete` as the owner, and the Models page SHALL list slots with program, label, holder, state and expiry.
+
+#### Scenario: Delete a held slot
+
+- **WHEN** the owner deletes a slot that an agent holds
+- **THEN** ExOS refuses and the CLI reports the holder.
 
 ### Requirement: Provisioned agents on the Agents graph
 
@@ -56,9 +65,9 @@ The Agents graph SHALL show each provisioned agent with its program, model or su
 
 ### Requirement: Revocation
 
-`macus agents revoke <instance>` SHALL execute `agents.revoke` as the owner, ending the instance agent's MCP access, model access and stored subscription sign-in.
+`macus agents revoke <instance>` SHALL execute `agents.revoke` as the owner, ending the instance agent's MCP access and model access and releasing its slot.
 
 #### Scenario: Revoke
 
 - **WHEN** the owner revokes `agents-sandbox/codex-1`
-- **THEN** its relay and MCP requests fail and its linked account is removed from the Models page.
+- **THEN** its relay and MCP requests fail and its slot shows as free on the Models page.
