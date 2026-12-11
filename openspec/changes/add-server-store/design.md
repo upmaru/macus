@@ -64,7 +64,7 @@ Each record type has its own event table (`bearer_token_events`, …) created by
 ### 6. Control socket
 
 - `STATE/server/control.sock`, created `0600` in the `0700` directory, HTTP/1.1 over a Unix socket. Each connection's peer UID (`getpeereid`) must equal the owner's, or it is closed without a response.
-- Routes under `/control`: tokens (issue, list, revoke), trust tokens (issue, list, revoke), agent clients (add, list, remove), model providers (`add-model-providers`), policy drafts (`add-policy-drafts`), and `GET /control/events` for a record's history. Responses never carry secrets except a newly issued token, once.
+- Routes under `/control`: tokens (issue, list, revoke, and the local CLI credential `macus start` prepares), trust tokens (issue, list, revoke), the Docker engine record (read), agent clients (add, list, remove), model providers (`add-model-providers`), policy drafts (`add-policy-drafts`), and `GET /control/events` for a record's history. Responses never carry secrets except a newly issued token, once.
 - The gateway's TCP listener never routes `/control`. The app never opens the socket; it runs its bundled `macus` for owner actions.
 - When the server is not running, the CLI says so and how to start it. `macus start` issues the tokens it needs after the server is up.
 

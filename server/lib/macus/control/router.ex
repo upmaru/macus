@@ -1,0 +1,310 @@
+defmodule Macus.Control.Router do
+  @moduledoc """
+  The `/control` routes of the owner's control socket (`Macus.Control`).
+  Every request acts as the owner actor; the peer UID check already ran.
+
+  Bodies and responses are JSON. Responses never carry a secret except a
+  newly issued token, once, in the issuing response (`"token"`). Errors are
+  `{"error": {"code": "...", "message": "..."}}` with a status that names
+  the kind: 400 invalid request, 404 not found, 409 conflict, 503 store
+  unavailable.
+
+      GET  /control/tokens                   bearer tokens
+      POST /control/tokens                   issue {principal, scopes, expires_at?}
+      POST /control/tokens/local             prepare the local CLI token {current}
+      POST /control/tokens/:id/revoke        revoke
+      GET  /control/trust-tokens             enrollment tokens
+      POST /control/trust-tokens             issue {name, addresses, server_fingerprint,
+                                                    expires_at, client_fingerprint?, scope?}
+      POST /control/trust-tokens/:id/revoke  revoke
+      GET  /control/docker                   the Docker engine record, or null
+      GET  /control/events?record=KIND&id=ID a record's events, oldest first
+
+  `KIND` is `bearer_token`, `trust_token`, `docker_engine` (ID `engine`) or
+  `setup_run`.
+  """
+
+  use Plug.Router
+
+  import Ecto.Query
+
+  alias Macus.Auth.Token
+  alias Macus.Docker.State
+  alias Macus.{Repo, Store}
+  alias Macus.Store.{BearerToken, BearerTokens, DockerEngine, SetupRun, TrustToken, TrustTokens}
+
+  plug :match
+
+  plug Plug.Parsers,
+    parsers: [:json],
+    pass: ["application/json"],
+    json_decoder: Jason,
+    length: 65_536
+
+  plug :dispatch
+
+  @impl true
+  def init(opts), do: opts
+
+  @impl true
+  def call(conn, %{store: store} = opts) do
+    conn |> put_private(:macus_store, store) |> super(opts)
+  rescue
+    error in Plug.Parsers.ParseError ->
+      _ = error
+      reply(conn, 400, error("invalid_request", "The request body is not JSON"))
+  end
+
+  get "/control/tokens" do
+    run(conn, fn _store ->
+      {:ok, 200, %{"tokens" => Enum.map(BearerTokens.list(), &BearerTokens.to_map/1)}}
+    end)
+  end
+
+  post "/control/tokens" do
+    params = conn.body_params
+
+    run(conn, fn store ->
+      with {:ok, expires_at} <- optional_time(params["expires_at"]),
+           {:ok, token, record} <-
+             BearerTokens.issue(store.uid, params["principal"], params["scopes"],
+               expires_at: expires_at
+             ) do
+        {:ok, 201, %{"token" => token, "record" => BearerTokens.to_map(record)}}
+      end
+    end)
+  end
+
+  post "/control/tokens/local" do
+    current =
+      with token when is_binary(token) <- conn.body_params["current"],
+           {:ok, id, secret} <- Token.parse(token) do
+        %{"id" => id, "verifier" => Token.verifier(secret)}
+      else
+        _ -> nil
+      end
+
+    run(conn, fn store ->
+      case BearerTokens.prepare_local(store.uid, current) do
+        {:ok, :kept} ->
+          {:ok, 200, %{"issued" => false}}
+
+        {:ok, {:issued, token, record}} ->
+          {:ok, 201,
+           %{"issued" => true, "token" => token, "record" => BearerTokens.to_map(record)}}
+
+        {:error, reason} ->
+          {:error, reason}
+      end
+    end)
+  end
+
+  post "/control/tokens/:id/revoke" do
+    run(conn, fn store ->
+      with {:ok, record, already} <- BearerTokens.revoke(store.uid, id) do
+        {:ok, 200, %{"record" => BearerTokens.to_map(record), "already_revoked" => already}}
+      end
+    end)
+  end
+
+  get "/control/trust-tokens" do
+    run(conn, fn _store ->
+      {:ok, 200, %{"tokens" => Enum.map(TrustTokens.list(), &TrustTokens.to_map/1)}}
+    end)
+  end
+
+  post "/control/trust-tokens" do
+    params = conn.body_params
+
+    run(conn, fn store ->
+      with {:ok, token, record} <- TrustTokens.issue(store.uid, params) do
+        {:ok, 201, %{"token" => token, "record" => TrustTokens.to_map(record)}}
+      end
+    end)
+  end
+
+  post "/control/trust-tokens/:id/revoke" do
+    run(conn, fn store ->
+      with {:ok, record, already} <- TrustTokens.revoke(store.uid, id) do
+        {:ok, 200, %{"record" => TrustTokens.to_map(record), "already_revoked" => already}}
+      end
+    end)
+  end
+
+  get "/control/docker" do
+    run(conn, fn _store ->
+      engine =
+        case State.engine() do
+          nil ->
+            nil
+
+          %DockerEngine{} = engine ->
+            engine
+            |> State.to_record()
+            |> Map.new(fn
+              {:compose_placements, placements} ->
+                {"compose_placements", Map.new(placements, fn {k, v} -> {k, to_string(v)} end)}
+
+              {key, value} ->
+                {to_string(key), value}
+            end)
+            |> Map.put("state", engine.current_state)
+        end
+
+      {:ok, 200, %{"engine" => engine}}
+    end)
+  end
+
+  get "/control/events" do
+    conn = fetch_query_params(conn)
+
+    run(conn, fn _store ->
+      with {:ok, schema, parent} <- record(conn.query_params["record"], conn.query_params["id"]) do
+        events =
+          from(e in schema,
+            where: field(e, ^parent.key) == ^parent.id,
+            order_by: e.id,
+            preload: :actor
+          )
+          |> Repo.all()
+          |> Enum.map(&event/1)
+
+        {:ok, 200, %{"events" => events}}
+      end
+    end)
+  end
+
+  match _ do
+    reply(conn, 404, error("not_found", "No control route #{conn.method} #{conn.request_path}"))
+  end
+
+  defp record(kind, id) when is_binary(id) do
+    case kind do
+      "bearer_token" -> parent(BearerToken, :token_id, id, :bearer_token_id)
+      "trust_token" -> parent(TrustToken, :token_id, id, :trust_token_id)
+      "docker_engine" -> parent(DockerEngine, :key, id, :docker_engine_id)
+      "setup_run" -> parent(SetupRun, :run_id, id, :setup_run_id)
+      _ -> {:error, :invalid_record}
+    end
+  end
+
+  defp record(_kind, _id), do: {:error, :invalid_record}
+
+  defp parent(schema, field, id, key) do
+    case Repo.get_by(schema, [{field, id}]) do
+      nil -> {:error, :not_found}
+      record -> {:ok, Module.concat(schema, Event), %{key: key, id: record.id}}
+    end
+  end
+
+  defp event(event) do
+    %{
+      "name" => event.name,
+      "domain" => event.domain,
+      "actor" => event.actor.key,
+      "at" => DateTime.to_iso8601(event.inserted_at),
+      "changes" => event.metadata.changes,
+      "comment" => event.metadata.comment,
+      "parameters" => event.metadata.parameters
+    }
+  end
+
+  defp optional_time(nil), do: {:ok, nil}
+
+  defp optional_time(value) when is_binary(value) do
+    case DateTime.from_iso8601(value) do
+      {:ok, at, _offset} -> {:ok, at}
+      _ -> {:error, :invalid_expiry}
+    end
+  end
+
+  defp optional_time(_value), do: {:error, :invalid_expiry}
+
+  defp run(conn, fun) do
+    store = conn.private.macus_store
+
+    result =
+      case Store.run(store.state, fn -> fun.(store) end) do
+        {:error, :store_unavailable} -> {:error, :store_unavailable}
+        other -> other
+      end
+
+    case result do
+      {:ok, status, body} -> reply(conn, status, body)
+      {:error, reason} -> failure(conn, reason)
+    end
+  end
+
+  defp failure(conn, reason) do
+    {status, code, message} = describe(reason)
+    reply(conn, status, error(code, message))
+  end
+
+  @doc false
+  def describe(:store_unavailable),
+    do: {503, "store_unavailable", "The server store (server/macus.db) is unavailable"}
+
+  def describe(:not_found), do: {404, "not_found", "No such record"}
+
+  def describe(:invalid_principal),
+    do:
+      {400, "invalid_request",
+       "A principal is 1-128 characters: letters, digits, '.', '_', '@' or '-', starting with a letter or digit"}
+
+  def describe(:reserved_principal),
+    do:
+      {400, "invalid_request",
+       "#{BearerTokens.local_principal()} is reserved for the credential macus start prepares; choose another principal"}
+
+  def describe(:invalid_scopes),
+    do:
+      {400, "invalid_request",
+       "Scopes must be distinct and from: #{Enum.join(Token.scopes(), ", ")}"}
+
+  def describe(:invalid_expiry),
+    do: {400, "invalid_request", "The expiry is not a valid future time in range"}
+
+  def describe(:invalid_name),
+    do:
+      {400, "invalid_request",
+       "A name is 1-128 characters: letters, digits, '.', '_', '@' or '-', starting with a letter or digit"}
+
+  def describe(:invalid_addresses),
+    do: {400, "invalid_request", "Give 1 to 8 distinct HOST:PORT addresses"}
+
+  def describe(:invalid_fingerprint),
+    do: {400, "invalid_request", "Certificate fingerprints are lowercase SHA-256 hex"}
+
+  def describe(:invalid_scope),
+    do: {400, "invalid_request", "A trust token scope is incus or docker"}
+
+  def describe(:unbound_docker_token),
+    do: {400, "invalid_request", "A docker trust token must be bound to a client certificate"}
+
+  def describe(:invalid_record),
+    do:
+      {400, "invalid_request",
+       "record is bearer_token, trust_token, docker_engine or setup_run, with an id"}
+
+  def describe(:too_many_tokens),
+    do: {409, "conflict", "The store holds the most tokens it allows; revoke some first"}
+
+  def describe({:not_issued, state}),
+    do: {409, "conflict", "The token is #{state} and can no longer be revoked"}
+
+  def describe(:state_changed),
+    do: {409, "conflict", "The record changed concurrently; retry"}
+
+  def describe(:invalid_transition),
+    do: {409, "conflict", "The record's state does not allow that"}
+
+  def describe(_reason), do: {500, "internal", "The control request failed"}
+
+  defp error(code, message), do: %{"error" => %{"code" => code, "message" => message}}
+
+  defp reply(conn, status, body) do
+    conn
+    |> put_resp_content_type("application/json")
+    |> send_resp(status, Jason.encode!(body))
+  end
+end

@@ -1,0 +1,248 @@
+defmodule Macus.ControlTest do
+  use ExUnit.Case, async: true
+
+  import Bitwise
+
+  alias Macus.{Configuration, Control}
+  alias Macus.TestSupport.{DexFixtures, StoreFixtures}
+
+  @server String.duplicate("a", 64)
+  @client String.duplicate("c", 64)
+
+  setup do
+    root = DexFixtures.private_root!()
+    on_exit(fn -> File.rm_rf!(root) end)
+    dir = Path.join(root, "state")
+    gateway = Path.join(dir, "server")
+    File.mkdir_p!(gateway)
+    for d <- [dir, gateway], do: File.chmod!(d, 0o700)
+    {:ok, state} = Configuration.new(dir)
+    uid = File.lstat!(gateway).uid
+    store = StoreFixtures.start!(state, uid)
+    %{state: state, uid: uid, store: store, path: Control.path(state)}
+  end
+
+  defp start_control!(store) do
+    [spec] = Control.child_specs(store)
+    start_supervised!(spec)
+  end
+
+  # One HTTP/1.1 exchange over the socket; {status, decoded body}.
+  defp request(path, method, target, body \\ nil) do
+    {:ok, socket} = :gen_tcp.connect({:local, path}, 0, [:binary, active: false])
+
+    payload = if body, do: Jason.encode!(body), else: ""
+
+    headers =
+      ["host: localhost", "connection: close", "content-length: #{byte_size(payload)}"] ++
+        if(body, do: ["content-type: application/json"], else: [])
+
+    :ok =
+      :gen_tcp.send(
+        socket,
+        "#{method} #{target} HTTP/1.1\r\n" <> Enum.join(headers, "\r\n") <> "\r\n\r\n" <> payload
+      )
+
+    response = receive_all(socket, "")
+    :gen_tcp.close(socket)
+
+    case response do
+      "" ->
+        :closed
+
+      response ->
+        [head, body] = String.split(response, "\r\n\r\n", parts: 2)
+        ["HTTP/1.1 " <> <<status::binary-size(3)>> <> _ | _] = String.split(head, "\r\n")
+        {String.to_integer(status), Jason.decode!(body)}
+    end
+  end
+
+  defp raw(path, bytes) do
+    {:ok, socket} = :gen_tcp.connect({:local, path}, 0, [:binary, active: false])
+    :ok = :gen_tcp.send(socket, bytes)
+    response = receive_all(socket, "")
+    :gen_tcp.close(socket)
+    response
+  end
+
+  defp receive_all(socket, acc) do
+    case :gen_tcp.recv(socket, 0, 5_000) do
+      {:ok, data} -> receive_all(socket, acc <> data)
+      {:error, :closed} -> acc
+    end
+  end
+
+  test "the socket is the owner's alone and lists an empty store", ctx do
+    start_control!(ctx.store)
+    assert %File.Stat{type: :other, uid: uid, mode: mode} = File.lstat!(ctx.path)
+    assert uid == ctx.uid
+    assert band(mode, 0o777) == 0o600
+
+    assert {200, %{"tokens" => []}} = request(ctx.path, "GET", "/control/tokens")
+    assert {200, %{"tokens" => []}} = request(ctx.path, "GET", "/control/trust-tokens")
+    assert {200, %{"engine" => nil}} = request(ctx.path, "GET", "/control/docker")
+  end
+
+  test "another user's connection is closed without a response", ctx do
+    # The listener believes the owner is someone else; this test process is that "other user".
+    start_control!(%{ctx.store | uid: ctx.uid + 1})
+    assert request(ctx.path, "GET", "/control/tokens") == :closed
+    assert raw(ctx.path, "GET /control/tokens HTTP/1.1\r\nhost: x\r\n\r\n") == ""
+  end
+
+  test "a bearer token's secret is returned only at issuance", ctx do
+    start_control!(ctx.store)
+
+    assert {201, %{"token" => "macus." <> _ = token, "record" => record}} =
+             request(ctx.path, "POST", "/control/tokens", %{
+               "principal" => "ci@host",
+               "scopes" => ["incus.read"]
+             })
+
+    {:ok, id, secret} = Macus.Auth.Token.parse(token)
+    assert record["id"] == id
+    refute Map.has_key?(record, "verifier")
+
+    {200, listing} = request(ctx.path, "GET", "/control/tokens")
+    assert [%{"id" => ^id, "state" => "active"}] = listing["tokens"]
+    encoded = Jason.encode!(listing)
+    refute encoded =~ secret
+    refute encoded =~ Macus.Auth.Token.verifier(secret)
+
+    assert {200, %{"record" => %{"state" => "revoked"}, "already_revoked" => false}} =
+             request(ctx.path, "POST", "/control/tokens/#{id}/revoke")
+
+    assert {200, %{"already_revoked" => true}} =
+             request(ctx.path, "POST", "/control/tokens/#{id}/revoke")
+
+    assert {200, %{"events" => events}} =
+             request(ctx.path, "GET", "/control/events?record=bearer_token&id=#{id}")
+
+    owner = Macus.Auth.owner_key(ctx.uid)
+
+    assert [
+             %{"name" => "issue", "actor" => ^owner},
+             %{"name" => "revoke", "actor" => ^owner, "changes" => changes}
+           ] = events
+
+    assert changes["current_state"] == %{"from" => "active", "to" => "revoked"}
+    refute Jason.encode!(events) =~ secret
+  end
+
+  test "the local CLI credential is kept while current and replaced otherwise", ctx do
+    start_control!(ctx.store)
+
+    assert {201, %{"issued" => true, "token" => token, "record" => first}} =
+             request(ctx.path, "POST", "/control/tokens/local", %{"current" => nil})
+
+    assert first["principal"] == "macus-local-cli"
+
+    assert {200, %{"issued" => false} = kept} =
+             request(ctx.path, "POST", "/control/tokens/local", %{"current" => token})
+
+    refute Map.has_key?(kept, "token")
+
+    assert {201, %{"issued" => true, "record" => second}} =
+             request(ctx.path, "POST", "/control/tokens/local", %{"current" => "garbage"})
+
+    {200, %{"tokens" => tokens}} = request(ctx.path, "GET", "/control/tokens")
+
+    assert Enum.map(tokens, &{&1["id"], &1["state"]}) == [
+             {first["id"], "revoked"},
+             {second["id"], "active"}
+           ]
+  end
+
+  test "trust tokens are issued once, listed without secrets and revoked", ctx do
+    start_control!(ctx.store)
+    expires = DateTime.utc_now() |> DateTime.add(3_600) |> DateTime.to_iso8601()
+
+    assert {201, %{"token" => token, "record" => record}} =
+             request(ctx.path, "POST", "/control/trust-tokens", %{
+               "name" => "laptop",
+               "addresses" => ["127.0.0.1:8443"],
+               "server_fingerprint" => @server,
+               "client_fingerprint" => @client,
+               "scope" => "docker",
+               "expires_at" => expires
+             })
+
+    %{"secret" => secret} = token |> Base.decode64!() |> Jason.decode!()
+    assert %{"scope" => "docker", "state" => "issued", "client_fingerprint" => @client} = record
+
+    {200, listing} = request(ctx.path, "GET", "/control/trust-tokens")
+    assert [%{"id" => id}] = listing["tokens"]
+    refute Jason.encode!(listing) =~ secret
+
+    assert {200, %{"record" => %{"state" => "revoked"}, "already_revoked" => false}} =
+             request(ctx.path, "POST", "/control/trust-tokens/#{id}/revoke")
+  end
+
+  test "invalid requests are named errors and change nothing", ctx do
+    start_control!(ctx.store)
+
+    for {method, target, body, status, code} <- [
+          {"POST", "/control/tokens",
+           %{"principal" => "bad principal", "scopes" => ["incus.read"]}, 400, "invalid_request"},
+          {"POST", "/control/tokens",
+           %{"principal" => "macus-local-cli", "scopes" => ["incus.read"]}, 400,
+           "invalid_request"},
+          {"POST", "/control/tokens", %{"principal" => "ci", "scopes" => ["admin"]}, 400,
+           "invalid_request"},
+          {"POST", "/control/tokens/0123456789abcdef/revoke", nil, 404, "not_found"},
+          {"POST", "/control/trust-tokens", %{"name" => "x"}, 400, "invalid_request"},
+          {"GET", "/control/events?record=widget&id=1", nil, 400, "invalid_request"},
+          {"GET", "/control/nothing", nil, 404, "not_found"},
+          {"GET", "/1.0", nil, 404, "not_found"}
+        ] do
+      assert {^status, %{"error" => %{"code" => ^code, "message" => message}}} =
+               request(ctx.path, method, target, body),
+             target
+
+      assert is_binary(message)
+    end
+
+    response =
+      raw(
+        ctx.path,
+        "POST /control/tokens HTTP/1.1\r\nhost: x\r\nconnection: close\r\ncontent-type: application/json\r\ncontent-length: 5\r\n\r\n{nope"
+      )
+
+    assert response =~ "HTTP/1.1 400"
+    assert {200, %{"tokens" => []}} = request(ctx.path, "GET", "/control/tokens")
+  end
+
+  test "without a running store requests are 503", ctx do
+    start_control!(ctx.store)
+    stop_supervised!({Macus.Repo, Configuration.gateway_dir(ctx.state)})
+
+    assert {503, %{"error" => %{"code" => "store_unavailable"}}} =
+             request(ctx.path, "GET", "/control/tokens")
+  end
+
+  test "a leftover socket is replaced, another file refuses, and stopping removes it", ctx do
+    {:ok, leftover} = :gen_tcp.listen(0, ifaddr: {:local, ctx.path})
+    :gen_tcp.close(leftover)
+    assert File.lstat!(ctx.path).type == :other
+
+    assert :ok = Control.preflight(ctx.store)
+    start_control!(ctx.store)
+    assert {200, _} = request(ctx.path, "GET", "/control/tokens")
+
+    stop_supervised!({Control, Configuration.gateway_dir(ctx.state)})
+    refute File.exists?(ctx.path)
+
+    File.write!(ctx.path, "")
+    assert {:error, {:control_path_taken, path, 0o644}} = Control.preflight(ctx.store)
+    assert path == ctx.path
+    assert Control.describe({:control_path_taken, path, 0o644}) =~ "not a socket of the owner"
+  end
+
+  test "a path too long for a Unix socket refuses start" do
+    long = Path.join("/private/tmp", String.duplicate("d", 100))
+    {:ok, state} = Configuration.new(long)
+
+    store = %Macus.Store{state: state, uid: 0, path: "", account: "owner"}
+    assert {:error, {:control_path_too_long, _}} = Control.preflight(store)
+  end
+end

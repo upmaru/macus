@@ -519,6 +519,10 @@ defmodule Macus.GatewayTest do
       assert repo < Enum.find_index(ids, &(&1 == MacusWeb.Endpoint))
       assert repo < Enum.find_index(ids, &(&1 == Macus.Gateway.Listener))
       assert Enum.find_index(ids, &(&1 == Macus.Store.registry())) < repo
+
+      control = Enum.find_index(ids, &match?({Macus.Control, _}, &1))
+      assert Enum.find_index(ids, &match?({Macus.Store.Boot, _}, &1)) < control
+      assert control < Enum.find_index(ids, &(&1 == Macus.Gateway.Listener))
     end
 
     test "nothing of the store starts without a served state" do
@@ -671,6 +675,17 @@ defmodule Macus.GatewayTest do
       assert response =~ ~r/\AHTTP\/1.1 200/
       assert response =~ ~s("auth":"untrusted")
       refute response =~ "Gateway identity is unavailable"
+    end
+
+    test "the gateway never routes /control", context do
+      gateway = serve!(context)
+
+      for path <- ["/control/tokens", "/control/trust-tokens", "/control/docker"] do
+        {:ok, socket} = tls(gateway.config.port, gateway.certificate.der)
+        response = get(socket, path)
+        assert response =~ ~r/\AHTTP\/1.1 404/, response
+        refute response =~ ~s("tokens")
+      end
     end
 
     test "the serving gateway advertises every configured native, listing, launch and copy extension",
