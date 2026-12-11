@@ -158,6 +158,23 @@ class HomebrewAcceptanceTests(unittest.TestCase):
                 self.assertNotIn("server/endpoint.json", report["retained"]["content"])
                 self.assertIn("client/servercerts/macus-brew.crt", report["retained"]["content"])
 
+    def test_owned_plists_match_the_standardized_state_path(self):
+        """macus records /private/tmp states as /tmp: those plists are this state's own."""
+        with tempfile.TemporaryDirectory(dir="/private/tmp") as directory:
+            state, client, labels = self.fixture(Path(directory))
+            self.assertTrue(str(state).startswith("/private/tmp/"))
+            recorded = acceptance.standardized(state)
+            self.assertEqual(recorded, str(state).removeprefix("/private"))
+            self.plist(state, labels[0], {"ProgramArguments": ["/brew/opt/macus/bin/macus", "serve",
+                                                               "--state-dir", recorded]})
+            self.plist(state, labels[1], {"ProgramArguments": ["/brew/opt/macus/libexec/macus/bin/macus", "start"],
+                                          "EnvironmentVariables": {"MACUS_STATE_DIR": recorded}})
+            for label in labels:
+                self.assertIsNotNone(acceptance.owned_plist(state, label))
+            self.plist(state, labels[1], {"EnvironmentVariables": {"MACUS_STATE_DIR": "/tmp/other/state"}})
+            with self.assertRaisesRegex(ValueError, "not this state"):
+                acceptance.owned_plist(state, labels[1])
+
     def test_stop_refuses_a_running_runtime_or_a_foreign_plist_before_unloading(self):
         with tempfile.TemporaryDirectory(dir="/private/tmp") as directory:
             state, client, labels = self.fixture(Path(directory))

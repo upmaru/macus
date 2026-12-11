@@ -413,14 +413,18 @@ def require_store(report, state, phase, first_marker=None, now=None):
     return importing
 
 
-def service_label(state):
-    # Foundation standardizes Darwin's /private/tmp and /private/var aliases.
+def standardized(state):
+    """The state path as macus records it: Foundation standardizes Darwin's /private/tmp and
+    /private/var aliases to /tmp and /var."""
     path = str(state)
     for alias in ("/private/tmp/", "/private/var/"):
         if path.startswith(alias):
-            path = path.removeprefix("/private")
-            break
-    return "com.upmaru.macus." + hashlib.sha256(path.encode()).hexdigest()[:12]
+            return path.removeprefix("/private")
+    return path
+
+
+def service_label(state):
+    return "com.upmaru.macus." + hashlib.sha256(standardized(state).encode()).hexdigest()[:12]
 
 
 def service_labels(state):
@@ -445,8 +449,10 @@ def owned_plist(state, label):
         return None
     data = plistlib.loads(path.read_bytes())
     arguments = data.get("ProgramArguments") or []
-    targets = (data.get("EnvironmentVariables") or {}).get("MACUS_STATE_DIR") == str(state) or (
-        "--state-dir" in arguments and str(state) in arguments)
+    # macus records the standardized path; a plist written by hand may name either spelling.
+    spellings = {str(state), standardized(state)}
+    targets = (data.get("EnvironmentVariables") or {}).get("MACUS_STATE_DIR") in spellings or (
+        "--state-dir" in arguments and any(spelling in arguments for spelling in spellings))
     if data.get("Label") != label or not targets:
         raise ValueError(f"Refusing a plist that is not this state's {label}")
     return path
