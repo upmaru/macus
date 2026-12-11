@@ -79,7 +79,7 @@ The relay stays a byte pipe. Assertions and digests are added by the server befo
 
 ### 3. Assertions
 
-For every forwarded request, the server signs an assertion with its gateway key and sends it in the `exos-assertion` header. The format, signature algorithm and replay window are defined by exOS in `add-routed-workload-providers`.
+For every forwarded request, the server signs an assertion with its gateway key and sends it in the `exos-assertion` header. The format, signature algorithm and replay window are defined by exOS in `define-gateway-assertions` (upmaru/exos#12).
 
 **What it binds:**
 - the principal and scopes;
@@ -181,6 +181,23 @@ Several requirements here supersede text in changes that are not yet archived, s
 | `add-container-dns` `container-dns` "Workload names" record sources and precedence | `exos-relay` "Host integration driven by exOS", `gateway-names` "Name precedence and shadowing" |
 
 `incus-transport` and `incus-client` are handled by deltas in this change. The `incus-client` capability is removed entirely.
+
+### 10. The server is the only exOS client
+
+**Who connects.** Only the Elixir server talks to exOS. It signs each request, calls the exOS REST routes and joins the exOS Channels, then serves the results on its own surfaces. The Swift daemon carries bytes between `exos.sock` and vsock 8446 and never parses them. Macus.app stays a client of the public gateway: it sees exOS data only through `/live`, and its own Channels client in `MacusAppCore` is unchanged. Opsmaru follows the same pattern from its own Elixir server.
+
+**REST: Mint over `exos.sock`.** The server already pins Mint and uses it over the daemon's Unix socket in `Macus.Runtime.Client`. The exOS client uses the same pattern: `Mint.HTTP.connect(:http, {:local, path}, 0, hostname: "macus.internal")`, so the router sees the exOS apex as the host. Mint gives the control this relay needs:
+- request bodies are streamed, so the server can hash a large body as it sends it and append the signed trailers;
+- every request runs on a connection the caller owns, with an explicit deadline;
+- nothing retries. A request that may have been sent is reported, never replayed.
+
+Req and Finch were rejected because their pools and retry defaults would have to be disabled to keep those guarantees, and they add dependencies.
+
+**Channels: a small Channels V2 client on `mint_web_socket`.** The server upgrades a Mint connection on `exos.sock` with `Mint.WebSocket` and speaks Phoenix Channels V2 JSON: join with a reply ref, the protocol heartbeat, leave, and reconnect with capped backoff, rejoining from the last delivered cursor in `?after=`. Each join carries its own assertion in the `JOIN` form that exOS defines. The client is the Elixir counterpart of the app's `ChannelClient`.
+
+Slipstream was considered and rejected: it connects only to a host and port taken from a URL, so it cannot reach `exos.sock`. Running exOS on a TCP port instead was rejected in decision 1.
+
+**One supervised connection per channel set.** A process under the server's supervisor owns the exOS socket and its joins, and fans events out to `/live` subscribers. When exOS restarts, the process rejoins and `/live` sends a fresh snapshot (task 2.2).
 
 ## Risks and trade-offs
 

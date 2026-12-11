@@ -20,7 +20,8 @@ The exOS side is `add-routed-workload-providers` in upmaru/exos, building on upm
 - [ ] 1.3 Spike: is the root CA key in the login Keychain reachable from the headless server launchd job? Can the job bind `127.0.0.1:443` and `[::1]:443` unprivileged on macOS 15 and 26? Record the results in the design.
 - [ ] 1.4 Server:
   - the gateway signing key and the `exos-assertion` signer;
-  - an `exos.sock` client that never retries a sent request;
+  - an `exos.sock` client on Mint (design decision 10) that never retries a sent request;
+  - a Phoenix Channels V2 client on `mint_web_socket` over `exos.sock`, with join replies, heartbeat, capped reconnect and rejoin from the last cursor;
   - removal of client-supplied `exos-*` headers and trailers;
   - inline body digests, and the `exos-body-sha256` and `exos-body-length` trailers on chunked streams.
 
@@ -44,7 +45,7 @@ The exOS side is `add-routed-workload-providers` in upmaru/exos, building on upm
   - `search` merges host operations with exOS `POST /catalog/search`, labelled by source;
   - `execute` forwards exOS operations to `POST /executions` and reports denial, `needs_approval` and failure truthfully;
   - host operations stay local.
-- [ ] 2.2 `/live` workload topics relay `workloads:{target}`, `workload:{target}:{project}/{name}` and `activity:{target}` with `workloads.read` assertions. On exOS restart, resubscribe and send a fresh snapshot.
+- [ ] 2.2 Using the 1.4 Channels client, `/live` workload topics relay `workloads:{target}`, `workload:{target}:{project}/{name}` and `activity:{target}` with `workloads.read` assertions. On exOS restart, resubscribe and send a fresh snapshot.
 - [ ] 2.3 Container DNS records from exOS channels instead of Incus.
 - [ ] 2.4 `exos_unavailable` tool errors, and search results that report exOS as unavailable.
 - [ ] 2.5 Fixture tests for every scenario in `exos-relay` "Workload operations through exOS" and "Live data from exOS Channels".
