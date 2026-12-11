@@ -14,8 +14,9 @@ defmodule Macus.Auth.Token do
   native client operations and are granted only when named explicitly; no
   other scope implies them.
 
-  `new/3` is pure. Writing records to the private store is the owner's
-  administration command (task 3.4).
+  `new/3` is pure. Records live in the server store
+  (`Macus.Store.BearerTokens`), where the owner issues them through the
+  control socket.
   """
 
   @scopes ~w(incus.read incus.write incus.exec incus.delete runtime.read runtime.write runtime.delete

@@ -23,6 +23,8 @@ defmodule Macus.Store.Actor do
 
   @system "system:macus"
 
+  @type t :: %__MODULE__{}
+
   schema "actors" do
     field(:kind, :string)
     field(:key, :string)

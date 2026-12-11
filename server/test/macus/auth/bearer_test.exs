@@ -79,23 +79,17 @@ defmodule Macus.Auth.BearerTest do
                Token.scopes()
     end
 
-    test "a store written by macus server token issue verifies", %{state: state} do
-      secret = String.duplicate("A", 43)
-      id = "e73c0aba13ed3243"
-      path = Bearer.path(%Macus.Configuration{state_dir: state})
+    test "a token issued through the store verifies", %{state: state, uid: uid} do
+      {:ok, config} = Macus.Configuration.new(state)
+      Macus.TestSupport.StoreFixtures.start!(config, uid)
 
-      # The exact shape the Swift command writes: sorted keys, explicit nulls, a newline.
-      File.write!(
-        path,
-        ~s({"schema_version":1,"tokens":[{"created_at":"2026-11-17T10:04:01Z","expires_at":null,) <>
-          ~s("id":"#{id}","principal":"ci@host","revoked_at":null,"scopes":["incus.read","incus.exec"],) <>
-          ~s("verifier":"#{Token.verifier(secret)}"}]}\n)
-      )
-
-      File.chmod!(path, 0o600)
+      {:ok, token, _record} =
+        Macus.Store.run(config, fn ->
+          Macus.Store.BearerTokens.issue(uid, "ci@host", ["incus.read", "incus.exec"])
+        end)
 
       assert {:ok, %{principal: "ci@host", scopes: ["incus.read", "incus.exec"]}} =
-               Bearer.verify("macus.#{id}.#{secret}")
+               Bearer.verify(token)
     end
 
     test "Macus scopes are distinct; native scopes are the library's and opt-in" do
@@ -177,57 +171,58 @@ defmodule Macus.Auth.BearerTest do
       end
     end
 
-    test "nothing verifies without a usable store", %{state: state, uid: uid} do
+    test "nothing verifies without a running store", %{state: state} do
       {token, record} = AuthFixtures.token!(["incus.read"])
 
-      # Missing store.
+      # No store for the state.
       assert Bearer.verify(token) == {:error, :invalid_token}
 
-      # Group- or world-readable store.
-      path = AuthFixtures.store!(state, [record], 0o644)
-      assert Bearer.load(path, uid) == {:error, :unsafe}
-      assert Bearer.verify(token) == {:error, :invalid_token}
-
-      # A symbolic link to an otherwise valid store.
-      real = Path.join(state, "real.json")
-      File.rename!(path, real)
-      File.chmod!(real, 0o600)
-      File.ln_s!(real, path)
-      assert Bearer.load(path, uid) == {:error, :unsafe}
-      assert Bearer.verify(token) == {:error, :invalid_token}
-      File.rm!(path)
-
-      # A gateway directory others can read.
       AuthFixtures.store!(state, [record])
-      File.chmod!(Path.dirname(path), 0o755)
-      assert Bearer.verify(token) == {:error, :invalid_token}
-      File.chmod!(Path.dirname(path), 0o700)
       assert {:ok, _} = Bearer.verify(token)
 
-      # Another owner.
-      assert Bearer.load(path, uid + 1) == {:error, :unsafe}
+      # A stopped store, even with the record cached.
+      stop_supervised!({Macus.Repo, Path.join(state, "server")})
+      assert Bearer.verify(token) == {:error, :invalid_token}
     end
 
-    test "a malformed store verifies nothing", %{state: state, uid: uid} do
+    test "a revocation applies to the next request despite the cache", %{state: state, uid: uid} do
       {token, record} = AuthFixtures.token!(["incus.read"])
-      path = AuthFixtures.store!(state, [record])
+      AuthFixtures.store!(state, [record])
+      {:ok, config} = Macus.Configuration.new(state)
 
-      for contents <- [
-            "not json",
-            ~s({"schema_version":2,"tokens":[]}),
-            ~s({"schema_version":1,"tokens":{}}),
-            Jason.encode!(%{"schema_version" => 1, "tokens" => [record, record]}),
-            Jason.encode!(%{"schema_version" => 1, "tokens" => [record, %{"id" => "x"}]}),
-            Jason.encode!(%{
-              "schema_version" => 1,
-              "tokens" => [%{record | "expires_at" => "tomorrow"}]
-            }),
-            String.duplicate(" ", 1_048_577)
-          ] do
-        File.write!(path, contents)
-        assert Bearer.load(path, uid) == {:error, :invalid_store}
-        assert Bearer.verify(token) == {:error, :invalid_token}
+      assert {:ok, _} = Bearer.verify(token)
+      assert {:ok, _} = Bearer.verify(token)
+
+      assert {:ok, _, false} =
+               Macus.Store.run(config, fn ->
+                 Macus.Store.BearerTokens.revoke(uid, record["id"])
+               end)
+
+      assert Bearer.verify(token) == {:error, :invalid_token}
+    end
+
+    test "verification records last use at most once a minute", %{state: state} do
+      {token, record} = AuthFixtures.token!(["incus.read"])
+      AuthFixtures.store!(state, [record])
+      {:ok, config} = Macus.Configuration.new(state)
+
+      last_used = fn ->
+        Macus.Store.run(config, fn -> Macus.Store.BearerTokens.get(record["id"]) end).last_used_at
       end
+
+      assert last_used.() == nil
+      assert {:ok, _} = Bearer.verify(token)
+      assert %DateTime{} = first = last_used.()
+
+      # Cleared behind the server's back, the next verifications within the
+      # minute do not write again.
+      Macus.Store.run(config, fn ->
+        Macus.Repo.update_all(Macus.Store.BearerToken, set: [last_used_at: nil])
+      end)
+
+      assert {:ok, _} = Bearer.verify(token)
+      assert last_used.() == nil
+      assert DateTime.compare(first, DateTime.utc_now()) != :gt
     end
 
     test "nothing verifies without a configured owner or state", %{state: state} do

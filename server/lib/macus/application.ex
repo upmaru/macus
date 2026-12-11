@@ -46,7 +46,8 @@ defmodule Macus.Application do
     [
       MacusWeb.Telemetry,
       {Phoenix.PubSub, name: Macus.PubSub},
-      {Registry, keys: :unique, name: Macus.Store.registry()}
+      {Registry, keys: :unique, name: Macus.Store.registry()},
+      Macus.Auth.Bearer
     ] ++
       store_children(store) ++
       access_log_children(gateway) ++

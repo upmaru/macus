@@ -835,8 +835,10 @@ defmodule Macus.Incus.Evidence do
     Enum.flat_map(term, &remote_calls/1)
   end
 
+  # Structs (such as an Ecto schema's literal metadata) are walked as plain
+  # maps; they need not be enumerable.
   defp remote_calls(term) when is_map(term) do
-    Enum.flat_map(term, fn {_key, value} -> remote_calls(value) end)
+    term |> Map.to_list() |> Enum.flat_map(fn {_key, value} -> remote_calls(value) end)
   end
 
   defp remote_calls(_term), do: []
