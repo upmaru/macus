@@ -426,7 +426,13 @@ private final class StartContext: @unchecked Sendable {
   }
 
   private func serverServing(_ paths: RuntimePaths) async throws -> Bool {
-    guard try await localCredentialPrepared(paths) else { return false }
+    if try await !localCredentialPrepared(paths) {
+      // No control socket answers (a server from before the store): probe with a credential an
+      // earlier start prepared, as before. A store server opens its control socket before the
+      // gateway, so it prepares the credential first.
+      let store = BearerTokenStore(stateDirectory: paths.directory)
+      guard BearerTokenStore.readLocalToken(store.localCredentialFile) != nil else { return false }
+    }
     let remaining = try budget.remainingSeconds(at: dependencies.now())
     return try await dependencies.server.serving(
       stateDirectory: paths.directory, timeout: min(remaining, 5))
