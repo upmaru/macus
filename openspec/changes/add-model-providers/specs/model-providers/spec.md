@@ -64,7 +64,7 @@ Macus SHALL let the owner set per-agent daily and total budgets and an overall d
 
 ### Requirement: Local model bridge
 
-The Swift runtime SHALL listen on guest-to-host vsock port 8447 and SHALL forward a connection only to the base URL of the `local` provider named in its path, through the flow-controlled relay. A `local` provider's URL SHALL resolve, when added and on every connection, to a loopback address or an address on the Mac's local network (private IPv4, IPv6 unique-local or link-local). Connections naming no registered `local` provider, or resolving to any other address, SHALL be closed without forwarding. Macus SHALL hold at most the provider's `max_concurrency` connections open to it and close extras with `provider_busy`.
+The Swift runtime SHALL listen on guest-to-host vsock port 8447 and SHALL forward a connection only to the base URL of the `local` provider named in its path, through the flow-controlled relay. A `local` provider's URL SHALL resolve, when added and on every connection, to a loopback address or an address on the Mac's local network (private IPv4, IPv6 unique-local or link-local). Connections naming no registered `local` provider, or resolving to any other address, SHALL be closed without forwarding. Macus SHALL hold at most the provider's `max_concurrency` connections open to it and close extras with `provider_busy`. With `--check`, `macus models add` SHALL also request the server's model list before saving and SHALL save nothing if the server does not answer or does not list every named model (`model_not_served`).
 
 #### Scenario: Ollama on the Mac
 
@@ -75,6 +75,11 @@ The Swift runtime SHALL listen on guest-to-host vsock port 8447 and SHALL forwar
 
 - **WHEN** the owner adds `local-spark` at `http://spark.local:8000/v1` serving `qwen4-35b-a3b` with `--max-concurrency 2` and the agent gateway forwards `/llm/local-spark/`
 - **THEN** Macus resolves `spark.local` to its private address and forwards the request.
+
+#### Scenario: Check before saving
+
+- **WHEN** the owner adds `local-spark` with `--check` and the server lists no `qwen4-35b-a3b`
+- **THEN** `macus models add` fails with `model_not_served` and no provider is registered.
 
 #### Scenario: Name pointing at the internet
 

@@ -18,7 +18,7 @@ An external agent working through Macus `/mcp` sometimes wants a helper that liv
 
 ## First release
 
-Delegation to pi is the first release: `add-model-providers`, `add-batch-execute`, delegation through MCP, the delegation skill, the plan sheet, and pi on the Agents graph. Codex and Claude Code agents, sign-in requests and slots follow with the matching ExOS work (upmaru/exos#13, `add-agent-delegation` decision 7). Design decision 9 lists the tasks.
+Delegation to pi is the first release: `add-model-providers`, `add-batch-execute`, `add-first-run-onboarding` (setup and agent connection from the app), delegation through MCP, the delegation skill, the plan sheet, and pi on the Agents graph. Codex and Claude Code agents, sign-in requests and slots follow with the matching ExOS work (upmaru/exos#13, `add-agent-delegation` decision 7). Design decision 9 lists the tasks.
 
 ## Capabilities
 

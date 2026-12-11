@@ -22,3 +22,4 @@ All of this change is in the first release (`add-agent-provisioning`, design dec
 
 - [ ] 4.1 Add the vsock 8447 listener in `Sources/Macus/Virtualization` with the loopback-or-local-network rule, resolution on every connection and `max_concurrency`. Verification: unit tests for public, rebinding and unregistered targets and for `provider_busy`.
 - [ ] 4.2 On isolated appliance state, run pi in an instance against a model server on the local network, against one on the Mac and against a relayed provider. Verification: hardware acceptance record with spend shown on the Models page.
+- [ ] 4.3 Add `--check` to `macus models add` for `local` providers. Verification: tests for an unreachable server, a missing model and a public address, each saving nothing.
