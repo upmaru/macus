@@ -7,7 +7,8 @@ defmodule Macus.Store.Migrations do
   """
 
   @migrations [
-    {20_261_211_000_001, Macus.Store.Migrations.CreateStoreInfo}
+    {20_261_211_000_001, Macus.Store.Migrations.CreateStoreInfo},
+    {20_261_211_000_002, Macus.Store.Migrations.CreateActors}
   ]
 
   @doc "Every migration this build knows."
