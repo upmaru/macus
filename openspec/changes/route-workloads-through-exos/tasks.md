@@ -19,12 +19,12 @@ The exOS side is `add-routed-workload-providers` in upmaru/exos, building on upm
   Fixture-guest tests for stalled streams, half-close and an old appliance.
 - [ ] 1.3 Spike: is the root CA key in the login Keychain reachable from the headless server launchd job? Can the job bind `127.0.0.1:443` and `[::1]:443` unprivileged on macOS 15 and 26? Record the results in the design.
 - [ ] 1.4 Server:
-  - the gateway signing key and the `exos-assertion` signer;
+  - the gateway signing key and signer conforming to `gateway-assertions`, tested against ExOS's shared vectors,
   - an `exos.sock` client on Mint (design decision 10) that never retries a sent request;
   - a Phoenix Channels V2 client on `mint_web_socket` over `exos.sock`, with join replies, heartbeat, capped reconnect and rejoin from the last cursor;
   - removal of client-supplied `exos-*` headers and trailers;
   - the canonical host for each API (`incus.<domain>`, `docker.<domain>`) signed and sent whatever the entry point;
-  - inline body digests, and the `exos-body-sha256` and `exos-body-length` trailers on chunked streams.
+  - inline body digests and signed trailers for chunked streams under `gateway-assertions`.
 
   Tests with a fixture router that verifies assertions and trailers and rejects forged and expired ones.
 - [ ] 1.5 Server:

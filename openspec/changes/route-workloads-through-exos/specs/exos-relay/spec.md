@@ -74,13 +74,8 @@ Once the switchover is complete, Macus SHALL have no path to Incus or a Docker e
 ### Requirement: Signed request assertions
 
 Macus SHALL authenticate every caller before any byte reaches `exos.sock`.
-- It SHALL attach an `exos-assertion` header signed with its gateway key to every request it sends. The assertion SHALL bind:
-  - the principal and the scopes Macus grants it (`incus.native`, `docker.engine`, `workloads.read` and the exOS operation scopes);
-  - the target, method, host and path with query;
-  - a digest of the forwarded headers and the declared body length;
-  - a deadline of at most the caller's remaining budget;
-  - a unique ID.
-- Macus SHALL remove any `exos-assertion`, `exos-body-sha256` and `exos-body-length` headers or trailers a client sent.
+- Macus SHALL sign each request and channel join under [`gateway-assertions`](https://github.com/upmaru/exos/blob/1d98bd03672414f60565202e32fd5b4c78c03cba/openspec/changes/define-gateway-assertions/specs/gateway-assertions/spec.md). Its admission deadline SHALL stay within the caller's remaining budget.
+- Macus SHALL remove all client-supplied `exos-*` headers and trailers before signing.
 - The host Macus signs and sends SHALL be the canonical name of the API the request belongs to, whichever entry point the client used: `incus.<domain>` for native Incus and `docker.<domain>` for Docker, whether the request came on a control name, the gateway port or the Mac Unix socket. Macus SHALL replace the client's `Host` with that name before relaying, so the signed host and the exOS router's choice always agree.
 - The gateway public key SHALL be written into the appliance seed, and the private key SHALL stay owner-private on the Mac.
 - For an upgrade, the assertion SHALL cover the handshake request. Afterwards the stream's lifetime SHALL be bounded by revocation, not by the deadline.
@@ -139,7 +134,7 @@ Macus SHALL keep no Incus or Docker client trust store. Enrollment tokens and ce
 
 Macus MUST NOT buffer a whole request body before forwarding it.
 - A body that fits within the inline bound SHALL have its digest bound in the assertion.
-- A larger or streamed body SHALL be forwarded with chunked framing as it arrives, with a SHA-256 computed in flight. Macus SHALL then send the `exos-body-sha256` and `exos-body-length` trailers, signed under the assertion's unique ID.
+- A larger or streamed body SHALL be forwarded with chunked framing as it arrives, with a SHA-256 computed in flight. Macus SHALL then send the signed trailers defined by `gateway-assertions`.
 - A client body that ends early, exceeds its declared length or is interrupted SHALL end the upstream stream without valid trailers.
 - exOS and its providers SHALL stage such a body and commit it only when the trailers verify and match. A mismatch SHALL leave no change behind.
 

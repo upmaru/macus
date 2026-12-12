@@ -79,13 +79,7 @@ The relay stays a byte pipe. Assertions and digests are added by the server befo
 
 ### 3. Assertions
 
-For every forwarded request, the server signs an assertion with its gateway key and sends it in the `exos-assertion` header. The format, signature algorithm and replay window are defined by exOS in `define-gateway-assertions` (upmaru/exos#12).
-
-**What it binds:**
-- the principal and scopes;
-- the target, method, host and path with query;
-- the forwarded-headers digest and the declared length;
-- a deadline and a unique ID.
+For every forwarded request the server signs under [`gateway-assertions`](https://github.com/upmaru/exos/blob/1d98bd03672414f60565202e32fd5b4c78c03cba/openspec/changes/define-gateway-assertions/specs/gateway-assertions/spec.md) (upmaru/exos#12). The same contract governs channel joins, key rotation and body integrity.
 
 **Scope mapping:**
 
@@ -96,15 +90,15 @@ For every forwarded request, the server signs an assertion with its gateway key 
 | `/live` subscriber | `workloads.read` |
 | MCP caller | the operation scopes its bearer credential holds |
 
-**Key distribution.** The public key reaches exOS through the appliance seed. The private key stays owner-private on the Mac. Rotation is an open question.
+**Key distribution.** The public key reaches exOS through the appliance seed. The private key stays owner-private on the Mac. Rotate keys with an overlapping seed as defined by `gateway-assertions`.
 
 **Client trust moves to exOS.** Macus requests a client certificate, proves possession through the TLS handshake and forwards the fingerprint, and exOS decides. That removes `Macus.Proxy.Trust` and enrollment. The migration and image-copy server-peer rules in `server-gateway` move with them, because only the Incus gateway can check those secrets against pending operations.
 
 ### 4. Large bodies
 
-**Inline bodies.** A body within the inline bound, a few MiB at most and fixed in implementation, has its digest bound in the assertion.
+**Inline bodies.** Macus binds the exact bytes within the inline limit defined by `gateway-assertions`.
 
-**Larger bodies.** Macus forwards a larger or streamed body with chunked framing as it arrives and hashes it in flight. It then appends the `exos-body-sha256` and `exos-body-length` trailers, signed under the assertion's unique ID. It never holds more than the relay window.
+**Larger bodies.** Macus forwards a larger or streamed body with chunked framing as it arrives and hashes it in flight. It then appends the signed trailers defined by `gateway-assertions`. It never holds more than the relay window.
 
 **Commit on match.** Providers stage the body and commit only when the trailers verify. A broken or short body leaves nothing behind.
 
@@ -236,7 +230,6 @@ Host results go first because they are few and always available, and an agent as
 
 ## Open questions
 
-- **Gateway key rotation.** Is the next key handed to exOS through a route authenticated by the current key, or through a new seed at upgrade?
 - **Approvals.** How does the owner approve a pending exOS execution: CLI, the native app, or both? And what happens while the app is closed?
 - **Leaf certificate type.** Should control-name leaves be ECDSA P-256, for TEALS compatibility with Docker clients, or match the gateway's P-384?
 - **Root CA storage.** Is the root CA key in the login Keychain reachable from the headless server job on every supported macOS version, or does the owner-only file become the default?

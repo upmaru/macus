@@ -33,13 +33,10 @@ The owner decided on 2026-12-11 that Macus authenticates and exOS executes. Macu
 - Runtime upgrade still compares the Incus inventory before and after. It reads the names from a read-only endpoint on the guest helper instead of an Incus bridge.
 
 **Signed request assertions.**
-- Macus authenticates each caller and signs a per-request assertion in the `exos-assertion` header with its gateway key. The assertion carries:
-  - the principal, scopes, target, method, host and path;
-  - a headers digest and the declared length;
-  - a deadline and a unique ID.
+- Macus authenticates each caller and signs each forwarded request under [`gateway-assertions`](https://github.com/upmaru/exos/blob/1d98bd03672414f60565202e32fd5b4c78c03cba/openspec/changes/define-gateway-assertions/specs/gateway-assertions/spec.md).
 - The public key goes into the appliance seed.
 - For the native Incus and Docker names, the assertion also carries the TLS client certificate's fingerprint. exOS then decides trust and enrollment, and Macus keeps no Incus or Docker trust store.
-- Large bodies stream without buffering. Macus hashes them as they pass and sends `exos-body-sha256` and `exos-body-length` as signed HTTP trailers. exOS and its providers commit only on a match.
+- Large bodies stream without buffering. Macus hashes them as they pass and sends the signed trailers defined by `gateway-assertions`. exOS and its providers commit only on a match.
 
 **Names and certificates.**
 - One loopback listener on `:443` routes connections by SNI.
