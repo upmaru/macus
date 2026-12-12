@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// What the graph's line styles mean. In the toolbar it takes the toolbar's own glass.
+/// What the graph's line styles mean, in a glass capsule as tall as the zoom controls.
 private struct Legend: View {
   let items: [(String, Relationship.Kind)]
   var body: some View {
@@ -17,9 +17,13 @@ private struct Legend: View {
           Text(items[index].0).font(.caption)
         }
       }
-    }.fixedSize().padding(.horizontal, 8)
+    }.fixedSize().padding(.horizontal, 12).frame(height: 32).glassEffect(.regular, in: .capsule)
   }
 }
+
+/// How far graph controls sit from the window's edges: the zoom controls' inset. They float in
+/// the toolbar's row rather than being toolbar items, which the row would centre 8pt from the top.
+private let graphInset: CGFloat = 16
 
 /// What the Network page shows about a selected node.
 package struct NodeDetails {
@@ -61,25 +65,18 @@ package struct NetworkMap: View {
   package var body: some View {
     let projects = ProjectOrder.sorted(map.items.compactMap(\.project))
     let visible = map.filtered(project: project)
-    // The canvas runs under the toolbar, so its glass shows the graph behind it.
+    // The canvas runs to the top of the window.
     Color.clear.background {
       RelationshipCanvas(visible, agents: false, selection: $selection).id(project)
         .ignoresSafeArea(.container, edges: .top)
     }
-    // The project filter and the legend sit in the toolbar row, above the graph.
-    .toolbar {
-      if !projects.isEmpty {
-        ToolbarItem(placement: .navigation) {
-          Picker("Project", selection: $project) {
-            Text("All projects").tag(nil as String?)
-            ForEach(projects, id: \.self) { Text($0).tag(Optional($0)) }
-          }.pickerStyle(.segmented).labelsHidden().fixedSize()
-        }
-      }
-      ToolbarSpacer(.flexible)
-      ToolbarItem {
+    // The project filter and the legend float at the top, inset like the zoom controls.
+    .overlay(alignment: .top) {
+      HStack(alignment: .top) {
+        if !projects.isEmpty { filter(projects) }
+        Spacer(minLength: 12)
         Legend(items: [("Running", .network), ("Stopped", .stopped), ("Web route", .route)])
-      }
+      }.padding(graphInset).ignoresSafeArea(.container, edges: .top)
     }
     .overlay(alignment: .bottomLeading) {
       if let node = visible.items.first(where: { $0.id == selection }) {
@@ -91,6 +88,30 @@ package struct NetworkMap: View {
     .onChange(of: projects) { _, list in
       if let project, !list.contains(project) { self.project = nil }
     }
+  }
+
+  private func filter(_ projects: [String]) -> some View {
+    ViewThatFits(in: .horizontal) {
+      HStack(spacing: 0) {
+        ForEach([nil] + projects.map(Optional.some), id: \.self) { item in
+          Button {
+            project = item
+          } label: {
+            Text(item ?? "All projects").font(
+              .callout.weight(project == item ? .semibold : .regular)
+            )
+            .padding(.horizontal, 11).frame(height: 26)
+            .background {
+              if project == item { Capsule().fill(.primary.opacity(0.12)) }
+            }.contentShape(.capsule)
+          }.buttonStyle(.plain).accessibilityAddTraits(project == item ? .isSelected : [])
+        }
+      }.fixedSize()
+      Picker("Project", selection: $project) {
+        Text("All projects").tag(nil as String?)
+        ForEach(projects, id: \.self) { Text($0).tag(Optional($0)) }
+      }.labelsHidden().pickerStyle(.menu).fixedSize()
+    }.padding(3).glassEffect(.regular, in: .capsule)
   }
 
   private func panel(_ node: MapItem) -> some View {
@@ -163,7 +184,7 @@ package struct AgentMap<Inspector: View>: View {
   }
 
   package var body: some View {
-    // The canvas runs under the toolbar, so its glass shows the graph behind it.
+    // The canvas runs to the top of the window.
     Color.clear.background {
       RelationshipCanvas(
         map, agents: true,
@@ -172,14 +193,29 @@ package struct AgentMap<Inspector: View>: View {
       )
       .ignoresSafeArea(.container, edges: .top)
     }
-    // The legend sits in the toolbar row, above the graph.
-    .toolbar {
-      ToolbarItem(placement: .navigation) {
-        Legend(items: [
-          ("Running", .running), ("Waiting for you", .waiting), ("Refused by ExOS", .refused),
-          ("Idle or read", .idle), ("Delegated task", .delegated),
-        ])
-      }
+    // The legend floats at the top, inset like the zoom controls.
+    .overlay(alignment: .top) {
+      HStack(alignment: .top) {
+        ViewThatFits(in: .horizontal) {
+          Legend(items: [
+            ("Running", .running), ("Waiting for you", .waiting), ("Refused by ExOS", .refused),
+            ("Idle or read", .idle), ("Delegated task", .delegated),
+          ])
+          Legend(items: [
+            ("Running", .running), ("Waiting", .waiting), ("Refused", .refused),
+            ("Delegated", .delegated),
+          ])
+        }
+        Spacer(minLength: 12)
+        if !shown {
+          Button {
+            shown = true
+          } label: {
+            Image(systemName: "sidebar.trailing").frame(width: 32, height: 32)
+          }.buttonStyle(.plain).glassEffect(.regular.interactive(), in: .circle)
+            .help("Show activity").accessibilityLabel("Show Activity")
+        }
+      }.padding(graphInset).ignoresSafeArea(.container, edges: .top)
     }
     .overlay(alignment: .bottomLeading) {
       if let note {
@@ -190,14 +226,6 @@ package struct AgentMap<Inspector: View>: View {
     // A native inspector runs the full height of the window, beside the canvas.
     .inspector(isPresented: $shown) {
       panel.inspectorColumnWidth(min: 290, ideal: 340, max: 460)
-    }
-    .toolbar {
-      if !shown {
-        ToolbarItem {
-          Button("Show Activity", systemImage: "sidebar.trailing") { shown = true }
-            .help("Show activity")
-        }
-      }
     }
     .onChange(of: selection) { _, value in if value != nil { shown = true } }
     .toolbar(removing: .title)
