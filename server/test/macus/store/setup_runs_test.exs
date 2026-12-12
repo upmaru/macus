@@ -63,6 +63,10 @@ defmodule Macus.Store.SetupRunsTest do
       line("second", "2026-12-02T10:00:00Z", "image", "running"),
       "not json",
       %{run: "second", at: "yesterday", status: "ready"},
+      # A time that is not a string is a malformed line, never an exception.
+      %{run: "second", at: nil, status: "ready"},
+      %{run: "second", at: 1_765_000_000, status: "ready"},
+      %{run: "second", at: ["2026-12-02T10:30:00Z"], status: "ready"},
       line("third", "2026-12-03T10:00:00Z", "image", "running"),
       line("third", "2026-12-03T10:20:00Z", "ready", "ready"),
       line("fourth", "2026-12-04T10:00:00Z", "image", "running")

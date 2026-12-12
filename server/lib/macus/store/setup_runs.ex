@@ -59,7 +59,8 @@ defmodule Macus.Store.SetupRuns do
 
   defp line(text) do
     with {:ok, %{"run" => run, "at" => at, "status" => status} = entry}
-         when is_binary(run) and byte_size(run) in 1..128 and is_binary(status) <-
+         when is_binary(run) and byte_size(run) in 1..128 and is_binary(at) and
+                is_binary(status) <-
            Jason.decode(text),
          {:ok, at, 0} <- DateTime.from_iso8601(at) do
       step = entry["step"]
