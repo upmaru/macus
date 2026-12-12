@@ -15,6 +15,7 @@ enum ReviewPanel: String, CaseIterable, Identifiable {
 }
 
 struct ReviewWorkspace: View {
+  let commands: ReviewCommands
   @State private var page: Destination? = .overview
   @State private var instance: InstanceRow?
   @State private var tab: InstanceTab = .summary
@@ -36,19 +37,6 @@ struct ReviewWorkspace: View {
         if page == .overview {
           ToolbarItem { Button("Check Again", systemImage: "arrow.clockwise") {} }
         }
-        ToolbarItem {
-          Menu("Design review", systemImage: "rectangle.stack") {
-            ForEach(ReviewPanel.allCases) { item in Button(item.rawValue) { show(item) } }
-            Divider()
-            Button("Reset examples") {
-              approved = nil
-              enrolled = nil
-              instance = nil
-              shellOpen = true
-              rules = Examples.rules
-            }
-          }.help("Design review · Onboarding and sheets")
-        }
       }
     }
     .overlay {
@@ -59,6 +47,18 @@ struct ReviewWorkspace: View {
     .sheet(item: $panel) { item in sheet(item) }
     .onChange(of: page) { _, destination in if destination != .instances { instance = nil } }
     .onAppear(perform: review)
+    .onChange(of: commands.panel) { _, item in
+      guard let item else { return }
+      show(item)
+      commands.panel = nil
+    }
+    .onChange(of: commands.resets) {
+      approved = nil
+      enrolled = nil
+      instance = nil
+      shellOpen = true
+      rules = Examples.rules
+    }
   }
 
   private var waiting: [WaitingItem] {

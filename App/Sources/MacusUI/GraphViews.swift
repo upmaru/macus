@@ -1,5 +1,6 @@
 import SwiftUI
 
+/// What the graph's line styles mean. In the toolbar it takes the toolbar's own glass.
 private struct Legend: View {
   let items: [(String, Relationship.Kind)]
   var body: some View {
@@ -16,7 +17,7 @@ private struct Legend: View {
           Text(items[index].0).font(.caption)
         }
       }
-    }.fixedSize().padding(.horizontal, 12).padding(.vertical, 7).glassEffect(.regular, in: .capsule)
+    }.fixedSize().padding(.horizontal, 8)
   }
 }
 
@@ -65,37 +66,20 @@ package struct NetworkMap: View {
       RelationshipCanvas(visible, agents: false, selection: $selection).id(project)
         .ignoresSafeArea(.container, edges: .top)
     }
-    .overlay(alignment: .top) {
-      HStack(alignment: .top) {
-        if !projects.isEmpty {
-          ViewThatFits(in: .horizontal) {
-            HStack(spacing: 2) {
-              ForEach([nil] + projects.map(Optional.some), id: \.self) { item in
-                Button {
-                  project = item
-                } label: {
-                  Text(item ?? "All projects").font(
-                    .callout.weight(project == item ? .semibold : .regular)
-                  )
-                  .padding(.horizontal, 11).frame(height: 26)
-                  .background {
-                    if project == item {
-                      Capsule().fill(.background).shadow(
-                        color: .black.opacity(0.12), radius: 1.5, y: 1)
-                    }
-                  }.contentShape(.capsule)
-                }.buttonStyle(.plain).accessibilityAddTraits(project == item ? .isSelected : [])
-              }
-            }.fixedSize()
-            Picker("Project", selection: $project) {
-              Text("All projects").tag(nil as String?)
-              ForEach(projects, id: \.self) { Text($0).tag(Optional($0)) }
-            }.labelsHidden().pickerStyle(.menu).fixedSize()
-          }.padding(3).glassEffect(.regular, in: .capsule)
+    // The project filter and the legend sit in the toolbar row, above the graph.
+    .toolbar {
+      if !projects.isEmpty {
+        ToolbarItem(placement: .navigation) {
+          Picker("Project", selection: $project) {
+            Text("All projects").tag(nil as String?)
+            ForEach(projects, id: \.self) { Text($0).tag(Optional($0)) }
+          }.pickerStyle(.segmented).labelsHidden().fixedSize()
         }
-        Spacer()
+      }
+      ToolbarSpacer(.flexible)
+      ToolbarItem {
         Legend(items: [("Running", .network), ("Stopped", .stopped), ("Web route", .route)])
-      }.padding(16)
+      }
     }
     .overlay(alignment: .bottomLeading) {
       if let node = visible.items.first(where: { $0.id == selection }) {
@@ -188,17 +172,14 @@ package struct AgentMap<Inspector: View>: View {
       )
       .ignoresSafeArea(.container, edges: .top)
     }
-    .overlay(alignment: .topLeading) {
-      ViewThatFits {
+    // The legend sits in the toolbar row, above the graph.
+    .toolbar {
+      ToolbarItem(placement: .navigation) {
         Legend(items: [
           ("Running", .running), ("Waiting for you", .waiting), ("Refused by ExOS", .refused),
           ("Idle or read", .idle), ("Delegated task", .delegated),
         ])
-        Legend(items: [
-          ("Running", .running), ("Waiting", .waiting), ("Refused", .refused),
-          ("Delegated", .delegated),
-        ])
-      }.padding(16)
+      }
     }
     .overlay(alignment: .bottomLeading) {
       if let note {
