@@ -15,11 +15,10 @@ struct AccessView: View {
         "Access log unavailable", systemImage: "folder.badge.questionmark",
         description: Text(error.message))
     } else {
-      let source = history.live ? "Live" : "Saved history"
       let status =
-        "\(source) · \(history.records.count) records"
+        "\(history.records.count.formatted()) most recent · history from files"
         + (history.invalid > 0 ? " · \(history.invalid) unreadable" : "")
-      AccessTable(rows: rows(history), status: status)
+      AccessTable(rows: rows(history), status: status, live: history.live)
     }
   }
 
@@ -30,24 +29,27 @@ struct AccessView: View {
       let record = history.records[index]
       let transport = record.transport ?? "Unknown"
       if let loss = record.lossMarker {
-        rows.append(
-          RecordRow("loss:\(record.id)", [record.time, "", "", loss], category: transport))
+        rows.append(RecordRow(note: "loss:\(record.id)", loss, category: transport))
       }
       rows.append(
         RecordRow(record.id, category: transport) {
           let record = history.records[index]
-          let time = record.time.replacingOccurrences(of: "T", with: " ")
-          let caller = history.caller(record)
+          let time = record.time.split(separator: "T").last.map(String.init) ?? record.time
+          let refused = (record.status ?? 0) >= 400
           let outcome = [record.outcome, record.reason].compactMap { $0 }.joined(separator: " · ")
           let bytes = [record.requestBytes, record.responseBytes].map { count in
-            count.map { "\($0) B" } ?? "—"
+            count.map { $0.formatted(.byteCount(style: .file)) } ?? "—"
           }.joined(separator: " / ")
           return [
-            time, transport == "docker" ? caller : "\(caller) · \(transport)", record.method ?? "—",
-            record.route ?? "—",
-            record.status.map(String.init) ?? "—", outcome,
-            record.durationMS.map { "\($0) ms" } ?? "—",
-            bytes,
+            RecordCell(time, mono: true),
+            RecordCell(history.caller(record), detail: transport),
+            RecordCell(record.method ?? "—", mono: true),
+            RecordCell(record.route ?? "—", mono: true),
+            RecordCell(
+              record.status.map(String.init) ?? "—", mono: true, tone: refused ? .red : nil),
+            RecordCell(outcome.isEmpty ? "—" : outcome, tone: refused ? .red : nil),
+            RecordCell(record.durationMS.map { "\($0) ms" } ?? "—"),
+            RecordCell(bytes),
           ]
         })
     }

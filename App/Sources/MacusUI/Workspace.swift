@@ -1,3 +1,4 @@
+import AppKit
 import SwiftUI
 
 package enum Destination: String, Identifiable, CaseIterable {
@@ -11,70 +12,153 @@ package enum Destination: String, Identifiable, CaseIterable {
   package var id: Self { self }
   package var symbol: String {
     switch self {
-    case .overview: "square.grid.2x2"
-    case .instances: "server.rack"
-    case .agents: "person.2"
-    case .network: "network"
-    case .policy: "lock.shield"
-    case .models: "cpu"
-    case .access: "list.bullet.rectangle"
+    case .overview: "gauge.with.dots.needle.33percent"
+    case .instances: "list.bullet.rectangle"
+    case .agents: "person.crop.rectangle.stack"
+    case .network: "point.3.connected.trianglepath.dotted"
+    case .policy: "shield"
+    case .models: "sparkles"
+    case .access: "list.bullet"
     }
   }
 }
 
 package enum WorkspaceStyle {
-  package static let gutter: CGFloat = 24
-  package static let spacing: CGFloat = 13
+  package static let gutter: CGFloat = 22
+  package static let spacing: CGFloat = 12
+  package static let radius: CGFloat = 11
   package static let canvas = Color(nsColor: .underPageBackgroundColor)
   package static let border = Color(nsColor: .separatorColor).opacity(0.6)
+  package static let band = Color.secondary.opacity(0.07)
+  package static let mono = Font.system(size: 12, design: .monospaced)
 }
 
-package struct Workspace<Detail: View, Requests: View>: View {
+/// Orders projects as the board does: `default` first, then the projects Macus manages, then the
+/// rest by name.
+package enum ProjectOrder {
+  package static func sorted(_ projects: some Sequence<String>) -> [String] {
+    Set(projects).sorted { rank($0) == rank($1) ? $0 < $1 : rank($0) < rank($1) }
+  }
+  private static func rank(_ project: String) -> Int {
+    project == "default" ? 0 : project.hasPrefix("macus-") ? 1 : 2
+  }
+}
+
+/// A request that waits for the owner, shown in the sidebar.
+package struct WaitingItem: Identifiable {
+  package let id: String
+  package let title: String
+  package let subtitle: String
+  /// The one-line form the menu bar shows.
+  package let line: String
+  package let action: () -> Void
+  package init(
+    _ title: String, _ subtitle: String, line: String? = nil, action: @escaping () -> Void
+  ) {
+    id = title + "\n" + subtitle
+    self.title = title
+    self.subtitle = subtitle
+    self.line = line ?? title
+    self.action = action
+  }
+}
+
+package struct Workspace<Detail: View>: View {
   @Binding var selection: Destination?
   let directory: String
   let connection: String
   let online: Bool
   let count: Int?
-  let requests: Requests
+  let waiting: [WaitingItem]
   let detail: Detail
 
   package init(
     selection: Binding<Destination?>, directory: String, connection: String, online: Bool,
-    agentCount: Int? = nil,
-    @ViewBuilder requests: () -> Requests, @ViewBuilder detail: () -> Detail
+    agentCount: Int? = nil, waiting: [WaitingItem] = [], @ViewBuilder detail: () -> Detail
   ) {
     _selection = selection
     self.directory = directory
     self.connection = connection
     self.online = online
     count = agentCount
-    self.requests = requests()
+    self.waiting = waiting
     self.detail = detail()
   }
   package var body: some View {
     NavigationSplitView {
-      List(Destination.allCases, selection: $selection) { item in
-        Label(item.rawValue, systemImage: item.symbol)
-          .badge(item == .agents ? count ?? 0 : 0).tag(item)
+      List(selection: $selection) {
+        Section("Macus") {
+          ForEach(Destination.allCases) { item in
+            Label(item.rawValue, systemImage: item.symbol)
+              .badge(item == .agents ? count ?? 0 : 0).tag(item)
+          }
+        }
       }.listStyle(.sidebar)
-        .navigationTitle("Macus")
         .navigationSplitViewColumnWidth(min: 185, ideal: 216, max: 270)
         .safeAreaInset(edge: .bottom) {
           VStack(alignment: .leading, spacing: 10) {
-            requests
+            if !waiting.isEmpty { WaitingForYou(waiting) }
             Divider()
             HStack(spacing: 6) {
-              Circle().fill(online ? Color.green : .secondary).frame(width: 8, height: 8)
+              StatusDot(online ? .green : .secondary)
               Text(connection).foregroundStyle(.secondary)
-            }
+            }.font(.caption)
             Text(directory).font(.caption.monospaced()).lineLimit(1).truncationMode(.middle).help(
               directory)
-          }.font(.callout).padding(14).frame(maxWidth: .infinity, alignment: .leading)
+          }.padding(12).frame(maxWidth: .infinity, alignment: .leading)
         }
+        .toolbar(removing: .sidebarToggle)
     } detail: {
       detail.frame(maxWidth: .infinity, maxHeight: .infinity).navigationTitle(
         selection?.rawValue ?? "Macus")
     }.frame(minWidth: 920, minHeight: 580)
+  }
+}
+
+package struct WaitingForYou: View {
+  let items: [WaitingItem]
+  package init(_ items: [WaitingItem]) { self.items = items }
+  package var body: some View {
+    VStack(alignment: .leading, spacing: 6) {
+      Text("Waiting for you").font(.caption.weight(.semibold)).foregroundStyle(.orange)
+      ForEach(items) { item in
+        Button(action: item.action) {
+          HStack(alignment: .firstTextBaseline, spacing: 7) {
+            StatusDot(.orange)
+            VStack(alignment: .leading, spacing: 1) {
+              Text(item.title).fontWeight(.semibold)
+              Text(item.subtitle).foregroundStyle(.secondary)
+            }
+          }.font(.caption).padding(7).frame(maxWidth: .infinity, alignment: .leading)
+            .background(.background.opacity(0.75), in: .rect(cornerRadius: 7))
+            .contentShape(.rect(cornerRadius: 7))
+        }.buttonStyle(.plain)
+      }
+    }.padding(8).background(.orange.opacity(0.1), in: .rect(cornerRadius: 10))
+      .overlay {
+        RoundedRectangle(cornerRadius: 10).strokeBorder(.orange.opacity(0.3)).allowsHitTesting(
+          false)
+      }
+  }
+}
+
+package struct StatusDot: View {
+  let color: Color
+  let hollow: Bool
+  let size: CGFloat
+  package init(_ color: Color, hollow: Bool = false, size: CGFloat = 7) {
+    self.color = color
+    self.hollow = hollow
+    self.size = size
+  }
+  package var body: some View {
+    Group {
+      if hollow {
+        Circle().strokeBorder(color, lineWidth: 1.2)
+      } else {
+        Circle().fill(color)
+      }
+    }.frame(width: size, height: size).accessibilityHidden(true)
   }
 }
 
@@ -86,15 +170,15 @@ package struct Surface<Content: View>: View {
     self.content = content()
   }
   package var body: some View {
-    VStack(alignment: .leading, spacing: 10) {
-      if !title.isEmpty { Text(title).font(.system(size: 16, weight: .semibold)) }
+    VStack(alignment: .leading, spacing: 9) {
+      if !title.isEmpty { Text(title).font(.subheadline.weight(.semibold)) }
       content
-    }.padding(.horizontal, 19).padding(.vertical, 17)
+    }.padding(14)
       .frame(maxWidth: .infinity, alignment: .leading)
-      .background(.background, in: .rect(cornerRadius: 13))
+      .background(.background, in: .rect(cornerRadius: WorkspaceStyle.radius))
       .overlay {
-        RoundedRectangle(cornerRadius: 13).strokeBorder(WorkspaceStyle.border).allowsHitTesting(
-          false)
+        RoundedRectangle(cornerRadius: WorkspaceStyle.radius).strokeBorder(WorkspaceStyle.border)
+          .allowsHitTesting(false)
       }
   }
 }
@@ -105,28 +189,189 @@ package struct WorkspacePage<Content: View>: View {
   package var body: some View {
     ScrollView {
       VStack(alignment: .leading, spacing: WorkspaceStyle.spacing) { content }
-        .frame(maxWidth: 1050, alignment: .leading).padding(WorkspaceStyle.gutter)
-        .frame(maxWidth: .infinity)
+        .padding(WorkspaceStyle.gutter)
+        .frame(maxWidth: .infinity, alignment: .leading)
     }.background(WorkspaceStyle.canvas)
   }
 }
 
+/// A row with the label on the left and the value on the right.
 package struct KeyValue: View {
   let key: String
   let value: String
-  package init(_ key: String, _ value: String) {
+  let tone: Color?
+  package init(_ key: String, _ value: String, tone: Color? = nil) {
     self.key = key
     self.value = value
+    self.tone = tone
   }
   package var body: some View {
-    VStack(spacing: 7) {
-      Divider()
-      HStack(alignment: .firstTextBaseline, spacing: 12) {
-        Text(key).foregroundStyle(.secondary)
-        Spacer(minLength: 0)
-        Text(value).textSelection(.enabled).multilineTextAlignment(.trailing)
+    HStack(alignment: .firstTextBaseline, spacing: 12) {
+      Text(key).foregroundStyle(tone ?? .primary)
+      Spacer(minLength: 0)
+      Text(value).textSelection(.enabled).multilineTextAlignment(.trailing)
+        .foregroundStyle(tone ?? .primary)
+    }.font(.callout)
+  }
+}
+
+/// A label with its value underneath, as on the board's Overview.
+package struct Field<Accessory: View>: View {
+  let label: String
+  let value: String
+  let mono: Bool
+  let note: String?
+  let accessory: Accessory
+  package init(
+    _ label: String, _ value: String, mono: Bool = false, note: String? = nil,
+    @ViewBuilder accessory: () -> Accessory = { EmptyView() }
+  ) {
+    self.label = label
+    self.value = value
+    self.mono = mono
+    self.note = note
+    self.accessory = accessory()
+  }
+  package var body: some View {
+    VStack(alignment: .leading, spacing: 2) {
+      Text(label).font(.caption).foregroundStyle(.secondary)
+      HStack(spacing: 8) {
+        Text(value).font(mono ? WorkspaceStyle.mono : .callout).textSelection(.enabled)
+        accessory
       }
-    }.font(.body)
+      if let note { Text(note).font(.caption).foregroundStyle(.secondary) }
+    }
+  }
+}
+
+/// A horizontal bar for a share of a limit.
+package struct Meter: View {
+  let value: Double
+  let tint: Color
+  package init(_ value: Double, tint: Color = .accentColor) {
+    self.value = value
+    self.tint = tint
+  }
+  package var body: some View {
+    GeometryReader { area in
+      ZStack(alignment: .leading) {
+        Capsule().fill(Color.secondary.opacity(0.15))
+        Capsule().fill(tint).frame(width: area.size.width * min(1, max(0, value)))
+      }
+    }.frame(height: 6).accessibilityValue(Text("\(Int((value * 100).rounded())) percent"))
+  }
+}
+
+/// Labelled facts side by side in one surface, as at the top of Policy and Models.
+package struct FactStrip: View {
+  let facts: [(String, String)]
+  let monoLast: Bool
+  package init(_ facts: [(String, String)], monoLast: Bool = false) {
+    self.facts = facts
+    self.monoLast = monoLast
+  }
+  package var body: some View {
+    HStack(alignment: .top, spacing: 0) {
+      ForEach(facts.indices, id: \.self) { index in
+        VStack(alignment: .leading, spacing: 3) {
+          Text(facts[index].0).font(.caption).foregroundStyle(.secondary)
+          Text(facts[index].1)
+            .font(monoLast && index == facts.count - 1 ? WorkspaceStyle.mono : .callout)
+            .textSelection(.enabled)
+        }.frame(maxWidth: .infinity, alignment: .leading)
+      }
+    }.padding(14).background(.background, in: .rect(cornerRadius: WorkspaceStyle.radius))
+      .overlay {
+        RoundedRectangle(cornerRadius: WorkspaceStyle.radius).strokeBorder(WorkspaceStyle.border)
+          .allowsHitTesting(false)
+      }
+  }
+}
+
+/// Facts in a two-column grid, as in the inspectors.
+package struct FactGrid: View {
+  let facts: [(String, String)]
+  package init(_ facts: [(String, String)]) { self.facts = facts }
+  package var body: some View {
+    Grid(alignment: .topLeading, horizontalSpacing: 16, verticalSpacing: 8) {
+      ForEach(Array(stride(from: 0, to: facts.count, by: 2)), id: \.self) { index in
+        GridRow {
+          fact(facts[index])
+          if index + 1 < facts.count { fact(facts[index + 1]) }
+        }
+      }
+    }
+  }
+  private func fact(_ fact: (String, String)) -> some View {
+    VStack(alignment: .leading, spacing: 2) {
+      Text(fact.0).font(.caption).foregroundStyle(.secondary)
+      Text(fact.1).font(.callout).textSelection(.enabled).fixedSize(
+        horizontal: false, vertical: true)
+    }.frame(maxWidth: .infinity, alignment: .leading)
+  }
+}
+
+/// A large figure with its context, as on an instance's Summary.
+package struct Tile<Content: View>: View {
+  let title: String
+  let content: Content
+  package init(_ title: String, @ViewBuilder content: () -> Content) {
+    self.title = title
+    self.content = content()
+  }
+  package init(_ title: String, figure: String, caption: String) where Content == AnyView {
+    self.title = title
+    content = AnyView(
+      VStack(alignment: .leading, spacing: 3) {
+        Text(figure).font(.title.weight(.semibold))
+        Text(caption).font(.caption).foregroundStyle(.secondary)
+      })
+  }
+  package var body: some View {
+    Surface {
+      Text(title).font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+      content
+    }.frame(maxHeight: .infinity, alignment: .top)
+  }
+}
+
+/// A capsule segmented control, as the board uses for tabs and filters.
+package struct CapsuleTabs<Value: Hashable>: View {
+  @Binding var selection: Value
+  let items: [(Value, String)]
+  package init(selection: Binding<Value>, _ items: [(Value, String)]) {
+    _selection = selection
+    self.items = items
+  }
+  package var body: some View {
+    HStack(spacing: 2) {
+      ForEach(items.indices, id: \.self) { index in
+        let (value, title) = items[index]
+        let active = selection == value
+        Button {
+          selection = value
+        } label: {
+          Text(title).font(.callout.weight(active ? .semibold : .regular))
+            .padding(.horizontal, 11).frame(height: 24)
+            .background {
+              if active {
+                Capsule().fill(.background).shadow(color: .black.opacity(0.12), radius: 1.5, y: 1)
+              }
+            }
+            .contentShape(.capsule)
+        }.buttonStyle(.plain).accessibilityAddTraits(active ? .isSelected : [])
+      }
+    }.padding(2).background(Color.secondary.opacity(0.12), in: .capsule).fixedSize()
+  }
+}
+
+/// A short line of secondary text under a page, with `code` set in monospace.
+package struct PageNote: View {
+  let text: String
+  package init(_ text: String) { self.text = text }
+  package var body: some View {
+    Text(LocalizedStringKey(text)).font(.caption).foregroundStyle(.secondary)
+      .fixedSize(horizontal: false, vertical: true)
   }
 }
 
@@ -139,66 +384,126 @@ package struct StateBadge: View {
   }
   package var body: some View {
     HStack(spacing: 6) {
-      Circle().fill(tone).frame(width: 7, height: 7)
+      StatusDot(tone)
       Text(title).font(.callout.weight(.medium))
-    }.padding(.horizontal, 10).padding(.vertical, 5).background(tone.opacity(0.12), in: .capsule)
+    }.padding(.horizontal, 10).padding(.vertical, 4).background(tone.opacity(0.12), in: .capsule)
   }
 }
 
+/// The runtime's state at the top of Overview: a dot and the headline, with its detail below.
 package struct OverviewHeader: View {
   let headline: String
   let detail: String
   let tone: Color
-  let refresh: () -> Void
-  package init(_ headline: String, detail: String, tone: Color, refresh: @escaping () -> Void) {
+  package init(_ headline: String, detail: String, tone: Color) {
     self.headline = headline
     self.detail = detail
     self.tone = tone
-    self.refresh = refresh
   }
   package var body: some View {
     Surface {
-      HStack(spacing: 14) {
-        VStack(alignment: .leading, spacing: 5) {
-          Text("Runtime overview").font(.title.bold())
-          Text(detail).foregroundStyle(.secondary)
-        }
-        Spacer()
-        StateBadge(headline, tone: tone)
-        Button("Check again", action: refresh).buttonStyle(.glass)
+      HStack(spacing: 10) {
+        StatusDot(tone, size: 12)
+        Text(headline).font(.largeTitle.bold())
       }
+      Text(detail).font(.callout).foregroundStyle(.secondary)
     }
   }
 }
 
-package struct StatusPanel<Content: View>: View {
-  let title: String
-  let connected: Bool
-  let content: Content
-  let show: () -> Void
+/// The menu bar item's contents, laid out as a menu.
+package struct StatusMenu: View {
+  package struct Agent: Identifiable {
+    package let id: String
+    package let place: String
+    package init(_ name: String, in place: String) {
+      id = name
+      self.place = place
+    }
+  }
+  let headline: String
+  let detail: String
+  let tone: Color
+  let waiting: [WaitingItem]
+  let agents: [Agent]
+  let open: () -> Void
+  let copy: (() -> Void)?
+  let settings: (() -> Void)?
+  let quit: () -> Void
   package init(
-    _ title: String, connected: Bool, show: @escaping () -> Void,
-    @ViewBuilder content: () -> Content
+    headline: String, detail: String, tone: Color, waiting: [WaitingItem] = [],
+    agents: [Agent] = [], open: @escaping () -> Void, copy: (() -> Void)? = nil,
+    settings: (() -> Void)? = nil, quit: @escaping () -> Void = { NSApp.terminate(nil) }
   ) {
-    self.title = title
-    self.connected = connected
-    self.content = content()
-    self.show = show
+    self.headline = headline
+    self.detail = detail
+    self.tone = tone
+    self.waiting = waiting
+    self.agents = agents
+    self.open = open
+    self.copy = copy
+    self.settings = settings
+    self.quit = quit
   }
   package var body: some View {
-    VStack(alignment: .leading, spacing: 12) {
-      HStack {
-        Label("Macus", systemImage: "shippingbox.fill").font(.headline)
-        Spacer()
-        StateBadge(title, tone: connected ? .green : .secondary)
+    VStack(alignment: .leading, spacing: 0) {
+      VStack(alignment: .leading, spacing: 2) {
+        HStack(spacing: 7) {
+          StatusDot(tone, size: 8)
+          Text(headline).fontWeight(.semibold)
+        }
+        Text(detail).font(.caption).foregroundStyle(.secondary).padding(.leading, 15)
+      }.padding(.horizontal, 10).padding(.vertical, 6)
+      if !waiting.isEmpty {
+        Divider().padding(.vertical, 4)
+        heading("Waiting for you", tone: .orange)
+        ForEach(waiting) { item in
+          MenuRow(item.line, action: item.action)
+        }
       }
-      content
-      Divider()
-      HStack {
-        Button("Open Macus", action: show).buttonStyle(.glassProminent)
-        Spacer()
-        Button("Quit Macus") { NSApplication.shared.terminate(nil) }
+      if !agents.isEmpty {
+        Divider().padding(.vertical, 4)
+        heading("Agents", tone: .secondary)
+        ForEach(agents) { agent in MenuRow(agent.id, trailing: agent.place, action: open) }
       }
-    }.padding(16).frame(width: 328)
+      Divider().padding(.vertical, 4)
+      MenuRow("Open Macus", action: open)
+      if let copy { MenuRow("Copy MCP Endpoint", action: copy) }
+      if let settings { MenuRow("Settings…", action: settings) }
+      Divider().padding(.vertical, 4)
+      MenuRow("Quit Macus.app", action: quit)
+      Text("Quitting the app leaves the runtime running.").font(.caption)
+        .foregroundStyle(.secondary).padding(.horizontal, 10).padding(.bottom, 4)
+    }.padding(5).frame(width: 300, alignment: .leading)
+  }
+  private func heading(_ title: String, tone: Color) -> some View {
+    Text(title).font(.caption.weight(.semibold)).foregroundStyle(tone)
+      .padding(.horizontal, 10).padding(.vertical, 3)
+  }
+}
+
+private struct MenuRow: View {
+  let title: String
+  let trailing: String?
+  let action: () -> Void
+  @State private var hovered = false
+  init(_ title: String, trailing: String? = nil, action: @escaping () -> Void) {
+    self.title = title
+    self.trailing = trailing
+    self.action = action
+  }
+  var body: some View {
+    Button(action: action) {
+      HStack {
+        Text(title).lineLimit(1)
+        Spacer(minLength: 12)
+        if let trailing {
+          Text(trailing).foregroundStyle(hovered ? Color.white.opacity(0.85) : .secondary)
+        }
+      }.padding(.horizontal, 10).padding(.vertical, 4)
+        .foregroundStyle(hovered ? Color.white : .primary)
+        .background(hovered ? Color.accentColor : .clear, in: .rect(cornerRadius: 5))
+        .contentShape(.rect)
+    }.buttonStyle(.plain).onHover { hovered = $0 }
   }
 }

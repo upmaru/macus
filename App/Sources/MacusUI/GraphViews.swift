@@ -11,35 +11,58 @@ private struct Legend: View {
             path.move(to: CGPoint(x: 0, y: 2))
             path.addLine(to: CGPoint(x: 18, y: 2))
           }
-          .stroke(edge.color, style: StrokeStyle(lineWidth: 2.5, dash: edge.dash)).frame(
+          .stroke(edge.color, style: StrokeStyle(lineWidth: 2.2, dash: edge.dash)).frame(
             width: 18, height: 4)
-          Text(items[index].0).font(.callout)
+          Text(items[index].0).font(.caption)
         }
       }
-    }.fixedSize().padding(.horizontal, 14).padding(.vertical, 9).glassEffect(.regular, in: .capsule)
+    }.fixedSize().padding(.horizontal, 12).padding(.vertical, 7).glassEffect(.regular, in: .capsule)
+  }
+}
+
+/// What the Network page shows about a selected node.
+package struct NodeDetails {
+  package let summary: String
+  package let facts: [(String, String)]
+  package let columns: [String]
+  package let rows: [[String]]
+  package init(
+    summary: String, facts: [(String, String)], columns: [String] = [], rows: [[String]] = []
+  ) {
+    self.summary = summary
+    self.facts = facts
+    self.columns = columns
+    self.rows = rows
   }
 }
 
 package struct NetworkMap: View {
   let map: RelationshipMap
   let routes: [String: [String]]
+  let details: [String: NodeDetails]
   @State private var project: String?
   @State private var selection: String?
   let inspect: ((MapItem) -> Void)?
   package init(
-    _ map: RelationshipMap, routes: [String: [String]] = [:], inspect: ((MapItem) -> Void)? = nil
+    _ map: RelationshipMap, routes: [String: [String]] = [:],
+    details: [String: NodeDetails] = [:], selected: String? = nil,
+    inspect: ((MapItem) -> Void)? = nil
   ) {
     self.map = map
     self.routes = routes
-    _selection = State(initialValue: map.items.first { routes[$0.id] != nil }?.id)
+    self.details = details
+    _selection = State(
+      initialValue: selected
+        ?? map.items.first { details[$0.id] != nil || routes[$0.id] != nil }?.id
+    )
     self.inspect = inspect
   }
   package var body: some View {
-    let projects = Set(map.items.compactMap(\.project)).sorted()
+    let projects = ProjectOrder.sorted(map.items.compactMap(\.project))
     let visible = map.filtered(project: project)
     RelationshipCanvas(visible, agents: false, selection: $selection).id(project)
-      .overlay(alignment: .topLeading) {
-        HStack {
+      .overlay(alignment: .top) {
+        HStack(alignment: .top) {
           if !projects.isEmpty {
             ViewThatFits(in: .horizontal) {
               HStack(spacing: 2) {
@@ -50,8 +73,13 @@ package struct NetworkMap: View {
                     Text(item ?? "All projects").font(
                       .callout.weight(project == item ? .semibold : .regular)
                     )
-                    .padding(.horizontal, 12).frame(height: 28)
-                    .background(project == item ? Color.primary.opacity(0.1) : .clear, in: .capsule)
+                    .padding(.horizontal, 11).frame(height: 26)
+                    .background {
+                      if project == item {
+                        Capsule().fill(.background).shadow(
+                          color: .black.opacity(0.12), radius: 1.5, y: 1)
+                      }
+                    }.contentShape(.capsule)
                   }.buttonStyle(.plain).accessibilityAddTraits(project == item ? .isSelected : [])
                 }
               }.fixedSize()
@@ -59,8 +87,7 @@ package struct NetworkMap: View {
                 Text("All projects").tag(nil as String?)
                 ForEach(projects, id: \.self) { Text($0).tag(Optional($0)) }
               }.labelsHidden().pickerStyle(.menu).fixedSize()
-            }.padding(5).glassEffect(
-              .regular, in: .capsule)
+            }.padding(3).glassEffect(.regular, in: .capsule)
           }
           Spacer()
           Legend(items: [("Running", .network), ("Stopped", .stopped), ("Web route", .route)])
@@ -68,28 +95,7 @@ package struct NetworkMap: View {
       }
       .overlay(alignment: .bottomLeading) {
         if let node = visible.items.first(where: { $0.id == selection }) {
-          VStack(alignment: .leading, spacing: 8) {
-            HStack {
-              Text(node.label).font(.headline)
-              Spacer()
-              Button {
-                selection = nil
-              } label: {
-                Image(systemName: "xmark")
-              }.buttonStyle(.plain).accessibilityLabel("Close details")
-            }
-            ForEach(node.lines.indices, id: \.self) {
-              Text(node.lines[$0]).foregroundStyle(.secondary)
-            }
-            if let rows = routes[node.id] {
-              ForEach(rows.indices, id: \.self) {
-                Text(rows[$0]).font(.callout.monospaced()).textSelection(.enabled)
-              }
-            }
-            if node.project != nil, let inspect { Button("Open instance") { inspect(node) } }
-          }.padding(16).frame(width: 340, alignment: .leading).glassEffect(
-            .regular, in: .rect(cornerRadius: 18)
-          ).padding(16)
+          panel(node).padding(16)
         }
       }
       .onChange(of: project) { _, _ in selection = nil }
@@ -98,16 +104,73 @@ package struct NetworkMap: View {
       }
       .toolbarBackgroundVisibility(.hidden, for: .windowToolbar)
   }
+
+  private func panel(_ node: MapItem) -> some View {
+    VStack(alignment: .leading, spacing: 10) {
+      HStack {
+        Text(node.label).font(.headline)
+        Spacer()
+        Button {
+          selection = nil
+        } label: {
+          Image(systemName: "xmark").foregroundStyle(.secondary)
+        }.buttonStyle(.plain).accessibilityLabel("Close details")
+      }
+      if let detail = details[node.id] {
+        Text(detail.summary).font(.callout).foregroundStyle(.secondary)
+        FactGrid(detail.facts)
+        if !detail.rows.isEmpty {
+          Grid(alignment: .leading, horizontalSpacing: 14, verticalSpacing: 0) {
+            GridRow {
+              ForEach(detail.columns, id: \.self) {
+                Text($0).font(.caption.weight(.medium)).foregroundStyle(.secondary)
+              }
+            }.padding(.vertical, 6)
+            ForEach(detail.rows.indices, id: \.self) { row in
+              Divider().gridCellUnsizedAxes(.horizontal)
+              GridRow {
+                ForEach(detail.rows[row].indices, id: \.self) { column in
+                  Text(detail.rows[row][column])
+                    .font(column == 1 ? WorkspaceStyle.mono : .callout)
+                }
+              }.padding(.vertical, 5)
+            }
+          }.padding(.horizontal, 10).background(
+            .background.opacity(0.6), in: .rect(cornerRadius: 8))
+        }
+      } else {
+        ForEach(node.lines.indices, id: \.self) {
+          Text(node.lines[$0]).font($0 >= node.monoFrom ? WorkspaceStyle.mono : .callout)
+            .foregroundStyle(.secondary)
+        }
+      }
+      if let rows = routes[node.id] {
+        ForEach(rows.indices, id: \.self) {
+          Text(rows[$0]).font(WorkspaceStyle.mono).textSelection(.enabled)
+        }
+      }
+      if node.project != nil, let inspect { Button("Open Instance") { inspect(node) } }
+    }.padding(16).frame(width: 360, alignment: .leading).glassEffect(
+      .regular, in: .rect(cornerRadius: 16))
+  }
 }
 
 package struct AgentMap<Inspector: View>: View {
   let map: RelationshipMap
+  let note: String?
+  let act: ((MapItem) -> Void)?
   let inspector: (MapItem) -> Inspector
   @State private var selection: String?
-  package init(_ map: RelationshipMap, @ViewBuilder inspector: @escaping (MapItem) -> Inspector) {
+  @State private var paused = false
+  package init(
+    _ map: RelationshipMap, note: String? = nil, selected: String? = nil,
+    act: ((MapItem) -> Void)? = nil, @ViewBuilder inspector: @escaping (MapItem) -> Inspector
+  ) {
     self.map = map
+    self.note = note
+    self.act = act
     self.inspector = inspector
-    _selection = State(initialValue: map.items.first?.id)
+    _selection = State(initialValue: selected ?? map.items.first?.id)
   }
 
   package var body: some View {
@@ -116,44 +179,53 @@ package struct AgentMap<Inspector: View>: View {
       let layout =
         narrow ? AnyLayout(VStackLayout(spacing: 0)) : AnyLayout(HStackLayout(spacing: 0))
       layout {
-        RelationshipCanvas(map, agents: true, selection: $selection)
-          .overlay(alignment: .topLeading) {
-            ViewThatFits {
-              Legend(items: [
-                ("Running", .running), ("Waiting for you", .waiting), ("Refused by ExOS", .refused),
-                ("Idle or read", .idle), ("Delegated task", .delegated),
-              ])
-              Legend(items: [
-                ("Running", .running), ("Waiting", .waiting), ("Refused", .refused),
-                ("Delegated", .delegated),
-              ])
-            }.padding(16)
+        RelationshipCanvas(
+          map, agents: true,
+          headings: [0: "Agents connected over MCP", 2: "Instances they work in"],
+          selection: $selection, act: act
+        )
+        .overlay(alignment: .topLeading) {
+          ViewThatFits {
+            Legend(items: [
+              ("Running", .running), ("Waiting for you", .waiting), ("Refused by ExOS", .refused),
+              ("Idle or read", .idle), ("Delegated task", .delegated),
+            ])
+            Legend(items: [
+              ("Running", .running), ("Waiting", .waiting), ("Refused", .refused),
+              ("Delegated", .delegated),
+            ])
+          }.padding(16)
+        }
+        .overlay(alignment: .bottomLeading) {
+          if let note {
+            Text(note).font(.caption).padding(.horizontal, 12).padding(.vertical, 7)
+              .glassEffect(.regular, in: .capsule).padding(16)
           }
+        }
         if let item = map.items.first(where: { $0.id == selection }) {
-          VStack(alignment: .leading, spacing: 0) {
-            HStack {
-              Circle().fill(item.tone).frame(width: 8, height: 8)
-              Text("Activity").font(.headline)
-              Spacer()
-              Button {
-                selection = nil
-              } label: {
-                Image(systemName: "xmark")
-              }.buttonStyle(.plain).accessibilityLabel("Close activity")
-            }.padding(14)
-            Divider()
-            ScrollView {
-              VStack(alignment: .leading, spacing: 10) {
-                Text(item.label).font(.headline)
-                ForEach(item.lines.indices, id: \.self) {
-                  Text(item.lines[$0]).foregroundStyle(.secondary)
-                }
-                inspector(item)
-              }.frame(maxWidth: .infinity, alignment: .leading).padding(14)
-            }.id(item.id)
-          }.frame(width: narrow ? nil : 300, height: narrow ? 175 : nil).glassEffect(
-            .regular, in: .rect(cornerRadius: 18)
-          ).padding(8)
+          HStack(spacing: 0) {
+            if !narrow { Divider() }
+            VStack(alignment: .leading, spacing: 0) {
+              HStack(spacing: 8) {
+                StatusDot(paused ? .secondary : .green)
+                Text("Activity").font(.headline)
+                Spacer()
+                Button(paused ? "Resume" : "Pause") { paused.toggle() }.controlSize(.small)
+                Button {
+                  selection = nil
+                } label: {
+                  Image(systemName: "sidebar.trailing")
+                }.buttonStyle(.borderless).help("Hide activity").accessibilityLabel(
+                  "Hide activity")
+              }.padding(14)
+              Divider()
+              ScrollView {
+                VStack(alignment: .leading, spacing: 12) { inspector(item) }
+                  .frame(maxWidth: .infinity, alignment: .leading).padding(14)
+              }.id(item.id)
+            }
+          }.frame(width: narrow ? nil : 330, height: narrow ? 220 : nil)
+            .background(.background)
         }
       }
     }.toolbarBackgroundVisibility(.hidden, for: .windowToolbar)

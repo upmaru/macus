@@ -61,43 +61,52 @@ struct OverviewView: View {
         symbol: "questionmark.diamond", title: "The server sent a status this app cannot read",
         detail: "Update the app to match the server's version.")
     case .runtime(let value, let receivedAt, let current):
-      RuntimeCard(
-        value: value, receivedAt: receivedAt, current: current, refresh: connection.refresh)
+      RuntimeCard(value: value, receivedAt: receivedAt, current: current)
       if let error = value.status.lastError { LastError(text: error) }
       HStack(alignment: .top, spacing: WorkspaceStyle.spacing) {
         endpointFacts
         IncusFacts(value: value, current: current)
-      }
+      }.fixedSize(horizontal: false, vertical: true)
     }
+    PageNote(
+      "Start, stop and upgrade the runtime with `macus` in Terminal. Quitting Macus.app changes nothing."
+    )
   }
 
   private func stale(_ last: RuntimeValue) -> some View {
     VStack(alignment: .leading, spacing: 8) {
       Text("Last known").font(.headline).foregroundStyle(.secondary)
-      RuntimeCard(value: last, receivedAt: nil, current: false, refresh: connection.refresh)
+      RuntimeCard(value: last, receivedAt: nil, current: false)
     }
   }
 
   @ViewBuilder private var endpointFacts: some View {
     if case .published(let endpoint) = connection.state.condition {
       Surface("Gateway") {
-        KeyValue("Endpoint", endpoint.url.absoluteString)
-        HStack {
-          Text("MCP")
-          Spacer()
-          Text("/mcp").monospaced()
+        Field("Endpoint", endpoint.url.absoluteString, mono: true)
+        let mcp = endpoint.url.appendingPathComponent("mcp").absoluteString
+        Field("MCP", mcp, mono: true, note: "Tools: search, execute · needs a bearer credential") {
           Button("Copy") {
             NSPasteboard.general.clearContents()
-            NSPasteboard.general.setString(
-              endpoint.url.appendingPathComponent("mcp").absoluteString, forType: .string)
-          }.controlSize(.small)
+            NSPasteboard.general.setString(mcp, forType: .string)
+          }.controlSize(.small).accessibilityLabel("Copy MCP endpoint")
         }
-        KeyValue("Certificate", String(endpoint.fingerprint.prefix(16)) + "…")
+        Field("Certificate", "SHA-256 " + Self.abbreviate(endpoint.fingerprint), mono: true)
         if case .success(let selection) = connection.state.selection {
-          KeyValue("State directory", selection.directory.path)
+          Field("State directory", selection.directory.path, mono: true)
         }
-      }
+      }.frame(maxHeight: .infinity, alignment: .top)
     }
+  }
+
+  /// The first and last two bytes of a certificate fingerprint, as the board shows it.
+  static func abbreviate(_ fingerprint: String) -> String {
+    let hex = fingerprint.filter(\.isHexDigit).uppercased()
+    guard hex.count >= 8 else { return fingerprint }
+    let pairs = stride(from: 0, to: hex.count - 1, by: 2).map {
+      String(hex[hex.index(hex.startIndex, offsetBy: $0)...].prefix(2))
+    }
+    return (pairs.prefix(2) + ["…"] + pairs.suffix(2)).joined(separator: ":")
   }
 
   private var startCommand: String? {
@@ -121,18 +130,16 @@ private struct RuntimeCard: View {
   let receivedAt: Date?
   let current: Bool
 
-  let refresh: () -> Void
-
   var body: some View {
     if let receivedAt, current {
       TimelineView(.periodic(from: receivedAt, by: 1)) { context in
         let elapsed = duration(value.elapsed(receivedAt: receivedAt, now: context.date))
-        let details = [value.phaseText, elapsed, value.isReady ? "Incus accepts connections" : nil]
+        let details = [value.phaseText, elapsed, value.isReady ? "Incus open to clients" : nil]
           .compactMap { $0 }.joined(separator: " · ")
-        OverviewHeader(value.headline, detail: details, tone: color, refresh: refresh)
+        OverviewHeader(value.headline, detail: details, tone: color)
       }
     } else {
-      OverviewHeader(value.headline, detail: "Not current", tone: .secondary, refresh: refresh)
+      OverviewHeader(value.headline, detail: "Not current", tone: .secondary)
     }
   }
 
@@ -149,7 +156,7 @@ private struct RuntimeCard: View {
     let text = Duration.seconds(seconds).formatted(
       .units(
         allowed: [.days, .hours, .minutes, .seconds], width: .abbreviated, maximumUnitCount: 2))
-    return value.isReady ? "Up \(text)" : "for \(text)"
+    return value.isReady ? "Running for \(text)" : "for \(text)"
   }
 }
 
@@ -158,28 +165,39 @@ private struct IncusFacts: View {
   let current: Bool
 
   var body: some View {
-    Surface("Appliance") {
+    Surface("Incus") {
       if !current || !value.incusCurrent { NotCurrent() }
       switch value.incus {
       case .closed:
-        KeyValue(
+        Field(
           "Status", value.status.operation == "upgrade" ? "Closed for the upgrade" : "Closed")
       case .reading:
-        KeyValue("Status", "Reading…")
+        Field("Status", "Reading…")
       case .open(let version, let resources):
-        KeyValue("Incus", figure(version) { $0 })
+        Field("Version", figure(version) { $0 })
         switch resources {
         case .value(let resources):
-          KeyValue("CPUs", "\(resources.cpus)")
-          KeyValue(
-            "Memory",
-            "\(bytes(resources.memoryUsed)) used of \(bytes(resources.memoryTotal))")
-          KeyValue("Disk", bytes(resources.diskTotal))
+          Field("CPUs", "\(resources.cpus)")
+          VStack(alignment: .leading, spacing: 4) {
+            HStack {
+              Text("Memory").font(.caption).foregroundStyle(.secondary)
+              Spacer()
+              Text("\(gib(resources.memoryUsed)) of \(bytes(resources.memoryTotal))").font(.callout)
+            }
+            Meter(
+              resources.memoryTotal > 0
+                ? Double(resources.memoryUsed) / Double(resources.memoryTotal) : 0)
+          }
+          Field("Disk", bytes(resources.diskTotal))
         case .unavailable(let reason):
-          KeyValue("Resources", "Unavailable (\(reason))")
+          Field("Resources", "Unavailable (\(reason))")
         }
       }
-    }
+    }.frame(maxHeight: .infinity, alignment: .top)
+  }
+
+  private func gib(_ count: Int64) -> String {
+    (Double(count) / 1_073_741_824).formatted(.number.precision(.fractionLength(1)))
   }
 
   private func figure<T>(_ figure: IncusFigure<T>, _ text: (T) -> String) -> String {

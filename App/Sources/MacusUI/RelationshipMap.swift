@@ -7,7 +7,23 @@ package struct MapItem: Identifiable, Hashable {
   package let column: Int
   package let project: String?
   package let badge: String?
+  /// The status dot's color; `.clear` shows no dot.
   package let tone: Color
+  /// A short annotation after the label, such as "Docker engine".
+  package var note: String?
+  /// Lines from this index on are set in monospace.
+  package var monoFrom = Int.max
+  /// A colored line under the others, such as what an agent is doing there.
+  package var status: String?
+  package var statusTone: Color = .blue
+  /// Shows the node as waiting for the owner: dashed orange.
+  package var waiting = false
+  /// A hollow dot, for something stopped.
+  package var hollow = false
+  /// Draws this node joined under another node in the same column.
+  package var attached: String?
+  /// The title of a button on the node, such as "Review…".
+  package var action: String?
   package init(
     _ id: String, _ label: String, _ lines: [String], column: Int, project: String? = nil,
     badge: String? = nil, tone: Color = .secondary
@@ -20,10 +36,20 @@ package struct MapItem: Identifiable, Hashable {
     self.badge = badge
     self.tone = tone
   }
+  package func with(_ change: (inout Self) -> Void) -> Self {
+    var copy = self
+    change(&copy)
+    return copy
+  }
+  var rows: Int { lines.count + (status == nil ? 0 : 1) }
 }
 
 package struct Relationship {
-  package enum Kind { case running, idle, waiting, refused, delegated, stopped, route, network }
+  package enum Kind {
+    case running, idle, waiting, refused, delegated, stopped, route, network
+    /// A web route from the ingress to an instance that serves it.
+    case served
+  }
   package let source: String
   package let target: String
   let kind: Kind
@@ -36,7 +62,7 @@ package struct Relationship {
   }
   var color: Color {
     switch kind {
-    case .running, .route: .blue
+    case .running, .route, .served: .blue
     case .waiting: .orange
     case .refused: .red
     case .delegated: .purple
@@ -46,7 +72,7 @@ package struct Relationship {
   var dash: [CGFloat] {
     switch kind {
     case .delegated, .waiting, .stopped: [6, 5]
-    case .idle: [2, 4]
+    case .idle, .served: [2, 4]
     default: []
     }
   }
@@ -78,33 +104,49 @@ package struct RelationshipMap {
 private struct Layout {
   var frames: [String: CGRect] = [:]
   var size: CGSize
-  init(_ map: RelationshipMap, agents: Bool) {
-    let columns = Dictionary(grouping: map.items, by: \.column)
-    let gap: CGFloat = agents ? 22 : 10
-    let margin: CGFloat = agents ? 78 : 60
+  var columns: [Int: CGRect] = [:]
+  init(_ map: RelationshipMap, agents: Bool, top: CGFloat) {
+    let byColumn = Dictionary(grouping: map.items, by: \.column)
+    let gap: CGFloat = agents ? 22 : 12
+    let margin: CGFloat = agents ? 130 : 56
     var x: CGFloat = 0
     var height: CGFloat = 0
-    for index in columns.keys.sorted() {
-      let nodes = columns[index] ?? []
-      let width: CGFloat = agents ? 204 : index == 3 ? 250 : 178
-      var y: CGFloat = 0
-      for node in nodes {
-        let h = max(agents ? 82.0 : 50.0, CGFloat(node.lines.count) * 16 + 36)
-        frames[node.id] = CGRect(x: x, y: y, width: width, height: h)
-        y += h + gap
+    var groups = [Int: [[MapItem]]]()
+    for index in byColumn.keys.sorted() {
+      var stacks = [[MapItem]]()
+      for node in byColumn[index] ?? [] {
+        if node.attached != nil, !stacks.isEmpty {
+          stacks[stacks.count - 1].append(node)
+        } else {
+          stacks.append([node])
+        }
       }
+      let width: CGFloat = agents ? 250 : index == 3 ? 236 : 186
+      var y = top
+      for stack in stacks {
+        for node in stack {
+          let h = max(
+            agents ? 70.0 : 48.0,
+            CGFloat(node.rows) * 15 + 30 + (node.action == nil ? 0 : 26))
+          frames[node.id] = CGRect(x: x, y: y, width: width, height: h)
+          y += h
+        }
+        y += gap
+      }
+      groups[index] = stacks
       height = max(height, y - gap)
+      columns[index] = CGRect(x: x, y: 0, width: width, height: 0)
       x += width + margin
     }
-    for (index, nodes) in columns {
-      guard let last = nodes.last, let frame = frames[last.id] else { continue }
+    for (index, stacks) in groups {
+      guard let last = stacks.last?.last, let frame = frames[last.id] else { continue }
       let available = height - frame.maxY
-      for (i, node) in nodes.enumerated() {
+      for (i, stack) in stacks.enumerated() {
         let offset =
-          nodes.count == 1
+          stacks.count == 1
           ? (agents && index == 1 ? available : available / 2)
-          : available * CGFloat(i) / CGFloat(nodes.count - 1)
-        frames[node.id]?.origin.y += offset
+          : agents && index == 0 ? 0 : available * CGFloat(i) / CGFloat(stacks.count - 1)
+        for node in stack { frames[node.id]?.origin.y += offset }
       }
     }
     size = CGSize(width: max(1, x - margin), height: max(1, height))
@@ -114,57 +156,76 @@ private struct Layout {
 package struct RelationshipCanvas: View {
   let map: RelationshipMap
   let agents: Bool
+  let headings: [Int: String]
+  let act: ((MapItem) -> Void)?
   @Binding var selection: String?
   @State private var zoom: CGFloat = 1
   @State private var offset: CGSize = .zero
   @GestureState private var drag: CGSize = .zero
   @GestureState private var pinch: CGFloat = 1
 
-  package init(_ map: RelationshipMap, agents: Bool, selection: Binding<String?>) {
+  package init(
+    _ map: RelationshipMap, agents: Bool, headings: [Int: String] = [:],
+    selection: Binding<String?>, act: ((MapItem) -> Void)? = nil
+  ) {
     self.map = map
     self.agents = agents
+    self.headings = headings
+    self.act = act
     _selection = selection
   }
   package var body: some View {
     GeometryReader { area in
-      let layout = Layout(map, agents: agents)
+      let layout = Layout(map, agents: agents, top: headings.isEmpty ? 0 : 34)
       let fit = max(
         0.1,
         min(
-          (area.size.width - 42) / layout.size.width, (area.size.height - 158) / layout.size.height,
-          1.18))
+          (area.size.width - 60) / layout.size.width, (area.size.height - 150) / layout.size.height,
+          1.1))
       let scale = fit * bounded(zoom * pinch)
       ZStack {
-        Color(nsColor: .windowBackgroundColor).ignoresSafeArea()
+        DotGrid().ignoresSafeArea()
         ZStack(alignment: .topLeading) {
           Canvas { context, _ in
             for edge in map.links {
               guard let a = layout.frames[edge.source], let b = layout.frames[edge.target] else {
                 continue
               }
-              let focused = selection == nil || edge.source == selection || edge.target == selection
-              let middle = (a.maxX + b.minX) / 2
+              let touches = edge.source == selection || edge.target == selection
+              let focused = selection == nil || touches
               let start = CGPoint(x: a.maxX, y: a.midY)
               let end = CGPoint(x: b.minX, y: b.midY)
+              let middle = (start.x + end.x) / 2
               var line = Path()
               line.move(to: start)
               line.addCurve(
                 to: end, control1: CGPoint(x: middle, y: start.y),
                 control2: CGPoint(x: middle, y: end.y))
+              let color: Color =
+                !agents && touches && edge.kind == .network ? .accentColor : edge.color
               context.stroke(
-                line, with: .color(edge.color.opacity(!agents || focused ? 1 : 0.32)),
+                line, with: .color(color.opacity(!agents || focused ? 1 : 0.3)),
                 style: StrokeStyle(
-                  lineWidth: focused && agents || edge.kind == .route ? 3 : 1.7, dash: edge.dash))
+                  lineWidth: (agents && focused && selection != nil) || (!agents && touches)
+                    ? 2.6
+                    : 1.7, lineCap: .round, dash: edge.dash))
               if let label = edge.label {
                 context.draw(
                   Text(label).font(.caption).foregroundStyle(.secondary),
-                  at: CGPoint(x: middle, y: (start.y + end.y) / 2 + 16))
+                  at: CGPoint(x: start.x + 18, y: end.y + (end.y > start.y ? 14 : -10)))
               }
             }
           }.allowsHitTesting(false)
+          ForEach(headings.sorted(by: { $0.key < $1.key }), id: \.key) { column, title in
+            if let rect = layout.columns[column] {
+              Text(title).font(.caption.weight(.medium)).foregroundStyle(.secondary)
+                .frame(width: rect.width + 120, alignment: .leading)
+                .position(x: rect.minX + (rect.width + 120) / 2, y: 8)
+            }
+          }
           ForEach(map.items) { node in
             if let rect = layout.frames[node.id] {
-              nodeButton(node, rect: rect).position(x: rect.midX, y: rect.midY)
+              nodeView(node, rect: rect).position(x: rect.midX, y: rect.midY)
             }
           }
         }.frame(width: layout.size.width, height: layout.size.height)
@@ -185,43 +246,69 @@ package struct RelationshipCanvas: View {
         MagnifyGesture().updating($pinch) { value, state, _ in state = value.magnification }.onEnded
         { setZoom(zoom * $0.magnification) }
       )
-      .overlay(alignment: agents ? .bottomLeading : .bottomTrailing) { controls.padding(16) }
+      .overlay(alignment: .bottomTrailing) { controls.padding(16) }
     }
   }
 
-  private func nodeButton(_ node: MapItem, rect: CGRect) -> some View {
+  private func nodeView(_ node: MapItem, rect: CGRect) -> some View {
     let active = selection == node.id
-    return Button {
-      selection = node.id
-    } label: {
-      VStack(alignment: .leading, spacing: 3) {
-        HStack(spacing: 6) {
-          Circle().fill(node.tone).frame(width: 8, height: 8)
-          Text(node.label).font(.system(size: 13, weight: .semibold)).truncationMode(.middle)
-          Spacer(minLength: 0)
-          if let badge = node.badge {
-            Text(badge).font(.caption2.weight(.semibold)).foregroundStyle(node.tone)
-              .padding(.horizontal, 5).padding(.vertical, 2).background(
-                node.tone.opacity(0.12), in: .capsule)
-          }
+    let joined = map.items.contains { $0.attached == node.id }
+    let top: CGFloat = node.attached == nil ? 10 : 0
+    let bottom: CGFloat = joined ? 0 : 10
+    let shape = UnevenRoundedRectangle(
+      topLeadingRadius: top, bottomLeadingRadius: bottom, bottomTrailingRadius: bottom,
+      topTrailingRadius: top)
+    let border: Color =
+      active ? .accentColor : node.waiting ? .orange.opacity(0.8) : WorkspaceStyle.border
+    let stroke = StrokeStyle(lineWidth: active ? 2 : 1, dash: node.waiting ? [4, 3] : [])
+    let tint: Color = node.waiting ? .orange.opacity(0.07) : .clear
+    let traits: AccessibilityTraits = active ? [.isButton, .isSelected] : .isButton
+    let help = ([node.label] + node.lines + (node.status.map { [$0] } ?? [])).joined(
+      separator: "\n")
+    return nodeBody(node)
+      .frame(width: rect.width, height: rect.height, alignment: .leading)
+      .background(tint, in: shape)
+      .background(.background, in: shape)
+      .overlay { shape.strokeBorder(border, style: stroke) }
+      .shadow(color: .black.opacity(0.05), radius: 2, y: 1)
+      .contentShape(shape)
+      .onTapGesture { selection = node.id }
+      .accessibilityElement(children: .contain)
+      .accessibilityAddTraits(traits)
+      .accessibilityLabel(node.label)
+      .accessibilityAction { selection = node.id }
+      .help(help)
+  }
+
+  private func nodeBody(_ node: MapItem) -> some View {
+    VStack(alignment: .leading, spacing: 2) {
+      HStack(spacing: 6) {
+        if node.tone != .clear { StatusDot(node.tone, hollow: node.hollow) }
+        Text(node.label).font(.system(size: 13, weight: .semibold)).layoutPriority(1)
+        if let note = node.note {
+          Text(note).font(.caption2).foregroundStyle(.secondary)
         }
-        ForEach(node.lines.indices, id: \.self) { index in
-          Text(node.lines[index]).font(.system(size: 12)).foregroundStyle(.secondary)
+        Spacer(minLength: 0)
+        if let badge = node.badge {
+          Text(badge).font(.caption2.weight(.semibold)).foregroundStyle(.blue)
+            .padding(.horizontal, 6).padding(.vertical, 2)
+            .background(.blue.opacity(0.1), in: .capsule)
         }
-      }.lineLimit(1).padding(.horizontal, 11).frame(
-        width: rect.width, height: rect.height, alignment: .leading
-      )
-      .background(.background, in: .rect(cornerRadius: 10))
-      .background(Color(nsColor: .controlBackgroundColor), in: .rect(cornerRadius: 10))
-      .overlay {
-        RoundedRectangle(cornerRadius: 10).fill(Color.accentColor.opacity(active ? 0.07 : 0))
-          .strokeBorder(
-            active ? Color.accentColor : WorkspaceStyle.border, lineWidth: active ? 2 : 1)
       }
-      .shadow(color: .accentColor.opacity(active ? 0.14 : 0), radius: 8, y: 4)
-      .contentShape(.rect(cornerRadius: 10))
-    }.buttonStyle(.plain).accessibilityAddTraits(active ? .isSelected : [])
-      .help(([node.label] + node.lines).joined(separator: "\n"))
+      ForEach(node.lines.indices, id: \.self) { index in
+        let mono = index >= node.monoFrom
+        Text(node.lines[index])
+          .font(mono ? .system(size: 11, design: .monospaced) : .system(size: 11))
+          .foregroundStyle(mono ? .primary : .secondary)
+      }
+      if let status = node.status {
+        Text(status).font(.system(size: 11)).foregroundStyle(node.statusTone)
+      }
+      if let action = node.action, let act {
+        Button(action) { act(node) }.buttonStyle(.borderedProminent).controlSize(.small)
+          .padding(.top, 3)
+      }
+    }.lineLimit(1).truncationMode(.middle).padding(.horizontal, 11)
   }
 
   private var controls: some View {
@@ -229,26 +316,44 @@ package struct RelationshipCanvas: View {
       Button {
         setZoom(zoom / 1.2)
       } label: {
-        Image(systemName: "minus").frame(width: 32, height: 28)
+        Image(systemName: "minus").frame(width: 30, height: 26)
       }.accessibilityLabel("Zoom out")
       Button {
         zoom = 1
         offset = .zero
       } label: {
         Text("\(Int((bounded(zoom*pinch)*100).rounded()))%").monospacedDigit().frame(
-          width: 52, height: 28)
+          width: 48, height: 26)
       }.help("Fit graph")
       Button {
         setZoom(zoom * 1.2)
       } label: {
-        Image(systemName: "plus").frame(width: 32, height: 28)
+        Image(systemName: "plus").frame(width: 30, height: 26)
       }.accessibilityLabel("Zoom in")
-    }.buttonStyle(.plain).padding(4).glassEffect(.regular, in: .capsule)
+    }.buttonStyle(.plain).font(.callout).padding(3).glassEffect(.regular, in: .capsule)
   }
   private func bounded(_ value: CGFloat) -> CGFloat { min(6, max(0.5, value)) }
   private func setZoom(_ value: CGFloat) {
     let next = bounded(value)
     offset = CGSize(width: offset.width * next / zoom, height: offset.height * next / zoom)
     zoom = next
+  }
+}
+
+/// The dotted canvas the graphs sit on.
+private struct DotGrid: View {
+  var body: some View {
+    Canvas { context, size in
+      let dot = Path(ellipseIn: CGRect(x: 0, y: 0, width: 1.4, height: 1.4))
+      var y: CGFloat = 0
+      while y < size.height {
+        var x: CGFloat = 0
+        while x < size.width {
+          context.fill(dot.offsetBy(dx: x, dy: y), with: .color(.secondary.opacity(0.22)))
+          x += 18
+        }
+        y += 18
+      }
+    }.background(Color(nsColor: .windowBackgroundColor))
   }
 }

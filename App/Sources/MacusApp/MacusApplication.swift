@@ -44,25 +44,39 @@ extension ConnectionModel {
 private struct ServerMenu: View {
   let connection: ConnectionModel
   @Environment(\.openWindow) private var openWindow
+  @Environment(\.openSettings) private var openSettings
   var body: some View {
-    StatusPanel(
-      connection.statusLabel, connected: connection.link == .connected
-    ) {
-      openWindow(id: "main")
-      NSApp.activate()
-    } content: {
-      Text(connection.directoryLabel).font(.caption.monospaced()).lineLimit(2).truncationMode(
-        .middle)
-      if let value = connection.runtime.lastValue, connection.runtime.current {
-        KeyValue("Runtime", value.headline)
+    let runtime = connection.runtime.current ? connection.runtime.lastValue : nil
+    StatusMenu(
+      headline: "Macus " + (runtime?.headline ?? connection.statusLabel),
+      detail: connection.directoryLabel,
+      tone: connection.link == .connected
+        ? (runtime?.isReady == true ? .green : .orange) : .secondary,
+      open: {
+        openWindow(id: "main")
+        NSApp.activate()
+      },
+      copy: mcpEndpoint.map { url in
+        {
+          NSPasteboard.general.clearContents()
+          NSPasteboard.general.setString(url, forType: .string)
+        }
+      },
+      settings: {
+        openSettings()
+        NSApp.activate()
       }
-      SettingsLink { Text("Settings…") }
-    }
+    )
     .onAppear {
       connection.start()
       connection.showRuntime(true, in: .menu)
     }
     .onDisappear { connection.showRuntime(false, in: .menu) }
+  }
+
+  private var mcpEndpoint: String? {
+    guard case .published(let endpoint) = connection.state.condition else { return nil }
+    return endpoint.url.appendingPathComponent("mcp").absoluteString
   }
 }
 
@@ -75,8 +89,6 @@ private struct MainView: View {
       selection: $section, directory: connection.directoryLabel, connection: connection.statusLabel,
       online: connection.link == .connected
     ) {
-      EmptyView()
-    } detail: {
       switch section ?? .overview {
       case .overview: OverviewView(connection: connection)
       case .access: AccessView(connection: connection)

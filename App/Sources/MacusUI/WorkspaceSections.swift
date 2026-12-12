@@ -3,63 +3,79 @@ import SwiftUI
 package struct InstanceRow: Identifiable {
   package var id: String { project + "/" + name }
   package let project, name, kind, status, image: String
-  package init(_ project: String, _ name: String, _ kind: String, _ status: String, _ image: String)
-  {
+  /// A second line under the name, such as an OCI container's ID.
+  package let detail: String?
+  package init(
+    _ project: String, _ name: String, _ kind: String, _ status: String, _ image: String,
+    detail: String? = nil
+  ) {
     self.project = project
     self.name = name
     self.kind = kind
     self.status = status
     self.image = image
+    self.detail = detail
   }
+  package var running: Bool { status.lowercased() == "running" }
 }
 
 package struct Inventory: View {
   let instances: [InstanceRow]
+  let descriptions: [String: String]
   let open: (InstanceRow) -> Void
   @State private var grouped = true
-  package init(_ instances: [InstanceRow], open: @escaping (InstanceRow) -> Void) {
+  package init(
+    _ instances: [InstanceRow], descriptions: [String: String] = [:],
+    open: @escaping (InstanceRow) -> Void
+  ) {
     self.instances = instances
+    self.descriptions = descriptions
     self.open = open
   }
   package var body: some View {
     let groups = Dictionary(grouping: instances, by: \.project)
     WorkspacePage {
-      HStack {
-        VStack(alignment: .leading) {
-          Text("Instances").font(.title.bold())
-          Text(
-            "\(instances.count) instances across \(groups.count) projects · \(running(instances)) running"
-          ).foregroundStyle(.secondary)
-        }
-        Spacer()
-        Picker("Group by", selection: $grouped) {
-          Text("Project").tag(true)
-          Text("None").tag(false)
-        }.pickerStyle(.segmented).fixedSize()
+      HStack(spacing: 8) {
+        Text("Group by").font(.callout).foregroundStyle(.secondary)
+        CapsuleTabs(selection: $grouped, [(true, "Project"), (false, "None")])
       }
       if instances.isEmpty { ContentUnavailableView("No instances", systemImage: "server.rack") }
-      ForEach(grouped ? groups.keys.sorted() : [""], id: \.self) { project in
+      ForEach(grouped ? ProjectOrder.sorted(groups.keys) : [""], id: \.self) { project in
         let items = grouped ? groups[project] ?? [] : instances
-        Surface {
+        VStack(alignment: .leading, spacing: 6) {
           if grouped {
-            HStack {
-              Text(project).font(.headline)
-              Spacer()
-              Text("\(running(items)) of \(items.count) running").foregroundStyle(.secondary)
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+              Text(project).font(.callout.weight(.semibold))
+              Text(descriptions[project] ?? Self.counts(items)).font(.caption)
+                .foregroundStyle(.secondary)
             }
           }
           RecordTable(
-            ["Name", "Type", "Status", "Image"], widths: [240, 132, 100, 212],
-            rows: items.map {
-              RecordRow($0.id, [$0.name + " · " + $0.project, $0.kind, $0.status, $0.image])
-            }
+            ["Name", "Type", "Status", "Image"], widths: [200, 130, 100, 200],
+            rows: items.map(Self.row)
           ) { row in if let item = items.first(where: { $0.id == row.id }) { open(item) } }
-        }
+        }.padding(.top, 4)
       }
+      PageNote(
+        "Updates live as instances change. Create, start or stop instances with a standard Incus client."
+      )
     }
   }
-  private func running(_ items: [InstanceRow]) -> Int {
-    items.filter { $0.status.lowercased() == "running" }.count
+  static func counts(_ items: [InstanceRow]) -> String {
+    let running = items.filter(\.running).count
+    return (items.count == 1 ? "1 instance" : "\(items.count) instances") + " · "
+      + (running == 0 ? "none running" : "\(running) running")
+  }
+  static func row(_ item: InstanceRow) -> RecordRow {
+    RecordRow(item.id) {
+      [
+        RecordCell(item.name, detail: item.detail, detailMono: true, link: true),
+        RecordCell(item.kind),
+        RecordCell(
+          item.status, dot: item.running ? .green : .secondary, hollow: !item.running),
+        RecordCell(item.image),
+      ]
+    }
   }
 }
 
@@ -85,158 +101,486 @@ package struct InstanceDetail<Content: View>: View {
     self.content = content()
   }
   package var body: some View {
-    VStack(alignment: .leading, spacing: 14) {
-      Button("Instances", systemImage: "chevron.left", action: back).buttonStyle(.link)
-      Text(item.name).font(.title.bold())
-      HStack {
-        StateBadge(item.status, tone: item.status.lowercased() == "running" ? .green : .secondary)
-        Text("\(item.kind) · project \(item.project) · \(item.image)").foregroundStyle(.secondary)
-      }
-      Picker("Details", selection: $tab) {
-        ForEach(InstanceTab.allCases, id: \.self) { Text($0.rawValue).tag($0) }
-      }.pickerStyle(.segmented).labelsHidden()
+    VStack(alignment: .leading, spacing: 10) {
+      Button(action: back) {
+        Text("‹ Instances").font(.caption)
+      }.buttonStyle(.link)
+      Text(item.name).font(.title2.bold())
+      HStack(spacing: 6) {
+        StatusDot(item.running ? .green : .secondary, hollow: !item.running)
+        Text(item.status).fontWeight(.semibold).foregroundStyle(
+          item.running ? Color.green : .secondary)
+        ForEach([item.kind, "project \(item.project)", item.image], id: \.self) { part in
+          Text("·").foregroundStyle(.tertiary)
+          Text(part).foregroundStyle(.secondary)
+        }
+      }.font(.callout)
+      CapsuleTabs(selection: $tab, InstanceTab.allCases.map { ($0, $0.rawValue) })
+        .padding(.bottom, 4)
       content.frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
     }.padding(WorkspaceStyle.gutter)
+      .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+      .background(WorkspaceStyle.canvas)
   }
 }
 
-package struct PolicyReview: View {
-  let revision: Int
-  let baseline: String
-  let digest: String
-  let grants: [RecordRow]
+/// A shell in an instance. The transcript is shown verbatim: no Markdown.
+package struct TerminalPane: View {
   let title: String
-  let changes: [RecordRow]
-  let decisions: [RecordRow]
-  let decide: (Bool) -> Void
-  package init(
-    revision: Int, baseline: String, digest: String, grants: [RecordRow], title: String,
-    changes: [RecordRow], decisions: [RecordRow], decide: @escaping (Bool) -> Void
-  ) {
-    self.revision = revision
-    self.baseline = baseline
-    self.digest = digest
-    self.grants = grants
+  let transcript: String
+  let close: () -> Void
+  package init(_ title: String, transcript: String, close: @escaping () -> Void) {
     self.title = title
-    self.changes = changes
+    self.transcript = transcript
+    self.close = close
+  }
+  package var body: some View {
+    VStack(alignment: .leading, spacing: 8) {
+      HStack {
+        Text(title).font(.caption).foregroundStyle(.secondary)
+        Spacer()
+        Button("Close Shell", action: close).controlSize(.small)
+      }
+      Text(verbatim: transcript).font(.system(size: 12, design: .monospaced))
+        .foregroundStyle(Color(white: 0.92)).textSelection(.enabled).padding(14)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .background(Color(white: 0.11), in: .rect(cornerRadius: WorkspaceStyle.radius))
+    }
+  }
+}
+
+/// An agent working in an instance, as a chip above the instance's activity.
+package struct AgentChip: Identifiable {
+  package let id: String
+  package let credential: String
+  package let status: String
+  package let tone: Color
+  package init(_ name: String, credential: String, status: String, tone: Color) {
+    id = name
+    self.credential = credential
+    self.status = status
+    self.tone = tone
+  }
+}
+
+package struct AgentChips: View {
+  let chips: [AgentChip]
+  package init(_ chips: [AgentChip]) { self.chips = chips }
+  package var body: some View {
+    HStack(alignment: .top, spacing: 10) {
+      ForEach(chips) { chip in
+        VStack(alignment: .leading, spacing: 2) {
+          HStack(spacing: 6) {
+            StatusDot(chip.tone)
+            Text(chip.id).font(.callout.weight(.semibold))
+          }
+          Text("Credential: " + chip.credential).font(.caption).foregroundStyle(.secondary)
+          Text(chip.status).font(.caption).foregroundStyle(.secondary)
+        }.padding(.horizontal, 12).padding(.vertical, 9)
+          .background(.background, in: .rect(cornerRadius: 9))
+          .overlay { RoundedRectangle(cornerRadius: 9).strokeBorder(WorkspaceStyle.border) }
+      }
+    }
+  }
+}
+
+/// One exOS execution event.
+package struct ActivityEvent: Identifiable {
+  package let id: String
+  package let time: String
+  package let caller: String
+  package let callerTone: Color
+  package let command: String
+  package let outcome: String
+  package let place: String
+  package let tone: Color
+  package init(
+    _ id: String, time: String, caller: String, callerTone: Color = .blue, command: String,
+    outcome: String, place: String = "", tone: Color = .secondary
+  ) {
+    self.id = id
+    self.time = time
+    self.caller = caller
+    self.callerTone = callerTone
+    self.command = command
+    self.outcome = outcome
+    self.place = place
+    self.tone = tone
+  }
+  /// Red for refusals and failures, orange for waiting, otherwise secondary.
+  var outcomeTone: Color { tone == .red || tone == .orange ? tone : .secondary }
+}
+
+/// An instance's activity as one table, as on the board's Agents tab.
+package struct ActivityTable: View {
+  let title: String
+  let events: [ActivityEvent]
+  let note: String
+  @Binding var paused: Bool
+  package init(_ title: String, events: [ActivityEvent], note: String, paused: Binding<Bool>) {
+    self.title = title
+    self.events = events
+    self.note = note
+    _paused = paused
+  }
+  package var body: some View {
+    VStack(alignment: .leading, spacing: 0) {
+      HStack {
+        StatusDot(paused ? .secondary : .green)
+        Text(title).font(.callout.weight(.semibold))
+        Spacer()
+        Button(paused ? "Resume" : "Pause") { paused.toggle() }.controlSize(.small)
+      }.padding(.horizontal, 12).padding(.vertical, 8)
+      Divider()
+      if events.isEmpty {
+        Text("No recorded activity").foregroundStyle(.secondary).padding(12)
+      }
+      ForEach(events) { event in
+        HStack(alignment: .firstTextBaseline, spacing: 10) {
+          Text(event.time).font(WorkspaceStyle.mono).foregroundStyle(.secondary)
+            .frame(width: 64, alignment: .leading)
+          StatusDot(event.tone)
+          Text(event.caller).font(.caption2.weight(.semibold)).foregroundStyle(event.callerTone)
+            .padding(.horizontal, 6).padding(.vertical, 2)
+            .background(event.callerTone.opacity(0.1), in: .rect(cornerRadius: 4))
+            .frame(width: 92, alignment: .leading)
+          Text(event.command).font(WorkspaceStyle.mono).lineLimit(2)
+            .frame(maxWidth: .infinity, alignment: .leading)
+          Text(event.outcome).font(.caption).foregroundStyle(event.outcomeTone)
+            .multilineTextAlignment(.trailing).frame(width: 220, alignment: .trailing)
+        }.padding(.horizontal, 12).padding(.vertical, 7)
+        Divider().padding(.leading, 12)
+      }
+    }.background(.background, in: .rect(cornerRadius: WorkspaceStyle.radius))
+      .overlay {
+        RoundedRectangle(cornerRadius: WorkspaceStyle.radius).strokeBorder(WorkspaceStyle.border)
+      }
+    PageNote(note).padding(.top, 6)
+  }
+}
+
+/// Events stacked in an inspector: a dot, the operation, its outcome and where it ran.
+package struct EventList: View {
+  let events: [ActivityEvent]
+  package init(_ events: [ActivityEvent]) { self.events = events }
+  package var body: some View {
+    VStack(alignment: .leading, spacing: 0) {
+      ForEach(events) { event in
+        HStack(alignment: .firstTextBaseline, spacing: 8) {
+          StatusDot(event.tone)
+          VStack(alignment: .leading, spacing: 2) {
+            Text(event.command).font(WorkspaceStyle.mono).fixedSize(
+              horizontal: false, vertical: true)
+            Text(event.outcome).font(.caption).foregroundStyle(event.outcomeTone)
+              .fixedSize(horizontal: false, vertical: true)
+            Text(event.time + " · " + event.place).font(.system(size: 10.5, design: .monospaced))
+              .foregroundStyle(.secondary)
+          }
+        }.padding(.vertical, 7)
+        Divider()
+      }
+    }
+  }
+}
+
+package struct PolicyRule: Identifiable {
+  package static let decisions = ["Allowed", "Needs approval", "Denied", "Can’t read", "Read only"]
+  package let id: String
+  package let kind, rule, scope: String
+  package var decision: String
+  package init(_ id: String, _ kind: String, _ rule: String, _ scope: String, _ decision: String) {
+    self.id = id
+    self.kind = kind
+    self.rule = rule
+    self.scope = scope
+    self.decision = decision
+  }
+  static func tone(_ decision: String) -> Color {
+    switch decision {
+    case "Allowed": .green
+    case "Needs approval": .orange
+    case "Read only": .blue
+    default: .red
+    }
+  }
+}
+
+/// A recent policy decision: the operation and who asked, and how exOS decided.
+package struct PolicyDecision: Identifiable {
+  package let id: String
+  package let caller: String
+  package let outcome: String
+  package let tone: Color
+  package init(_ operation: String, caller: String, outcome: String, tone: Color) {
+    id = operation
+    self.caller = caller
+    self.outcome = outcome
+    self.tone = tone
+  }
+}
+
+package struct PolicyPage: View {
+  let facts: [(String, String)]
+  @Binding var rules: [PolicyRule]
+  let decisions: [PolicyDecision]
+  let status: String
+  let add: () -> Void
+  let restore: () -> Void
+  package init(
+    facts: [(String, String)], rules: Binding<[PolicyRule]>, decisions: [PolicyDecision],
+    status: String, add: @escaping () -> Void, restore: @escaping () -> Void
+  ) {
+    self.facts = facts
+    _rules = rules
     self.decisions = decisions
-    self.decide = decide
+    self.status = status
+    self.add = add
+    self.restore = restore
   }
   package var body: some View {
     WorkspacePage {
+      FactStrip(facts, monoLast: true)
+      PageNote(
+        "Macus ships a default policy and you edit it here. When you provision it, Macus sends it to ExOS, which checks and stores it and enforces it on every agent operation: file reads and writes, commands and Incus calls. Anything not listed is denied. ExOS refuses a policy that loosens what the appliance always enforces."
+      )
       HStack {
-        VStack(alignment: .leading, spacing: 5) {
-          Text("Policy").font(.title.bold())
-          Text("Active owner grants · Revision \(revision)").foregroundStyle(.secondary)
-        }
+        Button("Add Rule", action: add)
+        Button("Restore Defaults", action: restore)
         Spacer()
-        StateBadge("In effect", tone: .green)
+        Text(status).font(.callout).foregroundStyle(.green)
       }
-      Surface("Active policy") {
-        HStack {
-          Text(baseline).font(.headline)
-          Spacer()
-          Text(digest).monospaced().textSelection(.enabled)
-        }
-        DisclosureGroup("View current grants") {
-          RecordTable(
-            ["Kind", "Rule", "Applies to", "Decision"], widths: [88, 230, 210, 130], rows: grants)
-        }
-      }
-      if !changes.isEmpty {
-        Surface("Review policy draft") {
-          HStack {
-            Text(title).font(.title3.weight(.semibold))
-            Spacer()
-            StateBadge("Widens access", tone: .orange)
-          }
-          ForEach(changes) { row in KeyValue(row.id, row.values.first ?? "—") }
+      VStack(spacing: 0) {
+        HStack(spacing: 0) {
+          header("Kind", 110)
+          header("Rule", nil)
+          header("Applies to", 220)
+          header("Decision", 170)
+          Spacer().frame(width: 34)
+        }.padding(.vertical, 6).background(WorkspaceStyle.band)
+        Divider()
+        ForEach($rules) { $rule in
+          HStack(spacing: 0) {
+            Text(rule.kind).font(.callout).frame(width: 110, alignment: .leading).padding(
+              .horizontal, 10)
+            Text(rule.rule).font(WorkspaceStyle.mono).frame(
+              maxWidth: .infinity, alignment: .leading
+            )
+            .padding(.horizontal, 10)
+            Text(rule.scope).font(.callout).frame(width: 220, alignment: .leading).padding(
+              .horizontal, 10)
+            Picker("Decision for \(rule.rule)", selection: $rule.decision) {
+              ForEach(PolicyRule.decisions, id: \.self) { Text($0).tag($0) }
+            }.labelsHidden().pickerStyle(.menu).fixedSize()
+              .tint(PolicyRule.tone(rule.decision))
+              .padding(.horizontal, 4)
+              .background(PolicyRule.tone(rule.decision).opacity(0.12), in: .rect(cornerRadius: 6))
+              .frame(width: 170, alignment: .leading).padding(.horizontal, 10)
+            Button {
+              rules.removeAll { $0.id == rule.id }
+            } label: {
+              Image(systemName: "minus").frame(width: 20, height: 20)
+            }.buttonStyle(.plain).foregroundStyle(.secondary).frame(width: 34)
+              .accessibilityLabel("Remove rule")
+          }.padding(.vertical, 5)
           Divider()
-          HStack {
-            Text("Applying a widening requires owner authentication.").font(.callout)
-              .foregroundStyle(.secondary)
-            Spacer()
-            Button("Reject…") { decide(false) }
-            Button("Authenticate and apply…") { decide(true) }.buttonStyle(.borderedProminent)
-          }
         }
-      }
+      }.background(.background, in: .rect(cornerRadius: WorkspaceStyle.radius))
+        .clipShape(.rect(cornerRadius: WorkspaceStyle.radius))
+        .overlay {
+          RoundedRectangle(cornerRadius: WorkspaceStyle.radius).strokeBorder(WorkspaceStyle.border)
+        }
       Surface("Recent decisions") {
-        ForEach(decisions) { row in KeyValue(row.id, row.values.first ?? "—") }
+        ForEach(decisions) { decision in
+          HStack(alignment: .firstTextBaseline) {
+            Text(
+              "\(Text(decision.id).font(WorkspaceStyle.mono)) \(Text("· " + decision.caller).font(.callout).foregroundStyle(.secondary))"
+            )
+            Spacer()
+            Text(decision.outcome).font(.callout).foregroundStyle(decision.tone)
+          }
+          if decision.id != decisions.last?.id { Divider() }
+        }
       }
     }
+  }
+  private func header(_ title: String, _ width: CGFloat?) -> some View {
+    Text(title).font(.caption.weight(.medium)).foregroundStyle(.secondary)
+      .frame(width: width, alignment: .leading)
+      .frame(maxWidth: width == nil ? .infinity : nil, alignment: .leading)
+      .padding(.horizontal, 10)
+  }
+}
+
+/// A sign-in slot for a subscription client.
+package struct SignInSlot: Identifiable {
+  package let id: String
+  package let lent: String
+  package let status: String
+  package let tone: Color
+  package init(_ name: String, lent: String, status: String, tone: Color) {
+    id = name
+    self.lent = lent
+    self.status = status
+    self.tone = tone
+  }
+}
+
+/// An agent's model budget and today's use.
+package struct Budget: Identifiable {
+  package let id: String
+  package let program, limit, today: String
+  package let used: Double?
+  package let tint: Color
+  package init(
+    _ agent: String, program: String, limit: String, today: String, used: Double? = nil,
+    tint: Color = .accentColor
+  ) {
+    id = agent
+    self.program = program
+    self.limit = limit
+    self.today = today
+    self.used = used
+    self.tint = tint
   }
 }
 
 package struct ProviderRegistry: View {
-  let metrics: [RecordRow]
+  let facts: [(String, String)]
   let providers: [RecordRow]
-  let slots: [RecordRow]
-  let revision: Int
-  package init(metrics: [RecordRow], providers: [RecordRow], slots: [RecordRow], revision: Int) {
-    self.metrics = metrics
+  let sealed: String
+  let attention: (title: String, detail: String)?
+  let slots: [SignInSlot]
+  let budgets: [Budget]
+  let openTerminal: () -> Void
+  package init(
+    facts: [(String, String)], providers: [RecordRow], sealed: String,
+    attention: (title: String, detail: String)?, slots: [SignInSlot], budgets: [Budget],
+    openTerminal: @escaping () -> Void
+  ) {
+    self.facts = facts
     self.providers = providers
+    self.sealed = sealed
+    self.attention = attention
     self.slots = slots
-    self.revision = revision
+    self.budgets = budgets
+    self.openTerminal = openTerminal
   }
   package var body: some View {
     WorkspacePage {
-      HStack(spacing: 13) {
-        ForEach(metrics) { metric in
-          Surface {
-            Text(metric.id).foregroundStyle(.secondary)
-            Text(metric.values.first ?? "—").font(.title3.bold())
+      FactStrip(facts)
+      PageNote(
+        "Agents inside instances reach models through `127.0.0.1:7300/llm`. The exOS agent gateway adds the key, enforces each agent’s budget and records tokens and cost, never prompts or replies. No API key ever enters an instance."
+      )
+      HStack {
+        Button("Add Provider") {}
+        Button("Add Local Server") {}
+        Spacer()
+        Text(sealed).font(.caption).foregroundStyle(.secondary)
+      }
+      RecordTable(
+        ["Provider", "Key", "Enabled models", "Used by", "Today"],
+        widths: [150, 90, 250, 160, 60], rows: providers)
+      Surface {
+        HStack(alignment: .firstTextBaseline) {
+          Text("Sign-in slots").font(.subheadline.weight(.semibold))
+          Text("For Codex and Claude Code on your own subscription").font(.caption)
+            .foregroundStyle(.secondary)
+          Spacer()
+          Button("New Slot") {}.controlSize(.small)
+        }
+        if let attention {
+          HStack {
+            VStack(alignment: .leading, spacing: 2) {
+              Text(attention.title).font(.callout.weight(.semibold))
+              Text(attention.detail).font(.caption).foregroundStyle(.secondary)
+            }
+            Spacer()
+            Button("Open Terminal", action: openTerminal).buttonStyle(.borderedProminent)
+          }.padding(10).background(.orange.opacity(0.1), in: .rect(cornerRadius: 8))
+            .overlay { RoundedRectangle(cornerRadius: 8).strokeBorder(.orange.opacity(0.35)) }
+        }
+        Grid(alignment: .leading, horizontalSpacing: 24, verticalSpacing: 6) {
+          ForEach(slots) { slot in
+            GridRow {
+              Text(slot.id).font(.callout.weight(.semibold))
+              Text(slot.lent).font(.callout).foregroundStyle(.secondary)
+              HStack(spacing: 6) {
+                StatusDot(slot.tone)
+                Text(slot.status).font(.callout)
+              }
+            }
           }
         }
+        PageNote(
+          "Sign in once per slot and new agents borrow it, one container at a time. You sign in with the program’s own login on OpenAI’s or Anthropic’s site. Macus and exOS never see the link, code or token, and slots are never in snapshots, copies or images. Use API keys for unattended or parallel work."
+        )
       }
-      Surface("Keys kept in Macus, sealed to exOS") {
-        Text(
-          "The agent gateway adds the provider key and enforces the agent’s budget. Usage includes tokens and cost."
-        ).foregroundStyle(.secondary)
-        Text("Sealed to the agent gateway · Revision \(revision)").font(.callout)
-        RecordTable(
-          ["Provider", "Key", "Enabled models", "Used by", "Today"],
-          widths: [138, 92, 235, 130, 80], rows: providers)
-      }
-      Surface("Sign-in slots") {
-        ForEach(slots) { row in KeyValue(row.id, row.values.first ?? "—") }
+      Surface("Budgets") {
+        Grid(alignment: .leading, horizontalSpacing: 18, verticalSpacing: 8) {
+          GridRow {
+            ForEach(["Agent", "Program · model", "Limit", "Today"], id: \.self) {
+              Text($0).font(.caption.weight(.medium)).foregroundStyle(.secondary)
+            }
+          }
+          ForEach(budgets) { budget in
+            GridRow {
+              Text(budget.id).font(.callout.weight(.semibold))
+              Text(budget.program).font(.callout)
+              Text(budget.limit).font(.callout).foregroundStyle(.secondary)
+              HStack(spacing: 10) {
+                if let used = budget.used { Meter(used, tint: budget.tint).frame(width: 160) }
+                Text(budget.today).font(.callout).monospacedDigit()
+              }
+            }
+          }
+        }
       }
     }
   }
 }
 
+/// An owner decision in a sheet: an icon and title, the content, and Decide later, deny and
+/// confirm actions.
 package struct ReviewSheet<Content: View>: View {
+  let symbol: String
   let title, detail, confirm: String
   let deny: String?
+  let enabled: Bool
   let content: Content
   let decision: (Bool) -> Void
   @Environment(\.dismiss) private var dismiss
   package init(
-    _ title: String, detail: String, confirm: String, deny: String? = nil,
-    decision: @escaping (Bool) -> Void, @ViewBuilder content: () -> Content
+    _ title: String, symbol: String = "shield.lefthalf.filled", detail: String, confirm: String,
+    deny: String? = nil, enabled: Bool = true, decision: @escaping (Bool) -> Void,
+    @ViewBuilder content: () -> Content
   ) {
     self.title = title
+    self.symbol = symbol
     self.detail = detail
     self.confirm = confirm
     self.deny = deny
+    self.enabled = enabled
     self.decision = decision
     self.content = content()
   }
   package var body: some View {
-    VStack(alignment: .leading, spacing: 16) {
-      Text(title).font(.title.bold())
-      Text(detail).fixedSize(horizontal: false, vertical: true).foregroundStyle(.secondary)
-      ScrollView {
-        VStack(alignment: .leading, spacing: 12) { content }.frame(
-          maxWidth: .infinity, alignment: .leading)
+    VStack(alignment: .leading, spacing: 14) {
+      HStack(alignment: .top, spacing: 12) {
+        Image(systemName: symbol).font(.title2).foregroundStyle(.orange).frame(width: 28)
+        VStack(alignment: .leading, spacing: 4) {
+          Text(title).font(.title3.bold())
+          Text(LocalizedStringKey(detail)).font(.callout).foregroundStyle(.secondary)
+            .fixedSize(horizontal: false, vertical: true)
+        }
       }
-      Divider()
+      content
       HStack {
-        Button(deny == nil ? "Close" : "Decide later") { dismiss() }.keyboardShortcut(.cancelAction)
+        Button("Decide later") { dismiss() }.buttonStyle(.link).keyboardShortcut(.cancelAction)
         Spacer()
         if let deny { Button(deny) { decision(false) } }
         Button(confirm) { decision(true) }.buttonStyle(.borderedProminent)
-      }
-    }.padding(24).frame(width: 580, height: 520)
+          .keyboardShortcut(.defaultAction).disabled(!enabled)
+      }.padding(.top, 4)
+    }.padding(22).frame(width: 600).fixedSize(horizontal: false, vertical: true)
   }
 }
