@@ -5,7 +5,7 @@ import Testing
 
 @Test func bundleIdentityMatchesThePlannedBundle() {
   #expect(AppBundle.identifier == "com.upmaru.macus.app")
-  #expect(AppBundle.minimumSystemVersion == "15.0")
+  #expect(AppBundle.minimumSystemVersion == "26.0")
 }
 
 /// Imports `Macus` without `@testable`, so it compiles only while the API add-native-app task

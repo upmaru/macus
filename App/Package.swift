@@ -7,7 +7,7 @@ import PackageDescription
 // the public API of `Macus`.
 let package = Package(
   name: "macus-app",
-  platforms: [.macOS(.v15)],
+  platforms: [.macOS(.v26)],
   products: [
     .executable(name: "MacusApp", targets: ["MacusApp"])
   ],
@@ -18,12 +18,14 @@ let package = Package(
     // Models, gateway clients and log reading. No SwiftUI, AppKit or terminal view, so it is
     // unit-testable.
     .target(name: "MacusAppCore", dependencies: [.product(name: "Macus", package: "macus")]),
+    .target(name: "MacusUI"),
+    .executableTarget(name: "MacusDesignReview", dependencies: ["MacusUI"]),
     // SwiftTerm joins this target with the terminal (task 6.4), not before: building it needs
     // Xcode's separate Metal Toolchain component.
-    .executableTarget(name: "MacusApp", dependencies: ["MacusAppCore"]),
+    .executableTarget(name: "MacusApp", dependencies: ["MacusAppCore", "MacusUI"]),
     .testTarget(
       name: "MacusAppCoreTests",
-      dependencies: ["MacusAppCore", .product(name: "Macus", package: "macus")],
+      dependencies: ["MacusUI", "MacusAppCore", .product(name: "Macus", package: "macus")],
       // Read by path: the frames the server's own test records and checks.
       exclude: ["Fixtures"]),
   ],

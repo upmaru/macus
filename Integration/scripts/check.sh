@@ -13,6 +13,9 @@ swift format lint --strict --recursive Package.swift Sources Tests
 (cd App && swift build -Xswiftc -warnings-as-errors)
 (cd App && swift test --no-parallel -Xswiftc -warnings-as-errors)
 (cd App && swift build -c release -Xswiftc -warnings-as-errors)
+# Assemble and ad-hoc sign Macus.app from that release build (task 8.1).
+sh -n Packaging/app/build-app.sh
+sh Packaging/app/build-app.sh >/dev/null
 swift format lint --strict --recursive App/Package.swift App/Sources App/Tests
 sh Integration/scripts/check-app-boundary.sh
 sh -n Integration/guest/bootstrap.sh
