@@ -99,6 +99,7 @@ package struct NetworkMap: View {
         }
       }
       .onChange(of: project) { _, _ in selection = nil }
+      .toolbar(removing: .title)
       .onChange(of: projects) { _, list in
         if let project, !list.contains(project) { self.project = nil }
       }
@@ -161,6 +162,7 @@ package struct AgentMap<Inspector: View>: View {
   let act: ((MapItem) -> Void)?
   let inspector: (MapItem) -> Inspector
   @State private var selection: String?
+  @State private var shown = true
   @State private var paused = false
   package init(
     _ map: RelationshipMap, note: String? = nil, selected: String? = nil,
@@ -174,60 +176,68 @@ package struct AgentMap<Inspector: View>: View {
   }
 
   package var body: some View {
-    GeometryReader { viewport in
-      let narrow = viewport.size.width < 900
-      let layout =
-        narrow ? AnyLayout(VStackLayout(spacing: 0)) : AnyLayout(HStackLayout(spacing: 0))
-      layout {
-        RelationshipCanvas(
-          map, agents: true,
-          headings: [0: "Agents connected over MCP", 2: "Instances they work in"],
-          selection: $selection, act: act
-        )
-        .overlay(alignment: .topLeading) {
-          ViewThatFits {
-            Legend(items: [
-              ("Running", .running), ("Waiting for you", .waiting), ("Refused by ExOS", .refused),
-              ("Idle or read", .idle), ("Delegated task", .delegated),
-            ])
-            Legend(items: [
-              ("Running", .running), ("Waiting", .waiting), ("Refused", .refused),
-              ("Delegated", .delegated),
-            ])
-          }.padding(16)
-        }
-        .overlay(alignment: .bottomLeading) {
-          if let note {
-            Text(note).font(.caption).padding(.horizontal, 12).padding(.vertical, 7)
-              .glassEffect(.regular, in: .capsule).padding(16)
-          }
-        }
-        if let item = map.items.first(where: { $0.id == selection }) {
-          HStack(spacing: 0) {
-            if !narrow { Divider() }
-            VStack(alignment: .leading, spacing: 0) {
-              HStack(spacing: 8) {
-                StatusDot(paused ? .secondary : .green)
-                Text("Activity").font(.headline)
-                Spacer()
-                Button(paused ? "Resume" : "Pause") { paused.toggle() }.controlSize(.small)
-                Button {
-                  selection = nil
-                } label: {
-                  Image(systemName: "sidebar.trailing")
-                }.buttonStyle(.borderless).help("Hide activity").accessibilityLabel(
-                  "Hide activity")
-              }.padding(14)
-              Divider()
-              ScrollView {
-                VStack(alignment: .leading, spacing: 12) { inspector(item) }
-                  .frame(maxWidth: .infinity, alignment: .leading).padding(14)
-              }.id(item.id)
-            }
-          }.frame(width: narrow ? nil : 330, height: narrow ? 220 : nil)
-            .background(.background)
+    RelationshipCanvas(
+      map, agents: true,
+      headings: [0: "Agents connected over MCP", 2: "Instances they work in"],
+      selection: $selection, act: act
+    )
+    .overlay(alignment: .topLeading) {
+      ViewThatFits {
+        Legend(items: [
+          ("Running", .running), ("Waiting for you", .waiting), ("Refused by ExOS", .refused),
+          ("Idle or read", .idle), ("Delegated task", .delegated),
+        ])
+        Legend(items: [
+          ("Running", .running), ("Waiting", .waiting), ("Refused", .refused),
+          ("Delegated", .delegated),
+        ])
+      }.padding(16)
+    }
+    .overlay(alignment: .bottomLeading) {
+      if let note {
+        Text(note).font(.caption).padding(.horizontal, 12).padding(.vertical, 7)
+          .glassEffect(.regular, in: .capsule).padding(16)
+      }
+    }
+    // A native inspector runs the full height of the window, beside the canvas.
+    .inspector(isPresented: $shown) {
+      panel.inspectorColumnWidth(min: 290, ideal: 340, max: 460)
+    }
+    .toolbar {
+      if !shown {
+        ToolbarItem {
+          Button("Show Activity", systemImage: "sidebar.trailing") { shown = true }
+            .help("Show activity")
         }
       }
-    }.toolbarBackgroundVisibility(.hidden, for: .windowToolbar)
+    }
+    .onChange(of: selection) { _, value in if value != nil { shown = true } }
+    .toolbar(removing: .title)
+    .toolbarBackgroundVisibility(.hidden, for: .windowToolbar)
+  }
+
+  @ViewBuilder private var panel: some View {
+    if let item = map.items.first(where: { $0.id == selection }) {
+      VStack(alignment: .leading, spacing: 0) {
+        // The header shares the toolbar's row, so the panel runs to the top of the window.
+        HStack(spacing: 8) {
+          StatusDot(paused ? .secondary : .green)
+          Text("Activity").font(.headline)
+          Spacer()
+          Button(paused ? "Resume" : "Pause") { paused.toggle() }.controlSize(.small)
+          Button("Hide Activity", systemImage: "sidebar.trailing") { shown = false }
+            .labelStyle(.iconOnly).buttonStyle(.borderless).help("Hide activity")
+        }.padding(.horizontal, 14).frame(height: 52)
+        Divider()
+        ScrollView {
+          VStack(alignment: .leading, spacing: 12) { inspector(item) }
+            .frame(maxWidth: .infinity, alignment: .leading).padding(14)
+        }.id(item.id)
+      }.ignoresSafeArea(.container, edges: .top)
+    } else {
+      ContentUnavailableView(
+        "No agent selected", systemImage: "person.crop.rectangle.stack",
+        description: Text("Select an agent or instance to see its activity."))
+    }
   }
 }
