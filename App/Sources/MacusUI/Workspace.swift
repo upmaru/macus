@@ -76,61 +76,61 @@ package struct Workspace<Detail: View>: View {
   let online: Bool
   let count: Int?
   let waiting: [WaitingItem]
+  let immersive: Bool
   let detail: Detail
 
   package init(
     selection: Binding<Destination?>, directory: String, connection: String, online: Bool,
-    agentCount: Int? = nil, waiting: [WaitingItem] = [], @ViewBuilder detail: () -> Detail
+    immersive: Bool = false, agentCount: Int? = nil, waiting: [WaitingItem] = [],
+    @ViewBuilder detail: () -> Detail
   ) {
     _selection = selection
     self.directory = directory
     self.connection = connection
     self.online = online
+    self.immersive = immersive
     count = agentCount
     self.waiting = waiting
     self.detail = detail()
   }
-  /// The sidebar panel's width and its inset from the window's edges.
-  static var sidebarWidth: CGFloat { 220 }
-  static var sidebarInset: CGFloat { 8 }
-  /// The height of the window's toolbar row, which page titles share.
-  static var toolbarHeight: CGFloat { 52 }
+  private static var inset: CGFloat { 8 }
+  private static var sidebarWidth: CGFloat { 220 }
+  private static var radius: CGFloat { 18 }
 
   package var body: some View {
-    let leading = Self.sidebarWidth + 2 * Self.sidebarInset
-    // The sidebar floats as a glass panel on the page instead of being a split view column:
-    // pages lay out beside it and their backgrounds run underneath it.
+    let leading = Self.sidebarWidth + 2 * Self.inset
+    let panel = RoundedRectangle(cornerRadius: Self.radius, style: .continuous)
     ZStack(alignment: .topLeading) {
-      detail.frame(maxWidth: .infinity, maxHeight: .infinity)
-        .safeAreaPadding(.leading, leading)
-        .environment(\.workspaceLeadingInset, leading)
+      if immersive {
+        detail.frame(maxWidth: .infinity, maxHeight: .infinity)
+          .safeAreaPadding(.leading, leading)
+          .environment(\.workspaceLeadingInset, leading)
+      } else {
+        detail.frame(maxWidth: .infinity, maxHeight: .infinity)
+          .background(WorkspaceStyle.canvas)
+          .clipShape(panel)
+          .overlay { panel.strokeBorder(.primary.opacity(0.07)).allowsHitTesting(false) }
+          .padding(.leading, leading)
+          .padding([.vertical, .trailing], Self.inset)
+          .ignoresSafeArea(.container, edges: .vertical)
+      }
       sidebar
         .frame(width: Self.sidebarWidth)
         .frame(maxHeight: .infinity)
-        .glassEffect(.regular, in: .rect(cornerRadius: 18))
-        .padding(Self.sidebarInset)
+        .glassEffect(.regular, in: .rect(cornerRadius: Self.radius))
+        .padding(Self.inset)
         .ignoresSafeArea(.container, edges: .vertical)
     }
-    .overlayPreferenceValue(WorkspaceTitleHidden.self, alignment: .topLeading) { hidden in
-      // Without a split view the system would put the title behind the sidebar, so the page
-      // title is drawn in the toolbar's row beside it.
-      if !hidden {
-        Text(selection?.rawValue ?? "Macus").font(.system(size: 15, weight: .semibold))
-          .lineLimit(1)
-          .frame(height: Self.toolbarHeight)
-          .padding(.leading, leading + WorkspaceStyle.gutter)
-          .allowsHitTesting(false)
-          .accessibilityAddTraits(.isHeader)
-          .ignoresSafeArea(.container, edges: .top)
-      }
+    .background {
+      ZStack {
+        WorkspaceStyle.canvas
+        if !immersive { Color.black.opacity(0.12) }
+      }.ignoresSafeArea()
     }
-    .background(WorkspaceStyle.canvas)
     .navigationTitle(selection?.rawValue ?? "Macus")
     .toolbar(removing: .title)
-    // Pages run under the Liquid Glass toolbar on every page: no solid band above them.
     .toolbarBackgroundVisibility(.hidden, for: .windowToolbar)
-    // Every page keeps a toolbar, so the title bar is the same height whether or not the page
-    // adds buttons. Without one the window falls back to a shorter title bar.
+    // Keep the standard window controls and drag region at the same height on maps and pages.
     .toolbar { ToolbarSpacer(.flexible) }
     .frame(minWidth: 920, minHeight: 580)
   }
@@ -147,7 +147,7 @@ package struct Workspace<Detail: View>: View {
     .listStyle(.sidebar)
     .scrollContentBackground(.hidden)
     // The window's buttons sit in the top of the panel.
-    .safeAreaPadding(.top, Self.toolbarHeight - Self.sidebarInset)
+    .safeAreaPadding(.top, 52 - Self.inset)
     .safeAreaInset(edge: .bottom) {
       VStack(alignment: .leading, spacing: 10) {
         if !waiting.isEmpty { WaitingForYou(waiting) }
@@ -170,16 +170,87 @@ extension EnvironmentValues {
   @Entry package var workspaceLeadingInset: CGFloat = 0
 }
 
-/// Set by pages that put their own controls in the toolbar's row instead of the page title.
-private struct WorkspaceTitleHidden: PreferenceKey {
-  static let defaultValue = false
-  static func reduce(value: inout Bool, nextValue: () -> Bool) { value = value || nextValue() }
+/// Shared by scrolling pages, instance details and the fixed log header.
+package struct PageHeader<Status: View, Actions: View>: View {
+  let title: String
+  let back: (() -> Void)?
+  let status: Status
+  let actions: Actions
+
+  package init(
+    _ title: String, back: (() -> Void)? = nil,
+    @ViewBuilder status: () -> Status = { EmptyView() },
+    @ViewBuilder actions: () -> Actions = { EmptyView() }
+  ) {
+    self.title = title
+    self.back = back
+    self.status = status()
+    self.actions = actions()
+  }
+
+  package var body: some View {
+    HStack(spacing: 12) {
+      if let back {
+        Button("Back to Instances", systemImage: "chevron.left", action: back)
+          .labelStyle(.iconOnly).buttonStyle(.glass).help("Back to Instances")
+          .keyboardShortcut("[", modifiers: .command)
+      }
+      Text(title).font(.system(size: 22, weight: .semibold)).lineLimit(1)
+        .truncationMode(.middle).accessibilityAddTraits(.isHeader)
+      status
+      Spacer(minLength: 0)
+      GlassEffectContainer(spacing: 8) {
+        HStack(spacing: 10) { actions }.fixedSize()
+      }
+    }.frame(minHeight: 30).padding(.bottom, 4)
+  }
 }
 
-extension View {
-  /// Hides the workspace's page title, for pages whose own controls fill the toolbar's row.
-  package func workspaceTitleHidden() -> some View {
-    preference(key: WorkspaceTitleHidden.self, value: true)
+package struct PageStatus: View {
+  let label: String
+  let tone: Color
+  package init(_ label: String, tone: Color) {
+    self.label = label
+    self.tone = tone
+  }
+  package var body: some View {
+    HStack(spacing: 5) {
+      StatusDot(tone)
+      Text(label).font(.callout).foregroundStyle(.secondary)
+    }.fixedSize()
+  }
+}
+
+/// Longer explanations stay available without competing with the page's main action.
+struct PageHelp: View {
+  let title: String
+  let explanation: String
+  @State private var shown = false
+
+  var body: some View {
+    Button(title, systemImage: "info.circle") { shown.toggle() }
+      .labelStyle(.iconOnly).buttonStyle(.borderless).foregroundStyle(.secondary).help(title)
+      .popover(isPresented: $shown) {
+        VStack(alignment: .leading, spacing: 8) {
+          Text(title).font(.headline)
+          Text(LocalizedStringKey(explanation)).font(.callout).fixedSize(
+            horizontal: false, vertical: true)
+        }.padding(16).frame(width: 320)
+      }
+  }
+}
+
+struct PageMenu<Items: View>: View {
+  let title: String
+  @ViewBuilder let items: Items
+  var body: some View {
+    Menu {
+      items
+    } label: {
+      Label(title, systemImage: "ellipsis").labelStyle(.iconOnly)
+    }.menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
+      .frame(width: 30, height: 30).contentShape(.circle)
+      .glassEffect(.regular.interactive(), in: .circle).help(title)
   }
 }
 
@@ -260,9 +331,7 @@ package struct WorkspacePage<Content: View>: View {
         .padding(WorkspaceStyle.gutter)
         .frame(maxWidth: .infinity, alignment: .leading)
     }
-    // Content that scrolls under the toolbar blurs softly, so the title stays readable.
     .scrollEdgeEffectStyle(.soft, for: .top)
-    .background(WorkspaceStyle.canvas)
   }
 }
 

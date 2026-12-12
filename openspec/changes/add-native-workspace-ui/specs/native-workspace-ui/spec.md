@@ -14,6 +14,20 @@ The optional Macus client SHALL offer native navigation for Overview, Instances,
 - **WHEN** the user opens a workspace destination
 - **THEN** the app presents available observations or an explanation of the missing capability without starting a workload
 
+### Requirement: Integrated page headers
+
+The workspace SHALL present ordinary pages on an opaque rounded surface aligned with the inset glass sidebar. The page heading SHALL group the title, relevant status and actions without a duplicate toolbar title. Interactive maps SHALL retain their full canvas.
+
+#### Scenario: Inspect and edit a sample policy
+
+- **WHEN** a reviewer changes a sample rule in a narrow window
+- **THEN** the rule remains readable, the active revision stays distinct from unapplied changes and the header offers Add Rule and a menu with Restore Defaults
+
+#### Scenario: Switch from a page to a map
+
+- **WHEN** the owner opens a populated Network view and then returns to Overview
+- **THEN** the map uses floating controls without a page header and Overview restores its rounded content surface, title and refresh action
+
 ### Requirement: Interactive relationship graphs
 
 The production client SHALL draw observed network relationships on a full-area native canvas with floating controls, selectable details, pan, zoom and reset. It SHALL show only resources supported by current observations and explain missing feeds.

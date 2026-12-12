@@ -35,10 +35,15 @@ package struct Inventory: View {
   package var body: some View {
     let groups = Dictionary(grouping: instances, by: \.project)
     WorkspacePage {
-      HStack(spacing: 8) {
-        Text("Group by").font(.callout).foregroundStyle(.secondary)
-        CapsuleTabs(selection: $grouped, [(true, "Project"), (false, "None")])
-      }
+      PageHeader(
+        "Instances",
+        status: {
+          Text(Self.counts(instances)).font(.callout).foregroundStyle(.secondary)
+        },
+        actions: {
+          Text("Group by").font(.callout).foregroundStyle(.secondary)
+          CapsuleTabs(selection: $grouped, [(true, "Project"), (false, "None")])
+        })
       if instances.isEmpty { ContentUnavailableView("No instances", systemImage: "server.rack") }
       ForEach(grouped ? ProjectOrder.sorted(groups.keys) : [""], id: \.self) { project in
         let items = grouped ? groups[project] ?? [] : instances
@@ -128,16 +133,14 @@ package struct InstanceDetail<Content: View>: View {
   }
   package var body: some View {
     VStack(alignment: .leading, spacing: 10) {
-      Button(action: back) {
-        Text("‹ Instances").font(.caption)
-      }.buttonStyle(.link)
-      Text(item.name).font(.title2.bold())
+      PageHeader(
+        item.name, back: back,
+        status: {
+          PageStatus(item.status, tone: item.running ? .green : .secondary)
+        })
       HStack(spacing: 6) {
-        StatusDot(item.running ? .green : .secondary, hollow: !item.running)
-        Text(item.status).fontWeight(.semibold).foregroundStyle(
-          item.running ? Color.green : .secondary)
         ForEach([item.kind, "project \(item.project)", item.image], id: \.self) { part in
-          Text("·").foregroundStyle(.tertiary)
+          if part != item.kind { Text("·").foregroundStyle(.tertiary) }
           Text(part).foregroundStyle(.secondary)
         }
       }.font(.callout)
@@ -309,7 +312,7 @@ package struct EventList: View {
   }
 }
 
-package struct PolicyRule: Identifiable {
+package struct PolicyRule: Identifiable, Equatable {
   package static let decisions = ["Allowed", "Needs approval", "Denied", "Can’t read", "Read only"]
   package let id: String
   package let kind, rule, scope: String
@@ -349,72 +352,50 @@ package struct PolicyPage: View {
   let facts: [(String, String)]
   @Binding var rules: [PolicyRule]
   let decisions: [PolicyDecision]
-  let status: String
+  let revision: String
+  let hasChanges: Bool
+  @State private var compact = false
   let add: () -> Void
   let restore: () -> Void
   package init(
     facts: [(String, String)], rules: Binding<[PolicyRule]>, decisions: [PolicyDecision],
-    status: String, add: @escaping () -> Void, restore: @escaping () -> Void
+    revision: String, hasChanges: Bool, add: @escaping () -> Void, restore: @escaping () -> Void
   ) {
     self.facts = facts
     _rules = rules
     self.decisions = decisions
-    self.status = status
+    self.revision = revision
+    self.hasChanges = hasChanges
     self.add = add
     self.restore = restore
   }
   package var body: some View {
     WorkspacePage {
+      PageHeader(
+        "Policy",
+        status: {
+          PageStatus("Active · \(revision)", tone: .green)
+          if hasChanges { PageStatus("Unapplied changes", tone: .orange) }
+        },
+        actions: {
+          PageMenu(title: "More policy actions") {
+            Button("Restore Defaults", action: restore)
+          }
+          Button("Add Rule", systemImage: "plus", action: add).buttonStyle(.glassProminent)
+        })
       FactStrip(facts, monoLast: true)
-      PageNote(
-        "Macus ships a default policy and you edit it here. When you provision it, Macus sends it to ExOS, which checks and stores it and enforces it on every agent operation: file reads and writes, commands and Incus calls. Anything not listed is denied. ExOS refuses a policy that loosens what the appliance always enforces."
-      )
-      HStack {
-        Button("Add Rule", action: add)
-        Button("Restore Defaults", action: restore)
+      HStack(spacing: 6) {
+        Text("Rules").font(.headline)
+        Text("·").foregroundStyle(.tertiary)
+        Text("Unlisted operations are denied.").font(.callout).foregroundStyle(.secondary)
         Spacer()
-        Text(status).font(.callout).foregroundStyle(.green)
-      }
-      VStack(spacing: 0) {
-        HStack(spacing: 0) {
-          header("Kind", 110)
-          header("Rule", nil)
-          header("Applies to", 220)
-          header("Decision", 170)
-          Spacer().frame(width: 34)
-        }.padding(.vertical, 6).background(WorkspaceStyle.band)
-        Divider()
-        ForEach($rules) { $rule in
-          HStack(spacing: 0) {
-            Text(rule.kind).font(.callout).frame(width: 110, alignment: .leading).padding(
-              .horizontal, 10)
-            Text(rule.rule).font(WorkspaceStyle.mono).frame(
-              maxWidth: .infinity, alignment: .leading
-            )
-            .padding(.horizontal, 10)
-            Text(rule.scope).font(.callout).frame(width: 220, alignment: .leading).padding(
-              .horizontal, 10)
-            Picker("Decision for \(rule.rule)", selection: $rule.decision) {
-              ForEach(PolicyRule.decisions, id: \.self) { Text($0).tag($0) }
-            }.labelsHidden().pickerStyle(.menu).fixedSize()
-              .tint(PolicyRule.tone(rule.decision))
-              .padding(.horizontal, 4)
-              .background(PolicyRule.tone(rule.decision).opacity(0.12), in: .rect(cornerRadius: 6))
-              .frame(width: 170, alignment: .leading).padding(.horizontal, 10)
-            Button {
-              rules.removeAll { $0.id == rule.id }
-            } label: {
-              Image(systemName: "minus").frame(width: 20, height: 20).contentShape(.rect)
-            }.buttonStyle(.plain).foregroundStyle(.secondary).frame(width: 34)
-              .accessibilityLabel("Remove rule")
-          }.padding(.vertical, 5)
-          Divider()
-        }
-      }.background(WorkspaceStyle.card, in: .rect(cornerRadius: WorkspaceStyle.radius))
-        .clipShape(.rect(cornerRadius: WorkspaceStyle.radius))
-        .overlay {
-          RoundedRectangle(cornerRadius: WorkspaceStyle.radius).strokeBorder(WorkspaceStyle.border)
-        }
+        PageHelp(
+          title: "How policies work",
+          explanation:
+            "Macus starts with a default policy. When you apply changes, ExOS checks and stores the policy and enforces it on every file, command and Incus operation. ExOS refuses changes that weaken appliance protections."
+        )
+      }.padding(.top, 6)
+      ruleTable
       Surface("Recent decisions") {
         ForEach(decisions) { decision in
           HStack(alignment: .firstTextBaseline) {
@@ -429,6 +410,64 @@ package struct PolicyPage: View {
       }
     }
   }
+  // The regular columns reserve 614 points for metadata, controls and padding.
+  // Keep at least 200 points for the expression before stacking its metadata.
+  nonisolated static func usesCompactRules(width: CGFloat) -> Bool { width < 814 }
+
+  private var ruleTable: some View {
+    VStack(spacing: 0) {
+      HStack(spacing: 0) {
+        if !compact { header("Kind", 110) }
+        header("Rule", nil)
+        if !compact { header("Applies to", 220) }
+        header("Decision", 170)
+        Spacer().frame(width: 34)
+      }.padding(.vertical, 6).background(WorkspaceStyle.band)
+      ForEach($rules) { $rule in
+        Divider()
+        HStack(spacing: 0) {
+          if !compact {
+            Text(rule.kind).font(.callout).frame(width: 110, alignment: .leading).padding(
+              .horizontal, 10)
+          }
+          VStack(alignment: .leading, spacing: 3) {
+            Text(rule.rule).font(WorkspaceStyle.mono).textSelection(.enabled)
+            if compact {
+              Text("\(rule.kind) · \(rule.scope)").font(.caption).foregroundStyle(.secondary)
+            }
+          }.frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 10)
+          if !compact {
+            Text(rule.scope).font(.callout).frame(width: 220, alignment: .leading).padding(
+              .horizontal, 10)
+          }
+          Picker("Decision for \(rule.rule)", selection: $rule.decision) {
+            ForEach(PolicyRule.decisions, id: \.self) { Text($0).tag($0) }
+          }.labelsHidden().pickerStyle(.menu).fixedSize()
+            .tint(PolicyRule.tone(rule.decision))
+            .padding(.horizontal, 4)
+            .background(PolicyRule.tone(rule.decision).opacity(0.12), in: .rect(cornerRadius: 6))
+            .frame(width: 170, alignment: .leading).padding(.horizontal, 10)
+          Button {
+            rules.removeAll { $0.id == rule.id }
+          } label: {
+            Image(systemName: "minus").frame(width: 24, height: 24).contentShape(.rect)
+          }.buttonStyle(.plain).foregroundStyle(.secondary).frame(width: 34)
+            .help("Remove \(rule.rule)").accessibilityLabel("Remove \(rule.rule)")
+        }.padding(.vertical, compact ? 8 : 5)
+      }
+    }.onGeometryChange(for: Bool.self) {
+      Self.usesCompactRules(width: $0.size.width)
+    } action: {
+      compact = $0
+    }
+    .background(WorkspaceStyle.card, in: .rect(cornerRadius: WorkspaceStyle.radius))
+    .clipShape(.rect(cornerRadius: WorkspaceStyle.radius))
+    .overlay {
+      RoundedRectangle(cornerRadius: WorkspaceStyle.radius).strokeBorder(WorkspaceStyle.border)
+        .allowsHitTesting(false)
+    }
+  }
+
   private func header(_ title: String, _ width: CGFloat?) -> some View {
     Text(title).font(.caption.weight(.medium)).foregroundStyle(.secondary)
       .frame(width: width, alignment: .leading)
@@ -477,11 +516,11 @@ package struct ProviderRegistry: View {
   let attention: (title: String, detail: String)?
   let slots: [SignInSlot]
   let budgets: [Budget]
-  let openTerminal: () -> Void
+  let openTerminal: (() -> Void)?
   package init(
     facts: [(String, String)], providers: [RecordRow], sealed: String,
     attention: (title: String, detail: String)?, slots: [SignInSlot], budgets: [Budget],
-    openTerminal: @escaping () -> Void
+    openTerminal: (() -> Void)?
   ) {
     self.facts = facts
     self.providers = providers
@@ -493,16 +532,29 @@ package struct ProviderRegistry: View {
   }
   package var body: some View {
     WorkspacePage {
+      PageHeader(
+        "Models",
+        status: {
+          Text(sealed).font(.callout).foregroundStyle(.secondary).lineLimit(1)
+        },
+        actions: {
+          PageMenu(title: "More model actions") {
+            Button("Add Local Server") {}.disabled(true)
+            Button("New Slot") {}.disabled(true)
+          }
+          Button("Add Provider", systemImage: "plus") {}.buttonStyle(.glassProminent)
+            .disabled(true).help("Provider setup is unavailable in Design Review")
+        })
       FactStrip(facts)
-      PageNote(
-        "Agents inside instances reach models through `127.0.0.1:7300/llm`. The exOS agent gateway adds the key, enforces each agent’s budget and records tokens and cost, never prompts or replies. No API key ever enters an instance."
-      )
       HStack {
-        Button("Add Provider") {}
-        Button("Add Local Server") {}
+        Text("Providers").font(.headline)
         Spacer()
-        Text(sealed).font(.caption).foregroundStyle(.secondary)
-      }
+        PageHelp(
+          title: "How model access works",
+          explanation:
+            "Agents inside instances reach models through `127.0.0.1:7300/llm`. The exOS agent gateway adds the key, enforces each agent’s budget and records tokens and cost. Prompts and replies stay out of the log. No API key enters an instance."
+        )
+      }.padding(.top, 6)
       RecordTable(
         ["Provider", "Key", "Enabled models", "Used by", "Today"],
         widths: [150, 90, 250, 160, 60], rows: providers)
@@ -512,7 +564,6 @@ package struct ProviderRegistry: View {
           Text("For Codex and Claude Code on your own subscription").font(.caption)
             .foregroundStyle(.secondary)
           Spacer()
-          Button("New Slot") {}.controlSize(.small)
         }
         if let attention {
           HStack {
@@ -521,7 +572,8 @@ package struct ProviderRegistry: View {
               Text(attention.detail).font(.caption).foregroundStyle(.secondary)
             }
             Spacer()
-            Button("Open Terminal", action: openTerminal).buttonStyle(.borderedProminent)
+            Button("Open Terminal") { openTerminal?() }.buttonStyle(.borderedProminent)
+              .disabled(openTerminal == nil)
           }.padding(10).background(.orange.opacity(0.1), in: .rect(cornerRadius: 8))
             .overlay { RoundedRectangle(cornerRadius: 8).strokeBorder(.orange.opacity(0.35)) }
         }

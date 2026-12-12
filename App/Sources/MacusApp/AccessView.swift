@@ -34,14 +34,16 @@ struct AccessView: View {
       rows.append(
         RecordRow(record.id, category: transport) {
           let record = history.records[index]
-          let time = record.time.split(separator: "T").last.map(String.init) ?? record.time
+          let parts = record.time.split(separator: "T", maxSplits: 1)
+          let time = parts.last.map(String.init) ?? record.time
+          let date = parts.count == 2 ? String(parts[0]) : nil
           let refused = (record.status ?? 0) >= 400
           let outcome = [record.outcome, record.reason].compactMap { $0 }.joined(separator: " · ")
           let bytes = [record.requestBytes, record.responseBytes].map { count in
             count.map { $0.formatted(.byteCount(style: .file)) } ?? "—"
           }.joined(separator: " / ")
           return [
-            RecordCell(time, mono: true),
+            RecordCell(time, detail: date, mono: true),
             RecordCell(history.caller(record), detail: transport),
             RecordCell(record.method ?? "—", mono: true),
             RecordCell(record.route ?? "—", mono: true),

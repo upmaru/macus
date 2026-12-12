@@ -31,13 +31,9 @@ struct ReviewWorkspace: View {
   var body: some View {
     Workspace(
       selection: $page, directory: directory, connection: "Connected", online: true,
-      agentCount: 4, waiting: waiting
+      immersive: page == .agents || page == .network, agentCount: 4, waiting: waiting
     ) {
-      content.toolbar {
-        if page == .overview {
-          ToolbarItem { Button("Check Again", systemImage: "arrow.clockwise") {} }
-        }
-      }
+      content
     }
     .overlay {
       if let onboarding {
@@ -109,7 +105,7 @@ struct ReviewWorkspace: View {
     case .network:
       NetworkMap(
         Examples.network(inventory), routes: Examples.routes,
-        details: Examples.networkDetails(inventory), selected: "bridge"
+        details: Examples.networkDetails(inventory)
       ) { node in open(node.id) }
     case .access:
       AccessTable(
@@ -117,8 +113,7 @@ struct ReviewWorkspace: View {
     case .policy:
       PolicyPage(
         facts: Examples.policyFacts, rules: $rules, decisions: Examples.decisions,
-        status: rules.map(\.decision) == Examples.rules.map(\.decision)
-          && rules.count == Examples.rules.count ? "In effect" : "Not provisioned · draft",
+        revision: "r7", hasChanges: rules != Examples.rules,
         add: {
           rules.append(
             PolicyRule(
@@ -132,7 +127,7 @@ struct ReviewWorkspace: View {
         attention: (
           "Codex · slot 2 needs signing in · lent to codex-2",
           "Opens the terminal on Codex’s own sign-in. Follow its link in your browser."
-        ), slots: Examples.slots, budgets: Examples.budgets, openTerminal: {})
+        ), slots: Examples.slots, budgets: Examples.budgets, openTerminal: nil)
     }
   }
 
@@ -153,6 +148,13 @@ struct ReviewWorkspace: View {
     let groups = Dictionary(grouping: inventory, by: \.project)
     let running = inventory.filter(\.running).count
     return WorkspacePage {
+      PageHeader(
+        "Overview",
+        actions: {
+          Button("Check Again", systemImage: "arrow.clockwise") {}
+            .labelStyle(.iconOnly).buttonStyle(.glass).disabled(true)
+            .help("Example data does not refresh")
+        })
       OverviewHeader(
         "Ready", detail: "Running for 3 h 12 min · Incus open to clients", tone: .green)
       Grid(horizontalSpacing: WorkspaceStyle.spacing, verticalSpacing: WorkspaceStyle.spacing) {

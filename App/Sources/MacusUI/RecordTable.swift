@@ -128,13 +128,10 @@ package struct RecordTable: View {
 
     Group {
       if scrolls {
-        ScrollViewReader { proxy in
-          ScrollView([.horizontal, .vertical]) { table }.contentMargins(0, for: .scrollContent)
-            .onAppear { proxy.scrollTo(rows.last?.id, anchor: .bottom) }
-            .onChange(of: rows.last?.id) { _, last in
-              withAnimation { proxy.scrollTo(last, anchor: .bottom) }
-            }
-        }
+        ScrollView([.horizontal, .vertical]) { table }
+          .contentMargins(0, for: .scrollContent)
+          .defaultScrollAnchor(.bottomLeading, for: .initialOffset)
+          .defaultScrollAnchor(.bottomLeading, for: .sizeChanges)
       } else {
         ScrollView(.horizontal) { table }.scrollBounceBehavior(.basedOnSize, axes: .horizontal)
           .contentMargins(0, for: .scrollContent)
@@ -197,24 +194,14 @@ private struct RecordCellView: View {
   }
 }
 
-/// A capsule showing whether records arrive live.
-/// Whether the log is following live records. It sits in the toolbar, whose glass is its capsule.
-package struct LiveBadge: View {
-  let live: Bool
-  package init(live: Bool) { self.live = live }
-  package var body: some View {
-    HStack(spacing: 6) {
-      StatusDot(live ? .green : .secondary)
-      Text(live ? "Live" : "Saved history").font(.callout.weight(.medium))
-    }.fixedSize().padding(.horizontal, 8)
-  }
-}
-
 package struct AccessTable: View {
-  /// The board's protocol filters, in order. A protocol the app does not know is added after them
-  /// as recorded.
-  static let known = ["incus": "Incus", "docker": "Docker", "runtime": "Runtime", "mcp": "MCP"]
-  static let order = ["incus", "docker", "runtime", "mcp", "live"]
+  static let known = [
+    "http": "HTTP", "websocket": "WebSocket", "docker": "Docker", "incus": "Incus",
+    "runtime": "Runtime", "mcp": "MCP", "live": "Live",
+  ]
+  nonisolated static func protocols(in rows: [RecordRow]) -> [String] {
+    Set(rows.map { $0.category.lowercased() }).subtracting([""]).sorted()
+  }
   let rows: [RecordRow]
   let status: String
   let live: Bool
@@ -226,23 +213,35 @@ package struct AccessTable: View {
     self.live = live
   }
   package var body: some View {
-    let present = Set(rows.map { $0.category.lowercased() }).subtracting([""])
-    let protocols = Self.order + present.subtracting(Self.order).sorted()
+    let protocols = Self.protocols(in: rows)
+    let options = [("", "All")] + protocols.map { ($0, Self.known[$0] ?? $0) }
     let filtered =
       query.isEmpty && category.isEmpty
       ? rows : rows.filter { $0.note == nil && $0.matches(query: query, category: category) }
     VStack(alignment: .leading, spacing: 12) {
+      PageHeader(
+        "Access Log",
+        status: {
+          PageStatus(live ? "Live" : "Saved history", tone: live ? .green : .secondary)
+        },
+        actions: {
+          Text(status).font(.caption).foregroundStyle(.secondary)
+        })
       HStack(spacing: 10) {
         HStack(spacing: 6) {
           Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
           TextField("Filter path, caller, outcome", text: $query).textFieldStyle(.plain)
-        }.padding(.horizontal, 10).frame(height: 28).frame(maxWidth: 300)
+        }.padding(.horizontal, 10).frame(height: 28).frame(minWidth: 220, maxWidth: 300)
           .background(Color.secondary.opacity(0.1), in: .capsule)
-        CapsuleTabs(
-          selection: $category,
-          [("", "All")] + protocols.map { ($0, Self.known[$0] ?? ($0 == "live" ? "Live" : $0)) })
+        if !protocols.isEmpty {
+          ViewThatFits(in: .horizontal) {
+            CapsuleTabs(selection: $category, options)
+            Picker("Protocol", selection: $category) {
+              ForEach(options, id: \.0) { value, title in Text(title).tag(value) }
+            }.labelsHidden().pickerStyle(.menu).frame(maxWidth: 180)
+          }
+        }
         Spacer(minLength: 0)
-        Text(status).font(.caption).foregroundStyle(.secondary).lineLimit(1)
       }
       if filtered.isEmpty {
         ContentUnavailableView(
@@ -256,10 +255,11 @@ package struct AccessTable: View {
       } else {
         RecordTable(
           ["Time", "Caller", "Method", "Path", "Status", "Outcome", "Duration", "In / out"],
-          widths: [96, 150, 50, 200, 44, 74, 60, 84], rows: filtered, scrolls: true)
+          widths: [106, 140, 50, 200, 44, 74, 60, 84], rows: filtered, scrolls: true)
       }
     }.padding(WorkspaceStyle.gutter)
-      .background(WorkspaceStyle.canvas)
-      .toolbar { ToolbarItem(placement: .primaryAction) { LiveBadge(live: live) } }
+      .onChange(of: protocols) { _, values in
+        if !values.contains(category) { category = "" }
+      }
   }
 }

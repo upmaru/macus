@@ -374,8 +374,8 @@ enum Examples {
       "images", "Images", "images:debian/*, images:ubuntu/*", "Every project", "Allowed"),
   ]
   static let policyFacts = [
-    ("Starts from", "Macus default policy"), ("Enforced by", "ExOS in the appliance"),
-    ("In effect", "r7 · provisioned yesterday 18:20"), ("Digest", "sha256:51d0…e8a3"),
+    ("Based on", "Macus default policy"), ("Enforced by", "ExOS in the appliance"),
+    ("Last applied", "Yesterday at 18:20"), ("Digest", "sha256:51d0…e8a3"),
   ]
   static let decisions = [
     PolicyDecision(

@@ -84,10 +84,15 @@ private struct MainView: View {
   let connection: ConnectionModel
   @State private var section: Destination? = .overview
 
+  private var showsMap: Bool {
+    guard section == .network, case .published = connection.state.condition else { return false }
+    return true
+  }
+
   var body: some View {
     Workspace(
       selection: $section, directory: connection.directoryLabel, connection: connection.statusLabel,
-      online: connection.link == .connected
+      online: connection.link == .connected, immersive: showsMap
     ) {
       switch section ?? .overview {
       case .overview: OverviewView(connection: connection)

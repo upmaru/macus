@@ -1,8 +1,8 @@
 import Foundation
-import MacusUI
 import Testing
 
 @testable import MacusAppCore
+@testable import MacusUI
 
 @Test func graphUsesStableIdentifiersAndFiltersAncestors() {
   let map = RelationshipMap(
@@ -71,4 +71,26 @@ import Testing
     #expect(!row.matches(query: term, category: "http"))
   }
   #expect(!row.matches(query: "unknown", category: ""))
+}
+
+@Test func policyPreservesSpaceForRuleExpressions() {
+  let visibleTable = { (window: CGFloat) in window - 220 - 3 * 8 - 2 * WorkspaceStyle.gutter }
+  #expect(PolicyPage.usesCompactRules(width: visibleTable(920)))
+  #expect(!PolicyPage.usesCompactRules(width: visibleTable(1240)))
+}
+
+@Test func policyDraftIncludesMoreThanDecisionNames() {
+  let active = PolicyRule("create", "Operations", "create", "sandbox", "Needs approval")
+  let otherScope = PolicyRule("create", "Operations", "create", "Every project", "Needs approval")
+  #expect([active] != [otherScope])
+  var edited = active
+  edited.decision = "Denied"
+  #expect([active] != [edited])
+}
+
+@Test func accessHeaderOnlyOffersObservedProtocols() {
+  let rows = ["docker", "http", "HTTP", "websocket", "future"].map {
+    RecordRow($0, [], category: $0)
+  }
+  #expect(AccessTable.protocols(in: rows) == ["docker", "future", "http", "websocket"])
 }

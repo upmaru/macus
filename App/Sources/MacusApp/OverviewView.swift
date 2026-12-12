@@ -10,23 +10,22 @@ struct OverviewView: View {
 
   var body: some View {
     WorkspacePage {
+      PageHeader(
+        "Overview",
+        actions: {
+          Button("Check Again", systemImage: "arrow.clockwise") { connection.refresh() }
+            .labelStyle(.iconOnly).buttonStyle(.glass)
+            .help("Discover the server again and connect now")
+        })
       content
     }
-    .navigationTitle("Overview")
-    .toolbar {
-      ToolbarItem {
-        Button("Check Again", systemImage: "arrow.clockwise") { connection.refresh() }
-          .help("Discover the server again and connect now")
-      }
-    }
-
   }
 
   @ViewBuilder private var content: some View {
     switch connection.overview {
     case .notSetUp(let condition):
       Notice(
-        symbol: "shippingbox", title: condition.title, detail: condition.detail,
+        symbol: "shippingbox", title: condition.title, detail: setupDetail(condition),
         command: condition.recovery)
     case .connecting:
       Notice(symbol: "network", title: "Connecting to the Macus server…", progress: true)
@@ -71,6 +70,19 @@ struct OverviewView: View {
     PageNote(
       "Start, stop and upgrade the runtime with `macus` in Terminal. Quitting Macus.app changes nothing."
     )
+  }
+
+  // The notice already presents the recovery command in a copyable field.
+  private func setupDetail(_ condition: EndpointCondition) -> String {
+    switch condition {
+    case .stateMissing: "Run this command in Terminal to create the state directory."
+    case .notSetUp: "Run this command in Terminal to start the server in the selected directory."
+    case .credentialMissing:
+      "The local credential is missing or its permissions are too open. Start the server to prepare it."
+    case .malformedEndpoint:
+      "Macus could not read the endpoint. Restart the server to publish it again."
+    default: condition.detail
+    }
   }
 
   private func stale(_ last: RuntimeValue) -> some View {

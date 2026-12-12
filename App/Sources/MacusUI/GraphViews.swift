@@ -50,16 +50,12 @@ package struct NetworkMap: View {
   let inspect: ((MapItem) -> Void)?
   package init(
     _ map: RelationshipMap, routes: [String: [String]] = [:],
-    details: [String: NodeDetails] = [:], selected: String? = nil,
+    details: [String: NodeDetails] = [:],
     inspect: ((MapItem) -> Void)? = nil
   ) {
     self.map = map
     self.routes = routes
     self.details = details
-    _selection = State(
-      initialValue: selected
-        ?? map.items.first { details[$0.id] != nil || routes[$0.id] != nil }?.id
-    )
     self.inspect = inspect
   }
   package var body: some View {
@@ -84,7 +80,6 @@ package struct NetworkMap: View {
       }
     }
     .onChange(of: project) { _, _ in selection = nil }
-    .workspaceTitleHidden()
     .onChange(of: projects) { _, list in
       if let project, !list.contains(project) { self.project = nil }
     }
@@ -172,7 +167,7 @@ package struct AgentMap<Inspector: View>: View {
   let act: ((MapItem) -> Void)?
   let inspector: (MapItem) -> Inspector
   @State private var selection: String?
-  @State private var shown = true
+  @State private var shown = false
   @State private var paused = false
   package init(
     _ map: RelationshipMap, note: String? = nil, selected: String? = nil,
@@ -191,7 +186,12 @@ package struct AgentMap<Inspector: View>: View {
       RelationshipCanvas(
         map, agents: true,
         headings: [0: "Agents connected over MCP", 2: "Instances they work in"],
-        selection: $selection, act: act
+        selection: Binding(
+          get: { selection },
+          set: { value in
+            selection = value
+            if value != nil { shown = true }
+          }), act: act
       )
       .ignoresSafeArea(.container, edges: .top)
     }
@@ -222,8 +222,12 @@ package struct AgentMap<Inspector: View>: View {
     }
     .overlay(alignment: .bottomLeading) {
       if let note {
-        Text(note).font(.caption).padding(.horizontal, 12).padding(.vertical, 7)
-          .glassEffect(.regular, in: .capsule).padding(16)
+        ViewThatFits(in: .horizontal) {
+          Text(note).font(.caption).fixedSize().padding(.horizontal, 12).frame(height: 32)
+            .glassEffect(.regular, in: .capsule)
+          PageHelp(title: "About agent calls", explanation: note)
+            .frame(width: 32, height: 32).glassEffect(.regular, in: .circle)
+        }.padding(.trailing, 140).padding(graphInset)
       }
     }
     // The inspector's split view drops the workspace's safe area, so the sidebar inset is
@@ -233,8 +237,6 @@ package struct AgentMap<Inspector: View>: View {
     .inspector(isPresented: $shown) {
       panel.inspectorColumnWidth(min: 290, ideal: 340, max: 460)
     }
-    .onChange(of: selection) { _, value in if value != nil { shown = true } }
-    .workspaceTitleHidden()
   }
 
   @ViewBuilder private var panel: some View {

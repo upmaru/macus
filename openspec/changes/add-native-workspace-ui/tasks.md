@@ -11,4 +11,11 @@
 
 ### Local verification
 
-SwiftPM passed 67 App tests with warnings treated as errors. Both ad-hoc signed bundles built and passed signature verification. The production app launched against an absent isolated state directory and left it absent. The design-review app opened separately. Native views were rendered at 1344 × 800 and 920 × 580 points for layout review. Offscreen rendering does not reproduce the window compositor’s glass material. Hardware acceptance and live appliance qualification remain separate opt-in work under add-native-app.
+The initial SwiftPM build passed 67 App tests with warnings treated as errors. Both ad-hoc signed bundles built and passed signature verification. The production app launched against an absent isolated state directory and left it absent. The design-review app opened separately. Native views were rendered at 1344 × 800 and 920 × 580 points for layout review. Offscreen rendering does not reproduce the window compositor’s glass material. Hardware acceptance and live appliance qualification remain separate opt-in work under add-native-app.
+
+## 3. Integrated page headers
+
+- [x] 3.1 Pair the inset glass sidebar with a rounded page surface and inline headings in both clients. Keep maps immersive.
+- [x] 3.2 Adopt the reviewed Policy layout, separate active and draft state, and verify compact layouts, light and dark appearances and app isolation.
+
+SwiftPM passed all 70 app tests with warnings treated as errors. The app boundary check and signature verification passed for the updated build. Native window captures covered 920 and 1240 point widths in light and dark appearances. In the compact Policy view an edited sample rule showed both the active revision and unapplied changes. Graphs opened with the canvas clear of detail panels. Production used an isolated state directory and showed the unavailable Policy view.

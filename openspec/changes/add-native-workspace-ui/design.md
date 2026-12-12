@@ -2,13 +2,15 @@
 
 ## Context
 
-The reference is the Macus Miro board uXjVEEZoHtM=, including the Agents and Network HTML frames. Use system type at compact Mac sizes, semantic colors, grouped data surfaces and Liquid Glass for floating controls and the sidebar. Preserve the system toolbar.
+The reference is the Macus Miro board uXjVEEZoHtM=, including the Agents and Network HTML frames. Use system type at compact Mac sizes, semantic colors, grouped data surfaces and Liquid Glass for floating controls and the sidebar. Keep the native window controls and drag region.
 
 ## Decisions
 
 Keep SwiftUI in MacusUI and MacusApp. Pass immutable data and explicit action closures to views. MacusAppCore owns gateway state and decoding. MacusUI has no service, storage or VM dependencies. Only a separate design review entry point supplies illustrative records and previews of planned flows. Production never substitutes those records for a failed or unavailable feed.
 
-The sidebar is a Liquid Glass panel floating over the page, inset from the window's edges as in the board, rather than a split view column. On current macOS the system draws its split view sidebar as a flush column and SwiftUI cannot inset it. Pages lay out beside the panel and their backgrounds run beneath it, and the workspace draws the page title in the toolbar's row beside it. The sidebar keeps a system list, so selection, keyboard navigation and accessibility stay native; resizing and collapsing the sidebar are not offered.
+Pair a floating Liquid Glass sidebar with an opaque page surface. Use an 8 pt window inset and gap with matching continuous 18 pt corners. Keep the native sidebar list and traffic lights. Put a 22 pt semibold title, contextual state and primary action in the page itself. Group secondary actions in an accessible menu and put longer explanations behind an information control. Show the active policy revision separately from local edits. At narrow widths stack scope below the rule so long patterns remain readable.
+
+Keep the full canvas and floating controls on relationship maps. Start with detail panels closed and show them on selection. Use the regular page surface for unavailable destinations, including a Network view without an endpoint. Setup and modal reviews retain their own navigation.
 
 Draw graph edges in Canvas and expose nodes as keyboard-accessible controls with stable identifiers distinct from display names. Fit around controls at first display. Production Network shows the published gateway and adds the appliance only while runtime observations are current. In Design Review, Network has project filters, route details and zoom over its map. Agents has a selection inspector with activity, direct external callers and optional delegation. Preserve user selection through updates where possible.
 
