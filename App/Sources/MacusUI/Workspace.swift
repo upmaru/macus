@@ -120,6 +120,9 @@ package struct Workspace<Detail: View>: View {
         selection?.rawValue ?? "Macus"
       )
       .toolbarBackgroundVisibility(.hidden, for: .windowToolbar)
+      // Every page keeps a toolbar, so the title bar is the same height whether or not the page
+      // adds buttons. Without one the window falls back to a shorter title bar.
+      .toolbar { ToolbarSpacer(.flexible) }
     }.frame(minWidth: 920, minHeight: 580)
   }
 }

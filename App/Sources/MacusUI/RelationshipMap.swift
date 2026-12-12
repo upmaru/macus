@@ -186,7 +186,10 @@ package struct RelationshipCanvas: View {
       ZStack {
         DotGrid().ignoresSafeArea()
         ZStack(alignment: .topLeading) {
+          // The graph is laid out at the zoomed size rather than scaled as a picture, so text and
+          // lines are drawn at full resolution at every zoom level.
           Canvas { context, _ in
+            context.scaleBy(x: scale, y: scale)
             for edge in map.links {
               guard let a = layout.frames[edge.source], let b = layout.frames[edge.target] else {
                 continue
@@ -218,18 +221,19 @@ package struct RelationshipCanvas: View {
           }.allowsHitTesting(false)
           ForEach(headings.sorted(by: { $0.key < $1.key }), id: \.key) { column, title in
             if let rect = layout.columns[column] {
-              Text(title).font(.caption.weight(.medium)).foregroundStyle(.secondary)
-                .frame(width: rect.width + 120, alignment: .leading)
-                .position(x: rect.minX + (rect.width + 120) / 2, y: 8)
+              Text(title).font(.system(size: 10 * scale, weight: .medium))
+                .foregroundStyle(.secondary)
+                .frame(width: (rect.width + 120) * scale, alignment: .leading)
+                .position(x: (rect.minX + (rect.width + 120) / 2) * scale, y: 8 * scale)
             }
           }
           ForEach(map.items) { node in
             if let rect = layout.frames[node.id] {
-              nodeView(node, rect: rect).position(x: rect.midX, y: rect.midY)
+              nodeView(node, rect: rect, scale: scale)
+                .position(x: rect.midX * scale, y: rect.midY * scale)
             }
           }
-        }.frame(width: layout.size.width, height: layout.size.height)
-          .scaleEffect(scale)
+        }.frame(width: layout.size.width * scale, height: layout.size.height * scale)
           .offset(x: offset.width + drag.width, y: offset.height + drag.height)
       }
       .frame(width: area.size.width, height: area.size.height)
@@ -250,27 +254,28 @@ package struct RelationshipCanvas: View {
     }
   }
 
-  private func nodeView(_ node: MapItem, rect: CGRect) -> some View {
+  private func nodeView(_ node: MapItem, rect: CGRect, scale s: CGFloat) -> some View {
     let active = selection == node.id
     let joined = map.items.contains { $0.attached == node.id }
-    let top: CGFloat = node.attached == nil ? 10 : 0
-    let bottom: CGFloat = joined ? 0 : 10
+    let top: CGFloat = node.attached == nil ? 10 * s : 0
+    let bottom: CGFloat = joined ? 0 : 10 * s
     let shape = UnevenRoundedRectangle(
       topLeadingRadius: top, bottomLeadingRadius: bottom, bottomTrailingRadius: bottom,
       topTrailingRadius: top)
     let border: Color =
       active ? .accentColor : node.waiting ? .orange.opacity(0.8) : WorkspaceStyle.border
-    let stroke = StrokeStyle(lineWidth: active ? 2 : 1, dash: node.waiting ? [4, 3] : [])
+    let stroke = StrokeStyle(
+      lineWidth: (active ? 2 : 1) * s, dash: node.waiting ? [4 * s, 3 * s] : [])
     let tint: Color = node.waiting ? .orange.opacity(0.07) : .clear
     let traits: AccessibilityTraits = active ? [.isButton, .isSelected] : .isButton
     let help = ([node.label] + node.lines + (node.status.map { [$0] } ?? [])).joined(
       separator: "\n")
-    return nodeBody(node)
-      .frame(width: rect.width, height: rect.height, alignment: .leading)
+    return nodeBody(node, scale: s)
+      .frame(width: rect.width * s, height: rect.height * s, alignment: .leading)
       .background(tint, in: shape)
       .background(WorkspaceStyle.card, in: shape)
       .overlay { shape.strokeBorder(border, style: stroke) }
-      .shadow(color: .black.opacity(0.05), radius: 2, y: 1)
+      .shadow(color: .black.opacity(0.05), radius: 2 * s, y: s)
       .contentShape(shape)
       .onTapGesture { selection = node.id }
       .accessibilityElement(children: .contain)
@@ -280,35 +285,44 @@ package struct RelationshipCanvas: View {
       .help(help)
   }
 
-  private func nodeBody(_ node: MapItem) -> some View {
-    VStack(alignment: .leading, spacing: 2) {
-      HStack(spacing: 6) {
-        if node.tone != .clear { StatusDot(node.tone, hollow: node.hollow) }
-        Text(node.label).font(.system(size: 13, weight: .semibold)).layoutPriority(1)
+  /// A node's contents, with every size multiplied by the zoom so text renders sharply.
+  private func nodeBody(_ node: MapItem, scale s: CGFloat) -> some View {
+    VStack(alignment: .leading, spacing: 2 * s) {
+      HStack(spacing: 6 * s) {
+        if node.tone != .clear { StatusDot(node.tone, hollow: node.hollow, size: 7 * s) }
+        Text(node.label).font(.system(size: 13 * s, weight: .semibold)).layoutPriority(1)
         if let note = node.note {
-          Text(note).font(.caption2).foregroundStyle(.secondary)
+          Text(note).font(.system(size: 10 * s)).foregroundStyle(.secondary)
         }
         Spacer(minLength: 0)
         if let badge = node.badge {
-          Text(badge).font(.caption2.weight(.semibold)).foregroundStyle(.blue)
-            .padding(.horizontal, 6).padding(.vertical, 2)
+          Text(badge).font(.system(size: 10 * s, weight: .semibold)).foregroundStyle(.blue)
+            .padding(.horizontal, 6 * s).padding(.vertical, 2 * s)
             .background(.blue.opacity(0.1), in: .capsule)
         }
       }
       ForEach(node.lines.indices, id: \.self) { index in
         let mono = index >= node.monoFrom
         Text(node.lines[index])
-          .font(mono ? .system(size: 11, design: .monospaced) : .system(size: 11))
+          .font(
+            mono ? .system(size: 11 * s, design: .monospaced) : .system(size: 11 * s)
+          )
           .foregroundStyle(mono ? .primary : .secondary)
       }
       if let status = node.status {
-        Text(status).font(.system(size: 11)).foregroundStyle(node.statusTone)
+        Text(status).font(.system(size: 11 * s)).foregroundStyle(node.statusTone)
       }
       if let action = node.action, let act {
-        Button(action) { act(node) }.buttonStyle(.borderedProminent).controlSize(.small)
-          .padding(.top, 3)
+        // A system button can't grow with the zoom, so the action is drawn to match one.
+        Button {
+          act(node)
+        } label: {
+          Text(action).font(.system(size: 11 * s, weight: .medium)).foregroundStyle(.white)
+            .padding(.horizontal, 8 * s).frame(height: 20 * s)
+            .background(Color.accentColor, in: .rect(cornerRadius: 5 * s))
+        }.buttonStyle(.plain).padding(.top, 3 * s)
       }
-    }.lineLimit(1).truncationMode(.middle).padding(.horizontal, 11)
+    }.lineLimit(1).truncationMode(.middle).padding(.horizontal, 11 * s)
   }
 
   private var controls: some View {
