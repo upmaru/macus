@@ -110,6 +110,9 @@ struct StartupResult: Sendable {
   var serverLabel: String? = nil
   var serverEndpoint: String? = nil
   var serverFingerprint: String? = nil
+  /// The server answered on its control socket. A server from before the store has none, and
+  /// its Docker preference is still the `server/docker.json` it wrote.
+  var serverControl = true
   var capabilities: RuntimeCapabilities?
   var nextCommands: [String]
   var pathGuidance: String?

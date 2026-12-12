@@ -29,11 +29,12 @@ import Testing
   #expect(!delegate.refusedServer)
   #expect(delegate.serverCertificate == nil)
 
-  // Bound token issuance (incus scope only) and revocation.
+  // Bound token issuance (incus scope only) and revocation, through the server's control
+  // socket.
   let store = TrustTokenStore(stateDirectory: state)
   let issue = store.issueBound(
     name:addresses:serverFingerprint:clientFingerprint:expiresAt:now:)
-  let revoke = store.revoke(id:now:)
+  let revoke = store.revoke(id:)
   _ = (issue, revoke)
 
   // Gateway trust across both scope files.

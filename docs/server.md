@@ -29,8 +29,28 @@ key, token or socket path.
 `macus start` also prepares the local CLI's own credential once: a
 `macus-local-cli` bearer token with the `runtime.read`, `runtime.write` and
 `runtime.delete` scopes, written only to `server/local-cli.token` (0600). Its
-record in `server/bearer-tokens.json` holds the token's SHA-256 verifier,
-never the token. Later starts keep a valid credential unchanged.
+record in the server store holds the token's SHA-256 verifier, never the
+token. Later starts keep a valid credential unchanged.
+
+## Server store
+
+The server keeps its own records in `server/macus.db` (SQLite, owner-only):
+bearer tokens, trust tokens, the Docker engine's state and finished setup
+runs, each with an append-only history of who changed it. Policy, drafts,
+approvals and journals stay in exOS, and Incus objects stay in Incus. The
+`macus server token` and `macus server trust token` commands change it
+through the owner-only `server/control.sock`, which the server serves only
+to its owner and never through the gateway. With the server stopped they
+change nothing and say so; start it with `macus start`.
+
+The first start with the store imports the earlier `server/bearer-tokens.json`,
+`server/trust-tokens.json` (with `trust-token-redemptions.json`) and
+`server/docker.json` in one transaction, then renames each to `*.imported`.
+Nothing is deleted. A file that is malformed or not owner-private stops the
+start with the file and reason, and every file stays in place. A later start
+that finds one of those files again refuses to run, so the two sources never
+diverge. An earlier Macus finds only the `*.imported` files, so tokens issued
+after the upgrade are unknown to it.
 
 Show the current configuration:
 
@@ -176,9 +196,9 @@ within 30 seconds; until those checks pass again no certificate is trusted.
 Each lookup emits the `[:macus, :proxy, :trust, :lookup]` telemetry span, and
 one that takes longer than 250 ms is logged as a warning in the server log.
 
-A Docker certificate is enrolled only with a bound token whose record in
-`trust-tokens.json` carries `"scopes": ["docker"]`; `macus server trust token
-list` shows each token's scope. `incus config trust list` shows Docker
+A Docker certificate is enrolled only with a bound token whose record in the
+server store has the `docker` scope; `macus server trust token list` shows
+each token's scope. `incus config trust list` shows Docker
 certificates too, as ordinary clients described as `Docker Engine API only
 (docker scope)`, because the native listing has no Docker scope. Gateway
 trust, not the listing, decides their access, and a rename or description edit

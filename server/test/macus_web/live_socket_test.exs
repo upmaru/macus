@@ -567,10 +567,14 @@ defmodule MacusWeb.LiveSocketTest do
       # would count either one still holding its slot.
       wait_until(fn -> Macus.Live.Sockets.count() == 0 end)
 
-      # The certificate is removed; the bearer credential is still valid.
-      AuthFixtures.store!(context.state_dir, [context.record])
-      {:ok, both} = live(context, identity: context.incus, token: context.token)
-      {:ok, bearer} = live(context, token: context.token)
+      # The certificate is removed; a bearer credential is still valid. A
+      # revoked token never becomes active again, so this uses a new one.
+      {token, record} =
+        AuthFixtures.token!(context.record["scopes"], principal: context.record["principal"])
+
+      AuthFixtures.store!(context.state_dir, [context.record, record])
+      {:ok, both} = live(context, identity: context.incus, token: token)
+      {:ok, bearer} = live(context, token: token)
       trust!(context.state, %{"incus" => [context.other], "docker" => [context.docker]})
       assert [_pid] = Macus.Live.Revocation.sweep(sweeper(context, []))
       assert {:closed, 1000} = LiveClient.await_close(both, 5_000)

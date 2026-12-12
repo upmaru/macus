@@ -163,13 +163,13 @@ defmodule Macus.Auth.StreamsTest do
     end
   end
 
-  test "an unreadable store closes every bearer stream", %{state: state} do
+  test "a stopped store closes every bearer stream", %{state: state} do
     {token, record} = AuthFixtures.token!(["incus.read"])
-    path = AuthFixtures.store!(state, [record])
+    AuthFixtures.store!(state, [record])
     pid = stream!(token)
     watcher = watcher!([pid])
 
-    File.chmod!(path, 0o644)
+    stop_supervised!({Macus.Repo, Path.join(state, "server")})
     assert Watcher.check(watcher) == [pid]
     assert_receive {:DOWN, _, :process, ^pid, @revoked}
   end

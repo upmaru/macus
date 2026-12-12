@@ -37,6 +37,7 @@ defmodule Macus.Docker.EngineTest do
     File.chmod!(Configuration.gateway_dir(state), 0o700)
     %File.Stat{uid: uid} = File.lstat!(state_dir)
     on_exit(fn -> File.rm_rf!(root) end)
+    Macus.TestSupport.StoreFixtures.start!(state, uid)
 
     # Unix socket paths are short: keep it out of the nested root.
     socket = Path.join(System.tmp_dir!(), "me-#{n}.sock")
@@ -690,26 +691,14 @@ defmodule Macus.Docker.EngineTest do
     assert mutations() == []
   end
 
-  test "malformed Compose placement blocks ensure before Incus access or a rewrite", ctx do
-    contents =
-      Jason.encode!(%{
-        schema_version: 1,
-        enabled: true,
-        project: "macus-docker",
-        instance: "engine",
-        compose_placements: nil
-      })
-
-    path = State.path(ctx.state)
-    File.write!(path, contents)
-    File.chmod!(path, 0o600)
+  test "an unavailable store blocks ensure before Incus access", ctx do
+    stop_supervised!({Macus.Repo, Macus.Configuration.gateway_dir(ctx.state)})
     engine = start_engine!(ctx.config)
 
     assert {:error, :invalid_state} = Engine.ensure(engine)
     assert {:error, :invalid_state} = Engine.observe(ctx.config)
     refute_received {:incus, _, _, _, _}
     refute_received {:engine, _, _, _}
-    assert File.read!(path) == contents
   end
 
   test "an engine from another fingerprint is reported outdated and left unchanged", ctx do

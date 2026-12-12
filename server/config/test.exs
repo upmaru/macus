@@ -21,3 +21,6 @@ config :macus, Macus.Auth.Streams, interval_ms: :manual
 
 # Live sockets of revoked certificates close only when a test sweeps.
 config :macus, Macus.Live, revocation_interval: :manual
+
+# Store expiry runs only when a test asks for it.
+config :macus, Macus.Store, expiry_interval: :manual

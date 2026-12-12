@@ -109,6 +109,19 @@ config :macus, Macus.Proxy,
       raw_upgrades
     ])
 
+# The server's own store, SQLite at <state-dir>/server/macus.db. The
+# database path and the repo's name are given when Macus.Store starts it for
+# the served state; nothing here opens a file. Transactions begin IMMEDIATE so
+# that two writers serialize on the write lock instead of failing to upgrade a
+# read snapshot.
+config :macus, Macus.Repo,
+  journal_mode: :wal,
+  busy_timeout: 5_000,
+  foreign_keys: :on,
+  default_transaction_mode: :immediate,
+  pool_size: 4,
+  log: false
+
 # Configure Elixir's Logger
 config :logger, :default_formatter,
   format: "$time $metadata[$level] $message\n",

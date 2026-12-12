@@ -225,7 +225,7 @@ struct IncusClientService: Sendable {
       return
     }
     let tokens = TrustTokenStore(stateDirectory: stateDirectory)
-    let issued = try tokens.issueBound(
+    let issued = try await tokens.issueBound(
       name: "incus-remote-\(remote)", addresses: [server.authority],
       serverFingerprint: endpoint.fingerprint, clientFingerprint: client,
       expiresAt: Date().addingTimeInterval(TimeInterval(Self.enrollmentLifetime)))
@@ -235,7 +235,7 @@ struct IncusClientService: Sendable {
         deadline: deadline, failure: "incus remote add failed")
     } catch {
       // An unredeemed token is useless to anyone else, but is not left valid either.
-      _ = try? tokens.revoke(id: issued.summary.id)
+      _ = try? await tokens.revoke(id: issued.summary.id)
       throw error
     }
   }

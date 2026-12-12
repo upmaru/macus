@@ -340,3 +340,53 @@ Task 4.3 of `add-homebrew-tap` passed [opt-in hardware acceptance](testing/homeb
 - **Marker listing.** `incus list macus-brew:macus-brew-marker` was read as a filter on the default remote, which the isolated client lacks. The runner now lists `macus-brew:` and matches the marker by name. The retained state was finished with `--phase retry-start`.
 
 **Default state.** With the user's approval, the machine's default state, created on the old candidate, went through the same documented sequence and was started on the new package. It was ready, with the server job registered for the new revision and the same gateway certificate. Its container kept running, and the appliance upgrade was reported but not applied.
+
+## Server store upgrade — 2026-12-11 UTC
+
+Task 4.2 of `add-server-store` passed [opt-in hardware acceptance](testing/server-store-upgrade-acceptance.json) on ARM64 macOS 27.2.1. It used two verified candidates installed by Homebrew from a local tap:
+
+- **Old:** `3f424d09`, `develop` at the branch point, which keeps credentials in the JSON stores. Bottle `29e3df48…`.
+- **New:** `2e1b90c8` on `feature/server-store`, with the server store and the one-time import, on eventful 3.3.0. Bottle `7a35ab39…`. The branch later moved to eventful 3.4.0, and that bump was verified by the Mix suite only.
+
+Both were built from source and then poured, with passive installation. `homebrew-acceptance.py` ran the phases against one isolated state at `/private/tmp/mb42.oFf2`, with its own `INCUS_CONF`, remote `macus-brew`, gateway port 63010, hashed labels and its own `DOCKER_CONFIG`. The ordinary runtime, client state and LaunchAgents were not touched.
+
+**Seed on the old package.** After `--phase start`, the state held:
+
+- **Bearer tokens:** an active one, a revoked one, one that expired at 19:00:16Z, and the local CLI credential.
+- **Trust tokens:**
+  - two issued ones;
+  - a revoked one;
+  - a redeemed one, redeemed by a second Incus client;
+  - the `macus start` token and the Docker context's `docker`-scope token, both redeemed.
+- **Docker engine:** the pinned `docker-engine-29.10.0-2` image, imported, then `docker setup` (context `macus`).
+
+On the old package, the active token got 200 on `/runtime/status`, and the revoked one got 401. The redeemed and revoked trust tokens were refused, and Docker 29.10.0 answered through the context.
+
+**Upgrade.** The stop recorded the credential records from the JSON stores: 4 bearer tokens, 6 trust tokens and the Docker engine as `ready`. Then the old keg was uninstalled and untapped, and the new candidate was poured. `--phase resume`:
+
+- **Starts:** two starts were ready on the same port, and the marker read back unchanged.
+- **Retained:** the disks and credentials were retained, and the server plist was registered again for `2e1b90c8`.
+- **Same records:** the records from the control socket matched the ones recorded at stop.
+- **Import evidence:**
+  - each JSON store was renamed to `*.imported` with its bytes unchanged;
+  - every record has exactly one `import` event by `system:macus`, first;
+  - the second start did not record the import again.
+
+**Credentials on the new package.**
+
+- **Bearer tokens:** the active token and the local CLI credential got 200, and the revoked token got 401. After 19:00:16Z the expiring token got 401, and the store's expiry job recorded `expire` as `system:macus`.
+- **Trust tokens:**
+  - the redeemed and revoked tokens were refused;
+  - both issued tokens enrolled a new client (redeem events by `system:macus`);
+  - the client enrolled before the upgrade still lists instances.
+- **Docker:** `docker --context macus version` and `ps` worked against engine 29.10.0, and the engine stayed `ready`.
+
+**Removal.** A removal stop, `brew uninstall` and `--phase removed` left no job or owned plist. The data and credential records were unchanged; the records were read read-only from `macus.db`.
+
+**Observations.**
+
+- **Graceful shutdown.** On both packages, `runtime stop` timed out ("Graceful shutdown timed out") with the Docker engine and a container running. The connection to the server was lost before it answered. The guest finished shutting down shortly after, and a second graceful `runtime stop` recorded it stopped. No force stop was used. This behavior predates the store.
+- **Runner fix.** macus records a `/private/tmp` state as `/tmp`, and `owned_plist` refused this state's own plists. It now accepts the standardized path. It refused before anything was unloaded.
+- **Not covered.** No unredeemed trust token had expired before the upgrade, so refusing an expired trust token was not exercised.
+
+**Homebrew** was restored to what was recorded before the run: no `macus` keg, and the same stale `upmaru/macus-local` tap of a removed checkout.

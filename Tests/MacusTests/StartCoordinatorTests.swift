@@ -201,17 +201,13 @@ import os
       == Data("data-sentinel".utf8))
   #expect(server.requests().contains { $0.method == "POST" } == false)
 
-  // start prepares the local CLI credential once and never prints it.
+  // start has the local CLI credential prepared (here by the fake server) and never prints it.
   let store = BearerTokenStore(stateDirectory: directory)
   let credential = try String(contentsOf: store.localCredentialFile, encoding: .utf8)
   let secret = String(credential.trimmingCharacters(in: .newlines).split(separator: ".")[2])
   var info = stat()
   #expect(lstat(store.localCredentialFile.path, &info) == 0 && info.st_mode & 0o777 == 0o600)
-  #expect(try store.list().map(\.principal) == [BearerTokenStore.localPrincipal])
   #expect(!capture.output.contains(secret) && !capture.error.contains(secret))
-  // A later start keeps it: the store and token file are left unchanged.
-  #expect(try store.prepareLocalCredential() == false)
-  #expect(try String(contentsOf: store.localCredentialFile, encoding: .utf8) == credential)
   _ = incus
 }
 
@@ -281,6 +277,8 @@ import os
     environment: ["PATH": "/usr/bin:/bin", "MACUS_BREW_FALLBACK": "0"])
   let state = try registrationState()
   defer { try? FileManager.default.removeItem(at: state) }
+  let control = try ControlServerFixture(state: state)
+  defer { control.stop() }
   do {
     _ = try await service.register(
       remote: "macus", setDefault: false, incusOverride: "/usr/bin/true",

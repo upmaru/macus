@@ -297,6 +297,8 @@ defmodule Macus.GatewayTealsTest do
       end)
 
       start_supervised!(Supervisor.child_spec({Macus.Docker.Supervisor, gateway}, []))
+      # The Docker engine record lives in the server store, as when served.
+      Macus.TestSupport.StoreFixtures.start!(context.state, context.uid)
 
       request = fn path, opts ->
         {:ok, socket} = tls(port, gateway.certificate.der, opts)

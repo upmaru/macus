@@ -429,11 +429,11 @@ private struct DockerContextFixture {
       overrides: StartupOverrides(dockerEnrollment: enrollment))
   }
 
+  /// Records an enabled engine in the server's store, as a successful engine ensure does.
   func enableDocker() throws {
-    try GatewayDocument.writeExclusive(
-      Data(
-        #"{"schema_version":1,"enabled":true,"project":"macus-docker","instance":"engine"}"#.utf8),
-      to: directory.appendingPathComponent("server/docker.json"))
+    gateway.control?.setDockerEngine([
+      "enabled": true, "project": "macus-docker", "instance": "engine", "state": "ready",
+    ])
   }
 
   func setup(setDefault: Bool = false) async throws -> DockerContextClient.SetupResult {
@@ -537,7 +537,7 @@ private actor FixtureDockerEnrollment: DockerEnrollmentTransport {
   }
 
   func enroll(_ endpoint: GatewayEndpoint, token: String, credential: URLCredential, timeout: Int)
-    throws
+    async throws
   {
     let identity = try #require(credential.identity)
     var cert: SecCertificate?
@@ -545,7 +545,7 @@ private actor FixtureDockerEnrollment: DockerEnrollmentTransport {
     let fingerprint = HTTPSGatewayClient.fingerprint(try #require(cert))
     let tokenData = try #require(Data(base64Encoded: token))
     #expect(jsonString(try jsonObject(tokenData)["fingerprint"]) == endpoint.fingerprint)
-    let issued = try TrustTokenStore(stateDirectory: directory).list()
+    let issued = try await TrustTokenStore(stateDirectory: directory).list()
     #expect(issued.last?.scope == .docker)
     let payload = Data(
       """

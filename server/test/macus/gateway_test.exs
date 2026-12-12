@@ -503,6 +503,34 @@ defmodule Macus.GatewayTest do
     end
   end
 
+  describe "start order" do
+    test "the store starts before the access log, endpoint and gateway listener", context do
+      assert {:ok, gateway} = prepare(context)
+      assert {:ok, store} = Macus.Store.prepare(context.state, context.uid, account: "owner")
+
+      ids =
+        gateway
+        |> Macus.Application.children(store)
+        |> Enum.map(&Supervisor.child_spec(&1, []).id)
+
+      repo = Enum.find_index(ids, &match?({Macus.Repo, _}, &1))
+      assert is_integer(repo)
+      assert repo < Enum.find_index(ids, &(&1 == Macus.Proxy.AccessLog))
+      assert repo < Enum.find_index(ids, &(&1 == MacusWeb.Endpoint))
+      assert repo < Enum.find_index(ids, &(&1 == Macus.Gateway.Listener))
+      assert Enum.find_index(ids, &(&1 == Macus.Store.registry())) < repo
+
+      control = Enum.find_index(ids, &match?({Macus.Control, _}, &1))
+      assert Enum.find_index(ids, &match?({Macus.Store.Boot, _}, &1)) < control
+      assert control < Enum.find_index(ids, &(&1 == Macus.Gateway.Listener))
+    end
+
+    test "nothing of the store starts without a served state" do
+      ids = Enum.map(Macus.Application.children(nil, nil), &Supervisor.child_spec(&1, []).id)
+      refute Enum.any?(ids, &match?({Macus.Repo, _}, &1))
+    end
+  end
+
   describe "serving" do
     test "nothing listens unless serving, whatever PHX_SERVER and PORT say", context do
       System.put_env("PHX_SERVER", "true")
@@ -647,6 +675,17 @@ defmodule Macus.GatewayTest do
       assert response =~ ~r/\AHTTP\/1.1 200/
       assert response =~ ~s("auth":"untrusted")
       refute response =~ "Gateway identity is unavailable"
+    end
+
+    test "the gateway never routes /control", context do
+      gateway = serve!(context)
+
+      for path <- ["/control/tokens", "/control/trust-tokens", "/control/docker"] do
+        {:ok, socket} = tls(gateway.config.port, gateway.certificate.der)
+        response = get(socket, path)
+        assert response =~ ~r/\AHTTP\/1.1 404/, response
+        refute response =~ ~s("tokens")
+      end
     end
 
     test "the serving gateway advertises every configured native, listing, launch and copy extension",

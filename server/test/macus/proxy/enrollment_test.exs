@@ -130,6 +130,25 @@ defmodule Macus.Proxy.EnrollmentTest do
     Enum.map(entries, & &1["fingerprint"])
   end
 
+  defp events(store, id) do
+    import Ecto.Query
+
+    Macus.Store.run(store.state, fn ->
+      Macus.Repo.all(
+        from e in Macus.Store.TrustToken.Event,
+          join: t in assoc(e, :trust_token),
+          where: t.token_id == ^id,
+          order_by: e.id,
+          preload: :actor
+      )
+    end)
+  end
+
+  defp state_of(store, id) do
+    {:ok, tokens} = Enrollment.tokens(store)
+    Enum.find_value(tokens, &(&1["id"] == id && &1["state"]))
+  end
+
   defp redeemed(store) do
     {:ok, redemptions} = Enrollment.redemptions(store)
     Enum.map(redemptions, &{&1["id"], &1["fingerprint"]})
@@ -160,10 +179,14 @@ defmodule Macus.Proxy.EnrollmentTest do
     assert entry["type"] == "client"
     assert redeemed(context.store) == [{issued.id, laptop}]
 
-    redemptions = Enrollment.redemptions_path(context.store.state)
-    assert {:ok, %File.Stat{mode: mode}} = File.stat(redemptions)
-    assert Bitwise.band(mode, 0o777) == 0o600
-    refute File.read!(redemptions) =~ issued.secret
+    # The redemption is the token's `redeem` event by the server, which
+    # holds no secret or verifier.
+    [issue, redeem] = events(context.store, issued.id)
+    assert {issue.name, redeem.name} == {"issue", "redeem"}
+    assert redeem.actor.key == "system:macus"
+    assert redeem.metadata.changes["current_state"] == %{"from" => "issued", "to" => "redeemed"}
+    refute inspect([issue, redeem]) =~ issued.secret
+    refute inspect([issue, redeem]) =~ Macus.Auth.Token.verifier(issued.secret)
 
     # The enrolled certificate is now a trusted client.
     assert {200, %{"metadata" => listed}, _} =
@@ -198,7 +221,8 @@ defmodule Macus.Proxy.EnrollmentTest do
     configure(context, clock: fn -> later end)
 
     assert {403, _, _} = enroll(context.laptop, issued.token)
-    assert redeemed(context.store) == [{issued.id, Trust.fingerprint(context.laptop.der)}]
+    assert state_of(context.store, issued.id) == "expired"
+    assert redeemed(context.store) == []
 
     # Consumed, so it stays refused even once the clock is back in range.
     configure(context)
@@ -328,10 +352,10 @@ defmodule Macus.Proxy.EnrollmentTest do
     assert redeemed(context.store) == [{issued.id, admin}]
   end
 
-  test "a malformed bound fingerprint makes the store unusable", context do
+  test "a record with a malformed bound fingerprint enrolls nothing and stays issued", context do
     issued = issue!(context, "laptop", fields: %{"client_fingerprint" => "LAPTOP"})
 
-    assert {:error, 503} =
+    assert {:error, 403} =
              Enrollment.redeem(
                context.store,
                issued.secret,
@@ -340,6 +364,7 @@ defmodule Macus.Proxy.EnrollmentTest do
              )
 
     assert redeemed(context.store) == []
+    assert state_of(context.store, issued.id) == "issued"
   end
 
   test "restricted, project and token-issuing requests are refused before redemption",
@@ -361,42 +386,13 @@ defmodule Macus.Proxy.EnrollmentTest do
     refute_received {:backend, _, _}
   end
 
-  test "restricted or project token records make the store unusable", context do
-    issue!(context, "laptop")
-    restricted = issue!(context, "restricted", fields: %{"restricted" => true})
-
-    assert {503, _, _} = enroll(context.laptop, restricted.token)
-    assert {:error, 503} = Enrollment.tokens(context.store)
-
-    File.rm!(Enrollment.tokens_path(context.store.state))
-    projects = issue!(context, "projects", fields: %{"projects" => ["default"]})
-    assert {503, _, _} = enroll(context.laptop, projects.token)
-    assert fingerprints(context.store) == [Trust.fingerprint(context.admin.der)]
-    refute_received {:backend, _, _}
-  end
-
-  test "unsafe or malformed stores enroll nothing and are never rewritten", context do
+  test "without a running store nothing enrolls", context do
     issued = issue!(context, "laptop")
-    tokens = Enrollment.tokens_path(context.store.state)
-    redemptions = Enrollment.redemptions_path(context.store.state)
+    stop_supervised!({Macus.Repo, Macus.Configuration.gateway_dir(context.store.state)})
 
-    File.chmod!(tokens, 0o644)
     assert {503, _, _} = enroll(context.laptop, issued.token)
-    File.chmod!(tokens, 0o600)
-
-    File.write!(redemptions, ~s({"schema_version": 1, "redemptions": [{"id": "bad"}]}))
-    File.chmod!(redemptions, 0o600)
-    assert {503, _, _} = enroll(context.laptop, issued.token)
-    assert File.read!(redemptions) =~ ~s("bad")
-
-    File.rm!(redemptions)
-    File.ln_s!(tokens, redemptions)
-    assert {503, _, _} = enroll(context.laptop, issued.token)
-    assert {:ok, %File.Stat{type: :symlink}} = File.lstat(redemptions)
-    File.rm!(redemptions)
-
+    assert {:error, 503} = Enrollment.tokens(context.store)
     assert fingerprints(context.store) == [Trust.fingerprint(context.admin.der)]
-    assert {200, _, _} = enroll(context.laptop, issued.token)
     refute_received {:backend, _, _}
   end
 
@@ -413,21 +409,6 @@ defmodule Macus.Proxy.EnrollmentTest do
     assert Enum.all?(statuses, &(&1 in [200, 403]))
     assert length(fingerprints(context.store)) == 2
     assert [_] = redeemed(context.store)
-  end
-
-  test "redemption records are pruned to issued tokens", context do
-    first = issue!(context, "first")
-    assert {200, _, _} = enroll(context.laptop, first.token)
-
-    # The owner removes the first token record; the next redemption drops its record.
-    File.write!(
-      Enrollment.tokens_path(context.store.state),
-      Jason.encode!(%{"schema_version" => 1, "tokens" => []})
-    )
-
-    second = issue!(context, "second")
-    assert {200, _, _} = enroll(context.phone, second.token)
-    assert redeemed(context.store) == [{second.id, Trust.fingerprint(context.phone.der)}]
   end
 
   test "decode/1 accepts native tokens only" do

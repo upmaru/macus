@@ -1,13 +1,18 @@
 import importlib.util
 from pathlib import Path
+import http.server
+import socketserver
+import sqlite3
 import subprocess
 import sys
 import tempfile
+import threading
 import unittest
 import hashlib
 import json
 import os
 import plistlib
+from urllib.parse import parse_qs, urlsplit
 from unittest.mock import patch
 
 FILE = Path(__file__).resolve().parents[1] / "scripts/homebrew-acceptance.py"
@@ -153,6 +158,23 @@ class HomebrewAcceptanceTests(unittest.TestCase):
                 self.assertNotIn("server/endpoint.json", report["retained"]["content"])
                 self.assertIn("client/servercerts/macus-brew.crt", report["retained"]["content"])
 
+    def test_owned_plists_match_the_standardized_state_path(self):
+        """macus records /private/tmp states as /tmp: those plists are this state's own."""
+        with tempfile.TemporaryDirectory(dir="/private/tmp") as directory:
+            state, client, labels = self.fixture(Path(directory))
+            self.assertTrue(str(state).startswith("/private/tmp/"))
+            recorded = acceptance.standardized(state)
+            self.assertEqual(recorded, str(state).removeprefix("/private"))
+            self.plist(state, labels[0], {"ProgramArguments": ["/brew/opt/macus/bin/macus", "serve",
+                                                               "--state-dir", recorded]})
+            self.plist(state, labels[1], {"ProgramArguments": ["/brew/opt/macus/libexec/macus/bin/macus", "start"],
+                                          "EnvironmentVariables": {"MACUS_STATE_DIR": recorded}})
+            for label in labels:
+                self.assertIsNotNone(acceptance.owned_plist(state, label))
+            self.plist(state, labels[1], {"EnvironmentVariables": {"MACUS_STATE_DIR": "/tmp/other/state"}})
+            with self.assertRaisesRegex(ValueError, "not this state"):
+                acceptance.owned_plist(state, labels[1])
+
     def test_stop_refuses_a_running_runtime_or_a_foreign_plist_before_unloading(self):
         with tempfile.TemporaryDirectory(dir="/private/tmp") as directory:
             state, client, labels = self.fixture(Path(directory))
@@ -234,9 +256,382 @@ class HomebrewAcceptanceTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, "owned plist remains"):
                     acceptance.require_removed(report, state, client, labels)
                 (state / "launchd" / f"{labels[0]}.plist").unlink()
-                (state / "server/bearer-tokens.json").write_text("{}")
+                (state / "server/trusted-certificates.json").write_text("{}")
                 with self.assertRaisesRegex(ValueError, "did not retain"):
                     acceptance.require_removed(report, state, client, labels)
+
+
+# The records a state before the server store keeps, with their secrets' verifiers, which neither
+# the report nor a failure may ever carry.
+VERIFIER = "ab" * 32
+OTHER_VERIFIER = "cd" * 32
+FINGERPRINT = "ef" * 32
+STOP = "2026-12-12T10:00:00Z"
+LATER = "2026-12-13T10:00:00Z"
+BEARER = [
+    {"id": "1111111111111111", "verifier": VERIFIER, "principal": "local-cli", "scopes": ["*"],
+     "created_at": "2026-12-01T09:00:00.123456Z", "expires_at": None, "revoked_at": None,
+     "last_used_at": "2026-12-12T09:59:00Z"},
+    {"id": "2222222222222222", "verifier": OTHER_VERIFIER, "principal": "ci", "scopes": ["incus"],
+     "created_at": "2026-12-01T09:00:00Z", "expires_at": "2027-01-01T00:00:00Z",
+     "revoked_at": "2026-12-02T09:00:00Z"},
+    # Expires between the stop and the check: the store's expiry job may or may not have run.
+    {"id": "3333333333333333", "verifier": OTHER_VERIFIER, "principal": "short", "scopes": ["incus"],
+     "created_at": "2026-12-01T09:00:00Z", "expires_at": "2026-12-12T12:00:00+00:00", "revoked_at": None},
+]
+TRUST = [
+    {"id": "4444444444444444", "verifier": VERIFIER, "name": "laptop", "created_at": "2026-12-01T09:00:00Z",
+     "expires_at": "2027-01-01T00:00:00Z", "revoked_at": None},
+    {"id": "5555555555555555", "verifier": OTHER_VERIFIER, "name": "docker", "scopes": ["docker"],
+     "client_fingerprint": FINGERPRINT, "created_at": "2026-12-01T09:00:00Z",
+     "expires_at": "2027-01-01T00:00:00Z", "revoked_at": None},
+    {"id": "6666666666666666", "verifier": "01" * 32, "name": "gone", "created_at": "2026-12-01T09:00:00Z",
+     "expires_at": "2027-01-01T00:00:00Z", "revoked_at": "2026-12-03T09:00:00Z"},
+]
+REDEMPTIONS = [{"id": "5555555555555555", "redeemed_at": "2026-12-04T09:00:00Z", "fingerprint": FINGERPRINT}]
+DOCKER = {"schema_version": 1, "enabled": True, "project": "macus-docker", "instance": "engine",
+          "catalog_id": "docker-engine-29.10.0-1", "fingerprint": "12" * 32,
+          "compose_placements": {"web": "native"}, "forward_ports": True}
+IMPORTED = "2026-12-13T09:00:00Z"
+SCHEMA = """
+CREATE TABLE actors (id INTEGER PRIMARY KEY, kind TEXT, key TEXT UNIQUE, display_name TEXT);
+CREATE TABLE store_info (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+CREATE TABLE bearer_tokens (id INTEGER PRIMARY KEY, token_id TEXT UNIQUE, verifier TEXT, principal TEXT,
+  scopes TEXT, created_at TEXT, expires_at TEXT, revoked_at TEXT, last_used_at TEXT, current_state TEXT);
+CREATE TABLE trust_tokens (id INTEGER PRIMARY KEY, token_id TEXT UNIQUE, verifier TEXT, name TEXT, scope TEXT,
+  client_fingerprint TEXT, created_at TEXT, expires_at TEXT, revoked_at TEXT, redeemed_at TEXT,
+  redeemed_by TEXT, current_state TEXT);
+CREATE TABLE docker_engines (id INTEGER PRIMARY KEY, key TEXT UNIQUE, enabled INTEGER, project TEXT,
+  instance TEXT, catalog_id TEXT, fingerprint TEXT, compose_default_native INTEGER, compose_placements TEXT,
+  forward_ports INTEGER, current_state TEXT);
+CREATE TABLE bearer_token_events (id INTEGER PRIMARY KEY, bearer_token_id INTEGER, actor_id INTEGER,
+  name TEXT, domain TEXT, metadata TEXT);
+CREATE TABLE trust_token_events (id INTEGER PRIMARY KEY, trust_token_id INTEGER, actor_id INTEGER,
+  name TEXT, domain TEXT, metadata TEXT);
+CREATE TABLE docker_engine_events (id INTEGER PRIMARY KEY, docker_engine_id INTEGER, actor_id INTEGER,
+  name TEXT, domain TEXT, metadata TEXT);
+"""
+
+
+def ecto_time(value):
+    """How ecto_sqlite3 keeps a :utc_datetime: ISO 8601 text to the second."""
+    return acceptance.utc(value)
+
+
+class ControlFixture(socketserver.ThreadingMixIn, socketserver.UnixStreamServer):
+    """The server's control socket, answering the read routes from a fixture store database."""
+    daemon_threads = True
+
+    def __init__(self, state):
+        self.state = state
+        path = state / "server/control.sock"
+        super().__init__(str(path), Handler)
+        os.chmod(path, 0o600)
+        self.thread = threading.Thread(target=self.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True)
+        self.thread.start()
+
+    def close(self):
+        self.shutdown()
+        self.server_close()
+        (self.state / "server/control.sock").unlink(missing_ok=True)
+
+
+class Handler(http.server.BaseHTTPRequestHandler):
+    def log_message(self, *arguments):
+        pass
+
+    def do_GET(self):
+        route = urlsplit(self.path)
+        db = sqlite3.connect(self.server.state / "server/macus.db")
+        try:
+            body = self.answer(db, route.path, {key: value[0] for key, value in parse_qs(route.query).items()})
+        finally:
+            db.close()
+        data = json.dumps(body).encode()
+        self.send_response(200 if body is not None else 404)
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
+    def answer(self, db, path, query):
+        if path == "/control/tokens":
+            return {"tokens": [{"id": row[0], "principal": row[1], "scopes": json.loads(row[2]), "state": row[3],
+                                "created_at": row[4], "expires_at": row[5], "revoked_at": row[6],
+                                "last_used_at": None} for row in db.execute(
+                "SELECT token_id, principal, scopes, current_state, created_at, expires_at, revoked_at FROM bearer_tokens")]}
+        if path == "/control/trust-tokens":
+            names = ("id", "name", "scope", "client_fingerprint", "state", "created_at", "expires_at", "revoked_at",
+                     "redeemed_at", "redeemed_by")
+            return {"tokens": [dict(zip(names, row)) for row in db.execute(
+                "SELECT token_id, name, scope, client_fingerprint, current_state, created_at, expires_at,"
+                " revoked_at, redeemed_at, redeemed_by FROM trust_tokens")]}
+        if path == "/control/docker":
+            row = db.execute("SELECT enabled, project, instance, catalog_id, fingerprint, compose_placements,"
+                             " forward_ports, current_state FROM docker_engines").fetchone()
+            if not row:
+                return {"engine": None}
+            engine = {"enabled": bool(row[0]), "project": row[1], "instance": row[2], "catalog_id": row[3],
+                      "fingerprint": row[4], "state": row[7]}
+            if row[5] is not None:
+                engine["compose_placements"] = json.loads(row[5])
+            if row[6] is not None:
+                engine["forward_ports"] = bool(row[6])
+            return {"engine": engine}
+        if path == "/control/events":
+            table, parent, key, field = {
+                "bearer_token": ("bearer_token_events", "bearer_tokens", "bearer_token_id", "token_id"),
+                "trust_token": ("trust_token_events", "trust_tokens", "trust_token_id", "token_id"),
+                "docker_engine": ("docker_engine_events", "docker_engines", "docker_engine_id", "key")}[query["record"]]
+            return {"events": [{"name": name, "actor": actor} for name, actor in db.execute(
+                f"SELECT e.name, a.key FROM {table} e JOIN {parent} p ON p.id = e.{key}"
+                f" JOIN actors a ON a.id = e.actor_id WHERE p.{field} = ? ORDER BY e.id", (query["id"],))]}
+        return None
+
+
+class CredentialRecordTests(unittest.TestCase):
+    """The retained-credentials check compares records, not bytes, across every kind of transition."""
+
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory(dir="/private/tmp")
+        self.addCleanup(directory.cleanup)
+        self.state = self.base = Path(directory.name) / "state"
+        (self.state / "server").mkdir(parents=True, mode=0o700)
+        self.salt = "00" * 32
+        self.control = None
+        self.addCleanup(lambda: self.control and self.control.close())
+
+    def write_json_stores(self, bearer=BEARER, trust=TRUST, redemptions=REDEMPTIONS, docker=DOCKER):
+        server = self.state / "server"
+        (server / "bearer-tokens.json").write_text(json.dumps({"schema_version": 1, "tokens": bearer}))
+        (server / "trust-tokens.json").write_text(json.dumps({"schema_version": 1, "tokens": trust}))
+        (server / "trust-token-redemptions.json").write_text(
+            json.dumps({"schema_version": 1, "redemptions": redemptions}))
+        if docker is not None:
+            (server / "docker.json").write_text(json.dumps(docker))
+
+    def import_into_store(self, expire=False, imports=1, importer="system:macus"):
+        """What the first start with the store does: one transaction, an import event per record by
+        system:macus, then each JSON store renamed to NAME.imported."""
+        db = sqlite3.connect(self.state / "server/macus.db")
+        db.executescript(SCHEMA)
+        db.execute("INSERT INTO actors VALUES (1, 'system', 'system:macus', 'Macus')")
+        db.execute("INSERT INTO actors VALUES (2, 'owner', 'owner:501', 'Owner')")
+        actor = 1 if importer == "system:macus" else 2
+        db.execute("INSERT INTO store_info VALUES ('imported', ?)", (IMPORTED,))
+        records = acceptance.json_records(self.state)
+        for index, record in enumerate(BEARER, 1):
+            state = records["bearer_tokens"][record["id"]]["state"]
+            db.execute("INSERT INTO bearer_tokens VALUES (?,?,?,?,?,?,?,?,?,?)",
+                       (index, record["id"], record["verifier"], record["principal"], json.dumps(record["scopes"]),
+                        ecto_time(record["created_at"]), ecto_time(record["expires_at"]),
+                        ecto_time(record["revoked_at"]), None, state))
+            for _ in range(imports):
+                db.execute("INSERT INTO bearer_token_events (bearer_token_id, actor_id, name) VALUES (?,?,?)",
+                           (index, actor, "import"))
+            if expire and state == "active" and record["expires_at"]:
+                db.execute("UPDATE bearer_tokens SET current_state = 'expired' WHERE id = ?", (index,))
+                db.execute("INSERT INTO bearer_token_events (bearer_token_id, actor_id, name) VALUES (?,1,'expire')",
+                           (index,))
+        for index, record in enumerate(TRUST, 1):
+            value = records["trust_tokens"][record["id"]]
+            db.execute("INSERT INTO trust_tokens VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
+                       (index, record["id"], record["verifier"], value["name"], value["scope"],
+                        value["client_fingerprint"], value["created_at"], value["expires_at"], value["revoked_at"],
+                        value["redeemed_at"], value["redeemed_by"], value["state"]))
+            db.execute("INSERT INTO trust_token_events (trust_token_id, actor_id, name) VALUES (?,?,?)",
+                       (index, actor, "import"))
+        db.execute("INSERT INTO docker_engines VALUES (1,'engine',1,?,?,?,?,NULL,?,1,'ready')",
+                   (DOCKER["project"], DOCKER["instance"], DOCKER["catalog_id"], DOCKER["fingerprint"],
+                    json.dumps(DOCKER["compose_placements"])))
+        db.execute("INSERT INTO docker_engine_events (docker_engine_id, actor_id, name) VALUES (1,?,'import')",
+                   (actor,))
+        db.commit()
+        db.close()
+        for name in acceptance.STORE_FILES:
+            path = self.state / name
+            if path.exists():
+                path.rename(path.with_name(path.name + ".imported"))
+
+    def serve_control(self):
+        self.control = ControlFixture(self.state)
+
+    def stop(self):
+        return {"retention_salt": self.salt, "store": acceptance.store_snapshot(self.state, self.salt)}
+
+    def resume(self, report, first_marker=IMPORTED, now=LATER):
+        return acceptance.require_store(report, self.state, "resume", first_marker=first_marker, now=now)
+
+    def store(self, sql, *values):
+        db = sqlite3.connect(self.state / "server/macus.db")
+        db.execute(sql, values)
+        db.commit()
+        db.close()
+
+    def test_the_first_start_with_the_store_imports_every_record_once(self):
+        self.write_json_stores()
+        report = self.stop()
+        self.assertEqual(report["store"]["source"], "json")
+        self.assertEqual(report["store"]["records"]["trust_tokens"]["5555555555555555"]["state"], "redeemed")
+        self.assertEqual(report["store"]["records"]["bearer_tokens"]["2222222222222222"]["state"], "revoked")
+        for expire in (False, True):
+            with self.subTest(expire=expire):
+                for name in acceptance.STORE_FILES:
+                    imported = self.state / (name + ".imported")
+                    if imported.exists():
+                        imported.rename(self.state / name)
+                (self.state / "server/macus.db").unlink(missing_ok=True)
+                self.import_into_store(expire=expire)
+                self.serve_control()
+                # Whether or not the expiry job has run, a token whose expiry passed is expired.
+                self.assertTrue(self.resume(report))
+                self.control.close()
+                self.control = None
+        # The report never carries a secret's verifier, a secret, or a plain digest of a store.
+        text = json.dumps(report)
+        for secret in (VERIFIER, OTHER_VERIFIER, "01" * 32):
+            self.assertNotIn(secret, text)
+        bytes_ = (self.state / "server/bearer-tokens.json.imported").read_bytes()
+        self.assertNotIn(hashlib.sha256(bytes_).hexdigest(), text)
+
+    def failure(self, report, **arguments):
+        with self.assertRaisesRegex(ValueError, "did not keep the credential records") as caught:
+            self.resume(report, **arguments)
+        for secret in (VERIFIER, OTHER_VERIFIER):
+            self.assertNotIn(secret, str(caught.exception))
+        return str(caught.exception)
+
+    def test_import_evidence_is_required(self):
+        cases = {
+            "a changed state": (lambda: self.store("UPDATE trust_tokens SET current_state = 'revoked'"
+                                                   " WHERE token_id = '4444444444444444'"),
+                                "trust_tokens 4444444444444444 changed state"),
+            "a lost record": (lambda: self.store("DELETE FROM trust_tokens WHERE token_id = '6666666666666666'"),
+                              "trust_tokens 6666666666666666 is missing"),
+            "a new record": (lambda: self.store("INSERT INTO bearer_tokens VALUES (9,'9999999999999999','x','p',"
+                                                "'[]','2026-12-13T00:00:00Z',NULL,NULL,NULL,'active')"),
+                             "bearer_tokens 9999999999999999 is new"),
+            "a changed expiry": (lambda: self.store("UPDATE bearer_tokens SET expires_at = '2028-01-01T00:00:00Z'"
+                                                    " WHERE token_id = '2222222222222222'"),
+                                 "bearer_tokens 2222222222222222 changed expires_at"),
+            "a changed engine": (lambda: self.store("UPDATE docker_engines SET forward_ports = 0"),
+                                 "docker_engine changed forward_ports"),
+            "a changed imported copy": (lambda: (self.state / "server/trust-tokens.json.imported").write_text("{}"),
+                                        "trust-tokens.json.imported"),
+            "a store left in place": (lambda: (self.state / "server/docker.json").write_text("{}"),
+                                      "server/docker.json"),
+            "a missing import event": (lambda: self.store("DELETE FROM docker_engine_events"),
+                                       "docker_engine:engine does not have exactly one import event"),
+        }
+        for label, (change, message) in cases.items():
+            with self.subTest(change=label), tempfile.TemporaryDirectory(dir="/private/tmp") as directory:
+                self.state = Path(directory) / "state"
+                (self.state / "server").mkdir(parents=True)
+                self.write_json_stores()
+                report = self.stop()
+                self.import_into_store()
+                change()
+                self.serve_control()
+                try:
+                    self.assertIn(message, self.failure(report))
+                finally:
+                    self.control.close()
+                    self.control = None
+
+    def test_import_events_are_by_system_macus_exactly_once_and_never_repeated(self):
+        for arguments, message in (({"imports": 2}, "exactly one import event"),
+                                   ({"importer": "owner"}, "exactly one import event by system:macus")):
+            with self.subTest(**arguments), tempfile.TemporaryDirectory(dir="/private/tmp") as directory:
+                self.state = Path(directory) / "state"
+                (self.state / "server").mkdir(parents=True)
+                self.write_json_stores()
+                report = self.stop()
+                self.import_into_store(**arguments)
+                self.serve_control()
+                try:
+                    self.assertIn(message, self.failure(report))
+                finally:
+                    self.control.close()
+                    self.control = None
+        self.state = self.base
+        self.write_json_stores()
+        report = self.stop()
+        self.import_into_store()
+        self.serve_control()
+        # The second start found another import time: it imported again.
+        self.assertIn("a second start recorded the one-time import again",
+                      self.failure(report, first_marker="2026-12-13T08:00:00Z"))
+        self.store("DELETE FROM store_info")
+        self.assertIn("no record of its one-time import", self.failure(report))
+
+    def test_both_releases_before_the_store_compare_their_json_records(self):
+        self.write_json_stores(docker=None)
+        report = self.stop()
+        self.assertEqual(report["store"]["records"]["docker_engine"], None)
+        # A release before the store rewrites its stores: other formatting and fields are not a change.
+        rewritten = [dict(record, last_used_at="2026-12-13T09:00:00Z") for record in reversed(BEARER)]
+        (self.state / "server/bearer-tokens.json").write_text(json.dumps({"tokens": rewritten, "schema_version": 1},
+                                                                         indent=2))
+        self.assertFalse(self.resume(report, first_marker=None))
+        revoked = [dict(record, revoked_at="2026-12-13T00:00:00Z") for record in BEARER]
+        (self.state / "server/bearer-tokens.json").write_text(json.dumps({"schema_version": 1, "tokens": revoked}))
+        self.assertIn("bearer_tokens 1111111111111111 changed revoked_at, state",
+                      self.failure(report, first_marker=None))
+
+    def test_both_releases_with_the_store_compare_the_store_records(self):
+        self.write_json_stores()
+        self.import_into_store()
+        report = self.stop()
+        self.assertEqual((report["store"]["source"], report["store"]["imported"]), ("store", IMPORTED))
+        self.assertIn("server/trust-tokens.json.imported", report["store"]["files"])
+        self.assertNotIn(VERIFIER, json.dumps(report))
+        self.serve_control()
+        self.assertFalse(self.resume(report))
+        self.store("INSERT INTO trust_token_events (trust_token_id, actor_id, name) VALUES (1, 1, 'import')")
+        self.assertIn("trust_tokens:4444444444444444 was imported again", self.failure(report))
+        self.store("DELETE FROM trust_token_events WHERE id = (SELECT MAX(id) FROM trust_token_events)")
+        self.store("UPDATE store_info SET value = '2026-12-14T00:00:00Z'")
+        self.assertIn("recorded its one-time import again", self.failure(report))
+
+    def test_a_rollback_to_a_release_before_the_store_is_refused(self):
+        self.write_json_stores()
+        self.import_into_store()
+        report = self.stop()
+        with self.assertRaisesRegex(ValueError, "does not serve the server store"):
+            self.resume(report)
+
+    def test_removal_reads_the_stopped_store_without_changing_it(self):
+        self.write_json_stores()
+        self.import_into_store()
+        report = self.stop()
+        before = (self.state / "server/macus.db").read_bytes()
+        self.assertFalse(acceptance.require_store(report, self.state, "removed", now=LATER))
+        self.assertEqual((self.state / "server/macus.db").read_bytes(), before)
+        self.assertFalse((self.state / "server/macus.db-wal").exists())
+        self.store("UPDATE bearer_tokens SET current_state = 'revoked' WHERE token_id = '1111111111111111'")
+        with self.assertRaisesRegex(ValueError, "bearer_tokens 1111111111111111 changed state"):
+            acceptance.require_store(report, self.state, "removed", now=LATER)
+
+    def test_refuses_a_foreign_control_socket_and_a_missing_record(self):
+        (self.state / "server/control.sock").write_text("not a socket")
+        with self.assertRaisesRegex(ValueError, "not this owner's socket"):
+            acceptance.control_answers(self.state)
+        (self.state / "server/control.sock").unlink()
+        self.assertFalse(acceptance.control_answers(self.state))
+        with self.assertRaisesRegex(ValueError, "run --phase stop with this script"):
+            acceptance.require_store({"retention_salt": self.salt}, self.state, "resume")
+
+    def test_stop_records_the_credential_records(self):
+        """The stop phase records them next to the retained files, keyed by the report's salt."""
+        with tempfile.TemporaryDirectory(dir="/private/tmp") as directory:
+            tests = HomebrewAcceptanceTests()
+            state, client, labels = tests.fixture(Path(directory))
+            self.state = state
+            self.write_json_stores()
+            report, _ = tests.stop(state, client, labels, "upgrade")
+            self.assertEqual(sorted(report["store"]["records"]["bearer_tokens"]), [r["id"] for r in BEARER])
+            self.assertEqual(set(report["store"]["files"]), set(acceptance.STORE_FILES))
+            self.assertNotIn(VERIFIER, json.dumps(report))
+
 
 if __name__ == "__main__":
     unittest.main()
