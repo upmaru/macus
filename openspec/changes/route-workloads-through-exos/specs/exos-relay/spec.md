@@ -73,7 +73,7 @@ Once the switchover is complete, Macus SHALL have no path to Incus or a Docker e
 
 ### Requirement: Signed request assertions
 
-Macus SHALL authenticate every caller before any byte reaches `exos.sock`.
+Macus SHALL authenticate callers before forwarding over `exos.sock`, except for the narrowly scoped server peers below and the preview tunnel in `gateway-names`. In both cases Macus authenticates itself to exOS and grants no general client authority.
 - Macus SHALL sign each request and channel join under [`gateway-assertions`](https://github.com/upmaru/exos/blob/1d98bd03672414f60565202e32fd5b4c78c03cba/openspec/changes/define-gateway-assertions/specs/gateway-assertions/spec.md). Its admission deadline SHALL stay within the caller's remaining budget.
 - Macus SHALL remove all client-supplied `exos-*` headers and trailers before signing.
 - The host Macus signs and sends SHALL be the canonical name of the API the request belongs to, whichever entry point the client used: `incus.<domain>` for native Incus and `docker.<domain>` for Docker, whether the request came on a control name, the gateway port or the Mac Unix socket. Macus SHALL replace the client's `Host` with that name before relaying, so the signed host and the exOS router's choice always agree.
@@ -106,9 +106,23 @@ Macus SHALL authenticate every caller before any byte reaches `exos.sock`.
 - **WHEN** a request's remaining budget is spent before Macus can open `exos.sock`
 - **THEN** Macus fails it as timed out without sending it
 
+### Requirement: Incus server peers
+
+A peer without a client certificate MAY reach only the exact migration WebSocket and image-copy secret routes defined by the shared Incus gateway. Macus SHALL reject malformed selectors and cluster targets, and sign the request as `macus:incus-peer` with only `incus.native` and no client fingerprint. This principal SHALL have no certificate trust, owner or agent authority. The Incus gateway SHALL restrict it to these routes, verify the secret in constant time against the pending operation and project, and refuse before upgrade or privileged backend access on any mismatch. Admission and access logs SHALL redact secrets before this mode is enabled.
+
+#### Scenario: Migration channel
+
+- **WHEN** a peer presents the channel secret for a running migration in the selected project
+- **THEN** the Incus gateway permits only that channel and rejects an exec or console secret or a different project
+
+#### Scenario: Image-copy token
+
+- **WHEN** a peer presents a pending image token for a different fingerprint, project or operation
+- **THEN** the Incus gateway refuses without reading or writing the image
+
 ### Requirement: Certificate trust decided by exOS
 
-For `incus.macus.internal` and `docker.macus.internal`, Macus SHALL:
+For ordinary TLS clients of `incus.macus.internal` and `docker.macus.internal`, excluding the server peers above, Macus SHALL:
 - request a TLS client certificate and prove possession of its key in the handshake;
 - put the certificate's SHA-256 fingerprint in the assertion;
 - leave trust and enrollment to exOS.

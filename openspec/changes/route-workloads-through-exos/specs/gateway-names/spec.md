@@ -55,7 +55,8 @@ exOS SHALL have no hostname. Each control name SHALL serve only its own surface 
 A preview name SHALL be passed through only when exOS reports a live `exos-caddy` lease for it.
 - Macus SHALL follow exOS's activity feed to add and remove preview names.
 - It SHALL answer them in DNS with `127.0.0.1`.
-- It SHALL pass their TLS connections through `exos.sock` to the ingress Caddy without decrypting, inspecting or terminating them.
+- Macus SHALL buffer the bounded ClientHello while it opens an outer HTTP/1.1 `GET /ingress/previews/{canonical-sni}` on the domain apex over `exos.sock`, with `Connection: Upgrade` and `Upgrade: exos-preview/1`. It SHALL sign this empty request under `gateway-assertions` as `macus:preview` with only `ingress.preview` on the leased target.
+- The ingress context SHALL verify the admission, scope, target and live lease for that exact DNS name and connect only to its fixed local ingress TLS listener. Only after a matching `101 Switching Protocols` SHALL Macus forward the original ClientHello and subsequent encrypted bytes unchanged. On refusal, expiry before upgrade or failed negotiation it SHALL close without forwarding TLS bytes.
 - When the lease is withdrawn or expires, Macus SHALL stop answering and passing through that name within one resync.
 - Macus MUST NOT write ingress routes itself. Previews are requested only through exOS operations.
 
@@ -63,6 +64,11 @@ A preview name SHALL be passed through only when exOS reports a live `exos-caddy
 
 - **WHEN** an agent runs `preview_publish` through `/mcp` and exOS grants a lease for `shop.macus.internal`
 - **THEN** Macus answers `shop.macus.internal` with `127.0.0.1` and passes its TLS connections to the ingress undecrypted
+
+#### Scenario: Refused preview upgrade
+
+- **WHEN** the lease is withdrawn after the SNI lookup but before exOS authorizes the upgrade
+- **THEN** exOS refuses the tunnel and no client TLS bytes reach the ingress
 
 #### Scenario: Withdrawn preview
 
@@ -76,7 +82,7 @@ Names SHALL resolve in this order:
 2. Registered preview names.
 3. Automatic instance and container names.
 
-A preview MUST NOT be registered at or under a reserved name. An instance in the default project SHALL also answer at `<instance>.default.<domain>`, so an instance whose short name is shadowed stays reachable. Status and `macus doctor` SHALL list every shadowed name and the name that shadows it.
+Macus SHALL reserve the apex itself and each control label and its subtree against previews. It SHALL also reserve the entire `default.<domain>` subtree for automatic instance aliases. Macus SHALL reject preview leases at or under those labels in DNS and SNI routing. An instance in the default project SHALL also answer at `<instance>.default.<domain>`, so an instance whose short name is shadowed stays reachable. Status and `macus doctor` SHALL list every shadowed name and the name that shadows it.
 
 #### Scenario: Instance named incus
 
@@ -87,6 +93,11 @@ A preview MUST NOT be registered at or under a reserved name. An instance in the
 
 - **WHEN** a preview lease holds `web.macus.internal` and the default project has an instance `web`
 - **THEN** `web.macus.internal` answers `127.0.0.1` for the preview and the instance answers at `web.default.macus.internal`
+
+#### Scenario: Two leases target the same instance
+
+- **WHEN** leases arrive for `web.macus.internal` and `web.default.macus.internal` while the default project contains `web`
+- **THEN** only the short name is eligible for passthrough and the fallback continues to resolve to the instance
 
 #### Scenario: Preview under a reserved name
 

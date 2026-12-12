@@ -92,6 +92,8 @@ For every forwarded request the server signs under [`gateway-assertions`](https:
 
 **Key distribution.** The public key reaches exOS through the appliance seed. The private key stays owner-private on the Mac. Rotate keys with an overlapping seed as defined by `gateway-assertions`.
 
+**Server peers.** The restricted `macus:incus-peer` identity in `exos-relay` permits the Incus gateway to check migration and image-copy secrets without granting peer certificate trust. Keep this path disabled until secret-bearing queries are redacted from persistent metadata and logs.
+
 **Client trust moves to exOS.** Macus requests a client certificate, proves possession through the TLS handshake and forwards the fingerprint, and exOS decides. That removes `Macus.Proxy.Trust` and enrollment. The migration and image-copy server-peer rules in `server-gateway` move with them, because only the Incus gateway can check those secrets against pending operations.
 
 ### 4. Large bodies
@@ -108,7 +110,7 @@ For every forwarded request the server signs under [`gateway-assertions`](https:
 
 macOS lets unprivileged processes bind ports below 1024, so the server can listen on `127.0.0.1:443` and `[::1]:443` without root. The split happens before any decryption:
 - **Control names** terminate TLS in Macus. Then the existing authentication runs, followed by the assertion and the relay for native Incus and Docker.
-- **Registered preview names** are passed through undecrypted over `exos.sock` to the ingress Caddy, which terminates TLS with a certificate under the Macus intermediate.
+- **Registered preview names** use the signed `exos-preview/1` upgrade on the apex ingress context specified by `gateway-names`. Macus waits for the 101 before copying the buffered ClientHello and TLS stream. Ingress Caddy terminates TLS with a certificate under the Macus intermediate.
 - **Anything else** gets `unrecognized_name`.
 
 The gateway port and the optional remote listener keep their path routes, so `/runtime`, `/1.0`, `/mcp`, `/live` and the Docker routes keep working without names or the resolver.
@@ -121,7 +123,7 @@ The gateway port and the optional remote listener keep their path routes, so `/r
 - control names and previews with `127.0.0.1`;
 - automatic names with their bridge addresses.
 
-**Precedence.** Reserved labels come first, then previews, then automatic names. The `<instance>.default.<domain>` alias keeps a shadowed default-project instance reachable.
+**Precedence.** Reserve control labels and the `default.<domain>` subtree against previews. Other previews take priority over automatic short names. The `<instance>.default.<domain>` alias keeps a shadowed default-project instance reachable.
 
 ### 6. One root CA and a constrained intermediate
 
