@@ -198,6 +198,7 @@ private struct RecordCellView: View {
 }
 
 /// A capsule showing whether records arrive live.
+/// Whether the log is following live records. It sits in the toolbar, whose glass is its capsule.
 package struct LiveBadge: View {
   let live: Bool
   package init(live: Bool) { self.live = live }
@@ -205,9 +206,7 @@ package struct LiveBadge: View {
     HStack(spacing: 6) {
       StatusDot(live ? .green : .secondary)
       Text(live ? "Live" : "Saved history").font(.callout.weight(.medium))
-    }.padding(.horizontal, 10).padding(.vertical, 4)
-      .background(WorkspaceStyle.card, in: .capsule)
-      .overlay { Capsule().strokeBorder(WorkspaceStyle.border) }
+    }.fixedSize().padding(.horizontal, 8)
   }
 }
 
