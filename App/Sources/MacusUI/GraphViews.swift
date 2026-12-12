@@ -107,7 +107,6 @@ package struct NetworkMap: View {
     .onChange(of: projects) { _, list in
       if let project, !list.contains(project) { self.project = nil }
     }
-    .toolbarBackgroundVisibility(.hidden, for: .windowToolbar)
   }
 
   private func panel(_ node: MapItem) -> some View {
@@ -221,7 +220,6 @@ package struct AgentMap<Inspector: View>: View {
     }
     .onChange(of: selection) { _, value in if value != nil { shown = true } }
     .toolbar(removing: .title)
-    .toolbarBackgroundVisibility(.hidden, for: .windowToolbar)
   }
 
   @ViewBuilder private var panel: some View {

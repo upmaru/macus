@@ -115,8 +115,11 @@ package struct Workspace<Detail: View>: View {
         }
         .toolbar(removing: .sidebarToggle)
     } detail: {
+      // Pages run under the Liquid Glass toolbar on every page: no solid band above them.
       detail.frame(maxWidth: .infinity, maxHeight: .infinity).navigationTitle(
-        selection?.rawValue ?? "Macus")
+        selection?.rawValue ?? "Macus"
+      )
+      .toolbarBackgroundVisibility(.hidden, for: .windowToolbar)
     }.frame(minWidth: 920, minHeight: 580)
   }
 }
@@ -197,7 +200,10 @@ package struct WorkspacePage<Content: View>: View {
       VStack(alignment: .leading, spacing: WorkspaceStyle.spacing) { content }
         .padding(WorkspaceStyle.gutter)
         .frame(maxWidth: .infinity, alignment: .leading)
-    }.background(WorkspaceStyle.canvas)
+    }
+    // Content that scrolls under the toolbar blurs softly, so the title stays readable.
+    .scrollEdgeEffectStyle(.soft, for: .top)
+    .background(WorkspaceStyle.canvas)
   }
 }
 
