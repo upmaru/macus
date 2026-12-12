@@ -1,3 +1,4 @@
+import AppKit
 import SwiftUI
 
 package struct MapItem: Identifiable, Hashable {
@@ -163,6 +164,10 @@ package struct RelationshipCanvas: View {
   @State private var offset: CGSize = .zero
   @GestureState private var drag: CGSize = .zero
   @GestureState private var pinch: CGFloat = 1
+  /// The canvas's frame in its window, and the window, for placing scroll events.
+  @State private var frame: CGRect = .zero
+  @State private var window = WindowBox()
+  @State private var scrollMonitor: Any?
 
   package init(
     _ map: RelationshipMap, agents: Bool, headings: [Int: String] = [:],
@@ -251,6 +256,23 @@ package struct RelationshipCanvas: View {
         { setZoom(zoom * $0.magnification) }
       )
       .overlay(alignment: .bottomTrailing) { controls.padding(16) }
+      .onGeometryChange(for: CGRect.self) {
+        $0.frame(in: .global)
+      } action: {
+        frame = $0
+      }
+      .background { WindowReader(box: window) }
+    }
+    .onAppear {
+      // SwiftUI has no scroll-wheel event on macOS, so the canvas watches its window's scrolls
+      // and uses those made while the pointer is over it.
+      scrollMonitor = NSEvent.addLocalMonitorForEvents(matching: .scrollWheel) { event in
+        MainActor.assumeIsolated { scroll(event) } ? nil : event
+      }
+    }
+    .onDisappear {
+      if let scrollMonitor { NSEvent.removeMonitor(scrollMonitor) }
+      scrollMonitor = nil
     }
   }
 
@@ -330,27 +352,55 @@ package struct RelationshipCanvas: View {
       Button {
         setZoom(zoom / 1.2)
       } label: {
-        Image(systemName: "minus").frame(width: 30, height: 26)
+        // A plain button only takes clicks on its drawn content, so each label claims its frame.
+        Image(systemName: "minus").frame(width: 30, height: 26).contentShape(.rect)
       }.accessibilityLabel("Zoom out")
       Button {
         zoom = 1
         offset = .zero
       } label: {
         Text("\(Int((bounded(zoom*pinch)*100).rounded()))%").monospacedDigit().frame(
-          width: 48, height: 26)
+          width: 48, height: 26
+        ).contentShape(.rect)
       }.help("Fit graph")
       Button {
         setZoom(zoom * 1.2)
       } label: {
-        Image(systemName: "plus").frame(width: 30, height: 26)
+        Image(systemName: "plus").frame(width: 30, height: 26).contentShape(.rect)
       }.accessibilityLabel("Zoom in")
     }.buttonStyle(.plain).font(.callout).padding(3).glassEffect(.regular, in: .capsule)
   }
   private func bounded(_ value: CGFloat) -> CGFloat { min(6, max(0.5, value)) }
-  private func setZoom(_ value: CGFloat) {
+  /// Zooms so the graph point under `focus` (relative to the canvas centre) stays put.
+  private func setZoom(_ value: CGFloat, around focus: CGPoint = .zero) {
     let next = bounded(value)
-    offset = CGSize(width: offset.width * next / zoom, height: offset.height * next / zoom)
+    let ratio = next / zoom
+    offset = CGSize(
+      width: focus.x - (focus.x - offset.width) * ratio,
+      height: focus.y - (focus.y - offset.height) * ratio)
     zoom = next
+  }
+
+  /// Scrolling over the canvas: a mouse wheel or Command-scroll zooms toward the pointer, and a
+  /// trackpad's two-finger scroll moves the graph. Returns whether the event was used.
+  private func scroll(_ event: NSEvent) -> Bool {
+    guard let host = window.window, event.window === host, let content = host.contentView else {
+      return false
+    }
+    let point = content.convert(event.locationInWindow, from: nil)
+    let local = CGPoint(
+      x: point.x, y: content.isFlipped ? point.y : content.bounds.height - point.y)
+    guard frame.contains(local) else { return false }
+    let pointer = CGPoint(x: local.x - frame.midX, y: local.y - frame.midY)
+    if !event.hasPreciseScrollingDeltas {
+      setZoom(zoom * exp(event.scrollingDeltaY * 0.1), around: pointer)
+    } else if event.modifierFlags.contains(.command) {
+      setZoom(zoom * exp(event.scrollingDeltaY * 0.01), around: pointer)
+    } else {
+      offset.width += event.scrollingDeltaX
+      offset.height += event.scrollingDeltaY
+    }
+    return true
   }
 }
 
@@ -369,5 +419,28 @@ private struct DotGrid: View {
         y += 18
       }
     }.background(Color(nsColor: .windowBackgroundColor))
+  }
+}
+
+/// Holds the window a canvas is in, so its scroll monitor ignores other windows.
+@MainActor private final class WindowBox {
+  weak var window: NSWindow?
+}
+
+/// Reports the window it is placed in.
+private struct WindowReader: NSViewRepresentable {
+  let box: WindowBox
+  func makeNSView(context: Context) -> NSView { Reader(box: box) }
+  func updateNSView(_ view: NSView, context: Context) {}
+
+  private final class Reader: NSView {
+    let box: WindowBox
+    init(box: WindowBox) {
+      self.box = box
+      super.init(frame: .zero)
+    }
+    required init?(coder: NSCoder) { nil }
+    override func viewDidMoveToWindow() { box.window = window }
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
   }
 }

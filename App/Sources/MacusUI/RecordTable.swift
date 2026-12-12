@@ -111,7 +111,7 @@ package struct RecordTable: View {
               Button {
                 action(row)
               } label: {
-                line(row.cells, scale: scale)
+                line(row.cells, scale: scale).contentShape(.rect)
               }.buttonStyle(.plain)
             } else {
               line(row.cells, scale: scale).textSelection(.enabled)

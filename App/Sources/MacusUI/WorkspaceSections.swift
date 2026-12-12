@@ -404,7 +404,7 @@ package struct PolicyPage: View {
             Button {
               rules.removeAll { $0.id == rule.id }
             } label: {
-              Image(systemName: "minus").frame(width: 20, height: 20)
+              Image(systemName: "minus").frame(width: 20, height: 20).contentShape(.rect)
             }.buttonStyle(.plain).foregroundStyle(.secondary).frame(width: 34)
               .accessibilityLabel("Remove rule")
           }.padding(.vertical, 5)

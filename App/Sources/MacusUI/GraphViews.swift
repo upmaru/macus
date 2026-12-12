@@ -122,7 +122,8 @@ package struct NetworkMap: View {
         Button {
           selection = nil
         } label: {
-          Image(systemName: "xmark").foregroundStyle(.secondary)
+          Image(systemName: "xmark").foregroundStyle(.secondary).frame(width: 24, height: 24)
+            .contentShape(.rect)
         }.buttonStyle(.plain).accessibilityLabel("Close details")
       }
       if let detail = details[node.id] {
@@ -212,6 +213,7 @@ package struct AgentMap<Inspector: View>: View {
             shown = true
           } label: {
             Image(systemName: "sidebar.trailing").frame(width: 32, height: 32)
+              .contentShape(.circle)
           }.buttonStyle(.plain).glassEffect(.regular.interactive(), in: .circle)
             .help("Show activity").accessibilityLabel("Show Activity")
         }
