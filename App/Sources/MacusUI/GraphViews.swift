@@ -60,50 +60,54 @@ package struct NetworkMap: View {
   package var body: some View {
     let projects = ProjectOrder.sorted(map.items.compactMap(\.project))
     let visible = map.filtered(project: project)
-    RelationshipCanvas(visible, agents: false, selection: $selection).id(project)
-      .overlay(alignment: .top) {
-        HStack(alignment: .top) {
-          if !projects.isEmpty {
-            ViewThatFits(in: .horizontal) {
-              HStack(spacing: 2) {
-                ForEach([nil] + projects.map(Optional.some), id: \.self) { item in
-                  Button {
-                    project = item
-                  } label: {
-                    Text(item ?? "All projects").font(
-                      .callout.weight(project == item ? .semibold : .regular)
-                    )
-                    .padding(.horizontal, 11).frame(height: 26)
-                    .background {
-                      if project == item {
-                        Capsule().fill(.background).shadow(
-                          color: .black.opacity(0.12), radius: 1.5, y: 1)
-                      }
-                    }.contentShape(.capsule)
-                  }.buttonStyle(.plain).accessibilityAddTraits(project == item ? .isSelected : [])
-                }
-              }.fixedSize()
-              Picker("Project", selection: $project) {
-                Text("All projects").tag(nil as String?)
-                ForEach(projects, id: \.self) { Text($0).tag(Optional($0)) }
-              }.labelsHidden().pickerStyle(.menu).fixedSize()
-            }.padding(3).glassEffect(.regular, in: .capsule)
-          }
-          Spacer()
-          Legend(items: [("Running", .network), ("Stopped", .stopped), ("Web route", .route)])
-        }.padding(16)
-      }
-      .overlay(alignment: .bottomLeading) {
-        if let node = visible.items.first(where: { $0.id == selection }) {
-          panel(node).padding(16)
+    // The canvas runs under the toolbar, so its glass shows the graph behind it.
+    Color.clear.background {
+      RelationshipCanvas(visible, agents: false, selection: $selection).id(project)
+        .ignoresSafeArea(.container, edges: .top)
+    }
+    .overlay(alignment: .top) {
+      HStack(alignment: .top) {
+        if !projects.isEmpty {
+          ViewThatFits(in: .horizontal) {
+            HStack(spacing: 2) {
+              ForEach([nil] + projects.map(Optional.some), id: \.self) { item in
+                Button {
+                  project = item
+                } label: {
+                  Text(item ?? "All projects").font(
+                    .callout.weight(project == item ? .semibold : .regular)
+                  )
+                  .padding(.horizontal, 11).frame(height: 26)
+                  .background {
+                    if project == item {
+                      Capsule().fill(.background).shadow(
+                        color: .black.opacity(0.12), radius: 1.5, y: 1)
+                    }
+                  }.contentShape(.capsule)
+                }.buttonStyle(.plain).accessibilityAddTraits(project == item ? .isSelected : [])
+              }
+            }.fixedSize()
+            Picker("Project", selection: $project) {
+              Text("All projects").tag(nil as String?)
+              ForEach(projects, id: \.self) { Text($0).tag(Optional($0)) }
+            }.labelsHidden().pickerStyle(.menu).fixedSize()
+          }.padding(3).glassEffect(.regular, in: .capsule)
         }
+        Spacer()
+        Legend(items: [("Running", .network), ("Stopped", .stopped), ("Web route", .route)])
+      }.padding(16)
+    }
+    .overlay(alignment: .bottomLeading) {
+      if let node = visible.items.first(where: { $0.id == selection }) {
+        panel(node).padding(16)
       }
-      .onChange(of: project) { _, _ in selection = nil }
-      .toolbar(removing: .title)
-      .onChange(of: projects) { _, list in
-        if let project, !list.contains(project) { self.project = nil }
-      }
-      .toolbarBackgroundVisibility(.hidden, for: .windowToolbar)
+    }
+    .onChange(of: project) { _, _ in selection = nil }
+    .toolbar(removing: .title)
+    .onChange(of: projects) { _, list in
+      if let project, !list.contains(project) { self.project = nil }
+    }
+    .toolbarBackgroundVisibility(.hidden, for: .windowToolbar)
   }
 
   private func panel(_ node: MapItem) -> some View {
@@ -176,11 +180,15 @@ package struct AgentMap<Inspector: View>: View {
   }
 
   package var body: some View {
-    RelationshipCanvas(
-      map, agents: true,
-      headings: [0: "Agents connected over MCP", 2: "Instances they work in"],
-      selection: $selection, act: act
-    )
+    // The canvas runs under the toolbar, so its glass shows the graph behind it.
+    Color.clear.background {
+      RelationshipCanvas(
+        map, agents: true,
+        headings: [0: "Agents connected over MCP", 2: "Instances they work in"],
+        selection: $selection, act: act
+      )
+      .ignoresSafeArea(.container, edges: .top)
+    }
     .overlay(alignment: .topLeading) {
       ViewThatFits {
         Legend(items: [
