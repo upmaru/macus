@@ -90,40 +90,96 @@ package struct Workspace<Detail: View>: View {
     self.waiting = waiting
     self.detail = detail()
   }
+  /// The sidebar panel's width and its inset from the window's edges.
+  static var sidebarWidth: CGFloat { 220 }
+  static var sidebarInset: CGFloat { 8 }
+  /// The height of the window's toolbar row, which page titles share.
+  static var toolbarHeight: CGFloat { 52 }
+
   package var body: some View {
-    NavigationSplitView {
-      List(selection: $selection) {
-        Section("Macus") {
-          ForEach(Destination.allCases) { item in
-            Label(item.rawValue, systemImage: item.symbol)
-              .badge(item == .agents ? count ?? 0 : 0).tag(item)
-          }
+    let leading = Self.sidebarWidth + 2 * Self.sidebarInset
+    // The sidebar floats as a glass panel on the page instead of being a split view column:
+    // pages lay out beside it and their backgrounds run underneath it.
+    ZStack(alignment: .topLeading) {
+      detail.frame(maxWidth: .infinity, maxHeight: .infinity)
+        .safeAreaPadding(.leading, leading)
+        .environment(\.workspaceLeadingInset, leading)
+      sidebar
+        .frame(width: Self.sidebarWidth)
+        .frame(maxHeight: .infinity)
+        .glassEffect(.regular, in: .rect(cornerRadius: 18))
+        .padding(Self.sidebarInset)
+        .ignoresSafeArea(.container, edges: .vertical)
+    }
+    .overlayPreferenceValue(WorkspaceTitleHidden.self, alignment: .topLeading) { hidden in
+      // Without a split view the system would put the title behind the sidebar, so the page
+      // title is drawn in the toolbar's row beside it.
+      if !hidden {
+        Text(selection?.rawValue ?? "Macus").font(.system(size: 15, weight: .semibold))
+          .lineLimit(1)
+          .frame(height: Self.toolbarHeight)
+          .padding(.leading, leading + WorkspaceStyle.gutter)
+          .allowsHitTesting(false)
+          .accessibilityAddTraits(.isHeader)
+          .ignoresSafeArea(.container, edges: .top)
+      }
+    }
+    .background(WorkspaceStyle.canvas)
+    .navigationTitle(selection?.rawValue ?? "Macus")
+    .toolbar(removing: .title)
+    // Pages run under the Liquid Glass toolbar on every page: no solid band above them.
+    .toolbarBackgroundVisibility(.hidden, for: .windowToolbar)
+    // Every page keeps a toolbar, so the title bar is the same height whether or not the page
+    // adds buttons. Without one the window falls back to a shorter title bar.
+    .toolbar { ToolbarSpacer(.flexible) }
+    .frame(minWidth: 920, minHeight: 580)
+  }
+
+  private var sidebar: some View {
+    List(selection: $selection) {
+      Section("Macus") {
+        ForEach(Destination.allCases) { item in
+          Label(item.rawValue, systemImage: item.symbol)
+            .badge(item == .agents ? count ?? 0 : 0).tag(item)
         }
-      }.listStyle(.sidebar)
-        .navigationSplitViewColumnWidth(min: 185, ideal: 216, max: 270)
-        .safeAreaInset(edge: .bottom) {
-          VStack(alignment: .leading, spacing: 10) {
-            if !waiting.isEmpty { WaitingForYou(waiting) }
-            Divider()
-            HStack(spacing: 6) {
-              StatusDot(online ? .green : .secondary)
-              Text(connection).foregroundStyle(.secondary)
-            }.font(.caption)
-            Text(directory).font(.caption.monospaced()).lineLimit(1).truncationMode(.middle).help(
-              directory)
-          }.padding(12).frame(maxWidth: .infinity, alignment: .leading)
-        }
-        .toolbar(removing: .sidebarToggle)
-    } detail: {
-      // Pages run under the Liquid Glass toolbar on every page: no solid band above them.
-      detail.frame(maxWidth: .infinity, maxHeight: .infinity).navigationTitle(
-        selection?.rawValue ?? "Macus"
-      )
-      .toolbarBackgroundVisibility(.hidden, for: .windowToolbar)
-      // Every page keeps a toolbar, so the title bar is the same height whether or not the page
-      // adds buttons. Without one the window falls back to a shorter title bar.
-      .toolbar { ToolbarSpacer(.flexible) }
-    }.frame(minWidth: 920, minHeight: 580)
+      }
+    }
+    .listStyle(.sidebar)
+    .scrollContentBackground(.hidden)
+    // The window's buttons sit in the top of the panel.
+    .safeAreaPadding(.top, Self.toolbarHeight - Self.sidebarInset)
+    .safeAreaInset(edge: .bottom) {
+      VStack(alignment: .leading, spacing: 10) {
+        if !waiting.isEmpty { WaitingForYou(waiting) }
+        Divider()
+        HStack(spacing: 6) {
+          StatusDot(online ? .green : .secondary)
+          Text(connection).foregroundStyle(.secondary)
+        }.font(.caption)
+        Text(directory).font(.caption.monospaced()).lineLimit(1).truncationMode(.middle).help(
+          directory)
+      }.padding(12).frame(maxWidth: .infinity, alignment: .leading)
+    }
+  }
+}
+
+extension EnvironmentValues {
+  /// How far the floating sidebar reaches into the page. A page that wraps itself in its own split
+  /// view, such as one with an inspector, loses the safe area that keeps it clear of the sidebar
+  /// and applies this inset itself.
+  @Entry package var workspaceLeadingInset: CGFloat = 0
+}
+
+/// Set by pages that put their own controls in the toolbar's row instead of the page title.
+private struct WorkspaceTitleHidden: PreferenceKey {
+  static let defaultValue = false
+  static func reduce(value: inout Bool, nextValue: () -> Bool) { value = value || nextValue() }
+}
+
+extension View {
+  /// Hides the workspace's page title, for pages whose own controls fill the toolbar's row.
+  package func workspaceTitleHidden() -> some View {
+    preference(key: WorkspaceTitleHidden.self, value: true)
   }
 }
 

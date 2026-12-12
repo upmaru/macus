@@ -84,7 +84,7 @@ package struct NetworkMap: View {
       }
     }
     .onChange(of: project) { _, _ in selection = nil }
-    .toolbar(removing: .title)
+    .workspaceTitleHidden()
     .onChange(of: projects) { _, list in
       if let project, !list.contains(project) { self.project = nil }
     }
@@ -166,6 +166,7 @@ package struct NetworkMap: View {
 }
 
 package struct AgentMap<Inspector: View>: View {
+  @Environment(\.workspaceLeadingInset) private var leadingInset
   let map: RelationshipMap
   let note: String?
   let act: ((MapItem) -> Void)?
@@ -225,12 +226,15 @@ package struct AgentMap<Inspector: View>: View {
           .glassEffect(.regular, in: .capsule).padding(16)
       }
     }
+    // The inspector's split view drops the workspace's safe area, so the sidebar inset is
+    // restored inside it.
+    .safeAreaPadding(.leading, leadingInset)
     // A native inspector runs the full height of the window, beside the canvas.
     .inspector(isPresented: $shown) {
       panel.inspectorColumnWidth(min: 290, ideal: 340, max: 460)
     }
     .onChange(of: selection) { _, value in if value != nil { shown = true } }
-    .toolbar(removing: .title)
+    .workspaceTitleHidden()
   }
 
   @ViewBuilder private var panel: some View {
