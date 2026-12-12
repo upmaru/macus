@@ -37,16 +37,15 @@ defmodule Macus.Docker.GatewayDockerTest do
     File.ln_s!(Path.join(root, "secret"), Path.join(share, "escape"))
 
     socket = Path.join(System.tmp_dir!(), "gd-#{n}.sock")
-    guest = start_supervised!({Agent, fn -> "Running" end})
+    # ExUnit stops supervised children before on_exit callbacks. Register the
+    # state cleanup first so the backend listener shuts down before its state.
+    guest = guest_state(fn -> "Running" end)
     handoff_delay = test[:cold_handoff_delay]
 
     compose =
       if test[:compose] do
         %{
-          guest:
-            start_supervised!({Agent, fn -> ComposeGuest.state(is_integer(handoff_delay)) end},
-              id: :compose_guest_world
-            ),
+          guest: guest_state(fn -> ComposeGuest.state(is_integer(handoff_delay)) end),
           shim: ComposeGuest.shim!(root)
         }
       end
@@ -111,6 +110,12 @@ defmodule Macus.Docker.GatewayDockerTest do
       guest: guest,
       compose: compose
     }
+  end
+
+  defp guest_state(initial) do
+    {:ok, pid} = Agent.start(initial)
+    on_exit(fn -> Agent.stop(pid) end)
+    pid
   end
 
   defp restore(key, nil), do: Application.delete_env(:macus, key)
