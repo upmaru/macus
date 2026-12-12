@@ -907,16 +907,25 @@ defmodule Macus.Incus.SharedClientTest do
     end
   end
 
-  defp settle(backend, timeout \\ 2_000) do
-    deadline = System.monotonic_time(:millisecond) + timeout
+  # Waits up to `timeout` ms for every backend connection to close. A closed
+  # client connection is counted only once the fixture's splice has ended,
+  # after Cowboy has seen the half-close, so polling once is not enough on a
+  # loaded runner.
+  defp settle(backend, timeout \\ 2_000),
+    do: settle_until(backend, System.monotonic_time(:millisecond) + timeout)
 
-    Stream.repeatedly(fn ->
-      IncusBackend.open_connections(backend) == 0 or
-        (System.monotonic_time(:millisecond) < deadline and (Process.sleep(20) || false))
-    end)
-    |> Enum.find(& &1)
+  defp settle_until(backend, deadline) do
+    cond do
+      IncusBackend.open_connections(backend) == 0 ->
+        :ok
 
-    assert IncusBackend.open_connections(backend) == 0
+      System.monotonic_time(:millisecond) >= deadline ->
+        assert IncusBackend.open_connections(backend) == 0
+
+      true ->
+        Process.sleep(20)
+        settle_until(backend, deadline)
+    end
   end
 
   defp send_chunk(parent, chunk) do
