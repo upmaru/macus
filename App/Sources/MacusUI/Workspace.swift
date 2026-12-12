@@ -28,6 +28,12 @@ package enum WorkspaceStyle {
   package static let spacing: CGFloat = 12
   package static let radius: CGFloat = 11
   package static let canvas = Color(nsColor: .underPageBackgroundColor)
+  /// Cards sit above the canvas: white in light mode, slightly lighter than the canvas in dark.
+  package static let card = Color(
+    nsColor: NSColor(name: "MacusCard") { appearance in
+      appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+        ? NSColor(white: 0.19, alpha: 1) : .textBackgroundColor
+    })
   package static let border = Color(nsColor: .separatorColor).opacity(0.6)
   package static let band = Color.secondary.opacity(0.07)
   package static let mono = Font.system(size: 12, design: .monospaced)
@@ -175,7 +181,7 @@ package struct Surface<Content: View>: View {
       content
     }.padding(14)
       .frame(maxWidth: .infinity, alignment: .leading)
-      .background(.background, in: .rect(cornerRadius: WorkspaceStyle.radius))
+      .background(WorkspaceStyle.card, in: .rect(cornerRadius: WorkspaceStyle.radius))
       .overlay {
         RoundedRectangle(cornerRadius: WorkspaceStyle.radius).strokeBorder(WorkspaceStyle.border)
           .allowsHitTesting(false)
@@ -280,7 +286,7 @@ package struct FactStrip: View {
             .textSelection(.enabled)
         }.frame(maxWidth: .infinity, alignment: .leading)
       }
-    }.padding(14).background(.background, in: .rect(cornerRadius: WorkspaceStyle.radius))
+    }.padding(14).background(WorkspaceStyle.card, in: .rect(cornerRadius: WorkspaceStyle.radius))
       .overlay {
         RoundedRectangle(cornerRadius: WorkspaceStyle.radius).strokeBorder(WorkspaceStyle.border)
           .allowsHitTesting(false)

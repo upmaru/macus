@@ -268,7 +268,7 @@ package struct RelationshipCanvas: View {
     return nodeBody(node)
       .frame(width: rect.width, height: rect.height, alignment: .leading)
       .background(tint, in: shape)
-      .background(.background, in: shape)
+      .background(WorkspaceStyle.card, in: shape)
       .overlay { shape.strokeBorder(border, style: stroke) }
       .shadow(color: .black.opacity(0.05), radius: 2, y: 1)
       .contentShape(shape)

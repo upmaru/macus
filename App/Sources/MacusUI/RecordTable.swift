@@ -121,7 +121,7 @@ package struct RecordTable: View {
         }
       } header: {
         line(columns.map { RecordCell($0) }, scale: scale, header: true)
-          .background(.background).overlay(alignment: .bottom) { Divider() }
+          .background(WorkspaceStyle.card).overlay(alignment: .bottom) { Divider() }
       }
     }.frame(width: max(available, minimum), alignment: .leading)
       .frame(minHeight: scrolls ? height : nil, alignment: .top)
@@ -146,7 +146,7 @@ package struct RecordTable: View {
       available = $0.width
       height = $0.height
     }
-    .background(.background, in: .rect(cornerRadius: WorkspaceStyle.radius))
+    .background(WorkspaceStyle.card, in: .rect(cornerRadius: WorkspaceStyle.radius))
     .clipShape(.rect(cornerRadius: WorkspaceStyle.radius))
     .overlay {
       RoundedRectangle(cornerRadius: WorkspaceStyle.radius).strokeBorder(WorkspaceStyle.border)
@@ -206,7 +206,7 @@ package struct LiveBadge: View {
       StatusDot(live ? .green : .secondary)
       Text(live ? "Live" : "Saved history").font(.callout.weight(.medium))
     }.padding(.horizontal, 10).padding(.vertical, 4)
-      .background(.background, in: .capsule)
+      .background(WorkspaceStyle.card, in: .capsule)
       .overlay { Capsule().strokeBorder(WorkspaceStyle.border) }
   }
 }

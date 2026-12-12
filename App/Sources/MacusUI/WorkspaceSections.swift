@@ -50,10 +50,9 @@ package struct Inventory: View {
                 .foregroundStyle(.secondary)
             }
           }
-          RecordTable(
-            ["Name", "Type", "Status", "Image"], widths: [200, 130, 100, 200],
-            rows: items.map(Self.row)
-          ) { row in if let item = items.first(where: { $0.id == row.id }) { open(item) } }
+          StackedList(items.map { Self.row($0, project: !grouped) }) { row in
+            if let item = items.first(where: { $0.id == row.id }) { open(item) }
+          }
         }.padding(.top, 4)
       }
       PageNote(
@@ -66,15 +65,42 @@ package struct Inventory: View {
     return (items.count == 1 ? "1 instance" : "\(items.count) instances") + " · "
       + (running == 0 ? "none running" : "\(running) running")
   }
-  static func row(_ item: InstanceRow) -> RecordRow {
-    RecordRow(item.id) {
-      [
-        RecordCell(item.name, detail: item.detail, detailMono: true, link: true),
-        RecordCell(item.kind),
-        RecordCell(
-          item.status, dot: item.running ? .green : .secondary, hollow: !item.running),
-        RecordCell(item.image),
-      ]
+  static func row(_ item: InstanceRow, project: Bool) -> StackedRow {
+    let kind = InstanceKind(item.kind)
+    return StackedRow(
+      item.id, symbol: kind.symbol, tint: kind.tint, badge: item.kind, title: item.name,
+      subtitle: [item.detail, item.image].compactMap { $0 }.joined(separator: " · "),
+      subtitleMono: item.detail != nil,
+      value: project ? "\(item.kind) · \(item.project)" : item.kind, status: item.status,
+      statusTone: item.running ? .green : .secondary, hollow: !item.running)
+  }
+}
+
+/// How the list marks each kind of instance.
+package enum InstanceKind {
+  case container, virtualMachine, oci, other
+  package init(_ kind: String) {
+    switch kind.lowercased() {
+    case "container": self = .container
+    case "virtual machine", "virtual-machine": self = .virtualMachine
+    case "oci container", "oci": self = .oci
+    default: self = .other
+    }
+  }
+  package var symbol: String {
+    switch self {
+    case .container: "shippingbox.fill"
+    case .virtualMachine: "desktopcomputer"
+    case .oci: "square.stack.3d.up.fill"
+    case .other: "questionmark.square.dashed"
+    }
+  }
+  package var tint: Color {
+    switch self {
+    case .container: .blue
+    case .virtualMachine: .purple
+    case .oci: .teal
+    case .other: .secondary
     }
   }
 }
@@ -177,7 +203,7 @@ package struct AgentChips: View {
           Text("Credential: " + chip.credential).font(.caption).foregroundStyle(.secondary)
           Text(chip.status).font(.caption).foregroundStyle(.secondary)
         }.padding(.horizontal, 12).padding(.vertical, 9)
-          .background(.background, in: .rect(cornerRadius: 9))
+          .background(WorkspaceStyle.card, in: .rect(cornerRadius: 9))
           .overlay { RoundedRectangle(cornerRadius: 9).strokeBorder(WorkspaceStyle.border) }
       }
     }
@@ -251,7 +277,7 @@ package struct ActivityTable: View {
         }.padding(.horizontal, 12).padding(.vertical, 7)
         Divider().padding(.leading, 12)
       }
-    }.background(.background, in: .rect(cornerRadius: WorkspaceStyle.radius))
+    }.background(WorkspaceStyle.card, in: .rect(cornerRadius: WorkspaceStyle.radius))
       .overlay {
         RoundedRectangle(cornerRadius: WorkspaceStyle.radius).strokeBorder(WorkspaceStyle.border)
       }
@@ -384,7 +410,7 @@ package struct PolicyPage: View {
           }.padding(.vertical, 5)
           Divider()
         }
-      }.background(.background, in: .rect(cornerRadius: WorkspaceStyle.radius))
+      }.background(WorkspaceStyle.card, in: .rect(cornerRadius: WorkspaceStyle.radius))
         .clipShape(.rect(cornerRadius: WorkspaceStyle.radius))
         .overlay {
           RoundedRectangle(cornerRadius: WorkspaceStyle.radius).strokeBorder(WorkspaceStyle.border)
