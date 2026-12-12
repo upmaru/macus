@@ -28,6 +28,10 @@ final class LogWatcher {
     stop()
     let log = GatewayAccessLog(stateDirectory: directory)
     watch(directory, flags: O_DIRECTORY)
+    if sources.isEmpty {
+      watch(directory.deletingLastPathComponent(), flags: O_DIRECTORY)
+      return
+    }
     guard (try? log.validate()) == true else { return }
     watch(log.logsDirectory, flags: O_DIRECTORY)
     watch(log.file, flags: 0)
@@ -39,10 +43,18 @@ final class LogWatcher {
     let source = DispatchSource.makeFileSystemObjectSource(
       fileDescriptor: fd, eventMask: [.write, .delete, .rename, .revoke, .attrib], queue: .main)
     source.setCancelHandler { close(fd) }
+    let index = sources.count
     source.setEventHandler { [weak self] in
       MainActor.assumeIsolated {
-        guard let self, !self.sources.isEmpty else { return }
-        self.arm()
+        guard let self, self.sources.indices.contains(index) else { return }
+        let events = self.sources[index].data
+        // A directory write can create a missing child. Ordinary appends keep all
+        // descriptors, including the one following the current log, in place.
+        if !events.isDisjoint(with: [.delete, .rename, .revoke])
+          || (flags == O_DIRECTORY && self.sources.count < 3)
+        {
+          self.arm()
+        }
         self.changed()
       }
     }

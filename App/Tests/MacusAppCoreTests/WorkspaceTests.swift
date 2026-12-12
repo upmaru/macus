@@ -46,19 +46,29 @@ import Testing
   #expect(history.live)
   #expect(history.records.map(\.id) == ["boot-1", "boot-2"])
   #expect(history.records.first?.transport == "future")
-  #expect(history.invalid)
+  #expect(history.invalid == 1)
 }
 
 @Test func accessHistoryOrdersBySequenceWithinEachBootAndBoundsMemory() throws {
   var history = AccessHistory()
   let decoder = JSONDecoder()
-  let events = try ([2, 1] + Array(3...5001)).map { number in
+  let events = try ([2, 1] + Array(3...50_001)).map { number in
     try decoder.decode(
       AccessRecord.self, from: Data("{\"id\":\"session-1-\(number)\",\"time\":\"09:00\"}".utf8))
   }
   history.append(events)
-  #expect(history.records.count == 5000)
+  #expect(history.records.count == 50_000)
   #expect(history.records.first?.id == "session-1-2")
   history.apply(.joined(["records": [["id": "second-1", "time": "09:01"]]]))
   #expect(history.records.last?.id == "second-1")
+}
+
+@Test func accessFiltersCombineProtocolWithCaseInsensitiveText() {
+  let row = RecordRow(
+    "boot-1", ["builder · Docker client", "/containers/{id}/json", "refused"], category: "docker")
+  for term in ["Builder", "/containers", "REFUSED", ""] {
+    #expect(row.matches(query: term, category: "docker"))
+    #expect(!row.matches(query: term, category: "http"))
+  }
+  #expect(!row.matches(query: "unknown", category: ""))
 }

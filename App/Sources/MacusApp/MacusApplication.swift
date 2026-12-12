@@ -58,6 +58,11 @@ private struct ServerMenu: View {
       }
       SettingsLink { Text("Settings…") }
     }
+    .onAppear {
+      connection.start()
+      connection.showRuntime(true, in: .menu)
+    }
+    .onDisappear { connection.showRuntime(false, in: .menu) }
   }
 }
 
@@ -78,7 +83,7 @@ private struct MainView: View {
       case .network: NetworkView(connection: connection)
       case .instances:
         unavailable(
-          .instances, "An enrolled Incus identity is required to read the instance inventory.")
+          .instances, "This version of Macus doesn’t yet support enrollment for instance access.")
       case .agents:
         unavailable(
           .agents, "The gateway does not publish agent relationships or delegation events.")

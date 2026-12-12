@@ -29,7 +29,8 @@ public final class ConnectionModel {
   @ObservationIgnored private var accessVisible = false
   @ObservationIgnored private var accessFeed: Task<Void, Never>?
   @ObservationIgnored private var historyRead: Task<Void, Never>?
-  @ObservationIgnored private var logDirectory: URL?
+  @ObservationIgnored private var logReader: AccessFileReader?
+  @ObservationIgnored private var readPending = false
   @ObservationIgnored private var logWatcher: LogWatcher?
   @ObservationIgnored private let connect: Connect
   @ObservationIgnored private let now: @Sendable () -> Date
@@ -41,7 +42,9 @@ public final class ConnectionModel {
   @ObservationIgnored private var feed: Task<Void, Never>?
   // Client calls run one after another, in the order they were asked for.
   @ObservationIgnored private var queue: Task<Void, Never>?
-  @ObservationIgnored private var runtimeVisible = false
+  public enum RuntimeViewer: Sendable { case window, menu }
+  @ObservationIgnored private var viewers = Set<RuntimeViewer>()
+  private var runtimeVisible: Bool { !viewers.isEmpty }
   @ObservationIgnored private var kick = false
   @ObservationIgnored private var kickPending = false
   @ObservationIgnored private var started = false
@@ -90,9 +93,10 @@ public final class ConnectionModel {
   }
 
   /// Whether a view showing the runtime is visible: the `runtime` topic is joined only then.
-  public func showRuntime(_ visible: Bool) {
-    guard visible != runtimeVisible else { return }
-    runtimeVisible = visible
+  public func showRuntime(_ visible: Bool, in viewer: RuntimeViewer = .window) {
+    let wasVisible = runtimeVisible
+    if visible { viewers.insert(viewer) } else { viewers.remove(viewer) }
+    guard wasVisible != runtimeVisible else { return }
     guard let client else { return }
     if visible { join(client) } else { leave(client) }
   }
@@ -141,7 +145,14 @@ public final class ConnectionModel {
     watchedDirectory = directory
     guard let directory else { return }
     watcher = EndpointWatcher(stateDirectory: directory) { [weak self] in
-      Task { @MainActor in self?.refresh() }
+      Task { @MainActor in
+        self?.refresh()
+        // Trust files are published by replacing entries in the server directory.
+        if let reader = self?.logReader {
+          let names = await reader.trustNames()
+          if self?.logReader === reader { self?.access.updateNames(names) }
+        }
+      }
     }
   }
 
@@ -168,7 +179,7 @@ public final class ConnectionModel {
     accessFeed?.cancel()
     accessFeed = nil
     access.interrupt()
-    if accessVisible, logWatcher == nil, let logDirectory { followLog(logDirectory) }
+    if accessVisible { followLog() }
     states?.cancel()
     states = nil
     feed?.cancel()
@@ -193,6 +204,7 @@ public final class ConnectionModel {
     if state != .connected {
       runtime.interrupt()
       access.interrupt()
+      if accessVisible { followLog() }
     }
   }
 
@@ -214,33 +226,39 @@ public final class ConnectionModel {
 
   private func resetHistory(_ directory: URL?) {
     historyRead?.cancel()
-    logDirectory = directory
+    historyRead = nil
+    readPending = false
     logWatcher = nil
+    logReader = directory.map(AccessFileReader.init)
     access = AccessHistory()
-    guard let directory else { return }
-    followLog(directory)
+    followLog()
   }
 
-  private func followLog(_ directory: URL) {
-    let reader = AccessFileReader(directory: directory)
-    logWatcher = LogWatcher(directory: directory) { [weak self] in
-      guard let self, self.accessVisible, self.logDirectory == directory, !self.access.live else {
-        return
-      }
-      self.readHistory(directory, reader: reader)
+  private func followLog() {
+    guard logWatcher == nil, let reader = logReader else { return }
+    logWatcher = LogWatcher(directory: reader.directory) { [weak self] in
+      self?.readHistory()
     }
-    readHistory(directory, reader: reader)
+    readHistory()
   }
 
-  private func readHistory(_ directory: URL, reader: AccessFileReader) {
-    historyRead?.cancel()
+  // Coalesce notifications, never cancel a read that has already advanced the cursor.
+  private func readHistory() {
+    guard let reader = logReader, access.following else { return }
+    if historyRead != nil {
+      readPending = true
+      return
+    }
     historyRead = Task { [weak self] in
-      guard !Task.isCancelled else { return }
-      let history = await reader.read()
-      guard let self, !Task.isCancelled, !self.access.live, self.logDirectory == directory else {
-        return
+      let batch = await reader.read()
+      guard let self, !Task.isCancelled, self.logReader === reader else { return }
+      self.historyRead = nil
+      self.access.merge(batch)
+      if !self.access.following { self.logWatcher = nil }
+      if self.readPending {
+        self.readPending = false
+        self.readHistory()
       }
-      self.access = history
     }
   }
 
@@ -256,10 +274,10 @@ public final class ConnectionModel {
             return
           }
           self.access.apply(event)
-          if self.access.live {
+          if self.access.following {
+            self.followLog()
+          } else {
             self.logWatcher = nil
-          } else if self.logWatcher == nil, let directory = self.logDirectory {
-            self.followLog(directory)
           }
         }
       }

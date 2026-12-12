@@ -282,3 +282,77 @@ private let starting =
   await until("left access") { socket.sent.contains { $0.contains("phx_leave") } }
   #expect(connection.access.records.isEmpty)
 }
+
+@MainActor
+@Test func menuAndWindowShareOneRuntimeSubscription() async throws {
+  let state = try StateFixture()
+  let clients = Clients()
+  let socket = MemoryConnection()
+  clients.next = [.success(socket)]
+  let connection = model(state.directory, clients)
+  connection.start()
+  defer { connection.stop() }
+  connection.showRuntime(true)
+  await until { socket.sent.contains(joinRuntime) }
+  connection.showRuntime(true, in: .menu)
+  connection.showRuntime(false)
+  socket.deliver(reply("1", stopped))
+  await until { await MainActor.run { connection.runtime.current } }
+  connection.showRuntime(false, in: .menu)
+  await until { socket.sent.contains { $0.contains("phx_leave") } }
+  #expect(!connection.runtime.current)
+  connection.showRuntime(true, in: .menu)
+  await until { socket.sent.contains(#"["3","3","runtime","phx_join",{}]"#) }
+}
+
+@MainActor
+@Test func accessBridgesBurstAcrossRotationAndReconnect() async throws {
+  let state = try StateFixture()
+  let log = GatewayAccessLog(stateDirectory: state.directory)
+  try StateFixture.directory(log.logsDirectory)
+  func line(_ n: Int) -> String { #"{"id":"boot-\#(n)","time":"10:01"}"# }
+  func joined(_ ref: String, _ range: ClosedRange<Int>) -> String {
+    let records = range.map(line).joined(separator: ",")
+    return
+      #"["\#(ref)","\#(ref)","access","phx_reply",{"status":"ok","response":{"records":[\#(records)]}}]"#
+  }
+  func append(_ range: ClosedRange<Int>) throws {
+    let handle = try FileHandle(forWritingTo: log.file)
+    defer { try? handle.close() }
+    try handle.seekToEnd()
+    try handle.write(contentsOf: Data((range.map(line).joined(separator: "\n") + "\n").utf8))
+  }
+  try state.write(line(1) + "\n", to: log.file)
+  let clients = Clients()
+  let socket = MemoryConnection()
+  clients.next = [.success(socket)]
+  let connection = model(state.directory, clients)
+  connection.start()
+  defer { connection.stop() }
+  connection.showAccess(true)
+  await until { socket.sent.contains(#"["1","1","access","phx_join",{}]"#) }
+  await until { await MainActor.run { connection.access.records.count == 1 } }
+  socket.deliver(joined("1", 102...301))
+  socket.deliver(#"["1",null,"access","records",{"records":[\#(line(302))]}]"#)
+  await until { await MainActor.run { connection.access.records.count == 202 } }
+  // The file writer is behind the join reply. No new server frame will fill the gap.
+  try append(2...40)
+  await until { await MainActor.run { connection.access.records.count == 241 } }
+  try FileManager.default.moveItem(at: log.file, to: log.file.appendingPathExtension("0"))
+  try state.write((41...302).map(line).joined(separator: "\n") + "\n", to: log.file)
+  await until { await MainActor.run { connection.access.records.count == 302 } }
+
+  let replacement = MemoryConnection()
+  clients.connectors[0].add(.success(replacement))
+  socket.fail(ChannelFailure(.closed, "lost"))
+  await until { await MainActor.run { !connection.access.live } }
+  try append(303...304)
+  await until { await MainActor.run { connection.access.records.count == 304 } }
+  await clients.sleeps.release(.seconds(1))
+  await until { replacement.sent.contains(#"["2","2","access","phx_join",{}]"#) }
+  replacement.deliver(joined("2", 303...305))
+  await until {
+    await MainActor.run { connection.access.live && connection.access.records.count == 305 }
+  }
+  #expect(connection.access.records.map(\.id) == (1...305).map { "boot-\($0)" })
+}

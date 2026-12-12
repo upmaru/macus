@@ -18,26 +18,39 @@ struct AccessView: View {
       let source = history.live ? "Live" : "Saved history"
       let status =
         "\(source) · \(history.records.count) records"
-        + (history.invalid ? " · Some records were unreadable" : "")
-      AccessTable(rows: history.records.map { row($0, history: history) }, status: status)
+        + (history.invalid > 0 ? " · \(history.invalid) unreadable" : "")
+      AccessTable(rows: rows(history), status: status)
     }
   }
 
-  private func row(_ record: AccessRecord, history: AccessHistory) -> RecordRow {
-    let name = history.caller(record)
-    let transport = record.transport ?? "Unknown"
-    let time = record.time.split(separator: "T").last.map { String($0.prefix(12)) } ?? record.time
-    let loss = record.droppedBefore.map { "\($0) dropped before" }
-    let outcome = [record.outcome, record.reason, loss].compactMap { $0 }.joined(separator: " · ")
-    let bytes = [record.requestBytes, record.responseBytes].map { count in
-      count.map { "\($0) B" } ?? "—"
-    }.joined(separator: " / ")
-    return RecordRow(
-      record.id,
-      [
-        time, "\(name) · \(transport)", record.method ?? "—", record.path ?? "—",
-        record.status.map(String.init) ?? "—", outcome, record.durationMS.map { "\($0) ms" } ?? "—",
-        bytes,
-      ], category: transport)
+  private func rows(_ history: AccessHistory) -> [RecordRow] {
+    var rows = [RecordRow]()
+    rows.reserveCapacity(history.records.count)
+    for index in history.records.indices {
+      let record = history.records[index]
+      let transport = record.transport ?? "Unknown"
+      if let loss = record.lossMarker {
+        rows.append(
+          RecordRow("loss:\(record.id)", [record.time, "", "", loss], category: transport))
+      }
+      rows.append(
+        RecordRow(record.id, category: transport) {
+          let record = history.records[index]
+          let time = record.time.replacingOccurrences(of: "T", with: " ")
+          let caller = history.caller(record)
+          let outcome = [record.outcome, record.reason].compactMap { $0 }.joined(separator: " · ")
+          let bytes = [record.requestBytes, record.responseBytes].map { count in
+            count.map { "\($0) B" } ?? "—"
+          }.joined(separator: " / ")
+          return [
+            time, transport == "docker" ? caller : "\(caller) · \(transport)", record.method ?? "—",
+            record.route ?? "—",
+            record.status.map(String.init) ?? "—", outcome,
+            record.durationMS.map { "\($0) ms" } ?? "—",
+            bytes,
+          ]
+        })
+    }
+    return rows
   }
 }
