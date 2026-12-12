@@ -1,0 +1,121 @@
+# Spec Delta
+
+## ADDED Requirements
+
+### Requirement: Provisioning through MCP
+
+Macus SHALL expose ExOS `agents.provision`, `agents.access.enable`, `agents.access.disable`, `agents.sign_in.start`, `agents.slots.create`, `agents.slots.delete` and `agents.revoke` through its MCP `search` and `execute`, subject to ExOS policy. A request naming a relayed provider that is not registered and provisioned in Macus SHALL be refused with `provider_not_configured` before it reaches ExOS.
+
+#### Scenario: External agent requests Codex
+
+- **WHEN** an external agent executes `agents.provision` for Codex on a registered OpenAI model
+- **THEN** ExOS returns a plan awaiting the owner's approval.
+
+#### Scenario: Unconfigured provider
+
+- **WHEN** the request names a provider the owner has not added
+- **THEN** Macus refuses with `provider_not_configured` and ExOS receives nothing.
+
+### Requirement: Provisioning approval
+
+The approval for an `agents.provision` plan SHALL show the program, the model and provider or subscription account, the instance, the budgets, any mount (Mac path, destination and access mode), the optional task and working directory, and the requesting agent.
+
+#### Scenario: Owner reviews
+
+- **WHEN** the owner opens a pending provisioning plan
+- **THEN** every listed field is shown before approval.
+
+### Requirement: Sign-in requests
+
+Macus SHALL show each `agents.sign_in_required` event in Waiting for you with the slot, program, account label, holder and reason, with one action, Open terminal, which SHALL execute `agents.sign_in.start` and attach the instance terminal to the session it opens. Macus SHALL NOT parse, extract links from, display outside the terminal, or keep that session's content, and SHALL NOT read, store, forward or copy subscription credentials, sign-in links or codes. Macus SHALL NOT copy the Mac's own Codex or Claude credentials into an instance and SHALL NOT offer a Claude or ChatGPT sign-in of its own. The request SHALL clear when ExOS reports the account linked.
+
+#### Scenario: Owner signs in a slot
+
+- **WHEN** the owner chooses Open terminal on "Sign in Codex · slot 1 (in codex-1)"
+- **THEN** the instance terminal shows Codex's own device-code login
+- **AND** the request clears when ExOS journals `agent_account_linked`.
+
+#### Scenario: Nothing kept
+
+- **WHEN** the owner runs `claude setup-token` in a sign-in session
+- **THEN** Macus's logs, access log and `/live` topics contain no part of its output.
+
+#### Scenario: Reused slot
+
+- **WHEN** an external agent provisions a second Codex agent after the first was revoked
+- **THEN** no sign-in request appears, because the new agent borrows the signed-in slot.
+
+### Requirement: Slots
+
+`macus agents slot create <program> [--label]` and `macus agents slot delete <slot>` SHALL execute `agents.slots.create` and `agents.slots.delete` as the owner, and the Models page SHALL list slots with program, label, holder, state and expiry.
+
+#### Scenario: Delete a held slot
+
+- **WHEN** the owner deletes a slot that an agent holds
+- **THEN** ExOS refuses and the CLI reports the holder.
+
+### Requirement: External orchestration through MCP
+
+Macus SHALL expose governed container create, mount, command and file operations to an authorized external principal through MCP. The caller SHALL be able to drive a plain container with the instance agent gateway disabled and no model provider configured. Macus SHALL forward the caller's identity to ExOS for each decision.
+
+#### Scenario: Work in a plain container
+
+- **WHEN** an external agent creates or selects a plain container, mounts a worktree, runs a permitted build and receives a failure
+- **THEN** it can inspect the result, edit the source through governed file access, rerun the build and see the successful result without provisioning an instance agent.
+
+#### Scenario: Direct exec requires its own grant
+
+- **WHEN** an external caller with only the onboarding delegation profile requests a governed command
+- **THEN** execution is refused and the container runs no command.
+
+### Requirement: Delegation through MCP
+
+Macus SHALL expose ExOS `instance.mounts.add`, `instance.mounts.remove`, `agents.tasks.start`, `agents.tasks.send`, `agents.tasks.interrupt` and `agents.tasks.get` through its MCP `search` and `execute`. For standalone `instance.mounts.add` and the optional `mount` of a pi `agents.provision` request, Macus SHALL accept a Mac path, map it to a share-relative source with the rules it applies to Docker bind mounts, and refuse a path outside every share, one reached through a symbolic link that leaves its share, or a relative or non-normalized path, before anything reaches ExOS.
+
+#### Scenario: Delegate from a shared worktree
+
+- **WHEN** Claude on the Mac creates `/Users/me/src/app-pi-1` inside the share `src`, then requests pi on `local-spark` in a new instance with that worktree mounted writable at `/work` and an initial task in that directory
+- **THEN** the owner sees one plan listing the Mac path, the instance path, the program, the model and the task
+- **AND** after one approval ExOS provisions pi, mounts the worktree, and starts the task. Claude can steer and read its result using the returned task ID through `agents.tasks.*`.
+
+#### Scenario: Folder outside the shares
+
+- **WHEN** an outside agent asks to mount `/Users/me/Documents/taxes`
+- **THEN** Macus refuses before ExOS receives anything.
+
+### Requirement: Delegation skill
+
+Macus SHALL ship a `macus-delegate` skill and SHALL provide `macus skill install claude|codex [--dir PATH] [--force]` and `macus skill show`. The skill SHALL explain that an outside agent can drive a plain container directly under its own grants. For optional delegation it SHALL describe the provisioning steps, a task brief template and error handling, and SHALL choose models only from `models.providers.list`, naming no model of its own. Installing SHALL happen only when the owner runs the command, SHALL replace an unmodified older copy, and SHALL leave a modified copy in place unless `--force` is given. Macus's test suite SHALL fail if the skill names an operation, argument or error that Macus `search` does not expose.
+
+#### Scenario: Install for Claude Code
+
+- **WHEN** the owner runs `macus skill install claude`
+- **THEN** `~/.claude/skills/macus-delegate/SKILL.md` exists, and Claude Code asked to "hand the flaky test fix to pi" follows the skill's steps.
+
+#### Scenario: Recommendation from the owner's providers
+
+- **WHEN** the skill runs with `local-spark` serving `qwen4-35b-a3b` and an Anthropic API provider registered
+- **THEN** it suggests `local-spark` for a bounded task with a test command, and follows the developer's instruction when they name a different provider.
+
+#### Scenario: Owner edited the skill
+
+- **WHEN** the owner changed their installed copy and runs `macus skill install claude` after an upgrade
+- **THEN** Macus leaves the copy unchanged and says how to replace it with `--force`.
+
+### Requirement: Provisioned agents on the Agents graph
+
+The Agents graph SHALL show each provisioned agent with its program, model or subscription account, spend today, home instance and requesting agent, and SHALL show a running delegated task on the edge between the requesting agent and the provisioned agent.
+
+#### Scenario: Lineage
+
+- **WHEN** Claude on the Mac provisions pi in `agents-sandbox/pi-1`
+- **THEN** the graph shows pi homed in `pi-1` with a requested-by link to Claude.
+
+### Requirement: Revocation
+
+`macus agents revoke <instance>` SHALL execute `agents.revoke` as the owner, ending the instance agent's MCP access and model access and releasing its slot.
+
+#### Scenario: Revoke
+
+- **WHEN** the owner revokes `agents-sandbox/codex-1`
+- **THEN** its relay and MCP requests fail and its slot shows as free on the Models page.
