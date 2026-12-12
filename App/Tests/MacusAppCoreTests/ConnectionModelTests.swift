@@ -228,3 +228,57 @@ private let starting =
   model.stop()
   #expect(state.snapshot() == before)
 }
+
+@MainActor
+@Test func accessFollowsOfflineChangesAndClearsOnStateSwitch() async throws {
+  let first = try StateFixture(endpoint: false)
+  let second = try StateFixture(endpoint: false)
+  let logs = first.directory.appendingPathComponent("logs")
+  try StateFixture.directory(logs)
+  let file = logs.appendingPathComponent("gateway-access.log")
+  try first.write("{\"id\":\"first-1\",\"time\":\"10:00\"}\n", to: file)
+  let settings = MemorySettings()
+  settings.stateDirectory = first.directory.path
+  let model = ConnectionModel(
+    state: StateModel(arguments: [], environment: [:], settings: settings))
+  model.start()
+  defer { model.stop() }
+  model.showAccess(true)
+  await until("offline access history") {
+    await MainActor.run { model.access.records.map(\.id) == ["first-1"] }
+  }
+  try FileManager.default.moveItem(
+    at: file, to: logs.appendingPathComponent("gateway-access.log.0"))
+  try first.write("{\"id\":\"first-2\",\"time\":\"10:01\"}\n", to: file)
+  await until("rotated access history") {
+    await MainActor.run { model.access.records.map(\.id) == ["first-1", "first-2"] }
+  }
+  try model.state.choose(second.directory)
+  #expect(model.access.records.isEmpty)
+  try StateFixture.chmod(logs, 0o755)
+  try model.state.choose(first.directory)
+  await until("unsafe directory") { await MainActor.run { model.access.problem != nil } }
+  #expect(model.access.records.isEmpty)
+}
+
+@MainActor
+@Test func accessJoinsAndLeavesWithItsView() async throws {
+  let state = try StateFixture()
+  let clients = Clients()
+  let socket = MemoryConnection()
+  clients.next = [.success(socket)]
+  let connection = model(state.directory, clients)
+  connection.start()
+  defer { connection.stop() }
+  connection.showAccess(true)
+  await until("joined access") { socket.sent.contains(#"["1","1","access","phx_join",{}]"#) }
+  socket.deliver(
+    #"["1","1","access","phx_reply",{"status":"ok","response":{"v":1,"records":[{"id":"boot-1","time":"10:00"}]}}]"#
+  )
+  await until("access records shown") {
+    await MainActor.run { connection.access.live && connection.access.records.count == 1 }
+  }
+  connection.showAccess(false)
+  await until("left access") { socket.sent.contains { $0.contains("phx_leave") } }
+  #expect(connection.access.records.isEmpty)
+}

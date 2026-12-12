@@ -552,6 +552,19 @@ open App/.build/app/Macus.app
 
 The app watches the selected state's `server/` directory and connects when a server publishes `endpoint.json`, so it can be opened before `macus start`. Its live channel is part of the server release built from this checkout: the Homebrew release before add-native-app has no `/live` route. To try it against real data, install from the checkout with `Packaging/install-local.sh` on an isolated state directory, run `macus start` there with that state's `INCUS_CONF` exported, and open the app with `--state-dir` (`open App/.build/app/Macus.app --args --state-dir DIR`) or choose the directory in its Settings.
 
+### Reviewing the native workspace
+
+The optional App package shares its SwiftUI components through `MacusUI`. The production client reads the selected gateway, runtime and owner access history. Network shows the observed gateway and runtime. Instance enrollment, a full topology feed, agent activity, owner decisions and model services still require their respective integrations.
+
+For a populated, isolated workspace that exercises the presentation layer from the [Macus board](https://miro.com/app/board/uXjVEEZoHtM=), run the following from the repository root.
+
+```sh
+Packaging/app/build-app.sh --design-review
+open "App/.build/app/Macus Design Review.app"
+```
+
+Use the toolbar’s Design Review menu to explore onboarding, requests and menu bar status. Select an instance for its tabs. The review executable links only the UI target and uses in-memory examples. Its terminal and decisions are illustrative. The shipping bundle contains the production entry point.
+
 Unit tests never boot VMs. `Integration/scripts/check.sh` runs debug/release builds of both packages, Swift tests, strict formatting, shell syntax, Python compilation and guest-listener regression tests. GitHub Actions runs these and pinned OpenSpec strict validation on the `xcode-27` macOS ARM64 runner. Hardware acceptance stays opt-in on a physical supported Mac with the virtualization entitlement; hosted CI success does not establish hardware acceptance.
 
 ## ZFS qualification

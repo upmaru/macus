@@ -12,7 +12,7 @@
 set -eu
 
 usage() {
-  echo "usage: Packaging/app/build-app.sh [--output ABSOLUTE_DIRECTORY]" >&2
+  echo "usage: Packaging/app/build-app.sh [--output ABSOLUTE_DIRECTORY] [--design-review]" >&2
   exit 2
 }
 
@@ -23,8 +23,15 @@ fail() {
 
 root=$(CDPATH= cd -- "$(dirname -- "$0")/../.." && pwd)
 output="$root/App/.build/app"
+name=Macus
+product=MacusApp
 while [ "$#" -gt 0 ]; do
   case "$1" in
+    --design-review)
+      name="Macus Design Review"
+      product=MacusDesignReview
+      shift
+      ;;
     --output)
       [ "$#" -ge 2 ] || usage
       output=$2
@@ -41,22 +48,28 @@ esac
 version=$(sed -n 's/^[[:space:]]*version: "\([0-9][0-9.]*\)",$/\1/p' "$root/server/mix.exs" | head -n 1)
 [ -n "$version" ] || fail "could not read the version from server/mix.exs"
 
-swift build -c release --product MacusApp --package-path "$root/App" -Xswiftc -warnings-as-errors
+swift build -c release --product "$product" --package-path "$root/App" -Xswiftc -warnings-as-errors
 bin=$(swift build -c release --package-path "$root/App" --show-bin-path)
-[ -x "$bin/MacusApp" ] || fail "the release build produced no MacusApp executable"
+[ -x "$bin/$product" ] || fail "the release build produced no $product executable"
 
 mkdir -p "$output"
-app="$output/Macus.app"
-stage="$output/.Macus.app.$$"
+app="$output/$name.app"
+stage="$output/.$name.app.$$"
 trap 'rm -rf "$stage"' EXIT INT TERM
 rm -rf "$stage"
 mkdir -p "$stage/Contents/MacOS" "$stage/Contents/Resources"
-cp "$bin/MacusApp" "$stage/Contents/MacOS/MacusApp"
+cp "$bin/$product" "$stage/Contents/MacOS/$product"
 for bundle in "$bin"/*.bundle; do
   [ -e "$bundle" ] || continue
   cp -R "$bundle" "$stage/Contents/Resources/"
 done
 cp "$root/Packaging/app/Info.plist" "$stage/Contents/Info.plist"
+if [ "$product" = MacusDesignReview ]; then
+  plutil -replace CFBundleExecutable -string "$product" "$stage/Contents/Info.plist"
+  plutil -replace CFBundleIdentifier -string com.upmaru.macus.design-review "$stage/Contents/Info.plist"
+  plutil -replace CFBundleDisplayName -string "$name" "$stage/Contents/Info.plist"
+  plutil -replace CFBundleName -string "$name" "$stage/Contents/Info.plist"
+fi
 plutil -replace CFBundleShortVersionString -string "$version" "$stage/Contents/Info.plist"
 plutil -replace CFBundleVersion -string "$version" "$stage/Contents/Info.plist"
 plutil -lint "$stage/Contents/Info.plist" >/dev/null

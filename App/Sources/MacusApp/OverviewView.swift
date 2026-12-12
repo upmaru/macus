@@ -1,5 +1,6 @@
 import Foundation
 import MacusAppCore
+import MacusUI
 import SwiftUI
 
 /// The runtime as the `runtime` topic pushes it (add-native-app, decision 8). No controls: the
@@ -8,13 +9,8 @@ struct OverviewView: View {
   let connection: ConnectionModel
 
   var body: some View {
-    ScrollView {
-      VStack(alignment: .leading, spacing: 16) {
-        content
-      }
-      .frame(maxWidth: 640, alignment: .leading)
-      .padding(24)
-      .frame(maxWidth: .infinity, alignment: .leading)
+    WorkspacePage {
+      content
     }
     .navigationTitle("Overview")
     .toolbar {
@@ -23,8 +19,7 @@ struct OverviewView: View {
           .help("Discover the server again and connect now")
       }
     }
-    .onAppear { connection.showRuntime(true) }
-    .onDisappear { connection.showRuntime(false) }
+
   }
 
   @ViewBuilder private var content: some View {
@@ -66,27 +61,40 @@ struct OverviewView: View {
         symbol: "questionmark.diamond", title: "The server sent a status this app cannot read",
         detail: "Update the app to match the server's version.")
     case .runtime(let value, let receivedAt, let current):
-      RuntimeCard(value: value, receivedAt: receivedAt, current: current)
+      RuntimeCard(
+        value: value, receivedAt: receivedAt, current: current, refresh: connection.refresh)
       if let error = value.status.lastError { LastError(text: error) }
-      endpointFacts
-      IncusFacts(value: value, current: current)
+      HStack(alignment: .top, spacing: WorkspaceStyle.spacing) {
+        endpointFacts
+        IncusFacts(value: value, current: current)
+      }
     }
   }
 
   private func stale(_ last: RuntimeValue) -> some View {
     VStack(alignment: .leading, spacing: 8) {
       Text("Last known").font(.headline).foregroundStyle(.secondary)
-      RuntimeCard(value: last, receivedAt: nil, current: false)
+      RuntimeCard(value: last, receivedAt: nil, current: false, refresh: connection.refresh)
     }
   }
 
   @ViewBuilder private var endpointFacts: some View {
     if case .published(let endpoint) = connection.state.condition {
-      Facts(title: "Gateway") {
-        Fact("Endpoint", endpoint.url.absoluteString)
-        Fact("Certificate", String(endpoint.fingerprint.prefix(16)) + "…")
+      Surface("Gateway") {
+        KeyValue("Endpoint", endpoint.url.absoluteString)
+        HStack {
+          Text("MCP")
+          Spacer()
+          Text("/mcp").monospaced()
+          Button("Copy") {
+            NSPasteboard.general.clearContents()
+            NSPasteboard.general.setString(
+              endpoint.url.appendingPathComponent("mcp").absoluteString, forType: .string)
+          }.controlSize(.small)
+        }
+        KeyValue("Certificate", String(endpoint.fingerprint.prefix(16)) + "…")
         if case .success(let selection) = connection.state.selection {
-          Fact("State directory", selection.directory.path)
+          KeyValue("State directory", selection.directory.path)
         }
       }
     }
@@ -113,34 +121,19 @@ private struct RuntimeCard: View {
   let receivedAt: Date?
   let current: Bool
 
+  let refresh: () -> Void
+
   var body: some View {
-    HStack(alignment: .center, spacing: 14) {
-      Circle()
-        .fill(current ? color : .secondary)
-        .frame(width: 14, height: 14)
-      VStack(alignment: .leading, spacing: 4) {
-        HStack(spacing: 8) {
-          Text(value.headline).font(.title.weight(.semibold))
-          if !current { NotCurrent() }
-        }
-        HStack(spacing: 6) {
-          if let phase = value.phaseText {
-            Text(phase)
-          }
-          if let receivedAt, current {
-            TimelineView(.periodic(from: receivedAt, by: 1)) { context in
-              Text(duration(value.elapsed(receivedAt: receivedAt, now: context.date)))
-                .monospacedDigit()
-            }
-          }
-        }
-        .font(.callout)
-        .foregroundStyle(.secondary)
+    if let receivedAt, current {
+      TimelineView(.periodic(from: receivedAt, by: 1)) { context in
+        let elapsed = duration(value.elapsed(receivedAt: receivedAt, now: context.date))
+        let details = [value.phaseText, elapsed, value.isReady ? "Incus accepts connections" : nil]
+          .compactMap { $0 }.joined(separator: " · ")
+        OverviewHeader(value.headline, detail: details, tone: color, refresh: refresh)
       }
+    } else {
+      OverviewHeader(value.headline, detail: "Not current", tone: .secondary, refresh: refresh)
     }
-    .padding(16)
-    .frame(maxWidth: .infinity, alignment: .leading)
-    .background(.quaternary.opacity(0.5), in: .rect(cornerRadius: 10))
   }
 
   private var color: Color {
@@ -165,23 +158,25 @@ private struct IncusFacts: View {
   let current: Bool
 
   var body: some View {
-    Facts(title: "Incus", badge: current && value.incusCurrent ? nil : "Not current") {
+    Surface("Appliance") {
+      if !current || !value.incusCurrent { NotCurrent() }
       switch value.incus {
       case .closed:
-        Fact("Status", value.status.operation == "upgrade" ? "Closed for the upgrade" : "Closed")
+        KeyValue(
+          "Status", value.status.operation == "upgrade" ? "Closed for the upgrade" : "Closed")
       case .reading:
-        Fact("Status", "Reading…")
+        KeyValue("Status", "Reading…")
       case .open(let version, let resources):
-        Fact("Version", figure(version) { $0 })
+        KeyValue("Incus", figure(version) { $0 })
         switch resources {
         case .value(let resources):
-          Fact("CPUs", "\(resources.cpus)")
-          Fact(
+          KeyValue("CPUs", "\(resources.cpus)")
+          KeyValue(
             "Memory",
             "\(bytes(resources.memoryUsed)) used of \(bytes(resources.memoryTotal))")
-          Fact("Disk", bytes(resources.diskTotal))
+          KeyValue("Disk", bytes(resources.diskTotal))
         case .unavailable(let reason):
-          Fact("Resources", "Unavailable (\(reason))")
+          KeyValue("Resources", "Unavailable (\(reason))")
         }
       }
     }
@@ -261,40 +256,5 @@ private struct NotCurrent: View {
       .padding(.horizontal, 6)
       .padding(.vertical, 2)
       .background(.yellow.opacity(0.25), in: .capsule)
-  }
-}
-
-private struct Facts<Content: View>: View {
-  let title: String
-  var badge: String? = nil
-  @ViewBuilder let content: Content
-
-  var body: some View {
-    VStack(alignment: .leading, spacing: 8) {
-      HStack(spacing: 8) {
-        Text(title).font(.headline)
-        if badge != nil { NotCurrent() }
-      }
-      Grid(alignment: .leading, horizontalSpacing: 16, verticalSpacing: 6) {
-        content
-      }
-    }
-  }
-}
-
-private struct Fact: View {
-  let label: String
-  let value: String
-
-  init(_ label: String, _ value: String) {
-    self.label = label
-    self.value = value
-  }
-
-  var body: some View {
-    GridRow {
-      Text(label).foregroundStyle(.secondary).gridColumnAlignment(.trailing)
-      Text(value).textSelection(.enabled)
-    }
   }
 }

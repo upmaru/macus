@@ -25,6 +25,12 @@ public final class ConnectionModel {
   /// What the `runtime` topic last delivered.
   public private(set) var runtime = RuntimeFeed()
 
+  public private(set) var access = AccessHistory()
+  @ObservationIgnored private var accessVisible = false
+  @ObservationIgnored private var accessFeed: Task<Void, Never>?
+  @ObservationIgnored private var historyRead: Task<Void, Never>?
+  @ObservationIgnored private var logDirectory: URL?
+  @ObservationIgnored private var logWatcher: LogWatcher?
   @ObservationIgnored private let connect: Connect
   @ObservationIgnored private let now: @Sendable () -> Date
   @ObservationIgnored private var watcher: EndpointWatcher?
@@ -72,6 +78,7 @@ public final class ConnectionModel {
     watcher = nil
     watchedDirectory = nil
     drop()
+    resetHistory(nil)
   }
 
   /// Discovers again, and connects now if the server is published and not connected, without
@@ -94,7 +101,13 @@ public final class ConnectionModel {
 
   private func reconcile() {
     guard started else { return }
-    follow(try? state.selection.get().directory)
+    let directory = try? state.selection.get().directory
+    if directory != watchedDirectory {
+      follow(directory)
+      runtime = RuntimeFeed()
+      if accessVisible { resetHistory(directory) }
+      drop()
+    }
     guard case .published(let published) = state.condition else {
       drop()
       return
@@ -148,9 +161,14 @@ public final class ConnectionModel {
     }
     enqueue { await next.start() }
     if runtimeVisible { join(next) }
+    if accessVisible { joinAccess(next) }
   }
 
   private func drop() {
+    accessFeed?.cancel()
+    accessFeed = nil
+    access.interrupt()
+    if accessVisible, logWatcher == nil, let logDirectory { followLog(logDirectory) }
     states?.cancel()
     states = nil
     feed?.cancel()
@@ -172,7 +190,80 @@ public final class ConnectionModel {
     case .stopped(let reason?): failure = reason
     case .idle, .connecting, .stopped(nil): break
     }
-    if state != .connected { runtime.interrupt() }
+    if state != .connected {
+      runtime.interrupt()
+      access.interrupt()
+    }
+  }
+
+  // MARK: Owner access history
+
+  public func showAccess(_ visible: Bool) {
+    guard accessVisible != visible else { return }
+    accessVisible = visible
+    if visible {
+      resetHistory(try? state.selection.get().directory)
+      if let client { joinAccess(client) }
+    } else {
+      accessFeed?.cancel()
+      accessFeed = nil
+      if let client { enqueue { await client.leave("access") } }
+      resetHistory(nil)
+    }
+  }
+
+  private func resetHistory(_ directory: URL?) {
+    historyRead?.cancel()
+    logDirectory = directory
+    logWatcher = nil
+    access = AccessHistory()
+    guard let directory else { return }
+    followLog(directory)
+  }
+
+  private func followLog(_ directory: URL) {
+    let reader = AccessFileReader(directory: directory)
+    logWatcher = LogWatcher(directory: directory) { [weak self] in
+      guard let self, self.accessVisible, self.logDirectory == directory, !self.access.live else {
+        return
+      }
+      self.readHistory(directory, reader: reader)
+    }
+    readHistory(directory, reader: reader)
+  }
+
+  private func readHistory(_ directory: URL, reader: AccessFileReader) {
+    historyRead?.cancel()
+    historyRead = Task { [weak self] in
+      guard !Task.isCancelled else { return }
+      let history = await reader.read()
+      guard let self, !Task.isCancelled, !self.access.live, self.logDirectory == directory else {
+        return
+      }
+      self.access = history
+    }
+  }
+
+  private func joinAccess(_ client: ChannelClient) {
+    enqueue { [weak self] in
+      let events = await client.join("access")
+      guard let self, self.client === client, self.accessVisible else { return }
+      self.accessFeed?.cancel()
+      self.accessFeed = Task { [weak self] in
+        await self?.historyRead?.value
+        for await event in events {
+          guard !Task.isCancelled, let self, self.client === client, self.accessVisible else {
+            return
+          }
+          self.access.apply(event)
+          if self.access.live {
+            self.logWatcher = nil
+          } else if self.logWatcher == nil, let directory = self.logDirectory {
+            self.followLog(directory)
+          }
+        }
+      }
+    }
   }
 
   // MARK: The runtime topic

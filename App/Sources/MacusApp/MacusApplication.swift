@@ -1,11 +1,9 @@
 import Foundation
 import MacusAppCore
+import MacusUI
 import SwiftUI
 import UniformTypeIdentifiers
 
-/// The optional Macus client window. The Overview shows the selected state's runtime from the
-/// gateway's live channel; instances, processes and the access log arrive with tasks 5.2 to 7
-/// of add-native-app. The app changes nothing.
 @main
 struct MacusApplication: App {
   @State private var connection = ConnectionModel(
@@ -17,41 +15,91 @@ struct MacusApplication: App {
   var body: some Scene {
     Window(AppBundle.name, id: "main") {
       MainView(connection: connection)
-        .frame(minWidth: 720, minHeight: 440)
         .onAppear { connection.start() }
     }
+    .defaultSize(width: 1240, height: 780)
+    MenuBarExtra("Macus", systemImage: "shippingbox") { ServerMenu(connection: connection) }
+      .menuBarExtraStyle(.window)
     Settings {
       StateSettingsView(state: connection.state)
     }
   }
 }
 
-private enum Section: String, Hashable, CaseIterable, Identifiable {
-  case overview = "Overview"
-  var id: Self { self }
-  var symbol: String {
-    switch self {
-    case .overview: "gauge.with.dots.needle.33percent"
+extension ConnectionModel {
+  fileprivate var directoryLabel: String {
+    (try? state.selection.get().directory.path) ?? "Invalid state directory"
+  }
+  fileprivate var statusLabel: String {
+    guard case .published = state.condition else { return state.condition.title }
+    switch link {
+    case .connected: return "Connected"
+    case .connecting: return "Connecting"
+    case .retrying: return "Reconnecting"
+    case .stopped, .idle: return "Disconnected"
+    }
+  }
+}
+
+private struct ServerMenu: View {
+  let connection: ConnectionModel
+  @Environment(\.openWindow) private var openWindow
+  var body: some View {
+    StatusPanel(
+      connection.statusLabel, connected: connection.link == .connected
+    ) {
+      openWindow(id: "main")
+      NSApp.activate()
+    } content: {
+      Text(connection.directoryLabel).font(.caption.monospaced()).lineLimit(2).truncationMode(
+        .middle)
+      if let value = connection.runtime.lastValue, connection.runtime.current {
+        KeyValue("Runtime", value.headline)
+      }
+      SettingsLink { Text("Settings…") }
     }
   }
 }
 
 private struct MainView: View {
   let connection: ConnectionModel
-  @State private var section: Section? = .overview
+  @State private var section: Destination? = .overview
 
   var body: some View {
-    NavigationSplitView {
-      List(Section.allCases, selection: $section) { section in
-        Label(section.rawValue, systemImage: section.symbol)
-      }
-      .navigationSplitViewColumnWidth(min: 160, ideal: 180)
+    Workspace(
+      selection: $section, directory: connection.directoryLabel, connection: connection.statusLabel,
+      online: connection.link == .connected
+    ) {
+      EmptyView()
     } detail: {
-      switch section {
-      case .overview?: OverviewView(connection: connection)
-      case nil: Text("Select a section").foregroundStyle(.secondary)
+      switch section ?? .overview {
+      case .overview: OverviewView(connection: connection)
+      case .access: AccessView(connection: connection)
+      case .network: NetworkView(connection: connection)
+      case .instances:
+        unavailable(
+          .instances, "An enrolled Incus identity is required to read the instance inventory.")
+      case .agents:
+        unavailable(
+          .agents, "The gateway does not publish agent relationships or delegation events.")
+      case .models: unavailable(.models, "The gateway does not publish model providers or budgets.")
+      case .policy:
+        unavailable(.policy, "The gateway does not publish owner grants or policy drafts.")
       }
     }
+    .onChange(of: section, initial: true) { _, page in
+      connection.showRuntime(page == .overview || page == .network || page == nil)
+      connection.showAccess(page == .access)
+    }
+    .onDisappear {
+      connection.showRuntime(false)
+      connection.showAccess(false)
+    }
+  }
+
+  private func unavailable(_ page: Destination, _ reason: String) -> some View {
+    ContentUnavailableView(
+      page.rawValue + " unavailable", systemImage: page.symbol, description: Text(reason))
   }
 }
 

@@ -12,7 +12,7 @@ fail() {
 }
 
 # The root package knows nothing of the app.
-if grep -Eq 'MacusApp|SwiftTerm|SwiftUI' Package.swift; then
+if grep -Eq 'MacusApp|MacusUI|SwiftTerm|SwiftUI' Package.swift; then
     fail "the root Package.swift refers to the app or a UI dependency"
 fi
 if grep -qi 'swiftterm' Package.resolved; then
@@ -37,7 +37,7 @@ if grep -rEq '\bVZ[A-Z][A-Za-z]*' App/Sources; then
     fail "an app target names a VZ type"
 fi
 objects=$(find App/.build -type f -name '*.o' -path '*/Objects-normal/*' \
-    \( -path '*/MacusAppCore-*.build/*' -o -path '*/MacusApp-*.build/*' \))
+    \( -path '*/MacusAppCore-*.build/*' -o -path '*/MacusApp-*.build/*' -o -path '*/MacusUI-*.build/*' \))
 [ -n "$objects" ] || fail "no App object files found; run swift build in App/ first"
 for object in $objects; do
     if nm -u "$object" | grep -Eq 'OBJC_CLASS_\$_VZ|14Virtualization'; then
