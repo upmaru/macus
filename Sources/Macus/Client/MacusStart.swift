@@ -96,7 +96,10 @@ func runStart(
     var result = try await StartupCoordinator(dependencies: dependencies).run(request)
     do {
       var enabled = docker
-      if !enabled { enabled = try await DockerAdministration.enabled(directory: directory) }
+      if !enabled {
+        enabled = try await DockerAdministration.enabled(
+          directory: directory, control: result.serverControl)
+      }
       if enabled {
         let administration = dockerAdministration(
           environment: environment, runner: runner, gateway: gateway, overrides: overrides,

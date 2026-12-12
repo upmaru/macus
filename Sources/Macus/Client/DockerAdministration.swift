@@ -182,8 +182,21 @@ struct DockerAdministration: Sendable {
   let gateway: any GatewayTransport
 
   /// Whether the server's store records an enabled Docker engine. Needs the running server.
-  static func enabled(directory: URL) async throws -> Bool {
-    try await settings(directory: directory).enabled
+  /// A server from before the store (`control` false) has no control socket: its preference is
+  /// the `server/docker.json` it keeps, read as that server reads it.
+  static func enabled(directory: URL, control: Bool = true) async throws -> Bool {
+    guard control else { return try legacyEnabled(directory: directory) }
+    return try await settings(directory: directory).enabled
+  }
+
+  private static func legacyEnabled(directory: URL) throws -> Bool {
+    let url = directory.appendingPathComponent("server/docker.json")
+    guard let data = try GatewayEndpoint.readPrivate(url) else { return false }
+    let record = try jsonObject(data)
+    guard jsonInt(record["schema_version"]) == 1, let enabled = jsonBool(record["enabled"]) else {
+      throw RuntimeError(.invalidConfiguration, "The Docker engine state record is malformed")
+    }
+    return enabled
   }
 
   private static func settings(directory: URL) async throws -> (enabled: Bool, forwards: Bool) {

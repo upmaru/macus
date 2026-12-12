@@ -309,6 +309,24 @@ final class FakeServerProbe: ServerProbe, GatewayTransport, @unchecked Sendable 
     answer = serving
     self.publishes = publishes
   }
+  /// False makes the fake a server from before the store: it serves the gateway but has no
+  /// control socket (a running control fixture stops), so no credential is prepared through it.
+  var controlSocket: Bool {
+    get { lock.withLock { hasControl } }
+    set {
+      let stopped: ControlServerFixture? = lock.withLock {
+        hasControl = newValue
+        guard !newValue else { return nil }
+        defer { controlServer = nil }
+        return controlServer
+      }
+      stopped?.stop()
+    }
+  }
+  private var hasControl = true
+  private var credentialTimeouts: [Int] = []
+  /// The timeout of each local-credential preparation, in order.
+  var preparationTimeouts: [Int] { lock.withLock { credentialTimeouts } }
   var serving: Bool {
     get { lock.withLock { answer } }
     set { lock.withLock { answer = newValue } }
@@ -332,8 +350,11 @@ final class FakeServerProbe: ServerProbe, GatewayTransport, @unchecked Sendable 
 
   /// A serving fake serves the state's control socket (`control`) from its first answer, and
   /// the local credential is prepared through it as against a real server.
-  func prepareLocalCredential(stateDirectory: URL) async throws -> Bool {
-    let answer = lock.withLock { self.answer }
+  func prepareLocalCredential(stateDirectory: URL, timeout: Int) async throws -> Bool {
+    let answer = lock.withLock {
+      credentialTimeouts.append(timeout)
+      return self.answer && self.hasControl
+    }
     guard answer else { return false }
     if publishes { try publish(stateDirectory) }
     let running = lock.withLock { controlServer != nil }

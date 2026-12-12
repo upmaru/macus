@@ -40,9 +40,12 @@ public struct BearerTokenStore: Sendable {
   public let stateDirectory: URL
   let control: ControlClient
 
-  public init(stateDirectory: URL, transport: any LocalHTTPTransport = UnixHTTPClient()) {
+  public init(
+    stateDirectory: URL, transport: any LocalHTTPTransport = UnixHTTPClient(), timeout: Int = 30
+  ) {
     self.stateDirectory = stateDirectory.standardizedFileURL
-    control = ControlClient(stateDirectory: self.stateDirectory, transport: transport)
+    control = ControlClient(
+      stateDirectory: self.stateDirectory, transport: transport, timeout: timeout)
   }
 
   public var gatewayDirectory: URL { stateDirectory.appendingPathComponent("server") }

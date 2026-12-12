@@ -616,15 +616,16 @@ func requireGatewaySuccess(_ response: LocalHTTPResponse) throws -> LocalHTTPRes
 /// an endpoint record left by an earlier process, does not.
 protocol ServerProbe: Sendable {
   func serving(stateDirectory: URL, timeout: Int) async throws -> Bool
-  /// Prepares the local CLI credential through the server's control socket. False while no
-  /// server answers there.
-  func prepareLocalCredential(stateDirectory: URL) async throws -> Bool
+  /// Prepares the local CLI credential through the server's control socket, within `timeout`
+  /// seconds. False while no server answers there.
+  func prepareLocalCredential(stateDirectory: URL, timeout: Int) async throws -> Bool
 }
 
 extension ServerProbe {
-  func prepareLocalCredential(stateDirectory: URL) async throws -> Bool {
+  func prepareLocalCredential(stateDirectory: URL, timeout: Int) async throws -> Bool {
     do {
-      try await BearerTokenStore(stateDirectory: stateDirectory).prepareLocalCredential()
+      try await BearerTokenStore(stateDirectory: stateDirectory, timeout: timeout)
+        .prepareLocalCredential()
       return true
     } catch let error as RuntimeError where error.code == .unavailable {
       return false

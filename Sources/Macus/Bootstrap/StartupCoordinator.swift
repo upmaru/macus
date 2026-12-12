@@ -129,7 +129,8 @@ private final class StartContext: @unchecked Sendable {
         serverOwnership: serverOwnership,
         serverLabel: serverOwnership == "launchd" ? serverLabel : nil,
         serverEndpoint: endpoint?.url.absoluteString, serverFingerprint: endpoint?.fingerprint,
-        capabilities: capabilities, nextCommands: client.commands, pathGuidance: client.guidance,
+        serverControl: localCredentialReady, capabilities: capabilities,
+        nextCommands: client.commands, pathGuidance: client.guidance,
         observedState: "ready", upgradeAvailable: upgradeAvailable)
     } catch is CancellationError {
       throw StartupInterrupted(message: await interruptedMessage())
@@ -444,8 +445,11 @@ private final class StartContext: @unchecked Sendable {
   /// server answers there.
   private func localCredentialPrepared(_ paths: RuntimePaths) async throws -> Bool {
     if !localCredentialReady {
+      // Within what is left of the start deadline: a control socket that accepts but stalls
+      // must not hold start past it.
       localCredentialReady = try await dependencies.server.prepareLocalCredential(
-        stateDirectory: paths.directory)
+        stateDirectory: paths.directory,
+        timeout: try budget.remainingSeconds(at: dependencies.now()))
     }
     return localCredentialReady
   }
