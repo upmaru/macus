@@ -1,6 +1,6 @@
 defmodule Macus.TestSupport.RuntimeEventsFixture do
   @moduledoc """
-  A `runtime.sock` serving `GET /v1/runtime/events` as the Swift daemon
+  A `runtime.sock` serving `GET /runtime/events` as the Swift daemon
   does: a chunked NDJSON response that stays open. The test writes status
   lines (`status/2`), keep-alives (`keep_alive/1`), raw bytes (`raw/2`),
   ends every open stream as a stopping daemon would (`drop/1`), and counts
@@ -76,7 +76,7 @@ defmodule Macus.TestSupport.RuntimeEventsFixture do
     state = %{state | requests: [line | state.requests]}
 
     cond do
-      line != "GET /v1/runtime/events HTTP/1.1" ->
+      line != "GET /runtime/events HTTP/1.1" ->
         body = ~s({"error":{"code":"not_found","message":"Unknown runtime route"}})
         respond(socket, 404, body)
         {:noreply, state}

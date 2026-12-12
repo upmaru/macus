@@ -66,7 +66,7 @@ def main():
         connection.sock.settimeout(650)
         connection.sock.connect(str(state / 'runtime.sock'))
         try:
-            connection.request(method, '/v1/runtime' + path,
+            connection.request(method, '/runtime' + path,
                                None if body is None else json.dumps(body),
                                {'Content-Type': 'application/json'})
             response = connection.getresponse()

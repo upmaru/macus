@@ -22,8 +22,8 @@ defmodule Macus.Live.InstanceTest do
       "status" => "Running",
       "config" => %{}
     },
-    {"default", "v1"} => %{
-      "name" => "v1",
+    {"default", "vm1"} => %{
+      "name" => "vm1",
       "project" => "default",
       "type" => "virtual-machine",
       "status" => "Running",
@@ -503,11 +503,11 @@ defmodule Macus.Live.InstanceTest do
       &%{&1 | exec: {:error, 500, "VM agent isn't currently running"}}
     )
 
-    {:ok, subscription} = subscribe({"default", "v1"})
+    {:ok, subscription} = subscribe({"default", "vm1"})
     connected(context.daemon)
     RuntimeEventsFixture.status(context.daemon, @open)
 
-    assert_receive {:incus, "POST", "/1.0/instances/v1/exec", _, _}, 2_000
+    assert_receive {:incus, "POST", "/1.0/instances/vm1/exec", _, _}, 2_000
     {_subscription, {:unavailable, "agent_unavailable"}} = next(subscription)
   end
 

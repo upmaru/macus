@@ -16,7 +16,7 @@ import Testing
     writeAll(descriptor, Data(message.dropFirst(8)))
   }
   let response = try await UnixHTTPClient().request(
-    socket: server.url, method: "GET", path: "/v1/runtime/status", timeout: 10)
+    socket: server.url, method: "GET", path: "/runtime/status", timeout: 10)
   #expect(response.status == 200)
   #expect(response.body == body)
 }
@@ -31,12 +31,12 @@ func chunkedFramingSurvivesByteSizedReads(requestBodySize: Int) async throws {
       .utf8)
   server.serveHTTP { request, descriptor in
     #expect(request.method == "POST")
-    #expect(request.path == "/v1/runtime/stop")
+    #expect(request.path == "/runtime/stop")
     #expect(request.body == requestBody)
     for byte in raw { writeAll(descriptor, Data([byte])) }
   }
   let response = try await UnixHTTPClient().request(
-    socket: server.url, method: "POST", path: "/v1/runtime/stop", body: requestBody, timeout: 10
+    socket: server.url, method: "POST", path: "/runtime/stop", body: requestBody, timeout: 10
   )
   #expect(response.status == 200)
   #expect(response.body == Data("hello!".utf8))
@@ -75,7 +75,7 @@ func chunkedFramingSurvivesByteSizedReads(requestBodySize: Int) async throws {
     }
     await #expect(throws: RuntimeError.self) {
       try await UnixHTTPClient().request(
-        socket: server.url, method: "GET", path: "/v1/x", timeout: 10)
+        socket: server.url, method: "GET", path: "/x", timeout: 10)
     }
   }
 }
@@ -89,7 +89,7 @@ func chunkedFramingSurvivesByteSizedReads(requestBodySize: Int) async throws {
   }
   do {
     _ = try await UnixHTTPClient().request(
-      socket: server.url, method: "GET", path: "/v1/x", timeout: 10)
+      socket: server.url, method: "GET", path: "/x", timeout: 10)
     Issue.record("Oversized headers were accepted")
   } catch let error as RuntimeError {
     #expect(error.code == .io)
@@ -108,7 +108,7 @@ func chunkedFramingSurvivesByteSizedReads(requestBodySize: Int) async throws {
   let started = ContinuousClock.now
   do {
     _ = try await UnixHTTPClient().request(
-      socket: server.url, method: "GET", path: "/v1/x", timeout: 1)
+      socket: server.url, method: "GET", path: "/x", timeout: 1)
     Issue.record("Delayed peer succeeded")
   } catch let error as RuntimeError {
     #expect(error.code == .timeout)
@@ -133,7 +133,7 @@ func chunkedFramingSurvivesByteSizedReads(requestBodySize: Int) async throws {
   let started = ContinuousClock.now
   do {
     _ = try await UnixHTTPClient().request(
-      socket: server.url, method: "GET", path: "/v1/x", timeout: 1)
+      socket: server.url, method: "GET", path: "/x", timeout: 1)
     Issue.record("Per-read deadlines would have accepted this trickle")
   } catch let error as RuntimeError {
     #expect(error.code == .timeout)
@@ -148,7 +148,7 @@ func chunkedFramingSurvivesByteSizedReads(requestBodySize: Int) async throws {
   let link = server.directory.appendingPathComponent("linked.sock")
   #expect(symlink(server.url.path, link.path) == 0)
   do {
-    _ = try await UnixHTTPClient().request(socket: link, method: "GET", path: "/v1/x", timeout: 1)
+    _ = try await UnixHTTPClient().request(socket: link, method: "GET", path: "/x", timeout: 1)
     Issue.record("Symlink socket was accepted")
   } catch let error as RuntimeError {
     #expect(error.code == .invalidConfiguration)
@@ -162,7 +162,7 @@ func chunkedFramingSurvivesByteSizedReads(requestBodySize: Int) async throws {
   let throughLink = ancestor.appendingPathComponent(server.url.lastPathComponent)
   do {
     _ = try await UnixHTTPClient().request(
-      socket: throughLink, method: "GET", path: "/v1/x", timeout: 1)
+      socket: throughLink, method: "GET", path: "/x", timeout: 1)
     Issue.record("Symlink ancestor was accepted")
   } catch let error as RuntimeError {
     #expect(error.code == .invalidConfiguration)
@@ -171,7 +171,7 @@ func chunkedFramingSurvivesByteSizedReads(requestBodySize: Int) async throws {
   #expect(chmod(server.url.path, 0o666) == 0)
   do {
     _ = try await UnixHTTPClient().request(
-      socket: server.url, method: "GET", path: "/v1/x", timeout: 1)
+      socket: server.url, method: "GET", path: "/x", timeout: 1)
     Issue.record("Group-accessible socket was accepted")
   } catch let error as RuntimeError {
     #expect(error.code == .invalidConfiguration)
@@ -180,7 +180,7 @@ func chunkedFramingSurvivesByteSizedReads(requestBodySize: Int) async throws {
   #expect(chmod(server.directory.path, 0o755) == 0)
   do {
     _ = try await UnixHTTPClient().request(
-      socket: server.url, method: "GET", path: "/v1/x", timeout: 1)
+      socket: server.url, method: "GET", path: "/x", timeout: 1)
     Issue.record("Loose state directory was accepted")
   } catch let error as RuntimeError {
     #expect(error.code == .invalidConfiguration)
@@ -198,7 +198,7 @@ func chunkedFramingSurvivesByteSizedReads(requestBodySize: Int) async throws {
   let missing = root.appendingPathComponent("runtime.sock")
   do {
     _ = try await UnixHTTPClient().request(
-      socket: missing, method: "GET", path: "/v1/x", timeout: 1)
+      socket: missing, method: "GET", path: "/x", timeout: 1)
     Issue.record("Missing socket succeeded")
   } catch let error as RuntimeError {
     #expect(error.code == .unavailable)
@@ -209,7 +209,7 @@ func chunkedFramingSurvivesByteSizedReads(requestBodySize: Int) async throws {
   FileManager.default.createFile(atPath: file.path, contents: Data("x".utf8), attributes: nil)
   #expect(chmod(file.path, 0o600) == 0)
   do {
-    _ = try await UnixHTTPClient().request(socket: file, method: "GET", path: "/v1/x", timeout: 1)
+    _ = try await UnixHTTPClient().request(socket: file, method: "GET", path: "/x", timeout: 1)
     Issue.record("Regular file was accepted")
   } catch let error as RuntimeError {
     #expect(error.code == .invalidConfiguration)

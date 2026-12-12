@@ -14,33 +14,33 @@ import Testing
     await routes.handle(HTTPRequest(method: method, path: path, body: Data(body.utf8)))
   }
 
-  let planned = await call("POST", "/v1/runtime/upgrade/plan")
+  let planned = await call("POST", "/runtime/upgrade/plan")
   #expect(planned.status == 200)
   let plan = try JSON.decoder().decode(UpgradePlan.self, from: planned.body)
   #expect(plan.upgradeClass == .reversible)
   #expect(plan.toCatalogId == fixture.entry.id)
-  #expect(await call("POST", "/v1/runtime/upgrade/plan", "{}").status == 400)
+  #expect(await call("POST", "/runtime/upgrade/plan", "{}").status == 400)
 
-  let listed = await call("GET", "/v1/runtime/backups")
+  let listed = await call("GET", "/runtime/backups")
   #expect(listed.status == 200)
   #expect(try JSON.decoder().decode(BackupList.self, from: listed.body).backups.isEmpty)
 
   let id = "20261124T120000Z-0a1b2c3d"
   for (path, body) in [
-    ("/v1/runtime/upgrade", ""),
-    ("/v1/runtime/upgrade", #"{"staging_id":"../runtime"}"#),
-    ("/v1/runtime/upgrade/rollback", #"{"backup_id":"latest"}"#),
-    ("/v1/runtime/backups/prune", #"{"backup_id":"\#(id)"}"#),
-    ("/v1/runtime/backups/prune", #"{"backup_id":"../runtime","confirm":true}"#),
+    ("/runtime/upgrade", ""),
+    ("/runtime/upgrade", #"{"staging_id":"../runtime"}"#),
+    ("/runtime/upgrade/rollback", #"{"backup_id":"latest"}"#),
+    ("/runtime/backups/prune", #"{"backup_id":"\#(id)"}"#),
+    ("/runtime/backups/prune", #"{"backup_id":"../runtime","confirm":true}"#),
   ] {
     #expect(await call("POST", path, body).status == 400, "\(path) \(body)")
   }
-  #expect(await call("POST", "/v1/runtime/upgrade", #"{"staging_id":"\#(id)"}"#).status == 404)
+  #expect(await call("POST", "/runtime/upgrade", #"{"staging_id":"\#(id)"}"#).status == 404)
   #expect(
-    await call("POST", "/v1/runtime/backups/prune", #"{"backup_id":"\#(id)","confirm":true}"#)
+    await call("POST", "/runtime/backups/prune", #"{"backup_id":"\#(id)","confirm":true}"#)
       .status == 404)
-  #expect(await call("POST", "/v1/runtime/upgrade/rollback").status != 200)
-  #expect(await call("DELETE", "/v1/runtime/backups").status == 404)
+  #expect(await call("POST", "/runtime/upgrade/rollback").status != 200)
+  #expect(await call("DELETE", "/runtime/backups").status == 404)
   // Nothing above changed the state.
   #expect(try BackupCatalog.load(paths: fixture.paths).isEmpty)
   #expect(try fixture.plan() == plan)

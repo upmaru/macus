@@ -1,7 +1,7 @@
 defmodule Macus.Live.Runtime do
   @moduledoc """
   The runtime observer's source (`Macus.Live.Source`) for the `runtime`
-  topic: the Swift daemon's private `GET /v1/runtime/events` stream, read
+  topic: the Swift daemon's private `GET /runtime/events` stream, read
   with `Macus.Runtime.Client.open_events/2`. There is one key, `:runtime`.
 
   ## Value

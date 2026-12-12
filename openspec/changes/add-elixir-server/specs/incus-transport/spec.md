@@ -27,7 +27,7 @@ The private Swift Incus transport SHALL relay bytes bidirectionally over vsock t
 
 ### Requirement: Control API
 
-The private Swift service SHALL implement GET status, capabilities, health, config and progress; POST create, start, stop and restart; PUT config; and DELETE runtime beneath /v1/runtime. Responses SHALL use versioned Codable JSON and stable error codes. Start SHALL accept an optional bounded remaining-time budget without changing saved configuration; an empty body SHALL retain existing behavior. Progress SHALL be read-only and independently readable during boot.
+The private Swift service SHALL implement GET status, capabilities, health, config and progress; POST create, start, stop and restart; PUT config; and DELETE runtime beneath /runtime. Responses SHALL use versioned Codable JSON and stable error codes. Start SHALL accept an optional bounded remaining-time budget without changing saved configuration; an empty body SHALL retain existing behavior. Progress SHALL be read-only and independently readable during boot.
 
 #### Scenario: Unknown route
 
@@ -52,7 +52,7 @@ The private Swift service SHALL implement GET status, capabilities, health, conf
 #### Scenario: Public runtime mapping
 
 - **WHEN** an authenticated client uses /runtime or /runtime/*
-- **THEN** the gateway maps the allowlisted method and path to the equivalent private /v1/runtime route while retaining its errors, conflict rules and original request budget
+- **THEN** the gateway maps the allowlisted method and path to the equivalent private /runtime route while retaining its errors, conflict rules and original request budget
 
 ## ADDED Requirements
 

@@ -43,7 +43,7 @@ defmodule Macus.Runtime.EventsTest do
     fixture = fixture(context)
     {:ok, stream} = Client.open_events(context.client)
     wait(fn -> RuntimeEventsFixture.streams(fixture) == 1 end)
-    assert RuntimeEventsFixture.requests(fixture) == ["GET /v1/runtime/events HTTP/1.1"]
+    assert RuntimeEventsFixture.requests(fixture) == ["GET /runtime/events HTTP/1.1"]
 
     RuntimeEventsFixture.status(fixture, %{"state" => "starting", "phase" => "booting"})
     RuntimeEventsFixture.keep_alive(fixture)

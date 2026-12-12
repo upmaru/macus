@@ -40,7 +40,7 @@ def control(method, path, body=None):
     connection.sock.settimeout(1900)
     connection.sock.connect(str(state / 'runtime.sock'))
     try:
-        connection.request(method, '/v1/runtime' + path, None if body is None else json.dumps(body), {'Content-Type': 'application/json'})
+        connection.request(method, '/runtime' + path, None if body is None else json.dumps(body), {'Content-Type': 'application/json'})
         response = connection.getresponse()
         value = json.loads(response.read())
         if response.status != 200:

@@ -125,10 +125,10 @@ defmodule Macus.Dex.RuntimeTest do
   describe "reads" do
     test "return the native record, with status omitting the private socket path", ctx do
       script(ctx, %{
-        {"GET", "/v1/runtime/progress"} =>
+        {"GET", "/runtime/progress"} =>
           {200,
            %{"state" => "starting", "ready" => false, "operation" => "start", "phase" => "incus"}},
-        {"GET", "/v1/runtime/health"} =>
+        {"GET", "/runtime/health"} =>
           {200,
            %{
              "protocol_version" => 1,
@@ -136,9 +136,8 @@ defmodule Macus.Dex.RuntimeTest do
              "api_extensions" => [],
              "kvm" => true
            }},
-        {"GET", "/v1/runtime/capabilities"} =>
-          {200, %{"platform" => "darwin", "supported" => true}},
-        {"GET", "/v1/runtime/config"} => {200, @config}
+        {"GET", "/runtime/capabilities"} => {200, %{"platform" => "darwin", "supported" => true}},
+        {"GET", "/runtime/config"} => {200, @config}
       })
 
       assert %{"result" => status} = run!("macus_runtime_status", %{}, ["runtime.read"])
@@ -156,17 +155,17 @@ defmodule Macus.Dex.RuntimeTest do
       assert %{"result" => @config} = run!("macus_runtime_config_get", %{}, ["runtime.read"])
 
       assert Enum.map(HTTPFixture.requests(ctx.fixture), &{&1.method, &1.target, &1.body}) == [
-               {"GET", "/v1/runtime/status", ""},
-               {"GET", "/v1/runtime/progress", ""},
-               {"GET", "/v1/runtime/health", ""},
-               {"GET", "/v1/runtime/capabilities", ""},
-               {"GET", "/v1/runtime/config", ""}
+               {"GET", "/runtime/status", ""},
+               {"GET", "/runtime/progress", ""},
+               {"GET", "/runtime/health", ""},
+               {"GET", "/runtime/capabilities", ""},
+               {"GET", "/runtime/config", ""}
              ]
     end
 
     test "a native error keeps its code and status", ctx do
       script(ctx, %{
-        {"GET", "/v1/runtime/health"} =>
+        {"GET", "/runtime/health"} =>
           {503, %{"error" => %{"code" => "unavailable", "message" => "Incus is not ready"}}}
       })
 
@@ -187,19 +186,19 @@ defmodule Macus.Dex.RuntimeTest do
     test "each operation sends the private API request the Swift client sends", ctx do
       calls = [
         {"macus_runtime_create", @config, ["runtime.write"],
-         {"POST", "/v1/runtime/create", @config}},
-        {"macus_runtime_start", %{}, ["runtime.write"], {"POST", "/v1/runtime/start", ""}},
+         {"POST", "/runtime/create", @config}},
+        {"macus_runtime_start", %{}, ["runtime.write"], {"POST", "/runtime/start", ""}},
         {"macus_runtime_start", %{"remaining_seconds" => 30}, ["runtime.write"],
-         {"POST", "/v1/runtime/start", %{"remaining_seconds" => 30}}},
+         {"POST", "/runtime/start", %{"remaining_seconds" => 30}}},
         {"macus_runtime_stop", %{}, ["runtime.write"],
-         {"POST", "/v1/runtime/stop", %{"force" => false}}},
+         {"POST", "/runtime/stop", %{"force" => false}}},
         {"macus_runtime_force_stop", %{"confirm" => "force-stop"}, ["runtime.delete"],
-         {"POST", "/v1/runtime/stop", %{"force" => true}}},
-        {"macus_runtime_restart", %{}, ["runtime.write"], {"POST", "/v1/runtime/restart", ""}},
+         {"POST", "/runtime/stop", %{"force" => true}}},
+        {"macus_runtime_restart", %{}, ["runtime.write"], {"POST", "/runtime/restart", ""}},
         {"macus_runtime_config_update", @config, ["runtime.write"],
-         {"PUT", "/v1/runtime/config", @config}},
+         {"PUT", "/runtime/config", @config}},
         {"macus_runtime_delete", %{"confirm" => "delete-runtime"}, ["runtime.delete"],
-         {"DELETE", "/v1/runtime", %{"confirm" => true}}}
+         {"DELETE", "/runtime", %{"confirm" => true}}}
       ]
 
       for {operation, input, scopes, _request} <- calls do
@@ -228,8 +227,8 @@ defmodule Macus.Dex.RuntimeTest do
       }
 
       script(ctx, %{
-        {"DELETE", "/v1/runtime"} => {409, conflict},
-        {"PUT", "/v1/runtime/config"} => {409, conflict}
+        {"DELETE", "/runtime"} => {409, conflict},
+        {"PUT", "/runtime/config"} => {409, conflict}
       })
 
       for {operation, input} <- [
@@ -246,7 +245,7 @@ defmodule Macus.Dex.RuntimeTest do
     test "a reply that does not arrive in time is uncertain and not resent", ctx do
       env = Application.get_env(:macus, RuntimeExecutor)
       Application.put_env(:macus, RuntimeExecutor, Keyword.put(env, :mutation_timeout_ms, 200))
-      script(ctx, %{{"POST", "/v1/runtime/start"} => :slow})
+      script(ctx, %{{"POST", "/runtime/start"} => :slow})
 
       assert %{
                "result" => %{
@@ -262,7 +261,7 @@ defmodule Macus.Dex.RuntimeTest do
     end
 
     test "a lost reply after the request is sent is uncertain", ctx do
-      script(ctx, %{{"POST", "/v1/runtime/restart"} => :lost})
+      script(ctx, %{{"POST", "/runtime/restart"} => :lost})
 
       assert %{"result" => %{"status" => "uncertain", "runtime" => nil}} =
                run!("macus_runtime_restart", %{}, ["runtime.write"])
@@ -396,7 +395,7 @@ defmodule Macus.Dex.RuntimeTest do
         build: nil
       })
 
-      script(ctx, %{{"GET", "/v1/runtime/status"} => {200, %{"state" => "stopped"}}})
+      script(ctx, %{{"GET", "/runtime/status"} => {200, %{"state" => "stopped"}}})
 
       assert %{"result" => %{"state" => "stopped"}} =
                Macus.MCP.execute(
@@ -414,7 +413,7 @@ defmodule Macus.Dex.RuntimeTest do
                }
              } = run("macus_runtime_status", %{}, ["runtime.read"])
 
-      assert [%{target: "/v1/runtime/status"}] = HTTPFixture.requests(ctx.fixture)
+      assert [%{target: "/runtime/status"}] = HTTPFixture.requests(ctx.fixture)
     end
   end
 

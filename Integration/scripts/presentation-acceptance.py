@@ -215,7 +215,7 @@ class RuntimeFixture:
                     return
             status = 200
             if method == 'POST':
-                assert path == ('/runtime/start' if public else '/v1/runtime/start'), (method, path)
+                assert path == '/runtime/start', (method, path)
                 self.dispatched.set()
                 mode = self.mode
                 if mode in ('timeout', 'cancellation'):

@@ -552,11 +552,16 @@ private final class StartContext: @unchecked Sendable {
     }
   }
 
+  private static let incompatibleDaemon = RuntimeError(
+    .invalidConfiguration,
+    "An incompatible daemon is serving this state. Stop that daemon and rerun macus start with the current executable. macus will not replace it."
+  )
+
   private func compatibleDaemon(_ paths: RuntimePaths) async throws -> Bool {
     guard FileManager.default.fileExists(atPath: paths.controlSocket.path) else { return false }
     let status: LocalHTTPResponse
     do {
-      status = try await privateProbe("GET", "/v1/runtime/status", Data(), paths: paths)
+      status = try await privateProbe("GET", "/runtime/status", Data(), paths: paths)
     } catch let error as RuntimeError where error.code == .invalidConfiguration {
       throw RuntimeError(
         .invalidConfiguration,
@@ -565,14 +570,12 @@ private final class StartContext: @unchecked Sendable {
     } catch {
       return false
     }
+    // A daemon that does not know these routes (such as one from an older package still
+    // running) answers 404 rather than failing to connect: it serves this state but is not ours.
+    if status.status == 404 { throw Self.incompatibleDaemon }
     guard (200...299).contains(status.status) else { return false }
-    let progress = try await privateProbe("GET", "/v1/runtime/progress", Data(), paths: paths)
-    if progress.status == 404 {
-      throw RuntimeError(
-        .invalidConfiguration,
-        "An incompatible daemon is serving this state. Stop that daemon and rerun macus start with the current executable. macus will not replace it."
-      )
-    }
+    let progress = try await privateProbe("GET", "/runtime/progress", Data(), paths: paths)
+    if progress.status == 404 { throw Self.incompatibleDaemon }
     guard (200...299).contains(progress.status) else {
       throw responseFailure(status: progress.status, body: progress.body)
     }
@@ -679,10 +682,12 @@ private final class StartContext: @unchecked Sendable {
     let deadline = budget.deadline
     while dependencies.now() < deadline {
       try Task.checkCancellation()
-      if FileManager.default.fileExists(atPath: paths.controlSocket.path),
-        (try? await compatibleDaemon(paths)) == true
-      {
-        return
+      if FileManager.default.fileExists(atPath: paths.controlSocket.path) {
+        do {
+          if try await compatibleDaemon(paths) { return }
+        } catch let error as RuntimeError where error == Self.incompatibleDaemon {
+          throw error
+        } catch {}
       }
       try await Task.sleep(for: .milliseconds(100))
     }

@@ -1,24 +1,22 @@
 defmodule MacusWeb.Runtime do
   @moduledoc """
-  The public runtime API at `/runtime`: allowlisted methods mapped to the
-  private Swift routes beneath `/v1/runtime` (`Macus.Runtime.Client`), with
-  no version in the public path.
+  The public runtime API at `/runtime`: allowlisted methods forwarded to
+  the private Swift route with the same method and path
+  (`Macus.Runtime.Client`). Neither carries a version prefix.
 
-  | Public | Private | Scope |
-  | --- | --- | --- |
-  | `GET /runtime/status` | `GET /v1/runtime/status` | `runtime.read` |
-  | `GET /runtime/capabilities`, `health`, `config`, `progress` | same beneath `/v1/runtime` | `runtime.read` |
-  | `POST /runtime/create` | `POST /v1/runtime/create` | `runtime.write` |
-  | `POST /runtime/start`, `restart` | same | `runtime.write` |
-  | `POST /runtime/stop` | `POST /v1/runtime/stop` | `runtime.write`; `runtime.delete` to force |
-  | `PUT /runtime/config` | `PUT /v1/runtime/config` | `runtime.write` |
-  | `DELETE /runtime` | `DELETE /v1/runtime` | `runtime.delete` |
-  | `POST /runtime/upgrade/plan` | same beneath `/v1/runtime` | `runtime.read` |
-  | `POST /runtime/upgrade` | `POST /v1/runtime/upgrade` | `runtime.write` |
-  | `POST /runtime/upgrade/rollback` | same | `runtime.write`; `runtime.delete` to discard data |
-  | `GET /runtime/backups` | `GET /v1/runtime/backups` | `runtime.read` |
-  | `POST /runtime/backups/prune` | same | `runtime.delete` |
-  | `POST /runtime/docker/compose/enroll` | Starts native Compose enrollment in the gateway | `runtime.write` |
+  | Route | Scope |
+  | --- | --- |
+  | `GET /runtime/status`, `capabilities`, `health`, `config`, `progress` | `runtime.read` |
+  | `POST /runtime/create`, `start`, `restart` | `runtime.write` |
+  | `POST /runtime/stop` | `runtime.write`; `runtime.delete` to force |
+  | `PUT /runtime/config` | `runtime.write` |
+  | `DELETE /runtime` | `runtime.delete` |
+  | `POST /runtime/upgrade/plan` | `runtime.read` |
+  | `POST /runtime/upgrade` | `runtime.write` |
+  | `POST /runtime/upgrade/rollback` | `runtime.write`; `runtime.delete` to discard data |
+  | `GET /runtime/backups` | `runtime.read` |
+  | `POST /runtime/backups/prune` | `runtime.delete` |
+  | `POST /runtime/docker/compose/enroll` | `runtime.write`; handled in the gateway, never forwarded |
 
   Every request needs a Macus bearer credential (`Macus.Auth.Bearer`) of
   the runtime's owner and the route's scope, checked before the body is
@@ -208,15 +206,15 @@ defmodule MacusWeb.Runtime do
 
   defp handle(conn, %{action: {:read, endpoint}}, owner) do
     with {:ok, conn} <- empty_or_ignored(conn) do
-      dispatch(conn, owner, "GET", "/v1/runtime/#{endpoint}", "", @read_timeout, endpoint)
+      dispatch(conn, owner, "GET", "/runtime/#{endpoint}", "", @read_timeout, endpoint)
     end
   end
 
   defp handle(conn, %{action: action}, owner) when action in [:create, :update] do
     {method, path} =
       if action == :create,
-        do: {"POST", "/v1/runtime/create"},
-        else: {"PUT", "/v1/runtime/config"}
+        do: {"POST", "/runtime/create"},
+        else: {"PUT", "/runtime/config"}
 
     with {:ok, conn, body} <- read(conn),
          :ok <- configuration(body, conn) do
@@ -227,42 +225,42 @@ defmodule MacusWeb.Runtime do
   defp handle(conn, %{action: :start}, owner) do
     with {:ok, conn, body} <- read(conn),
          {:ok, timeout} <- start_budget(body, conn) do
-      dispatch(conn, owner, "POST", "/v1/runtime/start", body, timeout, nil)
+      dispatch(conn, owner, "POST", "/runtime/start", body, timeout, nil)
     end
   end
 
   defp handle(conn, %{action: :restart}, owner) do
     with {:ok, conn, body} <- read(conn),
          :ok <- empty(body, conn) do
-      dispatch(conn, owner, "POST", "/v1/runtime/restart", "", @mutation_timeout, nil)
+      dispatch(conn, owner, "POST", "/runtime/restart", "", @mutation_timeout, nil)
     end
   end
 
   defp handle(conn, %{action: :stop}, owner) do
     with {:ok, conn, body} <- read(conn),
          {:ok, private} <- stop_body(body, owner, conn) do
-      dispatch(conn, owner, "POST", "/v1/runtime/stop", private, @stop_timeout, nil)
+      dispatch(conn, owner, "POST", "/runtime/stop", private, @stop_timeout, nil)
     end
   end
 
   defp handle(conn, %{action: :delete}, owner) do
     with {:ok, conn, body} <- read(conn),
          :ok <- confirmed(body, "delete-runtime", conn) do
-      dispatch(conn, owner, "DELETE", "/v1/runtime", ~s({"confirm":true}), @stop_timeout, nil)
+      dispatch(conn, owner, "DELETE", "/runtime", ~s({"confirm":true}), @stop_timeout, nil)
     end
   end
 
   defp handle(conn, %{action: :upgrade_plan}, owner) do
     with {:ok, conn, body} <- read(conn),
          :ok <- empty(body, conn) do
-      dispatch(conn, owner, "POST", "/v1/runtime/upgrade/plan", "", @plan_timeout, nil)
+      dispatch(conn, owner, "POST", "/runtime/upgrade/plan", "", @plan_timeout, nil)
     end
   end
 
   defp handle(conn, %{action: :upgrade}, owner) do
     with {:ok, conn, body} <- read(conn),
          {:ok, private} <- upgrade_body(body, conn) do
-      dispatch(conn, owner, "POST", "/v1/runtime/upgrade", private, @mutation_timeout, nil)
+      dispatch(conn, owner, "POST", "/runtime/upgrade", private, @mutation_timeout, nil)
     end
   end
 
@@ -273,7 +271,7 @@ defmodule MacusWeb.Runtime do
         conn,
         owner,
         "POST",
-        "/v1/runtime/upgrade/rollback",
+        "/runtime/upgrade/rollback",
         private,
         @mutation_timeout,
         nil
@@ -283,14 +281,14 @@ defmodule MacusWeb.Runtime do
 
   defp handle(conn, %{action: :backups}, owner) do
     with {:ok, conn} <- empty_or_ignored(conn) do
-      dispatch(conn, owner, "GET", "/v1/runtime/backups", "", @read_timeout, nil)
+      dispatch(conn, owner, "GET", "/runtime/backups", "", @read_timeout, nil)
     end
   end
 
   defp handle(conn, %{action: :prune}, owner) do
     with {:ok, conn, body} <- read(conn),
          {:ok, private} <- prune_body(body, conn) do
-      dispatch(conn, owner, "POST", "/v1/runtime/backups/prune", private, @stop_timeout, nil)
+      dispatch(conn, owner, "POST", "/runtime/backups/prune", private, @stop_timeout, nil)
     end
   end
 

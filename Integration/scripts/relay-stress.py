@@ -67,10 +67,10 @@ def idle_streams(state):
         time.sleep(1)
         samples = []
         for _ in range(20):
-            status, elapsed = get(state, 'runtime.sock', '/v1/runtime/status')
+            status, elapsed = get(state, 'runtime.sock', '/runtime/status')
             assert status['state'] == 'ready', status
             samples.append(elapsed)
-            health, elapsed = get(state, 'runtime.sock', '/v1/runtime/health')
+            health, elapsed = get(state, 'runtime.sock', '/runtime/health')
             assert health['protocol_version'] == 1, health
             samples.append(elapsed)
             _, elapsed = get(state, 'incus.sock', '/1.0')
@@ -85,7 +85,7 @@ def idle_streams(state):
 
 
 def stalled_reader(state):
-    health, _ = get(state, 'runtime.sock', '/v1/runtime/health')
+    health, _ = get(state, 'runtime.sock', '/runtime/health')
     existing = http.client.HTTPConnection('localhost', timeout=PROBE_LIMIT_SECONDS)
     existing.sock = connect(state, 'incus.sock', PROBE_LIMIT_SECONDS)
     keep_alive(existing)
@@ -96,8 +96,8 @@ def stalled_reader(state):
     stalled.sendall(request * (PIPELINED_REQUESTS - 1) + final)
     probes = [('incus_new', lambda: get(state, 'incus.sock', '/1.0')),
               ('incus_existing', lambda: keep_alive(existing)),
-              ('runtime_status', lambda: get(state, 'runtime.sock', '/v1/runtime/status')),
-              ('runtime_health', lambda: get(state, 'runtime.sock', '/v1/runtime/health'))]
+              ('runtime_status', lambda: get(state, 'runtime.sock', '/runtime/status')),
+              ('runtime_health', lambda: get(state, 'runtime.sock', '/runtime/health'))]
     samples, failures = [], []
     began = time.monotonic()
     try:

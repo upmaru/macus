@@ -131,6 +131,6 @@ defmodule MacusWeb.RuntimeChannelTest do
     assert_reply ref, :error, %{reason: "not_allowed"}
     ref = push(socket, "upgrade", %{})
     assert_reply ref, :error, %{reason: "not_allowed"}
-    assert RuntimeEventsFixture.requests(context.daemon) == ["GET /v1/runtime/events HTTP/1.1"]
+    assert RuntimeEventsFixture.requests(context.daemon) == ["GET /runtime/events HTTP/1.1"]
   end
 end

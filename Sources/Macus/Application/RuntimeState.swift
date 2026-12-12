@@ -17,7 +17,7 @@ public struct RuntimeProgress: Codable, Sendable {
   public let lastError: String?
 }
 
-/// One line of the private `GET /v1/runtime/events` stream: the progress object plus whether
+/// One line of the private `GET /runtime/events` stream: the progress object plus whether
 /// Incus is open to clients. `incusAccess` is `"open"` only when the runtime is ready, guest
 /// health is known and no upgrade has closed client access; consumers decide whether Incus
 /// data can be current from it alone.
