@@ -40,7 +40,7 @@ defmodule Macus.Store.ImportTest do
         "verifier" => Token.verifier(secret),
         "name" => name,
         "created_at" => "2026-12-01T10:00:00Z",
-        "expires_at" => Keyword.get(opts, :expires_at, "2027-01-01T10:00:00Z"),
+        "expires_at" => Keyword.get(opts, :expires_at, "2036-01-01T10:00:00Z"),
         "revoked_at" => Keyword.get(opts, :revoked_at)
       }
 
@@ -69,8 +69,9 @@ defmodule Macus.Store.ImportTest do
   defp listing(ctx), do: ctx.gateway |> File.ls!() |> Enum.sort()
 
   test "the first start imports every store in one go and renames the files", ctx do
+    # Verified against the real clock below, so it expires far from any test run.
     {active, active_record} =
-      token!("owner", ["incus.read"], expires_at: DateTime.add(@now, 86_400))
+      token!("owner", ["incus.read"], expires_at: ~U[2036-12-11 10:00:00Z])
 
     {revoked, revoked_record} = token!("ci", ["runtime.read"], [])
     {expired, expired_record} = token!("old", ["incus.read"], expires_at: DateTime.add(@now, 60))
