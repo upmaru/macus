@@ -96,6 +96,8 @@ package struct Workspace<Detail: View>: View {
   private static var inset: CGFloat { 8 }
   private static var sidebarWidth: CGFloat { 220 }
   private static var radius: CGFloat { 18 }
+  /// The window's toolbar row, which holds the traffic lights at the top of the sidebar.
+  private static var toolbarHeight: CGFloat { 52 }
 
   package var body: some View {
     let leading = Self.sidebarWidth + 2 * Self.inset
@@ -147,7 +149,7 @@ package struct Workspace<Detail: View>: View {
     .listStyle(.sidebar)
     .scrollContentBackground(.hidden)
     // The window's buttons sit in the top of the panel.
-    .safeAreaPadding(.top, 52 - Self.inset)
+    .safeAreaPadding(.top, Self.toolbarHeight - Self.inset)
     .safeAreaInset(edge: .bottom) {
       VStack(alignment: .leading, spacing: 10) {
         if !waiting.isEmpty { WaitingForYou(waiting) }
@@ -174,16 +176,18 @@ extension EnvironmentValues {
 package struct PageHeader<Status: View, Actions: View>: View {
   let title: String
   let back: (() -> Void)?
+  let backTitle: String
   let status: Status
   let actions: Actions
 
   package init(
-    _ title: String, back: (() -> Void)? = nil,
+    _ title: String, back: (() -> Void)? = nil, backTitle: String = "Back",
     @ViewBuilder status: () -> Status = { EmptyView() },
     @ViewBuilder actions: () -> Actions = { EmptyView() }
   ) {
     self.title = title
     self.back = back
+    self.backTitle = backTitle
     self.status = status()
     self.actions = actions()
   }
@@ -191,8 +195,8 @@ package struct PageHeader<Status: View, Actions: View>: View {
   package var body: some View {
     HStack(spacing: 12) {
       if let back {
-        Button("Back to Instances", systemImage: "chevron.left", action: back)
-          .labelStyle(.iconOnly).buttonStyle(.glass).help("Back to Instances")
+        Button(backTitle, systemImage: "chevron.left", action: back)
+          .labelStyle(.iconOnly).buttonStyle(.glass).help(backTitle)
           .keyboardShortcut("[", modifiers: .command)
       }
       Text(title).font(.system(size: 22, weight: .semibold)).lineLimit(1)
@@ -209,13 +213,16 @@ package struct PageHeader<Status: View, Actions: View>: View {
 package struct PageStatus: View {
   let label: String
   let tone: Color
-  package init(_ label: String, tone: Color) {
+  let hollow: Bool
+  /// A hollow dot marks something stopped, as in the instance list.
+  package init(_ label: String, tone: Color, hollow: Bool = false) {
     self.label = label
     self.tone = tone
+    self.hollow = hollow
   }
   package var body: some View {
     HStack(spacing: 5) {
-      StatusDot(tone)
+      StatusDot(tone, hollow: hollow)
       Text(label).font(.callout).foregroundStyle(.secondary)
     }.fixedSize()
   }

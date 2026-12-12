@@ -89,8 +89,9 @@ import Testing
 }
 
 @Test func accessHeaderOnlyOffersObservedProtocols() {
-  let rows = ["docker", "http", "HTTP", "websocket", "future"].map {
+  let rows = ["docker", "http", "HTTP", "websocket", "future", "mcp", "Incus"].map {
     RecordRow($0, [], category: $0)
   }
-  #expect(AccessTable.protocols(in: rows) == ["docker", "future", "http", "websocket"])
+  #expect(
+    AccessTable.protocols(in: rows) == ["incus", "docker", "mcp", "future", "http", "websocket"])
 }

@@ -199,8 +199,11 @@ package struct AccessTable: View {
     "http": "HTTP", "websocket": "WebSocket", "docker": "Docker", "incus": "Incus",
     "runtime": "Runtime", "mcp": "MCP", "live": "Live",
   ]
+  /// The board's filter order. Other observed protocols follow it alphabetically.
+  nonisolated static let order = ["incus", "docker", "runtime", "mcp", "live"]
   nonisolated static func protocols(in rows: [RecordRow]) -> [String] {
-    Set(rows.map { $0.category.lowercased() }).subtracting([""]).sorted()
+    let observed = Set(rows.map { $0.category.lowercased() }).subtracting([""])
+    return order.filter(observed.contains) + observed.subtracting(order).sorted()
   }
   let rows: [RecordRow]
   let status: String

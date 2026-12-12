@@ -134,9 +134,9 @@ package struct InstanceDetail<Content: View>: View {
   package var body: some View {
     VStack(alignment: .leading, spacing: 10) {
       PageHeader(
-        item.name, back: back,
+        item.name, back: back, backTitle: "Back to Instances",
         status: {
-          PageStatus(item.status, tone: item.running ? .green : .secondary)
+          PageStatus(item.status, tone: item.running ? .green : .secondary, hollow: !item.running)
         })
       HStack(spacing: 6) {
         ForEach([item.kind, "project \(item.project)", item.image], id: \.self) { part in
@@ -517,10 +517,15 @@ package struct ProviderRegistry: View {
   let slots: [SignInSlot]
   let budgets: [Budget]
   let openTerminal: (() -> Void)?
+  let addProvider: (() -> Void)?
+  let addLocalServer: (() -> Void)?
+  let newSlot: (() -> Void)?
+  /// Actions the caller leaves out stay visible but disabled.
   package init(
     facts: [(String, String)], providers: [RecordRow], sealed: String,
     attention: (title: String, detail: String)?, slots: [SignInSlot], budgets: [Budget],
-    openTerminal: (() -> Void)?
+    openTerminal: (() -> Void)?, addProvider: (() -> Void)? = nil,
+    addLocalServer: (() -> Void)? = nil, newSlot: (() -> Void)? = nil
   ) {
     self.facts = facts
     self.providers = providers
@@ -529,6 +534,9 @@ package struct ProviderRegistry: View {
     self.slots = slots
     self.budgets = budgets
     self.openTerminal = openTerminal
+    self.addProvider = addProvider
+    self.addLocalServer = addLocalServer
+    self.newSlot = newSlot
   }
   package var body: some View {
     WorkspacePage {
@@ -539,11 +547,12 @@ package struct ProviderRegistry: View {
         },
         actions: {
           PageMenu(title: "More model actions") {
-            Button("Add Local Server") {}.disabled(true)
-            Button("New Slot") {}.disabled(true)
+            Button("Add Local Server") { addLocalServer?() }.disabled(addLocalServer == nil)
+            Button("New Slot") { newSlot?() }.disabled(newSlot == nil)
           }
-          Button("Add Provider", systemImage: "plus") {}.buttonStyle(.glassProminent)
-            .disabled(true).help("Provider setup is unavailable in Design Review")
+          Button("Add Provider", systemImage: "plus") { addProvider?() }
+            .buttonStyle(.glassProminent).disabled(addProvider == nil)
+            .help("Add a model provider")
         })
       FactStrip(facts)
       HStack {
