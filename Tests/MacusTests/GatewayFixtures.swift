@@ -69,7 +69,8 @@ struct TestIdentity: @unchecked Sendable {
 /// A local TLS server standing in for the Macus gateway. Each connection serves one request:
 /// `responder(method, path, body)` returns the complete HTTP response bytes. The fixture's state
 /// directory holds the `server/endpoint.json` and `server/local-cli.token` a running gateway and
-/// `macus start` would have written.
+/// `macus start` would have written, and, once published, the server's control socket
+/// (`control`).
 final class ScriptedGateway: @unchecked Sendable {
   struct Request {
     let method: String
@@ -90,6 +91,8 @@ final class ScriptedGateway: @unchecked Sendable {
   private var connections = 0
   var responder: @Sendable (String, String, Data) -> Data
   var delay: Double = 0
+  /// The serving server's control socket, from the first `publish()`.
+  private(set) var control: ControlServerFixture?
 
   var url: String { "https://127.0.0.1:\(port)" }
   var server: URL { directory.appendingPathComponent("server") }
@@ -146,6 +149,7 @@ final class ScriptedGateway: @unchecked Sendable {
     try writeGatewayState(
       directory: directory, url: url ?? self.url,
       fingerprint: fingerprint ?? identity.fingerprint)
+    if control == nil { control = try ControlServerFixture(state: directory) }
   }
 
   func requests() -> [Request] {
@@ -162,6 +166,7 @@ final class ScriptedGateway: @unchecked Sendable {
 
   func stop() {
     listener.cancel()
+    control?.stop()
     try? FileManager.default.removeItem(at: directory)
   }
 
@@ -304,6 +309,24 @@ final class FakeServerProbe: ServerProbe, GatewayTransport, @unchecked Sendable 
     answer = serving
     self.publishes = publishes
   }
+  /// False makes the fake a server from before the store: it serves the gateway but has no
+  /// control socket (a running control fixture stops), so no credential is prepared through it.
+  var controlSocket: Bool {
+    get { lock.withLock { hasControl } }
+    set {
+      let stopped: ControlServerFixture? = lock.withLock {
+        hasControl = newValue
+        guard !newValue else { return nil }
+        defer { controlServer = nil }
+        return controlServer
+      }
+      stopped?.stop()
+    }
+  }
+  private var hasControl = true
+  private var credentialTimeouts: [Int] = []
+  /// The timeout of each local-credential preparation, in order.
+  var preparationTimeouts: [Int] { lock.withLock { credentialTimeouts } }
   var serving: Bool {
     get { lock.withLock { answer } }
     set { lock.withLock { answer = newValue } }
@@ -324,6 +347,31 @@ final class FakeServerProbe: ServerProbe, GatewayTransport, @unchecked Sendable 
     if answer && publishes { try publish(stateDirectory) }
     return answer
   }
+
+  /// A serving fake serves the state's control socket (`control`) from its first answer, and
+  /// the local credential is prepared through it as against a real server.
+  func prepareLocalCredential(stateDirectory: URL, timeout: Int) async throws -> Bool {
+    let answer = lock.withLock {
+      credentialTimeouts.append(timeout)
+      return self.answer && self.hasControl
+    }
+    guard answer else { return false }
+    if publishes { try publish(stateDirectory) }
+    let running = lock.withLock { controlServer != nil }
+    if !running {
+      let started = try ControlServerFixture(state: stateDirectory)
+      lock.withLock { controlServer = started }
+    }
+    // The real preparation, against the fake server's control socket.
+    try await BearerTokenStore(stateDirectory: stateDirectory).prepareLocalCredential()
+    return true
+  }
+
+  /// The control socket of the state this fake served, once it served.
+  var control: ControlServerFixture? { lock.withLock { controlServer } }
+  private var controlServer: ControlServerFixture?
+
+  deinit { controlServer?.stop() }
 
   private func publish(_ directory: URL) throws {
     let url: String = lock.withLock {

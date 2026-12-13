@@ -279,6 +279,31 @@ struct GatewayDocument: Sendable {
     }
   }
 
+  /// Writes a newly issued token, and only the token, to a new 0600 file at `output`. The path
+  /// is reserved (created empty) before `issue` asks the server, so nothing is issued for a path
+  /// that cannot be written; if writing still fails, `revoke` withdraws what was issued.
+  static func withReservedOutput<Summary: Sendable>(
+    _ output: URL, issue: () async throws -> (token: String, summary: Summary),
+    revoke: (Summary) async -> Void
+  ) async throws -> Summary {
+    try writeExclusive(Data(), to: output)
+    let issued: (token: String, summary: Summary)
+    do {
+      issued = try await issue()
+    } catch {
+      unlink(output.path)
+      throw error
+    }
+    do {
+      unlink(output.path)
+      try writeExclusive(Data((issued.token + "\n").utf8), to: output)
+    } catch {
+      await revoke(issued.summary)
+      throw error
+    }
+    return issued.summary
+  }
+
   static func syncDirectory(_ url: URL) throws {
     let descriptor = open(url.path, O_RDONLY | O_NOFOLLOW | O_CLOEXEC)
     guard descriptor >= 0 else { throw RuntimeError(.io, "Cannot open \(url.path) for sync") }

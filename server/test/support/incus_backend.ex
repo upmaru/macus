@@ -57,10 +57,14 @@ defmodule Macus.TestSupport.IncusBackend do
     acceptor = spawn(fn -> accept(listener, inner, connections) end)
     :ok = :gen_tcp.controlling_process(listener, acceptor)
 
+    # WebSocket control frames can arrive after the test process exits.
+    # Keep the channel registry alive until Cowboy has stopped its handlers.
+    true = :ets.give_away(state.channels, acceptor, :channels)
+
     if Keyword.get(opts, :on_exit, true) do
       ExUnit.Callbacks.on_exit(fn ->
-        Process.exit(acceptor, :kill)
         :cowboy.stop_listener(ref)
+        Process.exit(acceptor, :kill)
         File.rm(path)
         File.rm(inner)
       end)

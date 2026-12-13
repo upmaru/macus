@@ -169,6 +169,67 @@ class RuntimeFixture:
                 handle.write(content)
         self.gateway_thread = threading.Thread(target=self.accept, args=(self.gateway, context), daemon=True)
         self.gateway_thread.start()
+        # The server's owner-only control socket, for the store records start and client setup
+        # change: the local credential (kept), Docker enablement (never) and enrollment tokens.
+        self.trust_tokens = {}
+        self.control = socket.socket(socket.AF_UNIX)
+        self.control.bind(str(server / 'control.sock'))
+        os.chmod(server / 'control.sock', 0o600)
+        self.control.listen(16)
+        self.control.settimeout(0.1)
+        threading.Thread(target=self.accept_control, daemon=True).start()
+
+    def accept_control(self):
+        while not self.stop.is_set():
+            try:
+                client, _ = self.control.accept()
+            except socket.timeout:
+                continue
+            except OSError:
+                return
+            threading.Thread(target=self.respond_control, args=(client,), daemon=True).start()
+
+    def respond_control(self, client):
+        with client:
+            client.settimeout(3)
+            data = b''
+            while b'\r\n\r\n' not in data:
+                chunk = client.recv(4096)
+                if not chunk:
+                    return
+                data += chunk
+            head, body = data.split(b'\r\n\r\n', 1)
+            method, path, _ = head.split(b'\r\n', 1)[0].decode().split()
+            length = next((int(line.split(b':', 1)[1]) for line in head.split(b'\r\n')
+                           if line.lower().startswith(b'content-length:')), 0)
+            while len(body) < length:
+                body += client.recv(4096)
+            self.calls.append([method, path])
+            request = json.loads(body) if body else {}
+            if (method, path) == ('POST', '/control/tokens/local'):
+                self.send(client, 200, {'issued': False})
+            elif (method, path) == ('GET', '/control/docker'):
+                self.send(client, 200, {'engine': None})
+            elif (method, path) == ('GET', '/control/trust-tokens'):
+                self.send(client, 200, {'tokens': list(self.trust_tokens.values())})
+            elif (method, path) == ('POST', '/control/trust-tokens'):
+                token_id = os.urandom(8).hex()
+                record = {'id': token_id, 'name': request.get('name', ''), 'scope': request.get('scope', 'incus'),
+                          'state': 'issued', 'created_at': '2026-11-19T00:00:00Z',
+                          'expires_at': request.get('expires_at', '2026-11-19T00:05:00Z'),
+                          'revoked_at': None, 'redeemed_at': None, 'redeemed_by': None}
+                self.trust_tokens[token_id] = record
+                self.send(client, 201, {'token': 'fixture-enrollment-token', 'record': record})
+            elif method == 'POST' and path.startswith('/control/trust-tokens/') and path.endswith('/revoke'):
+                record = self.trust_tokens.get(path.split('/')[3])
+                if record is None:
+                    self.send(client, 404, {'error': {'code': 'not_found', 'message': 'no such token'}})
+                else:
+                    already = record['state'] == 'revoked'
+                    record.update(state='revoked', revoked_at=record['revoked_at'] or '2026-11-19T00:01:00Z')
+                    self.send(client, 200, {'record': record, 'already_revoked': already})
+            else:
+                self.send(client, 404, {'error': {'code': 'not_found', 'message': f'{method} {path}'}})
 
     def accept(self, listener, tls):
         while not self.stop.is_set():
@@ -266,6 +327,7 @@ class RuntimeFixture:
         self.stop.set()
         self.listener.close()
         self.gateway.close()
+        self.control.close()
         self.incus.close()
         self.thread.join(2)
         self.gateway_thread.join(2)

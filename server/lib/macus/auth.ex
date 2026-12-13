@@ -5,8 +5,8 @@ defmodule Macus.Auth do
   Keys, verifiers and revocation state belong in private gateway state.
 
   Bearer credentials are `Macus.Auth.Token`s verified by `Macus.Auth.Bearer`
-  against `<state-dir>/server/bearer-tokens.json`. Every credential belongs
-  to the single host owner, whose key is `owner_key/1`.
+  against the server store (`Macus.Store.BearerToken`). Every credential
+  belongs to the single host owner, whose key is `owner_key/1`.
   """
 
   @doc """

@@ -8,9 +8,9 @@ Macus.app ── bundled macus ──┘                        │  Eventful.Tr
 agents ── gateway /mcp, /runtime (no admin routes) ───┘     └─ one transaction: event row + state update
 ```
 
-Today the Swift CLI writes `bearer-tokens.json` and `trust-tokens.json` with locking and atomic replacement (`GatewayDocument`), and the server re-reads them. `docker.json` records engine state. The server has no private administration socket: `runtime.sock` belongs to the Swift runtime.
+[Macus #88](https://github.com/upmaru/macus/pull/88) established the SQLite store and owner control socket. The Swift runtime owns `runtime.sock`. Decisions 5 and 7 describe the remaining setup and import recovery work.
 
-`eventful` (3.3.0, MIT) attaches state machines to Ecto schemas. A `Transitions` module declares `from`/`to`/`via` transitions; `governs(:current_state, on: Event, lock: field)` binds a field to them; `Eventful.Transit.perform(resource, actor, event_name, opts)` inserts an event (`name`, `domain`, `metadata` with the changed fields, comment and parameters, the parent and the actor) and updates the resource in one `Ecto.Multi` transaction, then runs any trigger in the same transaction.
+`eventful` (3.4.0, MIT) attaches state machines to Ecto schemas. A `Transitions` module declares `from`/`to`/`via` transitions; `governs(:current_state, on: Event, lock: field)` binds a field to them; `Eventful.Transit.perform(resource, actor, event_name, opts)` inserts an event (`name`, `domain`, `metadata` with the changed fields, comment and parameters, the parent and the actor) and updates the resource in one `Ecto.Multi` transaction, then runs any trigger in the same transaction.
 
 ## Goals
 
@@ -29,17 +29,17 @@ Today the Swift CLI writes `bearer-tokens.json` and `trust-tokens.json` with loc
 ### 1. Repo and file
 
 - `Macus.Repo` with `Ecto.Adapters.SQLite3`, database `STATE/server/macus.db`, `journal_mode: :wal`, `busy_timeout: 5_000`, foreign keys on, a small pool. The file and its `-wal`/`-shm` are created `0600` in the `0700` `server/` directory; the server refuses to open a database owned by another user or readable by others.
-- The repo starts only when the server serves a state, from the state directory in its configuration, before the gateway, live sockets and control socket. Tests use the Ecto SQL sandbox on temporary files.
+- The repo starts only when the server serves a state, from the state directory in its configuration, before the gateway, live sockets and control socket. Tests start an isolated store per temporary state directory instead of a shared sandboxed database, because the gateway, live and Docker suites reach the store from many processes.
 
 ### 2. Migrations and backups
 
-- Migrations live in `server/priv/repo/migrations` and run through `Ecto.Migrator` at start. Before running any pending migration the server writes `VACUUM INTO STATE/server/backups/macus-<from>-<to>-<time>.db` and keeps the three newest.
+- Migrations are compiled modules listed in `Macus.Store.Migrations` (so a release never compiles code at start) and run through `Ecto.Migrator` at start. Before running any pending migration the server writes `VACUUM INTO STATE/server/backups/macus-<from>-<to>-<time>.db` and keeps the three newest.
 - If the database records a migration this build does not know (a newer Macus ran on it), the server refuses to start with `store_too_new`, naming the version, and changes nothing.
 - A failed migration rolls back its transaction, keeps the backup and stops the server with the failed version.
 
 ### 3. State machines
 
-- Every record with a lifecycle has `current_state` and `lock_version`, `use Eventful.Transitable` and `governs(:current_state, on: <Record>.Event, lock: :lock_version)`. The optimistic lock is required: eventful 3.3's update does not compare the previous state, so without it two concurrent transitions from the same state could both commit (zacksiri/eventful#15). Keep the lock after that lands.
+- Every record with a lifecycle has `current_state` and `lock_version`, `use Eventful.Transitable` and `governs(:current_state, on: <Record>.Event, lock: :lock_version)`. Since 3.4, eventful updates a row only while the governed field still holds the state the transition started from (zacksiri/eventful#15), so of two concurrent transitions from the same state only the first commits. The optimistic lock stays as a second check on the same update.
 - Transitions change only governed fields, so an event's recorded changes are the state's `from` and `to`. Other fields change through ordinary changesets in the same transaction. Event `comment` and `parameters` are bounded (1 KiB comment, 4 KiB parameters) and never hold secrets, verifiers or ciphertext.
 - Graphs:
   - **bearer token:** `active` → `revoked` (revoke), `active` → `expired` (expire).
@@ -63,20 +63,24 @@ Each record type has its own event table (`bearer_token_events`, …) created by
 
 #### Collecting setup history
 
+#88 reads provisional `run` and `status` lines at boot. With `add-first-run-onboarding`, read the writer’s header (`run_id`, PID and start time), progress events and final `result` line. Preserve previously imported history and deduplicate by run ID. Keep the owner, regular file and size checks for both current and pending files.
+
 Scan `STATE/setup/progress.jsonl` and `STATE/setup/pending/` asynchronously at server start and periodically thereafter. Never block server readiness on the bootstrap lock. Read stable files under a nonblocking acquisition of that lock and retry later while setup holds it. Use the final result when present. Only classify an unfinished file as interrupted once the writer is confirmed gone, using its PID and start time to guard against PID reuse. Defer ambiguous cases. Import only bounded metadata. Commit the record and creation event together under a unique run ID, treating duplicate imports as success. Keep the current progress file for the app. Remove a pending file only after commit, retrying safely after crashes. The next start preserves the previous file before replacing it as specified by `add-first-run-onboarding`.
 
 ### 6. Control socket
 
 - `STATE/server/control.sock`, created `0600` in the `0700` directory, HTTP/1.1 over a Unix socket. Each connection's peer UID (`getpeereid`) must equal the owner's, or it is closed without a response.
-- Routes under `/control`: tokens (issue, list, revoke), trust tokens (issue, list, revoke), agent clients (add, list, remove), model providers (`add-model-providers`), policy drafts (`add-policy-drafts`), and `GET /control/events` for a record's history. Responses never carry secrets except a newly issued token, once.
+- Routes under `/control`: tokens (issue, list, revoke, and the local CLI credential `macus start` prepares), trust tokens (issue, list, revoke), the Docker engine record (read), agent clients (add, list, remove), model providers (`add-model-providers`), policy drafts (`add-policy-drafts`), and `GET /control/events` for a record's history. Responses never carry secrets except a newly issued token, once.
 - The gateway's TCP listener never routes `/control`. The app never opens the socket; it runs its bundled `macus` for owner actions.
 - When the server is not running, the CLI says so and how to start it. `macus start` issues the tokens it needs after the server is up.
 
 ### 7. Import
 
-On the first start with the store, inside one transaction: create the owner and system actors, import each bearer token (verifier, principal, scopes, expiry, revocation into the matching state, with a creation event `import` by `system:macus`), each trust token and the Docker state, and persist a receipt listing original filenames and SHA-256 digests. Commit the receipt, rows and events together, even for an empty import. A malformed file aborts the transaction and leaves the files untouched. A pristine store without a receipt can retry the import.
+**Existing stores.** Boot ensures the owner and system actors before calling the importer. #88 writes an `imported` marker in `store_info` with the imported rows and events. A marker without a receipt remains valid when no original input remains. If an original is present, stop and identify it. Without a recorded digest the server cannot safely resume cleanup. Never infer a receipt or repeat the import.
 
-Before serving, finish each recorded rename to `*.imported` without replacement. Accept a matching destination if the source is gone. Mark cleanup complete only after all destinations match. After a crash, resume from the committed receipt without reimporting rows or events. Stop with the affected filename and preserve both sides on mismatches, conflicting destinations, unexpected inputs or a populated store without a receipt. Once complete, any newly appearing legacy source is a conflict.
+**New imports.** Validate the owner-private regular files `bearer-tokens.json`, `trust-tokens.json`, `trust-token-redemptions.json` and `docker.json` when present. Refuse malformed files and existing rename targets before commit. Preserve token states, redemption certificates and Docker state. Verification rejects expired tokens immediately, and the expiry job records the transition as `system:macus`. Commit the marker, a receipt listing original filenames and SHA-256 digests, the rows and one `import` creation event per record by `system:macus` in one transaction, even for an empty import. A failed transaction leaves the files untouched. A pristine store with only migrations and actors may retry.
+
+**Recovery.** A pending receipt takes precedence over the marker. Before serving, verify each remaining source against its digest and finish its rename to `*.imported` without replacement. Accept an already renamed file only if its digest matches and the original is absent. Mark cleanup complete only after every destination matches. Refuse missing pairs, conflicting destinations, unexpected or changed sources and populated stores with neither marker nor receipt. Preserve the files and report the affected path. After completion refuse any new legacy input.
 
 ### 8. Verification on the request path
 
@@ -84,17 +88,17 @@ Bearer verification reads the token by verifier through the repo, with an in-mem
 
 ## Eventful requests
 
-- zacksiri/eventful#15: check the previous state in the update.
-- zacksiri/eventful#16: test and document SQLite.
-- zacksiri/eventful#12: return an `Ecto.Multi`, so a transition can commit with other writes.
-- zacksiri/eventful#17: README fixes.
+All four are resolved in eventful 3.4.0, which this change uses:
 
-None blocks this change: the lock covers #15, and Macus has no journal that must share a transaction.
+- zacksiri/eventful#15: every transition checks the previous state in its update.
+- zacksiri/eventful#16: SQLite is tested in CI and documented.
+- zacksiri/eventful#12: `Event.multi/3` returns an `Ecto.Multi`, so a transition can commit with other writes. Macus does not need it yet: it has no journal that must share a transaction.
+- zacksiri/eventful#17: README fixes and `mix eventful.gen.migration`.
 
 ## Risks
 
 - **The server must run for administration.** Mitigation: tokens are useless without the server; the CLI explains and `macus start` brings it up.
-- **Concurrent transitions.** Mitigation: the required `lock_version`; a stale transition fails with `state_changed` and the caller re-reads.
+- **Concurrent transitions.** Mitigation: eventful's previous-state check and the `lock_version`; a stale transition fails with `state_changed` and the caller re-reads.
 - **Database damage.** Mitigation: WAL, owner-only files, backups before migrations, and the imported JSON kept beside it.
 
 ## Migration

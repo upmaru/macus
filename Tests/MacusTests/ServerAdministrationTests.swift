@@ -5,14 +5,15 @@ import Testing
 
 @testable import Macus
 
-/// A private state directory (0700, under /private/tmp) and a private output directory.
+/// A private state directory (0700, under /private/tmp), a private output directory, and,
+/// unless `serving` is false, the server's control socket (`ControlServerFixture`).
 private struct AdminFixture {
   let state: URL
   let outputs: URL
+  let server: ControlServerFixture?
   var store: BearerTokenStore { BearerTokenStore(stateDirectory: state) }
-  var storeFile: URL { store.file }
 
-  init() throws {
+  init(serving: Bool = true) throws {
     let root = URL(fileURLWithPath: "/private/tmp/macus-admin-\(UUID().uuidString.prefix(8))")
     state = root.appendingPathComponent("state", isDirectory: true)
     outputs = root.appendingPathComponent("out", isDirectory: true)
@@ -20,27 +21,17 @@ private struct AdminFixture {
       try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
       guard chmod(directory.path, 0o700) == 0 else { throw RuntimeError(.io, "chmod failed") }
     }
+    server = serving ? try ControlServerFixture(state: state) : nil
   }
 
   func output(_ name: String) -> URL { outputs.appendingPathComponent(name) }
 
   func remove() {
+    server?.stop()
     try? FileManager.default.removeItem(at: state.deletingLastPathComponent())
   }
 
-  func document() throws -> [String: Any] {
-    try JSONSerialization.jsonObject(with: Data(contentsOf: storeFile)) as! [String: Any]
-  }
-
-  func records() throws -> [[String: Any]] { try document()["tokens"] as! [[String: Any]] }
-
-  func writeStore(_ object: Any, mode: mode_t = 0o600) throws {
-    try FileManager.default.createDirectory(
-      at: store.gatewayDirectory, withIntermediateDirectories: true)
-    _ = chmod(store.gatewayDirectory.path, 0o700)
-    try JSONSerialization.data(withJSONObject: object).write(to: storeFile)
-    _ = chmod(storeFile.path, mode)
-  }
+  var records: [[String: Any]] { server?.bearerTokens ?? [] }
 }
 
 private func mode(_ url: URL) -> mode_t {
@@ -61,55 +52,44 @@ private func sha256(_ text: String) -> String {
   SHA256.hash(data: Data(text.utf8)).map { String(format: "%02x", $0) }.joined()
 }
 
-private func validRecord(id: String, extra: [String: Any] = [:]) -> [String: Any] {
-  [
-    "id": id, "verifier": String(repeating: "a", count: 64), "principal": "other",
-    "scopes": ["runtime.read"], "created_at": "2026-01-01T00:00:00Z", "expires_at": NSNull(),
-    "revoked_at": NSNull(),
-  ].merging(extra) { _, new in new }
-}
-
-@Test func issuanceWritesOnlyTheTokenToANewPrivateFileAndStoresItsVerifier() throws {
+@Test func issuanceWritesOnlyTheTokenToANewPrivateFileAndTheServerKeepsItsVerifier() async throws {
   let fixture = try AdminFixture()
   defer { fixture.remove() }
-  let now = Date(timeIntervalSince1970: 1_800_000_000.75)
+  let now = Date()
   let output = fixture.output("laptop.token")
 
-  let summary = try fixture.store.issue(
+  let summary = try await fixture.store.issue(
     principal: "laptop", scopes: ["incus.read", "runtime.write"],
     expiresAt: now.addingTimeInterval(3_600), output: output, now: now)
 
   let (id, secret) = try token(at: output)
   #expect(id == summary.id && id.count == 16)
   #expect(secret.count == 43)
-  #expect(secret.utf8.allSatisfy { $0 == 45 || $0 == 95 || isalnum(Int32($0)) != 0 })
   #expect(mode(output) == 0o600)
-  #expect(mode(fixture.store.gatewayDirectory) == 0o700)
-  #expect(mode(fixture.storeFile) == 0o600)
+  #expect(summary.principal == "laptop" && summary.scopes == ["incus.read", "runtime.write"])
+  #expect(summary.expiresAt == GatewayDocument.timestamp(now.addingTimeInterval(3_600)))
 
-  let records = try fixture.records()
+  let records = fixture.records
   #expect(records.count == 1)
-  let record = records[0]
-  #expect(record["id"] as? String == id)
-  #expect(record["verifier"] as? String == sha256(secret))
-  #expect(record["principal"] as? String == "laptop")
-  #expect(record["scopes"] as? [String] == ["incus.read", "runtime.write"])
-  #expect(record["created_at"] as? String == "2027-01-15T08:00:00Z")
-  #expect(record["expires_at"] as? String == "2027-01-15T09:00:00Z")
-  #expect(record["revoked_at"] is NSNull)
-  #expect(try fixture.document()["schema_version"] as? Int == 1)
-  let stored = try String(contentsOf: fixture.storeFile, encoding: .utf8)
-  #expect(!stored.contains(secret))
+  #expect(records[0]["verifier"] as? String == sha256(secret))
+  // The request named the token's principal and scopes; no secret travelled to the server.
+  let requests = fixture.server!.requests()
+  #expect(requests.map(\.path) == ["/control/tokens"])
+  #expect(!String(decoding: requests[0].body, as: UTF8.self).contains(secret))
+  // Nothing besides the socket and the token file was created.
+  #expect(
+    try FileManager.default.contentsOfDirectory(atPath: fixture.store.gatewayDirectory.path)
+      == ["control.sock"])
 }
 
-@Test func nativeScopesAreIssuedOnlyWhenNamed() throws {
+@Test func nativeScopesAreIssuedOnlyWhenNamed() async throws {
   let fixture = try AdminFixture()
   defer { fixture.remove() }
-  let composite = try fixture.store.issue(
+  let composite = try await fixture.store.issue(
     principal: "agent", scopes: ["incus.read", "incus.write", "incus.exec", "incus.delete"],
     expiresAt: nil, output: fixture.output("composite"))
   #expect(!composite.scopes.contains { $0.hasPrefix("incus.native.") })
-  let native = try fixture.store.issue(
+  let native = try await fixture.store.issue(
     principal: "admin-agent", scopes: ["incus.read", "incus.native.read", "incus.native.admin"],
     expiresAt: nil, output: fixture.output("native"))
   #expect(native.scopes == ["incus.read", "incus.native.read", "incus.native.admin"])
@@ -119,7 +99,7 @@ private func validRecord(id: String, extra: [String: Any] = [:]) -> [String: Any
     ])
 }
 
-@Test func issuanceRefusesUnsupportedScopesPrincipalsAndExpiryWithoutWriting() throws {
+@Test func issuanceRefusesUnsupportedScopesPrincipalsAndExpiryBeforeAnyRequest() async throws {
   let fixture = try AdminFixture()
   defer { fixture.remove() }
   let now = Date()
@@ -132,27 +112,28 @@ private func validRecord(id: String, extra: [String: Any] = [:]) -> [String: Any
     ("", ["incus.read"], nil),
     ("has space", ["incus.read"], nil),
     ("-leading", ["incus.read"], nil),
+    (BearerTokenStore.localPrincipal, ["runtime.read"], nil),
     ("laptop", ["incus.read"], now.addingTimeInterval(-1)),
   ]
   for (principal, scopes, expiry) in cases {
-    #expect(throws: RuntimeError.self) {
-      try fixture.store.issue(
+    await #expect(throws: RuntimeError.self) {
+      try await fixture.store.issue(
         principal: principal, scopes: scopes, expiresAt: expiry, output: fixture.output("t"),
         now: now)
     }
   }
   #expect(!FileManager.default.fileExists(atPath: fixture.output("t").path))
-  #expect(!FileManager.default.fileExists(atPath: fixture.store.gatewayDirectory.path))
+  #expect(fixture.server!.requests().isEmpty)
 }
 
-@Test func issuanceNeverReplacesAFileOrWritesToAnUnsafeDirectory() throws {
+@Test func issuanceNeverReplacesAFileOrWritesToAnUnsafeDirectory() async throws {
   let fixture = try AdminFixture()
   defer { fixture.remove() }
   let existing = fixture.output("existing")
   try Data("keep me\n".utf8).write(to: existing)
 
-  #expect(throws: RuntimeError.self) {
-    try fixture.store.issue(
+  await #expect(throws: RuntimeError.self) {
+    try await fixture.store.issue(
       principal: "laptop", scopes: ["incus.read"], expiresAt: nil, output: existing)
   }
   #expect(try String(contentsOf: existing, encoding: .utf8) == "keep me\n")
@@ -162,8 +143,8 @@ private func validRecord(id: String, extra: [String: Any] = [:]) -> [String: Any
   try Data("target\n".utf8).write(to: target)
   let link = fixture.output("link")
   try FileManager.default.createSymbolicLink(at: link, withDestinationURL: target)
-  #expect(throws: RuntimeError.self) {
-    try fixture.store.issue(
+  await #expect(throws: RuntimeError.self) {
+    try await fixture.store.issue(
       principal: "laptop", scopes: ["incus.read"], expiresAt: nil, output: link)
   }
   #expect(try String(contentsOf: target, encoding: .utf8) == "target\n")
@@ -175,115 +156,65 @@ private func validRecord(id: String, extra: [String: Any] = [:]) -> [String: Any
   for output in [
     shared.appendingPathComponent("t"), fixture.outputs.appendingPathComponent("missing/t"),
   ] {
-    #expect(throws: RuntimeError.self) {
-      try fixture.store.issue(
+    await #expect(throws: RuntimeError.self) {
+      try await fixture.store.issue(
         principal: "laptop", scopes: ["incus.read"], expiresAt: nil, output: output)
     }
     #expect(!FileManager.default.fileExists(atPath: output.path))
   }
-  #expect((try? fixture.records()) == nil)
+  // Refused before any record was issued.
+  #expect(fixture.records.isEmpty)
 }
 
-@Test func issuanceAndRevocationPreserveOtherRecordsAndUnknownFields() throws {
+@Test func revocationIsIdempotentAndUnknownIDsAreNotFound() async throws {
   let fixture = try AdminFixture()
   defer { fixture.remove() }
-  let other = validRecord(id: "0123456789abcdef", extra: ["note": "kept"])
-  try fixture.writeStore(["schema_version": 1, "tokens": [other], "comment": "top-level kept"])
-
-  let issued = try fixture.store.issue(
+  let issued = try await fixture.store.issue(
     principal: "laptop", scopes: ["incus.read"], expiresAt: nil, output: fixture.output("t"))
-  var document = try fixture.document()
-  #expect(document["comment"] as? String == "top-level kept")
-  var records = document["tokens"] as! [[String: Any]]
-  #expect(records.count == 2)
-  #expect(NSDictionary(dictionary: records[0]).isEqual(to: other))
+  let first = try await fixture.store.revoke(id: issued.id)
+  #expect(!first.alreadyRevoked && first.record.revokedAt != nil)
+  let second = try await fixture.store.revoke(id: issued.id)
+  #expect(second.alreadyRevoked && second.record.revokedAt == first.record.revokedAt)
+  #expect(try await fixture.store.list().map(\.revokedAt) == [first.record.revokedAt])
 
-  let now = Date(timeIntervalSince1970: 1_900_000_000)
-  let revoked = try fixture.store.revoke(id: issued.id, now: now)
-  #expect(!revoked.alreadyRevoked)
-  #expect(revoked.record.revokedAt == "2030-03-17T17:46:40Z")
-
-  document = try fixture.document()
-  records = document["tokens"] as! [[String: Any]]
-  #expect(NSDictionary(dictionary: records[0]).isEqual(to: other))
-  #expect(records[1]["revoked_at"] as? String == "2030-03-17T17:46:40Z")
-  #expect(records[1]["verifier"] as? String == sha256(try token(at: fixture.output("t")).secret))
-
-  // Revoking again keeps the original time.
-  let again = try fixture.store.revoke(id: issued.id, now: now.addingTimeInterval(60))
-  #expect(again.alreadyRevoked)
-  #expect(again.record.revokedAt == "2030-03-17T17:46:40Z")
-
-  #expect(throws: RuntimeError(.notFound, "No bearer token has ID ffffffffffffffff")) {
-    try fixture.store.revoke(id: "ffffffffffffffff")
+  do {
+    _ = try await fixture.store.revoke(id: "ffffffffffffffff")
+    Issue.record("an unknown ID was revoked")
+  } catch let error as RuntimeError {
+    #expect(error.code == .notFound && error.message == "No bearer token has ID ffffffffffffffff")
   }
-  #expect(throws: RuntimeError.self) { try fixture.store.revoke(id: "../../etc") }
+  await #expect(throws: RuntimeError.self) { try await fixture.store.revoke(id: "../x") }
 }
 
-@Test func unsafeOrMalformedStoresArePreservedAndRefused() throws {
-  let fixture = try AdminFixture()
+@Test func withoutARunningServerTokenCommandsSayHowToStartItAndChangeNothing() async throws {
+  let fixture = try AdminFixture(serving: false)
   defer { fixture.remove() }
-  let good = validRecord(id: "0123456789abcdef")
-  let cases: [(Any, mode_t)] = [
-    (["schema_version": 1, "tokens": [good]], 0o644),
-    (["schema_version": 2, "tokens": [good]], 0o600),
-    (["schema_version": 1, "tokens": [good, good]], 0o600),
-    (["schema_version": 1, "tokens": [validRecord(id: "XYZ")]], 0o600),
-    (
-      [
-        "schema_version": 1,
-        "tokens": [validRecord(id: "0123456789abcdef", extra: ["expires_at": "soon"])],
-      ], 0o600
-    ),
-    (["schema_version": 1, "tokens": [good, "not a record"]], 0o600),
-  ]
-  for (index, (object, fileMode)) in cases.enumerated() {
-    try? FileManager.default.removeItem(at: fixture.storeFile)
-    try fixture.writeStore(object, mode: fileMode)
-    let before = try Data(contentsOf: fixture.storeFile)
-    let output = fixture.output("t\(index)")
-    #expect(throws: RuntimeError.self) {
-      try fixture.store.issue(
-        principal: "laptop", scopes: ["incus.read"], expiresAt: nil, output: output)
+  for attempt in [
+    { _ = try await fixture.store.list() },
+    {
+      _ = try await fixture.store.issue(
+        principal: "laptop", scopes: ["incus.read"], expiresAt: nil, output: fixture.output("t"))
+    },
+    { _ = try await fixture.store.revoke(id: "0123456789abcdef") },
+    { _ = try await fixture.store.prepareLocalCredential() },
+  ] as [@Sendable () async throws -> Void] {
+    do {
+      try await attempt()
+      Issue.record("a token command succeeded without a server")
+    } catch let error as RuntimeError {
+      #expect(error.code == .unavailable)
+      #expect(error.message.contains("The Macus server is not running"))
+      #expect(error.message.contains("macus start"))
     }
-    #expect(throws: RuntimeError.self) { try fixture.store.revoke(id: "0123456789abcdef") }
-    #expect(throws: RuntimeError.self) { try fixture.store.list() }
-    #expect(try Data(contentsOf: fixture.storeFile) == before)
-    #expect(!FileManager.default.fileExists(atPath: output.path))
   }
-
-  // A symbolic link in place of the store, and a gateway directory others can read.
-  try FileManager.default.removeItem(at: fixture.storeFile)
-  let real = fixture.state.appendingPathComponent("real.json")
-  try JSONSerialization.data(withJSONObject: ["schema_version": 1, "tokens": [good]]).write(
-    to: real)
-  _ = chmod(real.path, 0o600)
-  try FileManager.default.createSymbolicLink(at: fixture.storeFile, withDestinationURL: real)
-  #expect(throws: RuntimeError.self) { try fixture.store.list() }
-  try FileManager.default.removeItem(at: fixture.storeFile)
-  _ = chmod(fixture.store.gatewayDirectory.path, 0o755)
-  #expect(throws: RuntimeError.self) {
-    try fixture.store.issue(
-      principal: "laptop", scopes: ["incus.read"], expiresAt: nil, output: fixture.output("x"))
-  }
-  #expect(!FileManager.default.fileExists(atPath: fixture.storeFile.path))
-}
-
-@Test func listingCreatesNothingAndAMissingStateDirectoryIsNeverCreated() throws {
-  let fixture = try AdminFixture()
-  defer { fixture.remove() }
-  #expect(try fixture.store.list().isEmpty)
+  #expect(!FileManager.default.fileExists(atPath: fixture.output("t").path))
   #expect(!FileManager.default.fileExists(atPath: fixture.store.gatewayDirectory.path))
 
-  let missing = BearerTokenStore(
-    stateDirectory: fixture.state.appendingPathComponent("absent", isDirectory: true))
-  #expect(throws: RuntimeError.self) { try missing.list() }
-  #expect(throws: RuntimeError.self) {
-    try missing.issue(
-      principal: "laptop", scopes: ["incus.read"], expiresAt: nil, output: fixture.output("t"))
-  }
-  #expect(!FileManager.default.fileExists(atPath: missing.stateDirectory.path))
-  #expect(!FileManager.default.fileExists(atPath: fixture.output("t").path))
+  let result = try await runMacus([
+    "--state-dir", fixture.state.path, "server", "token", "list",
+  ])
+  #expect(result.status == 1)
+  #expect(result.stderr.contains("The Macus server is not running"))
 }
 
 @Test func concurrentIssuanceKeepsEveryRecord() async throws {
@@ -294,14 +225,16 @@ private func validRecord(id: String, extra: [String: Any] = [:]) -> [String: Any
   try await withThrowingTaskGroup(of: String.self) { group in
     for output in outputs {
       group.addTask {
-        try store.issue(principal: "ci", scopes: ["incus.read"], expiresAt: nil, output: output).id
+        try await store.issue(
+          principal: "ci", scopes: ["incus.read"], expiresAt: nil, output: output
+        ).id
       }
     }
     var ids = Set<String>()
     for try await id in group { ids.insert(id) }
     #expect(ids.count == outputs.count)
   }
-  let records = try fixture.records()
+  let records = fixture.records
   #expect(records.count == outputs.count)
   for output in outputs {
     let (id, secret) = try token(at: output)
@@ -310,10 +243,37 @@ private func validRecord(id: String, extra: [String: Any] = [:]) -> [String: Any
   }
 }
 
+@Test func theLocalCLICredentialIsKeptWhileCurrentAndReplacedOtherwise() async throws {
+  let fixture = try AdminFixture()
+  defer { fixture.remove() }
+  let store = fixture.store
+  #expect(try await store.prepareLocalCredential() == true)
+  #expect(mode(store.localCredentialFile) == 0o600)
+  let first = try String(contentsOf: store.localCredentialFile, encoding: .utf8)
+  #expect(try await store.prepareLocalCredential() == false)
+  #expect(try String(contentsOf: store.localCredentialFile, encoding: .utf8) == first)
+
+  // A revoked or missing file is replaced; the server revokes the earlier record.
+  let id = first.split(separator: ".")[1]
+  _ = try await store.revoke(id: String(id))
+  #expect(try await store.prepareLocalCredential() == true)
+  unlink(store.localCredentialFile.path)
+  #expect(try await store.prepareLocalCredential() == true)
+  let local = fixture.records.filter {
+    $0["principal"] as? String == BearerTokenStore.localPrincipal
+  }
+  #expect(local.count == 3)
+  #expect(local.filter { $0["state"] as? String == "active" }.count == 1)
+  let leftovers = try FileManager.default.contentsOfDirectory(
+    atPath: store.gatewayDirectory.path
+  ).filter { $0.hasSuffix(".tmp") }
+  #expect(leftovers.isEmpty)
+}
+
 @Test func serverTokenCommandsNeverPrintSecretsOrTouchTheRuntime() async throws {
   let fixture = try AdminFixture()
   defer { fixture.remove() }
-  // A live control socket and runtime disks in the same state directory.
+  // A live runtime control socket and runtime disks in the same state directory.
   let runtime = try ScriptedSocket(name: "runtime.sock", directory: fixture.state) { _, _, _ in
     mustJSON(200, statusObject(state: "ready", incus: "/tmp/incus.sock"))
   }
@@ -424,7 +384,7 @@ private func validRecord(id: String, extra: [String: Any] = [:]) -> [String: Any
     #expect(result.stdout.isEmpty)
   }
   #expect(!FileManager.default.fileExists(atPath: output))
-  #expect(!FileManager.default.fileExists(atPath: fixture.store.gatewayDirectory.path))
+  #expect(fixture.server!.requests().isEmpty)
 
   let help = try await runMacus(["--help"])
   for text in ["server token issue", "--principal", "--scope", "--output", "server token revoke"] {

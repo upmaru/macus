@@ -91,7 +91,7 @@ struct DockerContextClient: Sendable {
     try GatewayDocument.writeExclusive(
       try await enrollment.certificate(endpoint, timeout: tools.limit(timeout)), to: stage.ca)
     let credential = try await stage.generate(runner: tools.runner) { try tools.limit(timeout) }
-    let issued = try trustTokens.issueBound(
+    let issued = try await trustTokens.issueBound(
       name: "docker-context", addresses: [String(address.dropFirst("tcp://".count))],
       serverFingerprint: endpoint.fingerprint, clientFingerprint: credential.fingerprint,
       expiresAt: Date().addingTimeInterval(TimeInterval(IncusClientService.enrollmentLifetime)),
@@ -101,7 +101,7 @@ struct DockerContextClient: Sendable {
         endpoint, token: issued.token, credential: credential.identity,
         timeout: tools.limit(timeout))
     } catch {
-      _ = try? trustTokens.revoke(id: issued.summary.id)
+      _ = try? await trustTokens.revoke(id: issued.summary.id)
       throw error
     }
 

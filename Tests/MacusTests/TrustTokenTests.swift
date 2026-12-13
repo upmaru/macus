@@ -29,6 +29,7 @@ private struct TrustFixture {
   let state: URL
   let outputs: URL
   let certificate: URL
+  let server: ControlServerFixture
   var store: TrustTokenStore { TrustTokenStore(stateDirectory: state) }
   var gatewayDirectory: URL { state.appendingPathComponent("server", isDirectory: true) }
 
@@ -43,33 +44,23 @@ private struct TrustFixture {
     certificate = outputs.appendingPathComponent("gateway.crt")
     try Data(gatewayPEM.utf8).write(to: certificate)
     _ = chmod(certificate.path, 0o644)
+    server = try ControlServerFixture(state: state)
   }
 
   func output(_ name: String) -> URL { outputs.appendingPathComponent(name) }
-  func remove() { try? FileManager.default.removeItem(at: root) }
-
-  func records() throws -> [[String: Any]] {
-    let object = try JSONSerialization.jsonObject(with: Data(contentsOf: store.file))
-    return (object as! [String: Any])["tokens"] as! [[String: Any]]
+  func remove() {
+    server.stop()
+    try? FileManager.default.removeItem(at: root)
   }
 
-  /// Writes a redemption record as the Macus server does (`Macus.Proxy.Enrollment`).
-  func redeem(_ id: String, fingerprint: String) throws {
-    let object: [String: Any] = [
-      "schema_version": 1,
-      "redemptions": [
-        ["id": id, "redeemed_at": "2026-11-17T10:00:00Z", "fingerprint": fingerprint]
-      ],
-    ]
-    try JSONSerialization.data(withJSONObject: object).write(to: store.redemptionFile)
-    _ = chmod(store.redemptionFile.path, 0o600)
-  }
+  /// The server's records, with their verifiers.
+  var records: [[String: Any]] { server.trustTokens }
 
   func issue(
     _ name: String = "laptop", addresses: [String] = ["macus.example.net:8443"],
     lifetime: TimeInterval = 3_600, output: String = "laptop.trust-token", now: Date = Date()
-  ) throws -> TrustTokenSummary {
-    try store.issue(
+  ) async throws -> TrustTokenSummary {
+    try await store.issue(
       name: name, addresses: addresses, serverCertificate: certificate,
       expiresAt: now.addingTimeInterval(lifetime), output: self.output(output), now: now)
   }
@@ -92,13 +83,13 @@ private func hex256(_ text: String) -> String {
   SHA256.hash(data: Data(text.utf8)).map { String(format: "%02x", $0) }.joined()
 }
 
-@Test func trustTokenIssuanceWritesANativeTokenAndStoresOnlyItsVerifier() throws {
+@Test func trustTokenIssuanceWritesTheServersNativeTokenAndSendsNoSecret() async throws {
   let fixture = try TrustFixture()
   defer { fixture.remove() }
-  let now = Date(timeIntervalSince1970: 1_800_000_000.5)
+  let now = Date()
   let output = fixture.output("laptop.trust-token")
 
-  let summary = try fixture.issue(
+  let summary = try await fixture.issue(
     addresses: ["macus.example.net:8443", "[2001:db8::7]:8443"], lifetime: 7_200, now: now)
 
   // The exact shape `incus remote add NAME TOKEN` decodes (api.CertificateAddToken).
@@ -107,164 +98,143 @@ private func hex256(_ text: String) -> String {
   #expect(token["client_name"] as? String == "laptop")
   #expect(token["fingerprint"] as? String == gatewayFingerprint)
   #expect(token["addresses"] as? [String] == ["macus.example.net:8443", "[2001:db8::7]:8443"])
-  #expect(token["expires_at"] as? String == "2027-01-15T10:00:00Z")
+  #expect(
+    token["expires_at"] as? String == GatewayDocument.timestamp(now.addingTimeInterval(7_200)))
   let secret = try #require(token["secret"] as? String)
-  #expect(secret.count == 64 && GatewayDocument.isHex64(secret))
   #expect(fileMode(output) == 0o600)
 
-  let records = try fixture.records()
+  let records = fixture.records
   #expect(records.count == 1)
   #expect(records[0]["id"] as? String == summary.id)
   #expect(records[0]["verifier"] as? String == hex256(secret))
-  #expect(records[0]["name"] as? String == "laptop")
-  #expect(records[0]["created_at"] as? String == "2027-01-15T08:00:00Z")
-  #expect(records[0]["expires_at"] as? String == "2027-01-15T10:00:00Z")
-  #expect(records[0]["revoked_at"] is NSNull)
-  #expect(fileMode(fixture.store.file) == 0o600)
-  #expect(fileMode(fixture.gatewayDirectory) == 0o700)
-  let stored = try String(contentsOf: fixture.store.file, encoding: .utf8)
-  #expect(!stored.contains(secret))
-  #expect(summary.redeemedAt == nil && summary.revokedAt == nil)
-  // Issuance never writes gateway trust or redemptions.
-  #expect(!FileManager.default.fileExists(atPath: fixture.store.redemptionFile.path))
+  #expect(records[0]["scope"] as? String == "incus")
+  #expect(summary.redeemedAt == nil && summary.revokedAt == nil && summary.scope == .incus)
+  // The request named the gateway certificate's fingerprint; the secret came only back.
+  let requests = fixture.server.requests()
+  #expect(requests.map(\.path) == ["/control/trust-tokens"])
+  let body = try jsonObject(requests[0].body)
+  #expect(body["server_fingerprint"] as? String == gatewayFingerprint)
+  #expect(!String(decoding: requests[0].body, as: UTF8.self).contains(secret))
+  // Issuance never writes gateway trust.
   #expect(
     !FileManager.default.fileExists(
       atPath: fixture.gatewayDirectory.appendingPathComponent("trusted-certificates.json").path))
 }
 
-@Test func trustTokenRefusalsWriteNothing() throws {
+@Test func trustTokenRefusalsSendNothing() async throws {
   let fixture = try TrustFixture()
   defer { fixture.remove() }
   let manyAddresses = (1...9).map { "host\($0).example.net:8443" }
-  let attempts: [() throws -> TrustTokenSummary] = [
-    { try fixture.issue("") },
-    { try fixture.issue("-laptop") },
-    { try fixture.issue("lap top") },
-    { try fixture.issue(addresses: []) },
-    { try fixture.issue(addresses: manyAddresses) },
-    { try fixture.issue(addresses: ["a.example.net:8443", "a.example.net:8443"]) },
-    { try fixture.issue(addresses: ["https://macus.example.net:8443"]) },
-    { try fixture.issue(addresses: ["macus.example.net"]) },
-    { try fixture.issue(addresses: ["macus.example.net:0"]) },
-    { try fixture.issue(addresses: ["macus.example.net:65536"]) },
-    { try fixture.issue(addresses: ["2001:db8::7:8443x"]) },
-    { try fixture.issue(addresses: ["[zz::1]:8443"]) },
-    { try fixture.issue(addresses: ["macus example:8443"]) },
-    { try fixture.issue(lifetime: 59) },
-    { try fixture.issue(lifetime: 30 * 86_400 + 1) },
-    { try fixture.issue(lifetime: -60) },
+  let attempts: [@Sendable () async throws -> TrustTokenSummary] = [
+    { try await fixture.issue("") },
+    { try await fixture.issue("-laptop") },
+    { try await fixture.issue("lap top") },
+    { try await fixture.issue(addresses: []) },
+    { try await fixture.issue(addresses: manyAddresses) },
+    { try await fixture.issue(addresses: ["a.example.net:8443", "a.example.net:8443"]) },
+    { try await fixture.issue(addresses: ["https://macus.example.net:8443"]) },
+    { try await fixture.issue(addresses: ["macus.example.net"]) },
+    { try await fixture.issue(addresses: ["macus.example.net:0"]) },
+    { try await fixture.issue(addresses: ["macus.example.net:65536"]) },
+    { try await fixture.issue(addresses: ["2001:db8::7:8443x"]) },
+    { try await fixture.issue(addresses: ["[zz::1]:8443"]) },
+    { try await fixture.issue(addresses: ["macus example:8443"]) },
+    { try await fixture.issue(lifetime: 59) },
+    { try await fixture.issue(lifetime: 30 * 86_400 + 1) },
+    { try await fixture.issue(lifetime: -60) },
   ]
   for attempt in attempts {
-    #expect(throws: RuntimeError.self) { _ = try attempt() }
+    await #expect(throws: RuntimeError.self) { _ = try await attempt() }
   }
-  #expect(!FileManager.default.fileExists(atPath: fixture.gatewayDirectory.path))
+  #expect(fixture.server.requests().isEmpty)
   #expect(!FileManager.default.fileExists(atPath: fixture.output("laptop.trust-token").path))
   #expect(GatewayDocument.date(nil) == nil)
   #expect(TrustTokenStore.isAddress("127.0.0.1:8443"))
   #expect(TrustTokenStore.isAddress("[::1]:8443"))
 }
 
-@Test func trustTokenIssuanceRequiresTheGatewayCertificate() throws {
+@Test func trustTokenIssuanceRequiresTheGatewayCertificate() async throws {
   let fixture = try TrustFixture()
   defer { fixture.remove() }
   let certificate = fixture.certificate
 
-  func refused(_ contents: String, mode: mode_t = 0o644) throws {
+  func refused(_ contents: String, mode: mode_t = 0o644) async throws {
     try? FileManager.default.removeItem(at: certificate)
     try Data(contents.utf8).write(to: certificate)
     _ = chmod(certificate.path, mode)
-    #expect(throws: RuntimeError.self) { _ = try fixture.issue() }
+    await #expect(throws: RuntimeError.self) { _ = try await fixture.issue() }
   }
 
-  try refused("not a certificate")
-  try refused(gatewayPEM + gatewayPEM)
-  try refused(gatewayPEM.replacingOccurrences(of: "MIIBlzCC", with: "MIIBlzCD"))
-  try refused(gatewayPEM, mode: 0o666)
+  try await refused("not a certificate")
+  try await refused(gatewayPEM + gatewayPEM)
+  try await refused(gatewayPEM.replacingOccurrences(of: "MIIBlzCC", with: "MIIBlzCD"))
+  try await refused(gatewayPEM, mode: 0o666)
 
   try? FileManager.default.removeItem(at: certificate)
   let real = fixture.output("real.crt")
   try Data(gatewayPEM.utf8).write(to: real)
   try FileManager.default.createSymbolicLink(at: certificate, withDestinationURL: real)
-  #expect(throws: RuntimeError.self) { _ = try fixture.issue() }
+  await #expect(throws: RuntimeError.self) { _ = try await fixture.issue() }
 
   try FileManager.default.removeItem(at: certificate)
-  #expect(throws: RuntimeError.self) { _ = try fixture.issue() }
-  #expect(!FileManager.default.fileExists(atPath: fixture.gatewayDirectory.path))
+  await #expect(throws: RuntimeError.self) { _ = try await fixture.issue() }
+  #expect(fixture.server.requests().isEmpty)
 
   try Data(gatewayPEM.utf8).write(to: certificate)
   _ = chmod(certificate.path, 0o644)
   #expect(try TrustTokenStore.certificateFingerprint(certificate) == gatewayFingerprint)
 }
 
-@Test func trustTokensListRedemptionsAndRevokeWithoutTouchingOtherRecords() throws {
+@Test func trustTokensListRedemptionsAndRevokeOnlyIssuedTokens() async throws {
   let fixture = try TrustFixture()
   defer { fixture.remove() }
-  #expect(try fixture.store.list().isEmpty)
-  #expect(!FileManager.default.fileExists(atPath: fixture.gatewayDirectory.path))
+  #expect(try await fixture.store.list().isEmpty)
 
-  let laptop = try fixture.issue("laptop", output: "laptop")
-  let phone = try fixture.issue("phone", output: "phone")
-  #expect(throws: RuntimeError.self) { _ = try fixture.issue("again", output: "phone") }
+  let laptop = try await fixture.issue("laptop", output: "laptop")
+  let phone = try await fixture.issue("phone", output: "phone")
+  // An existing output file is never replaced, and nothing is issued for it.
+  await #expect(throws: RuntimeError.self) { _ = try await fixture.issue("again", output: "phone") }
+  #expect(fixture.records.count == 2)
+  fixture.server.redeemTrustToken(id: laptop.id, by: String(repeating: "b", count: 64))
 
-  // Unknown fields survive revocation.
-  var records = try fixture.records()
-  records[1]["note"] = "kept"
-  try JSONSerialization.data(withJSONObject: ["schema_version": 1, "tokens": records])
-    .write(to: fixture.store.file)
-  try fixture.redeem(laptop.id, fingerprint: String(repeating: "b", count: 64))
-
-  let listed = try fixture.store.list()
+  let listed = try await fixture.store.list()
   #expect(listed.map(\.id) == [laptop.id, phone.id])
-  #expect(listed[0].redeemedAt == "2026-11-17T10:00:00Z")
+  #expect(listed[0].redeemedAt != nil)
   #expect(listed[0].redeemedBy == String(repeating: "b", count: 64))
   #expect(listed[1].redeemedAt == nil)
 
-  let revoked = try fixture.store.revoke(id: phone.id)
+  let revoked = try await fixture.store.revoke(id: phone.id)
   #expect(!revoked.alreadyRevoked)
   let first = try #require(revoked.record.revokedAt)
-  let again = try fixture.store.revoke(id: phone.id, now: Date().addingTimeInterval(60))
+  let again = try await fixture.store.revoke(id: phone.id)
   #expect(again.alreadyRevoked && again.record.revokedAt == first)
-  let redeemed = try fixture.store.revoke(id: laptop.id)
-  #expect(redeemed.record.redeemedAt != nil)
 
-  records = try fixture.records()
-  #expect(records[1]["note"] as? String == "kept")
-  #expect(records[1]["revoked_at"] as? String == first)
-  #expect(throws: RuntimeError.self) { _ = try fixture.store.revoke(id: "ffffffffffffffff") }
-  #expect(throws: RuntimeError.self) { _ = try fixture.store.revoke(id: "nope") }
+  // A redeemed token cannot be revoked; its certificate is removed through Incus.
+  do {
+    _ = try await fixture.store.revoke(id: laptop.id)
+    Issue.record("a redeemed token was revoked")
+  } catch let error as RuntimeError {
+    #expect(error.code == .conflict)
+    #expect(error.message.contains("incus config trust remove"))
+  }
+  await #expect(throws: RuntimeError.self) {
+    _ = try await fixture.store.revoke(id: "ffffffffffffffff")
+  }
+  await #expect(throws: RuntimeError.self) { _ = try await fixture.store.revoke(id: "nope") }
 }
 
-@Test func unsafeOrRestrictedTrustTokenStoresArePreservedAndRefused() throws {
+@Test func withoutARunningServerTrustTokenCommandsChangeNothing() async throws {
   let fixture = try TrustFixture()
   defer { fixture.remove() }
-  let issued = try fixture.issue(output: "first")
-  var records = try fixture.records()
-
-  for (key, value) in [("restricted", true as Any), ("projects", ["default"] as Any)] {
-    var changed = records
-    changed[0][key] = value
-    let bytes = try JSONSerialization.data(withJSONObject: ["schema_version": 1, "tokens": changed])
-    try bytes.write(to: fixture.store.file)
-    #expect(throws: RuntimeError.self) { _ = try fixture.store.list() }
-    #expect(throws: RuntimeError.self) { _ = try fixture.issue(output: "\(key)") }
-    #expect(throws: RuntimeError.self) { _ = try fixture.store.revoke(id: issued.id) }
-    #expect(try Data(contentsOf: fixture.store.file) == bytes)
-    #expect(!FileManager.default.fileExists(atPath: fixture.output(key).path))
+  fixture.server.stop()
+  do {
+    _ = try await fixture.issue()
+    Issue.record("a trust token was issued without a server")
+  } catch let error as RuntimeError {
+    #expect(error.code == .unavailable && error.message.contains("not running"))
   }
-
-  records[0]["restricted"] = false
-  records[0]["projects"] = [String]()
-  try JSONSerialization.data(withJSONObject: ["schema_version": 1, "tokens": records])
-    .write(to: fixture.store.file)
-  _ = chmod(fixture.store.file.path, 0o644)
-  #expect(throws: RuntimeError.self) { _ = try fixture.store.list() }
-  _ = chmod(fixture.store.file.path, 0o600)
-  #expect(try fixture.store.list().count == 1)
-
-  try Data("{\"schema_version\":1,\"redemptions\":[{\"id\":\"bad\"}]}".utf8)
-    .write(to: fixture.store.redemptionFile)
-  _ = chmod(fixture.store.redemptionFile.path, 0o600)
-  #expect(throws: RuntimeError.self) { _ = try fixture.store.list() }
+  #expect(!FileManager.default.fileExists(atPath: fixture.output("laptop.trust-token").path))
+  await #expect(throws: RuntimeError.self) { _ = try await fixture.store.list() }
 }
 
 @Test func serverTrustTokenCommandsNeverPrintTokens() async throws {
@@ -280,7 +250,7 @@ private func hex256(_ text: String) -> String {
   ])
   #expect(human.status == 0, "\(human.stderr)")
   let humanToken = try nativeToken(at: fixture.output("human"))
-  let humanRecord = try fixture.records()[0]
+  let humanRecord = fixture.records[0]
   let humanID = try #require(humanRecord["id"] as? String)
   #expect(human.stdout.contains("Trust token issued"))
   #expect(human.stdout.contains("server trust token revoke \(humanID)"))
@@ -320,9 +290,10 @@ private func hex256(_ text: String) -> String {
   #expect(tokens.map { $0["name"] as? String } == ["laptop", "phone"])
   #expect(tokens.allSatisfy { $0["verifier"] == nil })
 
-  try fixture.redeem(humanID, fingerprint: String(repeating: "c", count: 64))
+  fixture.server.redeemTrustToken(id: humanID, by: String(repeating: "c", count: 64))
   let humanList = try await runMacus(["--state-dir", state, "server", "trust", "token", "list"])
-  #expect(humanList.stdout.contains("Redeemed 2026-11-17T10:00:00Z"))
+  #expect(humanList.stdout.contains("Redeemed "))
+  #expect(humanList.stdout.contains("by " + String(repeating: "c", count: 64)))
   #expect(humanList.stdout.contains("Active until"))
 
   let revoke = try await runMacus([
@@ -385,7 +356,7 @@ private func hex256(_ text: String) -> String {
     #expect(result.stdout.isEmpty)
   }
   #expect(!FileManager.default.fileExists(atPath: output))
-  #expect(!FileManager.default.fileExists(atPath: fixture.gatewayDirectory.path))
+  #expect(fixture.server.requests().isEmpty)
 
   let help = try await runMacus(["--help"])
   for text in ["server trust token issue", "--address", "--server-certificate", "--name"] {
@@ -393,28 +364,12 @@ private func hex256(_ text: String) -> String {
   }
 }
 
-@Test func nativeTokenEncodingMatchesTheServerDecoder() throws {
-  // server/test/macus/proxy/enrollment_test.exs decodes the same fields.
-  let token = try TrustTokenStore.nativeToken(
-    name: "user@host", fingerprint: gatewayFingerprint, addresses: ["10.98.30.229:8443"],
-    secret: String(repeating: "ab", count: 32), expiresAt: "2026-11-17T12:00:00Z")
-  let object =
-    try JSONSerialization.jsonObject(with: try #require(Data(base64Encoded: token)))
-    as! [String: Any]
-  #expect(object["client_name"] as? String == "user@host")
-  #expect(object["fingerprint"] as? String == gatewayFingerprint)
-  #expect(object["addresses"] as? [String] == ["10.98.30.229:8443"])
-  #expect(object["secret"] as? String == String(repeating: "ab", count: 32))
-  #expect(object["expires_at"] as? String == "2026-11-17T12:00:00Z")
-  #expect(!token.contains("\n") && !token.contains("-") && !token.contains("_"))
-}
-
-@Test func boundTokensCarryTheClientFingerprintAndAreNeverWritten() throws {
+@Test func boundTokensCarryTheClientFingerprintAndAreNeverWritten() async throws {
   let fixture = try TrustFixture()
   defer { fixture.remove() }
   let client = String(repeating: "c", count: 64)
-  let now = Date(timeIntervalSince1970: 1_800_000_000)
-  let issued = try fixture.store.issueBound(
+  let now = Date()
+  let issued = try await fixture.store.issueBound(
     name: "incus-remote-macus", addresses: ["127.0.0.1:8443"],
     serverFingerprint: gatewayFingerprint, clientFingerprint: client,
     expiresAt: now.addingTimeInterval(300), now: now)
@@ -426,97 +381,65 @@ private func hex256(_ text: String) -> String {
   #expect(token["addresses"] as? [String] == ["127.0.0.1:8443"])
   let secret = try #require(token["secret"] as? String)
 
-  let records = try fixture.records()
+  let records = fixture.records
   #expect(records.count == 1)
   #expect(records[0]["id"] as? String == issued.summary.id)
   #expect(records[0]["client_fingerprint"] as? String == client)
   #expect(records[0]["verifier"] as? String == hex256(secret))
-  #expect(!(try String(contentsOf: fixture.store.file, encoding: .utf8)).contains(secret))
   #expect(
     try FileManager.default.contentsOfDirectory(atPath: fixture.outputs.path) == ["gateway.crt"])
   // Listing and revocation treat it like any other token.
-  #expect(try fixture.store.list().map(\.id) == [issued.summary.id])
-  #expect(try fixture.store.revoke(id: issued.summary.id).alreadyRevoked == false)
+  #expect(try await fixture.store.list().map(\.id) == [issued.summary.id])
+  #expect(try await fixture.store.revoke(id: issued.summary.id).alreadyRevoked == false)
 
-  #expect(throws: RuntimeError.self) {
-    try fixture.store.issueBound(
+  await #expect(throws: RuntimeError.self) {
+    try await fixture.store.issueBound(
       name: "incus-remote-macus", addresses: ["127.0.0.1:8443"],
       serverFingerprint: gatewayFingerprint, clientFingerprint: "LAPTOP",
       expiresAt: now.addingTimeInterval(300), now: now)
   }
-  #expect(try fixture.records().count == 1)
+  #expect(fixture.records.count == 1)
 }
 
-@Test func aMalformedBoundFingerprintMakesTheStoreUnusable() throws {
-  let fixture = try TrustFixture()
-  defer { fixture.remove() }
-  let summary = try fixture.issue()
-  var records = try fixture.records()
-  records[0]["client_fingerprint"] = "LAPTOP"
-  try JSONSerialization.data(withJSONObject: ["schema_version": 1, "tokens": records])
-    .write(to: fixture.store.file)
-  #expect(throws: RuntimeError.self) { try fixture.store.list() }
-  #expect(throws: RuntimeError.self) { try fixture.store.revoke(id: summary.id) }
-}
-
-@Test func dockerTokensAreBoundAndCarryTheirScope() throws {
+@Test func dockerTokensAreBoundAndCarryTheirScope() async throws {
   let fixture = try TrustFixture()
   defer { fixture.remove() }
   let client = String(repeating: "d", count: 64)
-  let now = Date(timeIntervalSince1970: 1_800_000_000)
-  let incus = try fixture.issue()
-  let docker = try fixture.store.issueBound(
+  let now = Date()
+  let incus = try await fixture.issue()
+  let docker = try await fixture.store.issueBound(
     name: "macus-docker", addresses: ["127.0.0.1:8443"],
     serverFingerprint: gatewayFingerprint, clientFingerprint: client,
     expiresAt: now.addingTimeInterval(300), scope: .docker, now: now)
 
   #expect(docker.summary.scope == .docker)
   #expect(docker.summary.jsonObject["scope"] as? String == "docker")
-  // The native token is the same shape: the scope lives only in the owner's record.
+  // The native token is the same shape: the scope lives only in the server's record.
   let token =
     try JSONSerialization.jsonObject(with: try #require(Data(base64Encoded: docker.token)))
     as! [String: Any]
   #expect(Set(token.keys) == ["client_name", "fingerprint", "addresses", "secret", "expires_at"])
 
-  let records = try fixture.records()
-  #expect(records[0]["scopes"] == nil)
-  #expect(records[1]["scopes"] as? [String] == ["docker"])
+  let records = fixture.records
+  #expect(records.map { $0["scope"] as? String } == ["incus", "docker"])
   #expect(records[1]["client_fingerprint"] as? String == client)
-  #expect(try fixture.store.list().map(\.scope) == [.incus, .docker])
-  #expect(try fixture.store.list().map(\.id) == [incus.id, docker.summary.id])
+  #expect(try await fixture.store.list().map(\.scope) == [.incus, .docker])
+  #expect(try await fixture.store.list().map(\.id) == [incus.id, docker.summary.id])
 }
 
-@Test func unboundOrUnknownTokenScopesMakeTheStoreUnusable() throws {
-  for (scopes, bound) in [
-    (["docker"] as Any, false), (["docker", "incus"] as Any, true), ([] as [String] as Any, true),
-    (["admin"] as Any, true), ("docker" as Any, true),
-  ] {
-    let fixture = try TrustFixture()
-    defer { fixture.remove() }
-    let summary = try fixture.issue()
-    var records = try fixture.records()
-    records[0]["scopes"] = scopes
-    if bound { records[0]["client_fingerprint"] = String(repeating: "e", count: 64) }
-    try JSONSerialization.data(withJSONObject: ["schema_version": 1, "tokens": records])
-      .write(to: fixture.store.file)
-    #expect(throws: RuntimeError.self) { try fixture.store.list() }
-    #expect(throws: RuntimeError.self) { try fixture.store.revoke(id: summary.id) }
-  }
-}
-
-@Test func publicBoundTokensAlwaysCarryTheIncusScope() throws {
+@Test func publicBoundTokensAlwaysCarryTheIncusScope() async throws {
   let fixture = try TrustFixture()
   defer { fixture.remove() }
-  let now = Date(timeIntervalSince1970: 1_800_000_000)
-  let issued = try fixture.store.issueBound(
+  let now = Date()
+  let issued = try await fixture.store.issueBound(
     name: "macus-app", addresses: ["127.0.0.1:8443"], serverFingerprint: gatewayFingerprint,
     clientFingerprint: String(repeating: "a", count: 64), expiresAt: now.addingTimeInterval(300),
     now: now)
 
   #expect(issued.summary.scope == .incus)
-  let records = try fixture.records()
+  let records = fixture.records
   #expect(records.count == 1)
-  #expect(records[0]["scopes"] == nil)
+  #expect(records[0]["scope"] as? String == "incus")
   #expect(records[0]["client_fingerprint"] as? String == String(repeating: "a", count: 64))
 }
 

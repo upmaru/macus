@@ -60,7 +60,7 @@ defmodule Macus.MixProject do
   # Type `mix help deps` for examples and options.
   defp deps do
     [
-      {:phoenix, "1.8.17"},
+      {:phoenix, "1.8.18"},
       {:telemetry_metrics, "~> 1.0"},
       {:telemetry_poller, "~> 1.0"},
       {:jason, "~> 1.4"},
@@ -76,12 +76,18 @@ defmodule Macus.MixProject do
       # stream relays and the relay registry the gateway cancels on
       # revocation. A pure library; Hex is its only distribution route.
       {:opsmaru_containers, "0.5.3"},
-      # rustls TLS 1.3 transport for the gateway's `teals` setting: keeps a
-      # peer's close_notify as read EOF with writing open (half-close).
-      {:teals, "~> 0.1.0"},
+      # Gateway TLS and standalone ML-DSA-65 assertion and trailer signatures.
+      {:teals, "~> 0.3.0"},
       # Operation index behind the /mcp search and execute tools. No
       # application callback; Macus supervises its index process.
-      {:tama_dex, "~> 0.1.0"}
+      {:tama_dex, "~> 0.1.0"},
+      # The server's own transactional store: Ecto with SQLite at
+      # STATE/server/macus.db (Macus.Repo, Macus.Store).
+      {:ecto_sql, "~> 3.13"},
+      {:ecto_sqlite3, "~> 0.22"},
+      # State machines with an append-only event trail for every record with
+      # a lifecycle. Hex is its only distribution route.
+      {:eventful, "~> 3.4"}
     ]
   end
 

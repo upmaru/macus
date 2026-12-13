@@ -32,81 +32,62 @@ public struct TrustTokenSummary: Sendable, Equatable {
   }
 }
 
-/// Owner-local issuance of expiring single-use native certificate enrollment tokens, the tokens
-/// the Macus server redeems (`Macus.Proxy.Enrollment`) when an untrusted standard Incus client
-/// runs `incus remote add NAME TOKEN`.
+/// Owner issuance of expiring single-use native certificate enrollment tokens, the tokens the
+/// Macus server redeems (`Macus.Proxy.Enrollment`) when an untrusted standard Incus client runs
+/// `incus remote add NAME TOKEN`. The server keeps them in its store and is reached through its
+/// control socket (`ControlClient`).
 ///
 /// A token is the native `api.CertificateAddToken`: base64 of `{"client_name", "fingerprint",
 /// "addresses", "secret", "expires_at"}`, with the gateway certificate's SHA-256 fingerprint,
 /// which the client checks before sending the token, and 32 random bytes of secret as hex. The
-/// token is written only to a new 0600 `--output` file. `trust-tokens.json` keeps the record with
-/// the secret's SHA-256 verifier; every token expires, after at most 30 days, and enrolls one
-/// client named by the token: an unrestricted owner-admin Incus client, or, for a bound token
-/// with `"scopes": ["docker"]`, a certificate for the Docker Engine API only. The server alone writes
-/// `trust-token-redemptions.json`, which listing reads to show consumed tokens. Nothing here
-/// touches gateway trust, runtime disks, Incus or services.
+/// server returns it once, in the issuing response, and stores only the secret's SHA-256. Every
+/// token expires, after at most 30 days, and enrolls one client named by the token: an
+/// unrestricted owner-admin Incus client, or, for a bound token with the `docker` scope, a
+/// certificate for the Docker Engine API only. Nothing here touches gateway trust, runtime
+/// disks, Incus or services.
 public struct TrustTokenStore: Sendable {
-  static let maxTokens = 1_024
   static let maxAddresses = 8
   /// One minute to thirty days.
   static let lifetimes = 60...(30 * 86_400)
   static let defaultLifetime = 3_600
 
   public let stateDirectory: URL
-  let tokens: GatewayDocument
-  let redemptions: GatewayDocument
+  let control: ControlClient
 
-  public init(stateDirectory: URL) {
+  public init(stateDirectory: URL, transport: any LocalHTTPTransport = UnixHTTPClient()) {
     self.stateDirectory = stateDirectory.standardizedFileURL
-    tokens = GatewayDocument(
-      stateDirectory: self.stateDirectory, name: "trust-tokens", label: "trust token store",
-      collection: "tokens", maxRecords: Self.maxTokens, isRecord: Self.isRecord)
-    redemptions = GatewayDocument(
-      stateDirectory: self.stateDirectory, name: "trust-token-redemptions",
-      label: "trust token redemption record", collection: "redemptions",
-      maxRecords: Self.maxTokens, isRecord: Self.isRedemption)
+    control = ControlClient(stateDirectory: self.stateDirectory, transport: transport)
   }
-
-  public var file: URL { tokens.file }
-  public var redemptionFile: URL { redemptions.file }
 
   // MARK: Listing
 
-  /// Lists issued tokens with their redemption. Creates nothing.
-  public func list() throws -> [TrustTokenSummary] {
-    let records = try tokens.existingRecords()
-    var redeemed: [String: [String: Any]] = [:]
-    for record in try redemptions.existingRecords() {
-      if let id = record["id"] as? String { redeemed[id] = record }
-    }
-    return records.map { Self.summary($0, redemption: redeemed[$0["id"] as? String ?? ""]) }
+  /// Lists issued tokens with their state and redemption.
+  public func list() async throws -> [TrustTokenSummary] {
+    let response = try await control.request("GET", "/control/trust-tokens")
+    return (response["tokens"] as? [[String: Any]] ?? []).map(Self.summary)
   }
 
   // MARK: Issuance
 
   /// Issues one token for a client to enroll as `name`, reachable at `addresses`, for the gateway
-  /// certificate at `serverCertificate`. Writes the token, and only the token, to a new 0600 file
-  /// at `output`, then adds its record; if the store cannot be updated the file is removed.
+  /// certificate at `serverCertificate`, and writes the token, and only the token, to a new 0600
+  /// file at `output`. If the file cannot be written the token is revoked again.
   public func issue(
     name: String, addresses: [String], serverCertificate: URL, expiresAt: Date, output: URL,
     now: Date = Date()
-  ) throws -> TrustTokenSummary {
+  ) async throws -> TrustTokenSummary {
     try Self.validateName(name)
     try Self.validateAddresses(addresses)
     try Self.validateLifetime(expiresAt: expiresAt, now: now)
     let fingerprint = try Self.certificateFingerprint(serverCertificate)
     try GatewayDocument.validateOutput(output)
-    return try record(
-      name: name, addresses: addresses, serverFingerprint: fingerprint, clientFingerprint: nil,
-      expiresAt: expiresAt, now: now
-    ) { token, commit in
-      try GatewayDocument.writeExclusive(Data((token + "\n").utf8), to: output)
-      do {
-        try commit()
-      } catch {
-        unlink(output.path)
-        throw error
-      }
+    return try await GatewayDocument.withReservedOutput(output) {
+      let issued = try await record(
+        name: name, addresses: addresses, serverFingerprint: fingerprint, clientFingerprint: nil,
+        scope: .incus, expiresAt: expiresAt)
+      return (issued.token, issued.summary)
+    } revoke: { summary in
+      _ = try? await revoke(id: summary.id)
     }
   }
 
@@ -114,14 +95,14 @@ public struct TrustTokenStore: Sendable {
   /// `clientFingerprint` can redeem, for a client enrolling its own certificate through the
   /// gateway (`macus client setup` for the `incus` CLI, or the Macus app). The server refuses
   /// that token from any other certificate without consuming it, so seeing it (on a command
-  /// line) cannot enroll another client. Returns the token without writing it anywhere; its
-  /// record holds only the verifier and the bound fingerprint. Revoke a token the client could
-  /// not redeem with `revoke(id:)`.
+  /// line) cannot enroll another client. Returns the token without writing it anywhere; the
+  /// server's record holds only the verifier and the bound fingerprint. Revoke a token the
+  /// client could not redeem with `revoke(id:)`.
   public func issueBound(
     name: String, addresses: [String], serverFingerprint: String, clientFingerprint: String,
     expiresAt: Date, now: Date = Date()
-  ) throws -> (summary: TrustTokenSummary, token: String) {
-    try issueBound(
+  ) async throws -> (summary: TrustTokenSummary, token: String) {
+    try await issueBound(
       name: name, addresses: addresses, serverFingerprint: serverFingerprint,
       clientFingerprint: clientFingerprint, expiresAt: expiresAt, scope: .incus, now: now)
   }
@@ -132,7 +113,7 @@ public struct TrustTokenStore: Sendable {
   func issueBound(
     name: String, addresses: [String], serverFingerprint: String, clientFingerprint: String,
     expiresAt: Date, scope: GatewayScope, now: Date = Date()
-  ) throws -> (summary: TrustTokenSummary, token: String) {
+  ) async throws -> (summary: TrustTokenSummary, token: String) {
     try Self.validateName(name)
     try Self.validateAddresses(addresses)
     try Self.validateLifetime(expiresAt: expiresAt, now: now)
@@ -140,61 +121,25 @@ public struct TrustTokenStore: Sendable {
     else {
       throw RuntimeError(.invalidRequest, "Certificate fingerprints are lowercase SHA-256 hex")
     }
-    var issued = ""
-    let summary = try record(
+    return try await record(
       name: name, addresses: addresses, serverFingerprint: serverFingerprint,
-      clientFingerprint: clientFingerprint, scope: scope, expiresAt: expiresAt, now: now
-    ) { token, commit in
-      try commit()
-      issued = token
-    }
-    return (summary, issued)
+      clientFingerprint: clientFingerprint, scope: scope, expiresAt: expiresAt)
   }
 
-  /// Adds one token record under the store lock. `deliver` receives the token and a `commit`
-  /// that writes the store; it decides what happens to the token around that write.
   private func record(
     name: String, addresses: [String], serverFingerprint: String, clientFingerprint: String?,
-    scope: GatewayScope = .incus, expiresAt: Date, now: Date,
-    deliver: (String, () throws -> Void) throws -> Void
-  ) throws -> TrustTokenSummary {
-    // The server refuses an unbound Docker token as a malformed store.
-    precondition(scope == .incus || clientFingerprint != nil)
-    try tokens.requireStateDirectory()
-    try tokens.prepareGatewayDirectory()
-    return try tokens.withLock {
-      var stored = try tokens.load() ?? tokens.empty
-      var records = try tokens.records(stored)
-      guard records.count < Self.maxTokens else {
-        throw RuntimeError(
-          .conflict,
-          "The trust token store holds \(Self.maxTokens) records; remove old records first")
-      }
-      let ids = Set(records.compactMap { $0["id"] as? String })
-      var id = GatewayDocument.randomHex(bytes: 8)
-      while ids.contains(id) { id = GatewayDocument.randomHex(bytes: 8) }
-      let secret = GatewayDocument.randomHex(bytes: 32)
-      let expires = GatewayDocument.timestamp(expiresAt)
-      var record: [String: Any] = [
-        "id": id,
-        "verifier": GatewayDocument.sha256Hex(secret),
-        "name": name,
-        "created_at": GatewayDocument.timestamp(now),
-        "expires_at": expires,
-        "revoked_at": NSNull(),
-      ]
-      if let clientFingerprint { record["client_fingerprint"] = clientFingerprint }
-      // Incus tokens keep the shape every earlier Macus wrote and reads.
-      if scope != .incus { record["scopes"] = [scope.rawValue] }
-      records.append(record)
-      stored["tokens"] = records
-      let data = try tokens.encode(stored)
-      let token = try Self.nativeToken(
-        name: name, fingerprint: serverFingerprint, addresses: addresses, secret: secret,
-        expiresAt: expires)
-      try deliver(token) { try tokens.replace(with: data) }
-      return Self.summary(record, redemption: nil)
-    }
+    scope: GatewayScope, expiresAt: Date
+  ) async throws -> (summary: TrustTokenSummary, token: String) {
+    var body: [String: Any] = [
+      "name": name, "addresses": addresses, "server_fingerprint": serverFingerprint,
+      "scope": scope.rawValue, "expires_at": GatewayDocument.timestamp(expiresAt),
+    ]
+    if let clientFingerprint { body["client_fingerprint"] = clientFingerprint }
+    let response = try await control.request("POST", "/control/trust-tokens", body: body)
+    guard let token = jsonString(response["token"]),
+      let record = response["record"] as? [String: Any]
+    else { throw RuntimeError(.io, "The Macus server returned a malformed trust token") }
+    return (Self.summary(record), token)
   }
 
   static func validateName(_ name: String) throws {
@@ -217,54 +162,32 @@ public struct TrustTokenStore: Sendable {
 
   // MARK: Revocation
 
-  /// Marks an unredeemed token revoked so the server refuses it. Revoking again keeps the original
-  /// time and reports `alreadyRevoked`. A certificate the token already enrolled stays trusted;
-  /// remove it with `incus config trust remove`.
-  public func revoke(id: String, now: Date = Date()) throws -> (
+  /// Revokes an unredeemed token so the server refuses it. Revoking again keeps the original
+  /// time and reports `alreadyRevoked`. A redeemed or expired token cannot be revoked; a
+  /// certificate a token already enrolled stays trusted until `incus config trust remove`.
+  public func revoke(id: String) async throws -> (
     record: TrustTokenSummary, alreadyRevoked: Bool
   ) {
     guard GatewayDocument.isID(id) else {
       throw RuntimeError(.invalidRequest, "A token ID is 16 lowercase hexadecimal characters")
     }
-    try tokens.requireStateDirectory()
-    guard case .present = try tokens.gatewayDirectoryState() else {
+    do {
+      let response = try await control.request("POST", "/control/trust-tokens/\(id)/revoke")
+      guard let record = response["record"] as? [String: Any] else {
+        throw RuntimeError(.io, "The Macus server returned a malformed trust token record")
+      }
+      return (Self.summary(record), jsonBool(response["already_revoked"]) == true)
+    } catch let error as RuntimeError where error.code == .notFound {
       throw RuntimeError(.notFound, "No trust token has ID \(id)")
-    }
-    let redemption = try redemptions.existingRecords().first { $0["id"] as? String == id }
-    return try tokens.withLock {
-      guard var stored = try tokens.load() else {
-        throw RuntimeError(.notFound, "No trust token has ID \(id)")
-      }
-      var records = try tokens.records(stored)
-      guard let index = records.firstIndex(where: { $0["id"] as? String == id }) else {
-        throw RuntimeError(.notFound, "No trust token has ID \(id)")
-      }
-      if records[index]["revoked_at"] is String {
-        return (Self.summary(records[index], redemption: redemption), true)
-      }
-      records[index]["revoked_at"] = GatewayDocument.timestamp(now)
-      stored["tokens"] = records
-      try tokens.replace(with: tokens.encode(stored))
-      return (Self.summary(records[index], redemption: redemption), false)
+    } catch let error as RuntimeError where error.code == .conflict {
+      throw RuntimeError(
+        .conflict,
+        "\(error.message). A certificate it enrolled stays trusted; remove it with incus config trust remove."
+      )
     }
   }
 
   // MARK: Values
-
-  /// The native token string, as `api.CertificateAddToken.String()` encodes it.
-  static func nativeToken(
-    name: String, fingerprint: String, addresses: [String], secret: String, expiresAt: String
-  ) throws -> String {
-    let object: [String: Any] = [
-      "client_name": name, "fingerprint": fingerprint, "addresses": addresses, "secret": secret,
-      "expires_at": expiresAt,
-    ]
-    guard
-      let data = try? JSONSerialization.data(
-        withJSONObject: object, options: [.sortedKeys, .withoutEscapingSlashes])
-    else { throw RuntimeError(.io, "Cannot encode the trust token") }
-    return data.base64EncodedString()
-  }
 
   /// The SHA-256 fingerprint of the single certificate in a PEM file owned by this user or root.
   static func certificateFingerprint(_ url: URL) throws -> String {
@@ -319,45 +242,14 @@ public struct TrustTokenStore: Sendable {
     } && !host.hasPrefix("-") && !host.hasPrefix(".")
   }
 
-  @Sendable static func isRecord(_ record: [String: Any]) -> Bool {
-    guard let id = record["id"] as? String, GatewayDocument.isID(id),
-      GatewayDocument.isHex64(record["verifier"]),
-      let name = record["name"] as? String, GatewayDocument.isName(name)
-    else { return false }
-    return GatewayDocument.isTimestamp(record["created_at"])
-      && GatewayDocument.isTimestamp(record["expires_at"])
-      && GatewayDocument.isNullableTimestamp(record["revoked_at"])
-      && (record["restricted"] == nil || record["restricted"] as? Bool == false)
-      && (record["projects"] == nil || (record["projects"] as? [Any])?.isEmpty == true)
-      && (record["type"] == nil || record["type"] as? String == "client")
-      && (record["client_fingerprint"] == nil
-        || GatewayDocument.isHex64(record["client_fingerprint"]))
-      && scope(record) != nil
-  }
-
-  /// A record's scope: `incus` without `scopes`, else exactly one known scope, and a Docker token
-  /// must be bound. `nil` for anything else, as the server refuses it.
-  static func scope(_ record: [String: Any]) -> GatewayScope? {
-    guard let value = record["scopes"] else { return .incus }
-    guard let scopes = value as? [String], scopes.count == 1,
-      let scope = GatewayScope(rawValue: scopes[0])
-    else { return nil }
-    return scope == .docker && record["client_fingerprint"] == nil ? nil : scope
-  }
-
-  @Sendable static func isRedemption(_ record: [String: Any]) -> Bool {
-    guard let id = record["id"] as? String, GatewayDocument.isID(id) else { return false }
-    return GatewayDocument.isTimestamp(record["redeemed_at"])
-      && GatewayDocument.isHex64(record["fingerprint"])
-  }
-
-  static func summary(_ record: [String: Any], redemption: [String: Any]?) -> TrustTokenSummary {
+  static func summary(_ record: [String: Any]) -> TrustTokenSummary {
     TrustTokenSummary(
       id: record["id"] as? String ?? "", name: record["name"] as? String ?? "",
-      scope: scope(record) ?? .incus, createdAt: record["created_at"] as? String ?? "",
+      scope: GatewayScope(rawValue: record["scope"] as? String ?? "") ?? .incus,
+      createdAt: record["created_at"] as? String ?? "",
       expiresAt: record["expires_at"] as? String ?? "",
       revokedAt: record["revoked_at"] as? String,
-      redeemedAt: redemption?["redeemed_at"] as? String,
-      redeemedBy: redemption?["fingerprint"] as? String)
+      redeemedAt: record["redeemed_at"] as? String,
+      redeemedBy: record["redeemed_by"] as? String)
   }
 }

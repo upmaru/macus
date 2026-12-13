@@ -250,7 +250,8 @@ public enum MacusCLI {
     incus.native.delete and incus.native.admin for the native client operations, which no
     other scope implies and which are granted only when named. DURATION is a
     count with s, m, h or d (1 minute to 3650 days); without it a token does not expire.
-    Tokens live in STATE/server/bearer-tokens.json as SHA-256 verifiers. macus start
+    Tokens live in the server store as SHA-256 verifiers, changed through the running
+    server's owner-only control socket. macus start
     prepares the local CLI's own runtime token once in STATE/server/local-cli.token;
     revoke its macus-local-cli record to rotate it at the next start. The gateway never
     binds 0.0.0.0 or ::, and a non-loopback --bind-address needs --advertised-url and a
@@ -942,26 +943,26 @@ private func execute(
     try ServerAdministration.resetConfiguration(
       directory: directory, json: json, streams: streams, presentation: presentation)
   case .serverTokenIssue(let principal, let scopes, let expiresIn, let output):
-    try ServerAdministration.issue(
+    try await ServerAdministration.issue(
       principal: principal, scopes: scopes, expiresIn: expiresIn, output: output,
       directory: directory, json: json, streams: streams, presentation: presentation)
   case .serverTokenList:
-    try ServerAdministration.list(
+    try await ServerAdministration.list(
       directory: directory, json: json, streams: streams, presentation: presentation)
   case .serverTokenRevoke(let id):
-    try ServerAdministration.revoke(
+    try await ServerAdministration.revoke(
       id: id, directory: directory, json: json, streams: streams, presentation: presentation)
   case .serverTrustTokenIssue(
     let name, let addresses, let serverCertificate, let expiresIn, let output):
-    try ServerAdministration.issueTrustToken(
+    try await ServerAdministration.issueTrustToken(
       name: name, addresses: addresses, serverCertificate: serverCertificate,
       expiresIn: expiresIn, output: output, directory: directory, json: json, streams: streams,
       presentation: presentation)
   case .serverTrustTokenList:
-    try ServerAdministration.listTrustTokens(
+    try await ServerAdministration.listTrustTokens(
       directory: directory, json: json, streams: streams, presentation: presentation)
   case .serverTrustTokenRevoke(let id):
-    try ServerAdministration.revokeTrustToken(
+    try await ServerAdministration.revokeTrustToken(
       id: id, directory: directory, json: json, streams: streams, presentation: presentation)
   case .serverLogs(let lines, let follow):
     try await ServerAdministration.logs(

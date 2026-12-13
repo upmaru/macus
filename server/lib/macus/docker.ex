@@ -271,7 +271,9 @@ defmodule Macus.Docker do
   def describe(:compose_unavailable),
     do: "native Compose target unavailable: check the exOS workload project and shim"
 
-  def describe(:invalid_state), do: "docker state is unreadable: check server/docker.json"
+  def describe(:invalid_state),
+    do: "docker state is unreadable: the server store (server/macus.db) is unavailable"
+
   def describe(:unavailable), do: "docker unavailable"
   def describe(_state), do: "docker unavailable"
 end

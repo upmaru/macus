@@ -96,12 +96,20 @@ The server SHALL serve owner administration only on `STATE/server/control.sock`,
 
 ### Requirement: Import from files
 
-On first start with the store the server SHALL import `bearer-tokens.json`, `trust-tokens.json` and `docker.json` in one transaction, recording an `import` event per record by `system:macus`, and SHALL then rename each file to `*.imported`. A malformed file SHALL abort the import, leave every file in place and stop the server. The transaction SHALL include a receipt of imported filenames and content digests. Before serving, the server SHALL resume unfinished renames from that receipt without overwriting files or repeating events. It SHALL refuse unexpected or changed sources, conflicting destinations and new legacy files after completion.
+On first start the server SHALL import all present legacy files (`bearer-tokens.json`, `trust-tokens.json`, `trust-token-redemptions.json` and `docker.json`) in one transaction, recording one `import` event per record by `system:macus`. It SHALL rename each file to `*.imported` only after commit. A malformed file SHALL abort the import, leave every file in place and stop the server. Even for an empty import, the transaction SHALL include the `imported` marker and a receipt of imported filenames and SHA-256 digests.
+
+Before serving, the server SHALL resume unfinished renames from that receipt without overwriting files or repeating events. For each entry it SHALL verify that exactly one of the source and destination exists with the recorded digest. It SHALL mark cleanup complete only after all destinations match. It SHALL refuse unexpected or changed sources, conflicting destinations and new legacy files after completion.
 
 #### Scenario: Restart during rename
 
 - **WHEN** the process stops after commit with only some files renamed
 - **THEN** restart verifies the renamed files and completes the remaining renames once, leaving the same rows and events.
+
+#### Scenario: Existing store with only the #88 marker
+
+- **WHEN** an earlier import has a committed `imported` marker without a receipt
+- **THEN** the server SHALL preserve the existing records and events and start normally when no legacy input remains
+- **AND** if an original file is present it SHALL refuse startup without renaming or reimporting it.
 
 #### Scenario: Existing tokens survive
 

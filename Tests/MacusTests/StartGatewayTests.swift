@@ -63,8 +63,7 @@ import Testing
   #expect(pair.probe.requests.filter { $0.path == "/docker/engine" }.count == 1)
 
   // Simulate the owner route having persisted a previous successful engine ensure.
-  let record = pair.state.appendingPathComponent("server/docker.json")
-  try writePrivate(Data(#"{"schema_version":1,"enabled":true}"#.utf8), to: record)
+  pair.probe.control?.setDockerEngine(["enabled": true, "state": "ready"])
   #expect(await pair.run(arguments) == 1)
   #expect(pair.probe.requests.filter { $0.path == "/docker/engine" }.count == 2)
   #expect(try pair.tools.remoteAddresses()["macus"] != nil)
@@ -263,4 +262,52 @@ final class BootScript: @unchecked Sendable {
       return readyRuntime(method: method, path: path, directory: state)
     }
   }
+}
+
+@Test func startOnAnOlderForegroundServerReadsItsDockerFile() async throws {
+  let pair = try PairFixture()
+  defer { pair.remove() }
+  _ = try pair.openRuntime()
+  pair.launch.register(pair.runtimeJob(loaded: true))
+  pair.probe.serving = true
+  let arguments = [
+    "--progress", "none", "--timeout", successDeadline, "--incus", pair.tools.incus, "start",
+  ]
+  // An earlier start enrolled the remote and prepared the local credential.
+  #expect(await pair.run(arguments) == 0)
+  // Now a server from before the store serves the state outside launchd: no control socket.
+  pair.probe.controlSocket = false
+  #expect(pair.probe.control == nil)
+
+  // No docker.json: Docker was never enabled, and start succeeds.
+  let plain = StartCapture()
+  #expect(await pair.run(arguments, capture: plain) == 0, "\(plain.error)")
+  #expect(pair.probe.requests.filter { $0.path == "/docker/engine" }.isEmpty)
+
+  // The older server's own record enables Docker: start ensures the engine as before.
+  let record = pair.state.appendingPathComponent("server/docker.json")
+  try Data(#"{"schema_version":1,"enabled":true}"#.utf8).write(to: record)
+  chmod(record.path, 0o600)
+  pair.probe.dockerEngineResponse = LocalHTTPResponse(
+    status: 503, body: Data(#"{"error":"unavailable","message":"engine fixture"}"#.utf8))
+  let enabled = StartCapture()
+  #expect(await pair.run(arguments, capture: enabled) == 1)
+  #expect(enabled.error.contains("engine fixture"), "\(enabled.error)")
+  #expect(pair.probe.requests.filter { $0.path == "/docker/engine" }.count == 1)
+}
+
+@Test func localCredentialPreparationKeepsToTheStartDeadline() async throws {
+  let pair = try PairFixture()
+  defer { pair.remove() }
+  _ = try pair.openRuntime()
+  pair.launch.register(pair.runtimeJob(loaded: true))
+  pair.launch.register(pair.serverJob(loaded: true))
+  pair.probe.serving = true
+  let capture = StartCapture()
+  let arguments = ["--progress", "none", "--timeout", "20", "--incus", pair.tools.incus, "start"]
+  #expect(await pair.run(arguments, capture: capture) == 0, "\(capture.error)")
+  let timeouts = pair.probe.preparationTimeouts
+  #expect(!timeouts.isEmpty)
+  // What is left of the 20-second start deadline, never the control client's own 30 seconds.
+  #expect(timeouts.allSatisfy { (1...20).contains($0) }, "\(timeouts)")
 }
