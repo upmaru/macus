@@ -20,6 +20,24 @@ Macus SHALL expose ExOS `agents.provision`, `agents.access.enable`, `agents.acce
 
 The approval for an `agents.provision` plan SHALL show the program, the model and provider or subscription account, the instance, the budgets, any mount (Mac path, destination and access mode), the optional task and working directory, and the requesting agent.
 
+For a plan with instance skills (upmaru/macus#93 and upmaru/exos#23), Macus SHALL show the source, original name, revision and digest of every skill in the order resolved by ExOS. The decision SHALL bind to the displayed execution, step and plan digest. A changed selection SHALL require a new preview and approval.
+
+#### Scenario: Review an exact selection
+
+- **WHEN** a source is refreshed while the owner reviews a plan
+- **THEN** the sheet still shows the resolved skills from that preview without substituting current search results
+- **AND** Macus disables approval if any requested entry or required detail is missing.
+
+#### Scenario: Selection on an older host
+
+- **WHEN** a caller requests a nonempty skill selection on a host without the extension
+- **THEN** Macus refuses the request before dispatch instead of dropping the selection.
+
+#### Scenario: Delegation without instance skills
+
+- **WHEN** the owner reviews a pi plan without skills on a host without the skills extension
+- **THEN** the existing fields and approval flow remain available without skill permissions.
+
 #### Scenario: Owner reviews
 
 - **WHEN** the owner opens a pending provisioning plan
@@ -86,6 +104,12 @@ Macus SHALL expose ExOS `instance.mounts.add`, `instance.mounts.remove`, `agents
 ### Requirement: Delegation skill
 
 Macus SHALL ship a `macus-delegate` skill and SHALL provide `macus skill install claude|codex [--dir PATH] [--force]` and `macus skill show`. The skill SHALL explain that an outside agent can drive a plain container directly under its own grants. For optional delegation it SHALL describe the provisioning steps, a task brief template and error handling, and SHALL choose models only from `models.providers.list`, naming no model of its own. Installing SHALL happen only when the owner runs the command, SHALL replace an unmodified older copy, and SHALL leave a modified copy in place unless `--force` is given. Macus's test suite SHALL fail if the skill names an operation, argument or error that Macus `search` does not expose.
+
+#### Scenario: Local helper without ExOS
+
+- **WHEN** the owner runs `macus skill show` or `macus skill install codex` while ExOS is unavailable
+- **THEN** Macus uses the packaged helper without contacting ExOS, changing any instance skill or granting any scope
+- **AND** help distinguishes these commands from the optional `macus skills` inventory and source commands.
 
 #### Scenario: Install for Claude Code
 

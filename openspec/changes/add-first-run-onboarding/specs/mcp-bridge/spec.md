@@ -48,6 +48,12 @@ The bridge SHALL refuse to start unless the token file is a regular file owned b
 
 The `delegation` profile SHALL contain exactly `runtime.read`, `incus.read`, and the ExOS grants for reading models, mounting share folders, provisioning agents and running agent tasks, and SHALL NOT contain `runtime.write`, `runtime.delete`, `incus.write`, `incus.exec`, `incus.delete` or any `incus.native.*` scope.
 
+#### Scenario: Optional skill scopes stay explicit
+
+- **WHEN** onboarding issues or rotates a `delegation` credential, including on a host supporting upmaru/macus#93
+- **THEN** the token carries neither `skills.read` nor `skills.install`
+- **AND** only explicit owner issuance can add these scopes to a separate credential, subject to ExOS grants, without authorizing source mutations.
+
 #### Scenario: No exec
 
 - **WHEN** an agent with a `delegation` token executes `incus_instance_exec`

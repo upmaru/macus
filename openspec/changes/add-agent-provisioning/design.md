@@ -28,6 +28,8 @@ Macus adds no provisioning logic of its own. `agents.*` are ExOS operations; Mac
 
 The approval shows: program, model and provider (or subscription account), new or existing instance, budget per day and total, any mount (Mac path, container path and access mode), the optional task and working directory, and the requesting agent.
 
+When [ExOS #23](https://github.com/upmaru/exos/pull/23) advertises the optional `skills` input, [Macus #93](https://github.com/upmaru/macus/pull/93) forwards the original selection through the same provider and mount checks. Show the ordered `{source, name, revision, digest}` entries from the ExOS preview. Bind the decision to that execution, step and plan digest. Never rebuild the selection from a live search. A missing or incomplete preview for requested skills blocks approval. Plans without skills keep their existing approval flow. Omit empty selections when talking to a host without the extension and refuse nonempty selections before dispatch.
+
 ### 3. Sign-in requests and slots
 
 Anthropic forbids third-party developers to offer Claude.ai login or to "collect, store, or intermediate Claude.ai credentials or session tokens". OpenAI documents device-code sign-in for the Codex CLI and treats `auth.json` as a password. So Macus stays out of sign-in entirely:
@@ -35,7 +37,8 @@ Anthropic forbids third-party developers to offer Claude.ai login or to "collect
 - `agents.sign_in_required` events arrive over `/live` and appear in Waiting for you with the slot, program, account label, holder and reason (never signed in, signed out, or expiring within seven days).
 - **Open terminal** executes `agents.sign_in.start` and attaches the instance terminal to the session ExOS opens with the official program's login. The owner follows the link the program prints, in their own browser, and pastes a code if the program asks. This is owner input to the instance terminal, which the app already allows. Macus does not parse the terminal stream, extract links from it or keep it.
 - The request clears when ExOS journals `agent_account_linked`.
-- Slots are listed on the Models page with program, label, holder, state and expiry. `macus agents slot create` and `macus agents slot delete` execute the ExOS operations as the owner.
+- ExOS keeps instance skills separate from reusable sign-in slots, even when a new holder requests no skills. Macus never accesses either volume.
+- Slots are listed on the Models page with program, label, holder, state and expiry. `macus agents slot create` and `macus agents slot delete` use the owner-only `STATE/server/control.sock` from `add-server-store` to execute the ExOS operations as the owner.
 
 ### 4. Why not copy the Mac's credentials
 
@@ -65,6 +68,7 @@ The MCP surface is only `search` and `execute`, so an outside agent has to disco
 - **What it says.** When to consider delegating (a bounded task with a command that checks it), the steps (create a git worktree inside a share, list providers, request pi with the mount and initial task in one provisioning plan, wait with `agents.tasks.get`, steer when the work drifts, review the diff and run the checks, commit, unmount, remove the worktree), a template for the task brief (goal, files, the check to run, when to stop and report), and what to do on `agent_busy`, `provider_busy` and `runner_disconnected`.
 - **Models from the owner's setup.** The skill names no model. It reads `models.providers.list` and suggests a provider from what the owner registered: local servers such as Qwen4 35B-A3B on a DGX Spark for bounded, checkable work, a cloud API when the owner prefers. The developer's own instructions (their `CLAUDE.md` or `AGENTS.md`) override every suggestion.
 - **Installation.** The skill ships inside the Macus package. `macus skill install claude` writes it to `~/.claude/skills/macus-delegate/`, `macus skill install codex` to Codex's user skills folder, and `--dir` to any folder. `macus skill show` prints it for owners who manage skills themselves. Installing never runs at setup or upgrade by itself. An unmodified older copy is replaced; a copy the owner changed is left alone with a message unless `--force` is given.
+- **Command names.** Singular `macus skill install` and `macus skill show` work offline for the packaged helper. Plural `macus skills` belongs to #93 and manages ExOS sources and inventory. Installing the local helper grants no skill permissions.
 - **Kept honest.** A check in Macus's test suite fails if the skill names an operation, argument or error that Macus `search` does not expose.
 - The app does not install the skill; it is a CLI step the owner runs.
 
