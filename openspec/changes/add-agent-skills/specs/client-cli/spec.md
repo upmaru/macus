@@ -2,26 +2,26 @@
 
 ## ADDED Requirements
 
-### Requirement: Skill library administration
+### Requirement: Skill source commands
 
-The client SHALL provide `macus skills add PATH... [--replace]`, `macus skills list`, `macus skills show NAME` and `macus skills remove NAME...` as owner-local administration of `<state-dir>/server/skills/`, with human-readable and `--json` output. They SHALL require an existing state directory and MUST NOT start, restart or contact any service, the runtime or Incus. `add` SHALL validate every given folder before storing any, and store all or none of them. Adding a name the library holds with the same digest SHALL report it unchanged. Adding a name the library holds with a different digest SHALL fail with `conflict` unless `--replace` is given. `remove` SHALL remove skills from the library only and MUST NOT change any instance. Output MUST NOT print skill file contents or source paths in `--json` results.
+The client SHALL provide `macus skills sources add NAME --git URL [--ref REF] [--path PATH] [--allow-private-network]`, `macus skills sources add NAME --folder MAC_PATH`, `macus skills sources refresh NAME`, `macus skills sources remove NAME`, `macus skills sources list` and `macus skills list [--source NAME]`, with human-readable and `--json` output. They SHALL use the private owner-only `runtime.sock` and SHALL report ExOS's result, including its refusals. `--git` and `--folder` SHALL be mutually exclusive, and an invalid combination SHALL exit 2 before any socket is opened. When ExOS is not reachable the commands SHALL fail with `exos_unavailable` and exit 1.
 
-#### Scenario: Add several skills
+#### Scenario: Add a repository
 
-- **WHEN** `macus skills add ./pdf-forms ./sql-review` is run and both folders are valid
-- **THEN** both skills are in the catalog with their digests and the command exits 0 without contacting a service
+- **WHEN** `macus skills sources add team --git https://github.com/example/skills --path skills` is run with ExOS available
+- **THEN** it prints the pinned commit and the skills found, and exits 0
 
-#### Scenario: One invalid folder
+#### Scenario: Both kinds given
 
-- **WHEN** `macus skills add ./pdf-forms ./broken` is run and `./broken` has no `SKILL.md`
-- **THEN** the command exits 1 naming `./broken` and the catalog is unchanged
+- **WHEN** `macus skills sources add team --git https://example.com/s.git --folder ~/skills` is run
+- **THEN** it exits 2 with a usage error and contacts no socket
 
-#### Scenario: Different skill with an existing name
+#### Scenario: Before ExOS routing
 
-- **WHEN** `macus skills add ./pdf-forms` is run, the library already holds `pdf-forms` with another digest and `--replace` is not given
-- **THEN** the command exits 1 with a `conflict` error naming both digests
+- **WHEN** any `macus skills` command runs while ExOS is not reachable
+- **THEN** it exits 1 with `exos_unavailable` and Macus changes nothing
 
-#### Scenario: Server stopped
+#### Scenario: Refresh shows changes
 
-- **WHEN** `macus skills list --json` is run while the Macus server is stopped
-- **THEN** it lists the catalog from disk and exits 0
+- **WHEN** `macus skills sources refresh team --json` is run after the repository changed
+- **THEN** the JSON lists skills added, changed and removed with their old and new digests
