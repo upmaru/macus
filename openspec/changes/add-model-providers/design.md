@@ -23,7 +23,7 @@ The app is a gateway client that changes nothing apart from its own enrollment a
 
 ### 1. Configuration through the CLI
 
-`macus models add <id> --kind anthropic|openai|openrouter|openai-compatible|local --base-url <url> --models <list> [--max-concurrency <n>]` reads the key from stdin (a `local` server without a key reads none). `set` changes models, prices and budgets; `remove` deletes. The commands use the owner-only `STATE/server/control.sock` from `add-server-store`, like other server administration. Keys are never accepted as arguments, so they do not land in shell history.
+`macus models add <id> --kind anthropic|openai|openrouter|openai-compatible|local --base-url <url> --models <list> [--max-concurrency <n>] [--check]` reads the key from stdin (a `local` server without a key reads none). `set` changes models, prices and budgets; `remove` deletes. The commands use the owner-only `STATE/server/control.sock` from `add-server-store`, like other server administration. For `local` providers `--check` validates the address and confirms the requested models are available before saving. Keys are never accepted as arguments, so they do not land in shell history.
 
 ### 2. Key custody
 

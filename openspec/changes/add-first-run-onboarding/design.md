@@ -54,9 +54,9 @@ The flow can be reopened from the Help menu ("Connect an Agent…"), which opens
 ### 3. Setup outlives the app
 
 - `macus start --progress json` writes one JSON object per line instead of text: `operation_id`, `stage`, `state`, `elapsed_seconds`, and when known `completed_bytes`, `total_bytes`, `detail`, `error_code` and `expected_reboot`, the fields of `StartupProgressEvent`. `--progress-file PATH` writes those lines to a file instead of stderr.
-- The file starts with a header line (`{"setup":1,"pid":…,"started_at":…,"build":…}`) and ends with a result line (`{"result":"ready"|"failed"|"interrupted","exit":n,"error_code":…}`) written when `start` exits for any reason it can handle. It is created owner-only (`0600`) inside `STATE/setup/` (`0700`) and replaced at the next start, inside the bootstrap lock.
+- The file starts with a header line (`{"setup":1,"run_id":"…","pid":…,"started_at":…,"build":…}`) and ends with a result line (`{"result":"ready"|"failed"|"interrupted","exit":n,"error_code":…}`) written when `start` exits for any reason it can handle. It is created owner-only (`0600`) inside `STATE/setup/` (`0700`) with a fresh UUID `run_id`. The writer holds the bootstrap lock through the final line. Before replacement, under that lock, atomically move the previous canonical file into the owner-only `STATE/setup/pending/<run_id>.jsonl` for `add-server-store`. If preservation fails, leave it intact and refuse replacement. The server can collect a completed run even if it started while setup was running.
 - The app starts its bundled `macus start --without-client --progress json --progress-file STATE/setup/progress.jsonl` in a new session (`POSIX_SPAWN_SETSID`), with stdin from `/dev/null` and stdout and stderr appended to `STATE/setup/start.log`. Quitting the app, or the app crashing, sends it no signal and breaks no pipe it writes to.
-- The app follows the file by tailing it, as it tails the access log. On launch it reads the file: a result line shows the result; no result line and a live header `pid` means setup is still running and the app follows it; no result line and no such process means the run ended without one (sleep, power loss, a kill), shown as interrupted with Try Again.
+- The app follows the file by tailing it, as it tails the access log. On launch it reads the file: a result line shows the result; no result line and a live writer matching the header `pid` and start time means setup is still running and the app follows it; no result line and no such process means the run ended without one (sleep, power loss, a kill), shown as interrupted with Try Again.
 - The app never opens `runtime.sock`. The later stages already come from the runtime through `macus start`'s own `GET /runtime/progress` polling, so they reach the file like the others.
 
 ### 4. What the progress shows
@@ -74,7 +74,7 @@ A `failed` event or result shows the failed stage expanded with the runtime's la
 
 - **Let this app see your instances** is required: the app's own enrollment from `add-native-app`, decision 6. Continue stays disabled until it succeeds.
 - **Command line tool:** `add-app-distribution`'s link action, so agents can find `macus` for the bridge. If another `macus` is already on the PATH, the app says which one and the commands on Ready name the bundled executable's full path instead.
-- **Model server (optional):** name, URL, model and how many requests at a time. **Check and Add** runs the bundled `macus models add NAME --kind local --url URL --models MODEL --max-concurrency N --check` (`add-model-providers`). `--check` resolves the name under the local-network rule and asks the server for its models before saving anything. Skip leaves providers for later.
+- **Model server (optional):** name, URL, model and how many requests at a time. **Check and Add** runs the bundled `macus models add NAME --kind local --base-url URL --models MODEL --max-concurrency N --check` (`add-model-providers`). `--check` resolves the name under the local-network rule and asks the server for its models before saving anything. Skip leaves providers for later.
 
 ### 7. The MCP bridge
 

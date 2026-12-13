@@ -48,6 +48,20 @@ Every server record with a lifecycle SHALL have a `current_state` governed by an
 - **WHEN** a caller tries to move a `revoked` token to `active`
 - **THEN** the transition is refused and nothing is written.
 
+### Requirement: Collect completed setup runs
+
+The server SHALL collect setup history asynchronously on startup and periodically thereafter from the canonical progress file and preserved pending files. It SHALL import a terminal result once per `run_id` with one creation event in the same transaction. It SHALL treat a missing result as `interrupted` only after acquiring the bootstrap lock and confirming the original writer has exited. The server SHALL keep the current progress file and remove a pending file only after a successful import.
+
+#### Scenario: Server starts during setup
+
+- **WHEN** setup still owns the bootstrap lock as the server starts
+- **THEN** the server becomes available without importing an outcome and later collects the actual result without requiring a restart.
+
+#### Scenario: Restart after a crash
+
+- **WHEN** setup died before its final line and a retry preserved its file
+- **THEN** the server records the old run as interrupted once, even if it restarts after commit but before cleanup.
+
 ### Requirement: Audit events
 
 Event rows SHALL be append-only, enforced by the database, SHALL hold no secrets, verifiers or ciphertext, and SHALL bound comments to 1 KiB and parameters to 4 KiB. Records SHALL never be hard-deleted.

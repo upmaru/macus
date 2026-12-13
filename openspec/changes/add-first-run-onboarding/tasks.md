@@ -10,7 +10,7 @@ This change is in the first release (`add-agent-provisioning`, design decision 9
 
 ## 2. Startup
 
-- [ ] 2.1 Add `macus start --progress json` and `--progress-file` with the header and result lines. Verification: tests for each stage state, bytes, a failed stage, Control-C, owner-only mode and replacement under the lock.
+- [ ] 2.1 Add `macus start --progress json` and `--progress-file` with the header and result lines. Verification: tests for each stage state, bytes, a failed stage, Control-C, owner-only mode, distinct run IDs and preservation before replacement under the lock.
 - [ ] 2.2 Add `macus start --plan [--json]`. Verification: tests that it writes nothing and takes no lock, for empty, cached and ready states.
 
 ## 3. Bridge and tokens
@@ -27,4 +27,4 @@ This change is in the first release (`add-agent-provisioning`, design decision 9
 
 ## 5. Acceptance
 
-- [ ] 5.1 On a Mac with isolated state, install `Macus.app`, click Set Up, quit the app during the download, reopen it, finish setup, connect the app, add a model server on the local network, copy the Claude Code command and run it, install the skill, then run `add-agent-provisioning` acceptance 3.2 from that session. Record the time from Set Up to Ready. Verification: hardware acceptance record.
+- [ ] 5.1 On a Mac with isolated state, install `Macus.app`, click Set Up, quit the app during the download, reopen it, finish setup, connect the app, add a model server on the local network, copy the Claude Code command and run it, install the skill, then run `add-agent-provisioning` acceptance 3.3 from that session. Verify Check and Add passes `--base-url` and the default credential needs no direct command grant. Record the time from Set Up to Ready. Verification: hardware acceptance record.

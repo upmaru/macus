@@ -47,7 +47,7 @@ Today the Swift CLI writes `bearer-tokens.json` and `trust-tokens.json` with loc
   - **agent client:** `active` → `rotated` (rotate, when a new token replaces it), `active` → `removed`.
   - **model provider:** `pending` → `provisioned` (provision), `provisioned` → `pending` (change, re-seal), `pending` → `failed`, `failed` → `pending` (retry), any → `removed`.
   - **docker engine:** `absent` → `creating` → `ready`, `creating` → `failed`, `ready` → `stopped` → `ready`, `failed` → `creating`.
-  - **setup run:** imported from `STATE/setup/progress.jsonl` at server start as `ready`, `failed` or `interrupted`; it has no transitions after import, only its creation event.
+  - **setup run:** imported once by `run_id` as `ready`, `failed` or `interrupted` with only a creation event. Never create a terminal record for a live run.
 - Each graph's tests assert its full `from`/`to`/`via` list, so adding a transition is a reviewed change.
 - Expiry runs in a periodic server job that transitions due records as `system:macus`; verification also treats a past `expires_at` as invalid, so a late job never extends a token.
 
@@ -60,6 +60,10 @@ Today the Swift CLI writes `bearer-tokens.json` and `trust-tokens.json` with loc
 ### 5. Event tables
 
 Each record type has its own event table (`bearer_token_events`, …) created by the eventful migration shape with SQLite types. Triggers refuse `UPDATE` and `DELETE` on event tables. Records are never hard-deleted (`on_delete: :restrict`); removal is a state. A later change may prune old events with an explicit retention rule.
+
+#### Collecting setup history
+
+Scan `STATE/setup/progress.jsonl` and `STATE/setup/pending/` asynchronously at server start and periodically thereafter. Never block server readiness on the bootstrap lock. Read stable files under a nonblocking acquisition of that lock and retry later while setup holds it. Use the final result when present. Only classify an unfinished file as interrupted once the writer is confirmed gone, using its PID and start time to guard against PID reuse. Defer ambiguous cases. Import only bounded metadata. Commit the record and creation event together under a unique run ID, treating duplicate imports as success. Keep the current progress file for the app. Remove a pending file only after commit, retrying safely after crashes. The next start preserves the previous file before replacing it as specified by `add-first-run-onboarding`.
 
 ### 6. Control socket
 
