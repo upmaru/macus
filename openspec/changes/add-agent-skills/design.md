@@ -20,9 +20,9 @@ Macus's part in that end state is narrow. After stage 1 of `route-workloads-thro
 
 ## Decisions
 
-### 1. Owner commands go through `runtime.sock` and run as the owner
+### 1. Owner commands go through `STATE/server/control.sock` and run as the owner
 
-`macus skills` uses the private owner-only `runtime.sock`, like `macus models` and `macus agents slot` (`add-model-providers`, `add-agent-provisioning`). The server runs ExOS's `skills.sources.add`, `skills.sources.refresh`, `skills.sources.remove`, `skills.sources.list` and `skills.list` as the owner principal under the usual signed assertion, and prints ExOS's result. Only the owner can add, refresh or remove sources. Never forward these mutations from `/mcp`, including through batch execution. `skills.sources.list` and `skills.list` are reads governed by `skills.read`. ExOS filters readable sources and withholds source locations from non-owners.
+`macus skills` uses the owner-only `STATE/server/control.sock` from macus#87’s `add-server-store`, like `macus models` and `macus agents slot`. The server checks the peer UID before serving `/control` requests. The public gateway never routes these requests and the app never opens this socket. The server runs ExOS's `skills.sources.add`, `skills.sources.refresh`, `skills.sources.remove`, `skills.sources.list` and `skills.list` as the owner principal under the usual signed assertion, and prints ExOS's result. Only the owner can add, refresh or remove sources. Never forward these mutations from `/mcp`, including through batch execution. `skills.sources.list` and `skills.list` are reads governed by `skills.read`. ExOS filters readable sources and withholds source locations from non-owners.
 
 | Command | ExOS operation |
 | --- | --- |

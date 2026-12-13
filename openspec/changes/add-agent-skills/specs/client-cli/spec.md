@@ -4,7 +4,7 @@
 
 ### Requirement: Skill source commands
 
-The client SHALL provide `macus skills sources add NAME --git URL [--ref REF] [--path PATH] [--allow-private-network]`, `macus skills sources add NAME --folder MAC_PATH`, `macus skills sources refresh NAME`, `macus skills sources remove NAME`, `macus skills sources list` and `macus skills list [--source NAME] [--limit N] [--cursor TOKEN]`, with human-readable and `--json` output. They SHALL use the private owner-only `runtime.sock` and SHALL report ExOS's result, including its refusals. `--git` and `--folder` SHALL be mutually exclusive, `--ref`, `--path` and `--allow-private-network` SHALL require `--git`, and an invalid combination SHALL exit 2 before any socket is opened. When ExOS is not reachable the commands SHALL fail with `exos_unavailable` and exit 1.
+The client SHALL provide `macus skills sources add NAME --git URL [--ref REF] [--path PATH] [--allow-private-network]`, `macus skills sources add NAME --folder MAC_PATH`, `macus skills sources refresh NAME`, `macus skills sources remove NAME`, `macus skills sources list` and `macus skills list [--source NAME] [--limit N] [--cursor TOKEN]`, with human-readable and `--json` output. They SHALL use the private owner-only `STATE/server/control.sock` and SHALL report ExOS's result, including its refusals. `--git` and `--folder` SHALL be mutually exclusive, `--ref`, `--path` and `--allow-private-network` SHALL require `--git`, and an invalid combination SHALL exit 2 before any socket is opened. When ExOS is not reachable the commands SHALL fail with `exos_unavailable` and exit 1.
 
 #### Scenario: Add a repository
 

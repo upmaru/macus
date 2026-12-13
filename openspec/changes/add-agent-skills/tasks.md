@@ -1,11 +1,11 @@
 # Tasks
 
-Start after upmaru/exos `add-agent-skills` defines the `skills.sources.*` operations and stage 1 of `route-workloads-through-exos` routes owner operations to ExOS. Coordinate the MCP result schema with exos#23 and the existing credential, approval and delegation contracts with macus#87.
+Start after macus#87’s `add-server-store` provides the owner control socket, upmaru/exos `add-agent-skills` defines the `skills.sources.*` operations and stage 1 of `route-workloads-through-exos` routes owner operations to ExOS. Coordinate the MCP result schema with exos#23 and the existing credential, approval and delegation contracts with macus#87.
 
 ## 1. Commands
 
 - [ ] 1.1 `macus skills sources add|refresh|remove|list` and paged `macus skills list [--source NAME] [--limit N] [--cursor TOKEN]` in `MacusCLI`, with human and `--json` output and the `client-cli` exit codes. Verification: argument tests for mutually exclusive source kinds, git-only flags and invalid limits before opening any socket (exit 2). Test omission of `ref`, explicit branches and `ref_unresolved`.
-- [ ] 1.2 `runtime.sock` handlers that run the ExOS operations as the owner and return ExOS's result unchanged. Verification: server tests against a stub ExOS for success, each ExOS refusal and `exos_unavailable`, and that `/mcp` never offers source mutations to a bearer token. Test filtered inventory across 500 entries, JSON cursors and invalidation.
+- [ ] 1.2 `STATE/server/control.sock` handlers that run the ExOS operations as the owner and return ExOS's result unchanged. Verification: control socket tests for a foreign UID and a public gateway request, plus server tests against a stub ExOS for success, each ExOS refusal and `exos_unavailable`, and that `/mcp` never offers source mutations to a bearer token. Test filtered inventory across 500 entries, JSON cursors and invalidation.
 
 ## 2. Folder sources
 

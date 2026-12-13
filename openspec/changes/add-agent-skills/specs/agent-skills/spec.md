@@ -4,7 +4,12 @@
 
 ### Requirement: Skill sources only from the owner
 
-Macus SHALL run ExOS's `skills.sources.add`, `skills.sources.refresh` and `skills.sources.remove` only for owner commands received on the private owner-only `runtime.sock`, and SHALL run them as the owner principal. Macus MUST NOT offer these operations through `/mcp` or through any bearer token, and MUST NOT accept a skill source location from an agent.
+Macus SHALL run ExOS's `skills.sources.add`, `skills.sources.refresh` and `skills.sources.remove` only for owner commands received on the private owner-only `STATE/server/control.sock`, and SHALL run them as the owner principal. Macus MUST NOT offer these operations through `/mcp` or through any bearer token, and MUST NOT accept a skill source location from an agent.
+
+#### Scenario: Private owner transport
+
+- **WHEN** a different user connects to the control socket or a client requests its routes on the public gateway
+- **THEN** the server refuses the request without sending an owner assertion to ExOS.
 
 #### Scenario: Agent searches for source operations
 
