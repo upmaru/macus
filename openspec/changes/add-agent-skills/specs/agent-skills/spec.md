@@ -75,7 +75,13 @@ Macus SHALL pass through ExOS’s routing source, cassette, operation ID, descri
 
 ### Requirement: Review the resolved skills before provisioning
 
-Macus SHALL pass the optional `skills` list (up to 32 entries with original `skill` key and optional `digest`) through macus#87’s existing provider and mount checks. The approval sheet SHALL display the original name, source, revision and digest of every resolved entry from the ExOS preview alongside all existing fields. Macus SHALL submit only the signed decision bound to the corresponding execution, step and plan digest. A changed selection SHALL require a new preview and approval. Missing or incomplete skill details for a requested selection SHALL disable approval.
+Macus SHALL pass the optional `skills` list (up to 32 entries with original `skill` key and optional `digest`) through macus#87’s existing provider and mount checks. The approval sheet SHALL display the original name, source, revision and digest of every resolved entry from the ExOS preview alongside all existing fields including #87’s agent and toolchain resolution. Macus SHALL preserve any `toolchain` input and SHALL NOT approve an incomplete resolution. Macus SHALL submit only the signed decision bound to the corresponding execution, step and plan digest. A changed selection SHALL require a new preview and approval. Missing or incomplete skill details for a requested selection SHALL disable approval.
+
+#### Scenario: Skills and tools together
+
+- **WHEN** a single request names a profile, a worktree and skills
+- **THEN** Macus shows the resolved profile and closure, pinned agent, mount and ordered skills from one ExOS preview
+- **AND** missing toolchain authority cannot be satisfied by skill scopes or approval.
 
 #### Scenario: Source refreshed while approval is pending
 

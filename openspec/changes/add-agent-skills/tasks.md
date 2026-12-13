@@ -15,7 +15,7 @@ Start after macus#87’s `add-server-store` provides the owner control socket, u
 
 - [ ] 3.1 Accept explicit `skills.read` and `skills.install` in owner token issuance, verification and signed forwarding. Verify macus#87 default, existing and revoked credentials, non-owner redaction, denied batch mutations and independent scope and host-grant failures.
 - [ ] 3.2 Adopt the shared MCP result schema. Test exact and ranked discovery with no schemas, the `team/3d-modeling` fixture, source restrictions, routing identity, standalone approval, changed digests, modified contents and lost replies without retry.
-- [ ] 3.3 Extend the macus#87 plan sheet. Verify all resolved entries and existing fields, absent selections, incomplete previews, source refresh, unchanged plan digest submission, provider and mount checks, and failed installation with task `not_run`.
+- [ ] 3.3 Extend the macus#87 plan sheet. Verify a combined profile, worktree and skills request, independent grants, all resolved entries and existing fields, absent selections, incomplete previews, source refresh, unchanged plan digest submission, provider and mount checks, and failed installation with task `not_run`.
 
 ## 4. Docs and checks
 
