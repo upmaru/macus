@@ -9,7 +9,7 @@ Start after macus#86 stage 1 (exOS workload feeds on `/live`, the `:443` SNI spl
 ## 2. Sites
 
 - [ ] 2.1 Add `macus sites add|remove|list` and pass site names through the SNI split. Verification: tests for reserved, apex, taken and invalid names against an exOS fixture.
-- [ ] 2.2 Add `sites.preview` to the `delegation` profile. Verification: search visibility tests.
+- [ ] 2.2 Apply the onboarding profile rules for `sites.preview` at issuance and rotation. Verify search and execution with previews enabled and disabled, a missing scope, a missing ExOS grant and an existing token.
 
 ## 3. Trust
 

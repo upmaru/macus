@@ -76,7 +76,7 @@ Macus's part is passing TLS for site names through the `:443` split undecrypted 
 
 - **Owner sites:** `macus sites add NAME --instance I --port P [--project P]`, `macus sites remove NAME` and `macus sites list`, over the control socket, as the owner. They persist until removed. This replaces `add-local-ingress`'s hand-registered routes.
 - **Previews:** exOS operation `sites.preview {name, instance, port, ttl}` through `/mcp` for agents with the `sites.preview` grant. `ttl` defaults to 8 hours and is capped by policy (24 hours by default). Policy may restrict names to a pattern (for example `pr-*.<instance>`). `sites.remove` removes the caller's own previews.
-- The `delegation` profile gains `sites.preview`, so a delegated agent can show its work.
+- When previews are enabled, newly issued or rotated `delegation` tokens include `sites.preview` under `add-first-run-onboarding` decision 8. Existing tokens keep their scopes. Both discovery and execution require the scope and current ExOS grant.
 
 ### 6. Browser trust
 

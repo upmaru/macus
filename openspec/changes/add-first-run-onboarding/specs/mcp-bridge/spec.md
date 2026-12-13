@@ -46,9 +46,15 @@ The bridge SHALL refuse to start unless the token file is a regular file owned b
 
 ### Requirement: Delegation scope profile
 
-Before the optional `add-policy-drafts` extension, the `delegation` profile SHALL contain exactly `runtime.read`, `incus.read`, and the ExOS grants for reading models, mounting share folders, provisioning agents and running agent tasks, and SHALL NOT contain `runtime.write`, `runtime.delete`, `incus.write`, `incus.exec`, `incus.delete` or any `incus.native.*` scope.
+The base `delegation` profile SHALL contain exactly `runtime.read`, `incus.read`, `models.read`, `instance.mounts`, `agents.provision` and `agents.tasks`, and SHALL NOT contain `runtime.write`, `runtime.delete`, `incus.write`, `incus.exec`, `incus.delete` or any `incus.native.*` scope.
 
-When `add-policy-drafts` is enabled, newly issued delegation tokens SHALL also include `policy.read` and `policy.propose`. Neither version SHALL include skill scopes or owner decisions.
+At issuance or rotation, Macus SHALL extend the base only with `policy.read` and `policy.propose` when `add-policy-drafts` is enabled and independently with `sites.preview` when previews in `add-network-map` are enabled. Changing either setting SHALL NOT alter existing credentials. No combination SHALL include skill scopes, toolchain scopes or owner decisions.
+
+#### Scenario: Preview scope follows issuance
+
+- **WHEN** a client receives a delegation token with previews disabled and the owner later enables previews
+- **THEN** the existing token still lacks `sites.preview` and a newly issued or rotated token includes it
+- **AND** tokens issued after previews are disabled omit that scope, regardless of the policy drafts setting.
 
 #### Scenario: Optional skill scopes stay explicit
 

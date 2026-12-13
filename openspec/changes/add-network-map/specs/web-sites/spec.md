@@ -40,7 +40,12 @@ A Compose service labelled `macus.http.host` SHALL get a site for that name whil
 
 ### Requirement: Owner sites and previews
 
-The owner SHALL manage persistent sites with `macus sites add|remove|list` over the control socket. Agents with the `sites.preview` grant SHALL create expiring previews through `/mcp`, with a default lifetime of 8 hours capped by policy, and SHALL remove only their own.
+The owner SHALL manage persistent sites with `macus sites add|remove|list` over the control socket. When previews are enabled, Macus SHALL expose and forward preview creation only to agents with the `sites.preview` scope and corresponding ExOS grant. These agents SHALL create expiring previews through `/mcp`, with a default lifetime of 8 hours capped by policy, and SHALL remove only their own.
+
+#### Scenario: Preview unavailable
+
+- **WHEN** previews are disabled or either the token scope or current ExOS grant is absent
+- **THEN** search omits `sites.preview` and execution refuses the request without creating a lease.
 
 #### Scenario: Preview expires
 
