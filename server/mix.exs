@@ -76,9 +76,8 @@ defmodule Macus.MixProject do
       # stream relays and the relay registry the gateway cancels on
       # revocation. A pure library; Hex is its only distribution route.
       {:opsmaru_containers, "0.5.3"},
-      # rustls TLS 1.3 transport for the gateway's `teals` setting: keeps a
-      # peer's close_notify as read EOF with writing open (half-close).
-      {:teals, "~> 0.1.0"},
+      # Gateway TLS and standalone ML-DSA-65 assertion and trailer signatures.
+      {:teals, "~> 0.3.0"},
       # Operation index behind the /mcp search and execute tools. No
       # application callback; Macus supervises its index process.
       {:tama_dex, "~> 0.1.0"}
