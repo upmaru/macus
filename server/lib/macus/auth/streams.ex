@@ -151,11 +151,7 @@ defmodule Macus.Auth.Streams do
 
   defp valid?(_entry, _records, _now), do: false
 
-  defp bearer_records do
-    with {:ok, state, uid} <- Bearer.config() do
-      Bearer.load(Bearer.path(state), uid)
-    end
-  end
+  defp bearer_records, do: Bearer.records()
 
   defp credential_key({:bearer, id, _verifier, _scopes}), do: {:bearer, id}
 end

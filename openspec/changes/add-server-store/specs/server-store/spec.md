@@ -1,0 +1,90 @@
+# server store
+
+## Purpose
+
+The Macus server's own transactional state, with state machines and audit events.
+
+## ADDED Requirements
+
+### Requirement: SQLite repository
+
+The Macus server SHALL keep its mutable state in an Ecto repository using SQLite at `STATE/server/macus.db`, in WAL mode, owner-only, started only while the server serves a state and before any listener. The server SHALL refuse a database owned by another user or readable by others.
+
+#### Scenario: Readable by others
+
+- **WHEN** `macus.db` has mode `0644`
+- **THEN** the server refuses to start and names the file and mode.
+
+### Requirement: Migrations
+
+The server SHALL run pending migrations at start after writing a backup copy to `STATE/server/backups/`, keeping the three newest, and SHALL refuse to start with `store_too_new` when the database records a migration the build does not know.
+
+#### Scenario: Upgrade
+
+- **WHEN** a new Macus with one new migration starts on an existing database
+- **THEN** a backup exists before the migration runs, and the server serves after it commits.
+
+#### Scenario: Older build
+
+- **WHEN** an older Macus starts on a database migrated by a newer one
+- **THEN** it refuses with `store_too_new` and the database is unchanged.
+
+### Requirement: Governed state
+
+Every server record with a lifecycle SHALL have a `current_state` governed by an eventful transitions module with an optimistic `lock_version`, and SHALL change state only through `Eventful.Transit.perform/4`, which records an event with its name, actor and the state's previous and new values in the same transaction. A transition not in the record's graph SHALL be refused, and a concurrent transition from a state that has since changed SHALL fail with `state_changed`.
+
+#### Scenario: Revoke a token
+
+- **WHEN** the owner revokes an active bearer token
+- **THEN** the token is `revoked` and its event table holds a `revoke` event by the owner actor with `active` to `revoked`.
+
+#### Scenario: Revoke twice concurrently
+
+- **WHEN** two revocations of the same token run at once
+- **THEN** one commits and the other fails with `state_changed`, leaving one event.
+
+#### Scenario: Not in the graph
+
+- **WHEN** a caller tries to move a `revoked` token to `active`
+- **THEN** the transition is refused and nothing is written.
+
+### Requirement: Audit events
+
+Event rows SHALL be append-only, enforced by the database, SHALL hold no secrets, verifiers or ciphertext, and SHALL bound comments to 1 KiB and parameters to 4 KiB. Records SHALL never be hard-deleted.
+
+#### Scenario: Tamper
+
+- **WHEN** a statement tries to update or delete a token event
+- **THEN** the database refuses it.
+
+### Requirement: Actors
+
+The server SHALL keep an owner actor for the Mac user it serves, keyed `macus-owner:<uid>` with the account's short name, and a `system:macus` actor, creating both at start. Owner requests on the control socket SHALL act as the owner actor and server jobs SHALL act as `system:macus`.
+
+#### Scenario: Expiry
+
+- **WHEN** a bearer token passes its expiry
+- **THEN** the expiry job transitions it to `expired` as `system:macus`, and verification refused it from the moment it expired.
+
+### Requirement: Control socket
+
+The server SHALL serve owner administration only on `STATE/server/control.sock`, owner-only, closing any connection whose peer UID is not the owner's. The gateway SHALL NOT route these requests, and responses SHALL carry no secret except a newly issued token, once.
+
+#### Scenario: Another user
+
+- **WHEN** a process of another user connects to the control socket
+- **THEN** the connection is closed without a response.
+
+#### Scenario: Through the gateway
+
+- **WHEN** any gateway credential requests `/control/tokens`
+- **THEN** the gateway answers not found.
+
+### Requirement: Import from files
+
+On first start with the store the server SHALL import `bearer-tokens.json`, `trust-tokens.json` and `docker.json` in one transaction, recording an `import` event per record by `system:macus`, and SHALL then rename each file to `*.imported`. A malformed file SHALL abort the import, leave every file in place and stop the server. A start that finds both the database and an un-imported file SHALL refuse.
+
+#### Scenario: Existing tokens survive
+
+- **WHEN** a state with three bearer tokens, one revoked, starts the new server
+- **THEN** all three verify or are refused exactly as before, the revoked one is `revoked`, and `bearer-tokens.json.imported` exists.

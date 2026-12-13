@@ -1,8 +1,12 @@
 defmodule Macus.Docker.StateTest do
   use ExUnit.Case, async: true
 
-  alias Macus.Configuration
+  import Ecto.Query
+
+  alias Macus.{Configuration, Repo, Store}
   alias Macus.Docker.State
+  alias Macus.Store.{DockerEngine, Governed}
+  alias Macus.TestSupport.StoreFixtures
 
   @record %{
     enabled: true,
@@ -19,116 +23,133 @@ defmodule Macus.Docker.StateTest do
     File.mkdir!(gateway_dir)
     File.chmod!(gateway_dir, 0o700)
     %{uid: uid} = File.lstat!(gateway_dir)
+    StoreFixtures.start!(state, uid)
+    assert State.load(state, uid) == {:ok, nil}
     assert :ok = State.write(state, uid, @record)
-    %{state: state, uid: uid, path: State.path(state)}
+    %{state: state, uid: uid}
   end
 
-  test "omitted, empty and populated placements retain their own wire forms", ctx do
-    assert {:ok, @record} = State.load(ctx.state, ctx.uid)
-    refute Map.has_key?(ctx.path |> File.read!() |> Jason.decode!(), "compose_placements")
+  defp engine(ctx), do: Store.run(ctx.state, &State.engine/0)
 
-    for {placements, json} <- [
-          {%{}, %{}},
-          {%{"shop" => :native, "shop-v2" => :nested, "shop_v2" => :nested},
-           %{"shop" => "native", "shop-v2" => "nested", "shop_v2" => "nested"}}
-        ] do
+  defp events(ctx) do
+    Store.run(ctx.state, fn ->
+      Repo.all(from e in DockerEngine.Event, order_by: e.id, preload: :actor)
+    end)
+  end
+
+  test "the docker engine graph is exactly its six transitions" do
+    assert Governed.graph(DockerEngine.Transitions) == [
+             {"absent", "creating", "create"},
+             {"creating", "failed", "fail"},
+             {"creating", "ready", "finish"},
+             {"failed", "creating", "retry"},
+             {"ready", "stopped", "stop"},
+             {"stopped", "ready", "start"}
+           ]
+
+    assert [%{governs: :current_state, lock: :lock_version}] = DockerEngine.governors()
+  end
+
+  test "a first write brings the engine from absent to ready as the system", ctx do
+    assert %DockerEngine{current_state: "ready", lock_version: 2} = engine(ctx)
+
+    assert Enum.map(events(ctx), &{&1.name, &1.actor.key, &1.metadata.changes["current_state"]}) ==
+             [
+               {"create", "system:macus", %{"from" => "absent", "to" => "creating"}},
+               {"finish", "system:macus", %{"from" => "creating", "to" => "ready"}}
+             ]
+
+    # Later writes change fields only.
+    assert :ok = State.write(ctx.state, ctx.uid, %{@record | fingerprint: "abc"})
+    assert length(events(ctx)) == 2
+    assert {:ok, %{fingerprint: "abc"}} = State.load(ctx.state, ctx.uid)
+  end
+
+  test "a failed or stopped engine returns to ready on the next successful write", ctx do
+    Store.run(ctx.state, fn ->
+      system = Macus.Store.Actor.system()
+      {:ok, stopped} = Governed.transition(State.engine(), system, "stop")
+      assert stopped.current_state == "stopped"
+    end)
+
+    assert :ok = State.write(ctx.state, ctx.uid, @record)
+    assert engine(ctx).current_state == "ready"
+    assert events(ctx) |> List.last() |> Map.get(:name) == "start"
+  end
+
+  test "omitted, empty and populated placements round-trip", ctx do
+    assert {:ok, @record} = State.load(ctx.state, ctx.uid)
+
+    for placements <- [%{}, %{"shop" => :native, "shop-v2" => :nested, "shop_v2" => :nested}] do
       record = Map.put(@record, :compose_placements, placements)
       assert :ok = State.write(ctx.state, ctx.uid, record)
       assert {:ok, ^record} = State.load(ctx.state, ctx.uid)
-
-      assert %{"schema_version" => 1, "compose_placements" => ^json} =
-               ctx.path |> File.read!() |> Jason.decode!()
     end
   end
 
   test "forwarding is an optional boolean independent of Compose placement", ctx do
-    refute Map.has_key?(ctx.path |> File.read!() |> Jason.decode!(), "forward_ports")
-
     for enabled <- [true, false] do
       record =
         Map.merge(@record, %{forward_ports: enabled, compose_placements: %{"shop" => :native}})
 
       assert :ok = State.write(ctx.state, ctx.uid, record)
       assert {:ok, ^record} = State.load(ctx.state, ctx.uid)
-
-      assert %{"forward_ports" => ^enabled, "compose_placements" => %{"shop" => "native"}} =
-               ctx.path |> File.read!() |> Jason.decode!()
     end
   end
 
-  test "invalid forwarding values and duplicate settings fail closed", ctx do
-    original = File.read!(ctx.path)
+  test "invalid values change nothing", ctx do
+    original = engine(ctx)
 
-    for value <- [nil, 1, "true"] do
-      assert {:error, :unwritable} =
-               State.write(ctx.state, ctx.uid, Map.put(@record, :forward_ports, value))
-
-      assert File.read!(ctx.path) == original
+    for {key, value} <- [
+          forward_ports: nil,
+          forward_ports: 1,
+          forward_ports: "true",
+          compose_default_native: "true",
+          compose_placements: nil,
+          compose_placements: %{"shop" => "native"},
+          compose_placements: %{"shop" => :unknown},
+          compose_placements: %{shop: :native},
+          compose_placements: %{"Shop" => :native},
+          compose_placements: %{String.duplicate("a", 65_536) => :native}
+        ] do
+      assert {:error, :unwritable} = State.write(ctx.state, ctx.uid, Map.put(@record, key, value))
+      assert engine(ctx) == original
     end
+  end
 
-    prefix = original |> String.trim_trailing() |> String.trim_trailing("}")
+  test "former docker.json documents parse as before, malformed ones refuse" do
+    base = ~s({"schema_version":1,"enabled":true,"project":"macus-docker","instance":"engine")
+
+    assert {:ok, @record} = State.parse(base <> ~s(,"catalog_id":null,"fingerprint":null}))
+
+    assert {:ok, %{compose_default_native: true, forward_ports: false} = record} =
+             State.parse(
+               base <>
+                 ~s(,"compose_default_native":true,"forward_ports":false,"compose_placements":{"shop":"native"}})
+             )
+
+    assert record.compose_placements == %{"shop" => :native}
 
     for fields <- [
           ~s("forward_ports":null),
           ~s("forward_ports":1),
-          ~s("forward_ports":"true"),
-          ~s("forward_ports":true,"forward_ports":false)
-        ] do
-      File.write!(ctx.path, prefix <> "," <> fields <> "}")
-      assert {:error, :invalid} = State.load(ctx.state, ctx.uid), fields
-    end
-  end
-
-  test "malformed placements and duplicates fail even when another entry is valid", ctx do
-    original = ctx.path |> File.read!() |> String.trim_trailing() |> String.trim_trailing("}")
-
-    for fields <- [
+          ~s("forward_ports":true,"forward_ports":false),
           ~s("compose_placements":null),
-          ~s("compose_placements":[]),
-          ~s("compose_placements":"native"),
           ~s("compose_placements":{"shop":"automatic"}),
-          ~s("compose_placements":{"shop":1}),
           ~s("compose_placements":{"Shop":"native"}),
-          ~s("compose_placements":{"-shop":"native"}),
-          ~s("compose_placements":{"shop.2":"native"}),
           ~s("compose_placements":{"shop":"native","shop":"nested"}),
-          ~s("compose_placements":null,"compose_placements":{}),
-          ~s("compose_placements":{},"compose_placements":{})
+          ~s("compose_default_native":"true")
         ] do
-      File.write!(ctx.path, original <> "," <> fields <> "}")
-      assert {:error, :invalid} = State.load(ctx.state, ctx.uid), fields
+      assert State.parse(base <> "," <> fields <> "}") == :error, fields
     end
+
+    assert State.parse("{not json") == :error
+    assert State.parse(~s({"schema_version":2,"enabled":true})) == :error
   end
 
-  test "automatic placement is explicit in state and rejects malformed or duplicate values",
-       ctx do
-    automatic = Map.put(@record, :compose_default_native, true)
-    assert :ok = State.write(ctx.state, ctx.uid, automatic)
-    assert {:ok, ^automatic} = State.load(ctx.state, ctx.uid)
-
-    original = ctx.path |> File.read!() |> String.trim_trailing() |> String.trim_trailing("}")
-    File.write!(ctx.path, original <> ~s(,"compose_default_native":false}))
-    assert {:error, :invalid} = State.load(ctx.state, ctx.uid)
-
-    malformed = Map.put(@record, :compose_default_native, "true")
-    assert {:error, :unwritable} = State.write(ctx.state, ctx.uid, malformed)
-  end
-
-  test "writing malformed or oversized placement leaves a usable record in place", ctx do
-    original = File.read!(ctx.path)
-
-    for placements <- [
-          nil,
-          %{"shop" => "native"},
-          %{"shop" => :unknown},
-          %{shop: :native},
-          %{"Shop" => :native},
-          %{String.duplicate("a", 65_536) => :native}
-        ] do
-      assert {:error, :unwritable} =
-               State.write(ctx.state, ctx.uid, Map.put(@record, :compose_placements, placements))
-
-      assert File.read!(ctx.path) == original
-    end
+  test "without a running store the state is an error", ctx do
+    stop_supervised!({Macus.Repo, Configuration.gateway_dir(ctx.state)})
+    assert State.load(ctx.state, ctx.uid) == {:error, :unsafe}
+    assert State.write(ctx.state, ctx.uid, @record) == {:error, :unwritable}
   end
 end

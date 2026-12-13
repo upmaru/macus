@@ -18,56 +18,57 @@ public struct BearerTokenSummary: Sendable, Equatable {
   }
 }
 
-/// Owner-local administration of `<state-dir>/server/bearer-tokens.json`, the store the Macus
-/// server verifies bearer credentials against (`Macus.Auth.Bearer`).
+/// Owner administration of the bearer credentials the Macus server verifies
+/// (`Macus.Auth.Bearer`), through the server's control socket (`ControlClient`). The server
+/// keeps them in its store; this type keeps no state of its own besides the token files it is
+/// asked to write.
 ///
 /// Tokens are `macus.<id>.<secret>`: 8 random bytes as lowercase hex and 32 random bytes as
-/// unpadded base64url. Records hold the SHA-256 of the secret, never the secret. The store has
-/// the owner-private checks, locking and atomic replacement of `GatewayDocument`. Listing never
-/// creates state.
+/// unpadded base64url. The server stores the SHA-256 of the secret, never the secret, and
+/// returns a token only in the response that issues it. Listing changes nothing.
 public struct BearerTokenStore: Sendable {
   public static let scopes = [
     "incus.read", "incus.write", "incus.exec", "incus.delete",
     "runtime.read", "runtime.write", "runtime.delete",
     "incus.native.read", "incus.native.write", "incus.native.delete", "incus.native.admin",
   ]
-  static let maxTokens = 4_096
   /// The principal of the credential `macus start` prepares for the local CLI. `token issue`
   /// refuses it, so only `prepareLocalCredential` creates such records.
   public static let localPrincipal = "macus-local-cli"
   public static let localScopes = ["runtime.read", "runtime.write", "runtime.delete"]
 
   public let stateDirectory: URL
-  let document: GatewayDocument
+  let control: ControlClient
 
-  public init(stateDirectory: URL) {
+  public init(
+    stateDirectory: URL, transport: any LocalHTTPTransport = UnixHTTPClient(), timeout: Int = 30
+  ) {
     self.stateDirectory = stateDirectory.standardizedFileURL
-    document = GatewayDocument(
-      stateDirectory: self.stateDirectory, name: "bearer-tokens", label: "bearer token store",
-      collection: "tokens", maxRecords: Self.maxTokens, isRecord: Self.isRecord)
+    control = ControlClient(
+      stateDirectory: self.stateDirectory, transport: transport, timeout: timeout)
   }
 
-  public var gatewayDirectory: URL { document.gatewayDirectory }
-  public var file: URL { document.file }
+  public var gatewayDirectory: URL { stateDirectory.appendingPathComponent("server") }
   /// The local CLI's own token, `<state-dir>/server/local-cli.token` (0600).
   public var localCredentialFile: URL {
-    document.gatewayDirectory.appendingPathComponent("local-cli.token")
+    gatewayDirectory.appendingPathComponent("local-cli.token")
   }
 
   // MARK: Listing
 
-  /// Lists stored records. A missing gateway directory or store lists nothing and creates nothing.
-  public func list() throws -> [BearerTokenSummary] {
-    try document.existingRecords().map(Self.summary)
+  /// Lists the server's records.
+  public func list() async throws -> [BearerTokenSummary] {
+    let response = try await control.request("GET", "/control/tokens")
+    return (response["tokens"] as? [[String: Any]] ?? []).map(Self.summary)
   }
 
   // MARK: Issuance
 
-  /// Issues one credential: writes the token, and only the token, to a new 0600 file at `output`,
-  /// then adds its record. If the store cannot be updated the output file is removed.
+  /// Issues one credential and writes the token, and only the token, to a new 0600 file at
+  /// `output`. If the file cannot be written the new credential is revoked again.
   public func issue(
     principal: String, scopes: [String], expiresAt: Date?, output: URL, now: Date = Date()
-  ) throws -> BearerTokenSummary {
+  ) async throws -> BearerTokenSummary {
     guard GatewayDocument.isName(principal) else {
       throw RuntimeError(
         .invalidRequest,
@@ -85,103 +86,46 @@ public struct BearerTokenStore: Sendable {
       throw RuntimeError(.invalidRequest, "The expiry must be in the future")
     }
     try GatewayDocument.validateOutput(output)
-    try document.requireStateDirectory()
-    try document.prepareGatewayDirectory()
-    return try document.withLock {
-      var stored = try document.load() ?? document.empty
-      var tokens = try document.records(stored)
-      guard tokens.count < Self.maxTokens else {
-        throw RuntimeError(
-          .conflict, "The token store holds \(Self.maxTokens) records; revoke and prune first")
-      }
-      let ids = Set(tokens.compactMap { $0["id"] as? String })
-      var id = GatewayDocument.randomHex(bytes: 8)
-      while ids.contains(id) { id = GatewayDocument.randomHex(bytes: 8) }
-      let secret = GatewayDocument.randomBase64URL(bytes: 32)
-      let record: [String: Any] = [
-        "id": id,
-        "verifier": Self.verifier(secret),
-        "principal": principal,
-        "scopes": scopes,
-        "created_at": GatewayDocument.timestamp(now),
-        "expires_at": expiresAt.map(GatewayDocument.timestamp) ?? NSNull(),
-        "revoked_at": NSNull(),
-      ]
-      tokens.append(record)
-      stored["tokens"] = tokens
-      let data = try document.encode(stored)
-      try GatewayDocument.writeExclusive(Data("macus.\(id).\(secret)\n".utf8), to: output)
-      do {
-        try document.replace(with: data)
-      } catch {
-        unlink(output.path)
-        throw error
-      }
-      return Self.summary(record)
+    var body: [String: Any] = ["principal": principal, "scopes": scopes]
+    if let expiresAt { body["expires_at"] = GatewayDocument.timestamp(expiresAt) }
+    return try await GatewayDocument.withReservedOutput(output) {
+      let response = try await control.request("POST", "/control/tokens", body: body)
+      guard let token = jsonString(response["token"]),
+        let record = response["record"] as? [String: Any]
+      else { throw RuntimeError(.io, "The Macus server returned a malformed issued token") }
+      return (token, Self.summary(record))
+    } revoke: { summary in
+      _ = try? await revoke(id: summary.id)
     }
   }
 
   // MARK: Local CLI credential
 
-  /// Prepares the local CLI's credential once: a `macus-local-cli` token with the runtime scopes
-  /// in `localCredentialFile`. A token file whose record is present, unrevoked, unexpired and
-  /// scoped as expected is kept unchanged. Otherwise (first start, a missing or unreadable file,
-  /// or a record the owner revoked to rotate it) any other active `macus-local-cli` record is
-  /// revoked and a new token replaces the file. Returns whether a token was issued. The token is
-  /// never printed.
+  /// Prepares the local CLI's credential: a `macus-local-cli` token with the runtime scopes in
+  /// `localCredentialFile`. The server keeps a token file whose record is active and scoped as
+  /// expected. Otherwise (first start, a missing or unreadable file, or a record the owner
+  /// revoked to rotate it) it revokes any other active `macus-local-cli` record and issues a new
+  /// token, which replaces the file. Returns whether a token was issued. The token is never
+  /// printed. Needs the running server.
   @discardableResult
-  public func prepareLocalCredential(now: Date = Date()) throws -> Bool {
-    try document.requireStateDirectory()
-    try document.prepareGatewayDirectory()
-    return try document.withLock {
-      var stored = try document.load() ?? document.empty
-      var tokens = try document.records(stored)
-      let current = Self.readLocalToken(localCredentialFile)
-      if let current,
-        tokens.contains(where: { Self.isActiveLocal($0, now: now) && Self.matches($0, current) })
-      {
-        return false
-      }
-      let stamp = GatewayDocument.timestamp(now)
-      for index in tokens.indices where Self.isActiveLocal(tokens[index], now: now) {
-        tokens[index]["revoked_at"] = stamp
-      }
-      guard tokens.count < Self.maxTokens else {
-        throw RuntimeError(
-          .conflict, "The token store holds \(Self.maxTokens) records; revoke and prune first")
-      }
-      let ids = Set(tokens.compactMap { $0["id"] as? String })
-      var id = GatewayDocument.randomHex(bytes: 8)
-      while ids.contains(id) { id = GatewayDocument.randomHex(bytes: 8) }
-      let secret = GatewayDocument.randomBase64URL(bytes: 32)
-      tokens.append([
-        "id": id,
-        "verifier": Self.verifier(secret),
-        "principal": Self.localPrincipal,
-        "scopes": Self.localScopes,
-        "created_at": stamp,
-        "expires_at": NSNull(),
-        "revoked_at": NSNull(),
-      ])
-      stored["tokens"] = tokens
-      let data = try document.encode(stored)
-      // The new token is written beside the old file first, so a failure leaves the old file.
-      let staged = document.gatewayDirectory.appendingPathComponent(
-        ".local-cli.\(GatewayDocument.randomHex(bytes: 8)).tmp")
-      try GatewayDocument.writeExclusive(Data("macus.\(id).\(secret)\n".utf8), to: staged)
-      do {
-        try document.replace(with: data)
-      } catch {
-        unlink(staged.path)
-        throw error
-      }
-      guard rename(staged.path, localCredentialFile.path) == 0 else {
-        unlink(staged.path)
-        throw RuntimeError(.io, "Cannot write the local CLI credential")
-      }
-      try GatewayDocument.syncDirectory(document.gatewayDirectory)
-      return true
+  public func prepareLocalCredential() async throws -> Bool {
+    let current = Self.readLocalToken(localCredentialFile).map { "macus.\($0.id).\($0.secret)" }
+    let body: [String: Any] = ["current": current ?? NSNull()]
+    let response = try await control.request("POST", "/control/tokens/local", body: body)
+    guard jsonBool(response["issued"]) == true else { return false }
+    guard let token = jsonString(response["token"]) else {
+      throw RuntimeError(.io, "The Macus server returned a malformed local credential")
     }
+    // The new token is written beside the old file first, so a failure leaves the old file.
+    let staged = gatewayDirectory.appendingPathComponent(
+      ".local-cli.\(GatewayDocument.randomHex(bytes: 8)).tmp")
+    try GatewayDocument.writeExclusive(Data((token + "\n").utf8), to: staged)
+    guard rename(staged.path, localCredentialFile.path) == 0 else {
+      unlink(staged.path)
+      throw RuntimeError(.io, "Cannot write the local CLI credential")
+    }
+    try GatewayDocument.syncDirectory(gatewayDirectory)
+    return true
   }
 
   /// The `(id, secret)` of an owner-private local token file, or nil.
@@ -200,48 +144,24 @@ public struct BearerTokenStore: Sendable {
     return (String(parts[1]), String(parts[2]))
   }
 
-  static func isActiveLocal(_ record: [String: Any], now: Date) -> Bool {
-    guard record["principal"] as? String == localPrincipal, !(record["revoked_at"] is String)
-    else { return false }
-    if let expires = GatewayDocument.date(record["expires_at"]), expires <= now { return false }
-    return true
-  }
-
-  static func matches(_ record: [String: Any], _ token: (id: String, secret: String)) -> Bool {
-    record["id"] as? String == token.id
-      && record["verifier"] as? String == verifier(token.secret)
-      && record["scopes"] as? [String] == localScopes
-  }
-
   // MARK: Revocation
 
-  /// Marks a record revoked. The server refuses it from the next request. Revoking an already
+  /// Revokes a record. The server refuses it from the next request. Revoking an already
   /// revoked record keeps its original time and reports `alreadyRevoked`.
-  public func revoke(id: String, now: Date = Date()) throws -> (
+  public func revoke(id: String) async throws -> (
     record: BearerTokenSummary, alreadyRevoked: Bool
   ) {
     guard GatewayDocument.isID(id) else {
       throw RuntimeError(.invalidRequest, "A token ID is 16 lowercase hexadecimal characters")
     }
-    try document.requireStateDirectory()
-    guard case .present = try document.gatewayDirectoryState() else {
+    do {
+      let response = try await control.request("POST", "/control/tokens/\(id)/revoke")
+      guard let record = response["record"] as? [String: Any] else {
+        throw RuntimeError(.io, "The Macus server returned a malformed token record")
+      }
+      return (Self.summary(record), jsonBool(response["already_revoked"]) == true)
+    } catch let error as RuntimeError where error.code == .notFound {
       throw RuntimeError(.notFound, "No bearer token has ID \(id)")
-    }
-    return try document.withLock {
-      guard var stored = try document.load() else {
-        throw RuntimeError(.notFound, "No bearer token has ID \(id)")
-      }
-      var tokens = try document.records(stored)
-      guard let index = tokens.firstIndex(where: { $0["id"] as? String == id }) else {
-        throw RuntimeError(.notFound, "No bearer token has ID \(id)")
-      }
-      if tokens[index]["revoked_at"] is String {
-        return (Self.summary(tokens[index]), true)
-      }
-      tokens[index]["revoked_at"] = GatewayDocument.timestamp(now)
-      stored["tokens"] = tokens
-      try document.replace(with: document.encode(stored))
-      return (Self.summary(tokens[index]), false)
     }
   }
 
@@ -262,17 +182,6 @@ public struct BearerTokenStore: Sendable {
         "Unsupported scope \(terminalSafe(scope)). Macus issues only: \(Self.scopes.joined(separator: ", "))"
       )
     }
-  }
-
-  @Sendable static func isRecord(_ record: [String: Any]) -> Bool {
-    guard let id = record["id"] as? String, GatewayDocument.isID(id),
-      GatewayDocument.isHex64(record["verifier"]),
-      let principal = record["principal"] as? String, GatewayDocument.isName(principal),
-      let scopes = record["scopes"] as? [Any], scopes.allSatisfy({ $0 is String })
-    else { return false }
-    return GatewayDocument.isTimestamp(record["created_at"])
-      && GatewayDocument.isNullableTimestamp(record["expires_at"])
-      && GatewayDocument.isNullableTimestamp(record["revoked_at"])
   }
 
   static func summary(_ record: [String: Any]) -> BearerTokenSummary {

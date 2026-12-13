@@ -1,8 +1,8 @@
 import Foundation
 
 /// `macus server config ...`, `macus server token ...` and `macus server trust token ...`:
-/// owner-local endpoint configuration and bearer and enrollment token administration over private
-/// gateway state.
+/// owner-local endpoint configuration, and bearer and enrollment token administration through
+/// the server's control socket.
 ///
 /// These commands never contact the runtime, Incus or launchd, never touch runtime disks or
 /// gateway trust and never print a token. The only secret output is the file an issue command
@@ -11,10 +11,10 @@ enum ServerAdministration {
   static func issue(
     principal: String, scopes: [String], expiresIn: Int?, output: String, directory: URL,
     json: Bool, streams: MacusStreams, presentation: HumanPresentation, now: Date = Date()
-  ) throws {
+  ) async throws {
     let store = BearerTokenStore(stateDirectory: directory)
     let outputURL = URL(fileURLWithPath: output)
-    let summary = try store.issue(
+    let summary = try await store.issue(
       principal: principal, scopes: scopes,
       expiresAt: expiresIn.map { now.addingTimeInterval(TimeInterval($0)) }, output: outputURL,
       now: now)
@@ -30,8 +30,8 @@ enum ServerAdministration {
   static func list(
     directory: URL, json: Bool, streams: MacusStreams, presentation: HumanPresentation,
     now: Date = Date()
-  ) throws {
-    let tokens = try BearerTokenStore(stateDirectory: directory).list()
+  ) async throws {
+    let tokens = try await BearerTokenStore(stateDirectory: directory).list()
     if json {
       streams.writeOutput(try jsonText(["tokens": tokens.map(\.jsonObject)]))
     } else {
@@ -42,8 +42,8 @@ enum ServerAdministration {
   static func revoke(
     id: String, directory: URL, json: Bool, streams: MacusStreams,
     presentation: HumanPresentation
-  ) throws {
-    let result = try BearerTokenStore(stateDirectory: directory).revoke(id: id)
+  ) async throws {
+    let result = try await BearerTokenStore(stateDirectory: directory).revoke(id: id)
     if json {
       streams.writeOutput(
         try jsonText(["token": result.record.jsonObject, "already_revoked": result.alreadyRevoked])
@@ -57,9 +57,9 @@ enum ServerAdministration {
     name: String, addresses: [String], serverCertificate: String, expiresIn: Int, output: String,
     directory: URL, json: Bool, streams: MacusStreams, presentation: HumanPresentation,
     now: Date = Date()
-  ) throws {
+  ) async throws {
     let outputURL = URL(fileURLWithPath: output)
-    let summary = try TrustTokenStore(stateDirectory: directory).issue(
+    let summary = try await TrustTokenStore(stateDirectory: directory).issue(
       name: name, addresses: addresses,
       serverCertificate: URL(fileURLWithPath: serverCertificate),
       expiresAt: now.addingTimeInterval(TimeInterval(expiresIn)), output: outputURL, now: now)
@@ -76,8 +76,8 @@ enum ServerAdministration {
   static func listTrustTokens(
     directory: URL, json: Bool, streams: MacusStreams, presentation: HumanPresentation,
     now: Date = Date()
-  ) throws {
-    let tokens = try TrustTokenStore(stateDirectory: directory).list()
+  ) async throws {
+    let tokens = try await TrustTokenStore(stateDirectory: directory).list()
     if json {
       streams.writeOutput(try jsonText(["trust_tokens": tokens.map(\.jsonObject)]))
     } else {
@@ -88,8 +88,8 @@ enum ServerAdministration {
   static func revokeTrustToken(
     id: String, directory: URL, json: Bool, streams: MacusStreams,
     presentation: HumanPresentation
-  ) throws {
-    let result = try TrustTokenStore(stateDirectory: directory).revoke(id: id)
+  ) async throws {
+    let result = try await TrustTokenStore(stateDirectory: directory).revoke(id: id)
     if json {
       streams.writeOutput(
         try jsonText([

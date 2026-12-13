@@ -9,7 +9,6 @@ private struct ConfigFixture {
   let state: URL
   let certs: URL
   var store: GatewayConfigurationStore { GatewayConfigurationStore(stateDirectory: state) }
-  var tokens: BearerTokenStore { BearerTokenStore(stateDirectory: state) }
   var gatewayDirectory: URL { state.appendingPathComponent("server", isDirectory: true) }
 
   init() throws {
@@ -301,60 +300,6 @@ private func mode(_ url: URL) -> mode_t {
     "--transport ssl|teals",
   ] {
     #expect(help.stdout.contains(text))
-  }
-}
-
-@Test func localCredentialIsPreparedOnceAndRotatedAfterRevocation() throws {
-  let fixture = try ConfigFixture()
-  defer { fixture.remove() }
-  let store = fixture.tokens
-  let now = Date(timeIntervalSince1970: 1_800_000_000)
-  let other = fixture.certs.appendingPathComponent("laptop.token")
-  _ = try store.issue(principal: "laptop", scopes: ["incus.read"], expiresAt: nil, output: other)
-
-  #expect(try store.prepareLocalCredential(now: now) == true)
-  #expect(mode(store.localCredentialFile) == 0o600)
-  let first = try String(contentsOf: store.localCredentialFile, encoding: .utf8)
-  let parts = first.trimmingCharacters(in: .newlines).split(separator: ".").map(String.init)
-  #expect(parts.count == 3 && parts[0] == "macus" && parts[2].count == 43)
-  let local = try #require(try store.list().first { $0.id == parts[1] })
-  #expect(local.principal == BearerTokenStore.localPrincipal)
-  #expect(local.scopes == ["runtime.read", "runtime.write", "runtime.delete"])
-  #expect(local.expiresAt == nil && local.revokedAt == nil)
-  let records =
-    try JSONSerialization.jsonObject(with: Data(contentsOf: store.file))
-    as! [String: Any]
-  let record = (records["tokens"] as! [[String: Any]]).first { $0["id"] as? String == parts[1] }
-  #expect(record?["verifier"] as? String == BearerTokenStore.verifier(parts[2]))
-
-  // A valid credential is kept unchanged.
-  let storeBefore = try Data(contentsOf: store.file)
-  #expect(try store.prepareLocalCredential(now: now) == false)
-  #expect(try String(contentsOf: store.localCredentialFile, encoding: .utf8) == first)
-  #expect(try Data(contentsOf: store.file) == storeBefore)
-
-  // Revoking it rotates it at the next preparation.
-  _ = try store.revoke(id: parts[1])
-  #expect(try store.prepareLocalCredential(now: now) == true)
-  let second = try String(contentsOf: store.localCredentialFile, encoding: .utf8)
-  #expect(second != first)
-
-  // A lost token file revokes the orphaned record and issues a new one.
-  unlink(store.localCredentialFile.path)
-  #expect(try store.prepareLocalCredential(now: now) == true)
-  let tokens = try store.list()
-  let active = tokens.filter {
-    $0.principal == BearerTokenStore.localPrincipal && $0.revokedAt == nil
-  }
-  #expect(active.count == 1)
-  #expect(tokens.filter { $0.principal == BearerTokenStore.localPrincipal }.count == 3)
-  #expect(tokens.first { $0.principal == "laptop" }?.revokedAt == nil)
-
-  // Owners cannot issue the reserved principal.
-  #expect(throws: RuntimeError.self) {
-    try store.issue(
-      principal: BearerTokenStore.localPrincipal, scopes: ["runtime.read"], expiresAt: nil,
-      output: fixture.certs.appendingPathComponent("reserved.token"))
   }
 }
 

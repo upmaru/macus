@@ -297,21 +297,28 @@ defmodule Macus.Proxy.TrustScopesTest do
     refute_received {:backend, _, _}
   end
 
-  test "unbound or unknown token scopes make the token store unusable", context do
-    issue!(context, "unbound", %{"scopes" => ["docker"]})
-    assert {:error, 503} = Enrollment.tokens(context.store)
+  test "the store refuses unbound or unknown token scopes", context do
+    docker = Trust.fingerprint(context.docker.der)
 
-    for scopes <- [["docker", "incus"], [], ["admin"], "docker"] do
-      File.rm!(Enrollment.tokens_path(context.store.state))
+    base = %{
+      token_id: "0123456789abcdef",
+      verifier: String.duplicate("a", 64),
+      name: "bad",
+      created_at: DateTime.utc_now(),
+      expires_at: DateTime.add(DateTime.utc_now(), 600)
+    }
 
-      issued =
-        issue!(context, "bad", %{
-          "scopes" => scopes,
-          "client_fingerprint" => Trust.fingerprint(context.docker.der)
-        })
+    refute Macus.Store.TrustToken.changeset(Map.put(base, :scope, "docker")).valid?
 
-      assert {503, _} = enroll(context.docker, issued.token)
+    for scope <- ["admin", "Docker", "docker,incus"] do
+      refute Macus.Store.TrustToken.changeset(
+               Map.merge(base, %{scope: scope, client_fingerprint: docker})
+             ).valid?
     end
+
+    assert Macus.Store.TrustToken.changeset(
+             Map.merge(base, %{scope: "docker", client_fingerprint: docker})
+           ).valid?
 
     assert scoped(context.store) == [{"admin", ["incus"]}]
   end

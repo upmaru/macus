@@ -19,7 +19,7 @@ defmodule Macus.Docker.Engine do
      with `boot.autostart=true` and one disk device per share at its guest
      mount (`Macus.Docker.Shares.devices/1`), then bring the devices of an
      existing engine in line;
-  5. record `docker.json` and publish the observed API range to the
+  5. record the engine state (`Macus.Docker.State`) and publish the observed API range to the
      readiness cache.
 
   An uncertain create or start is reconciled by reading the instance, never
@@ -376,7 +376,7 @@ defmodule Macus.Docker.Engine do
   end
 
   # The engine image an existing engine came from: its recorded base image,
-  # else docker.json's record. A new engine comes from the catalog's.
+  # else the stored record. A new engine comes from the catalog's.
   defp fingerprint(nil, _record, catalog), do: catalog.fingerprint
 
   defp fingerprint(%{"config" => %{"volatile.base_image" => base}}, _record, _catalog)
