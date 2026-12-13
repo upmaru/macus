@@ -9,12 +9,12 @@ Start after upmaru/exos#13 `add-policy-drafts` provides drafts in ExOS, after `a
 ## 2. Server and CLI
 
 - [ ] 2.1 Index the ExOS policy operations for `/mcp` and add `policy.read` and `policy.propose` to the `delegation` profile. Verification: protocol tests for search visibility by scope.
-- [ ] 2.2 Add `macus policy show` and `macus policy drafts list|show|apply|reject` over the server's control socket with owner assertions and digest binding. Verification: tests against an ExOS fixture for apply, reject with a note, a changed digest and `draft_stale`, and a test that no gateway route reaches the decision.
+- [ ] 2.2 Add `macus policy show` and `macus policy drafts list|show|apply|reject` over the server's control socket with owner assertions and digest binding. Verification: tests against an ExOS fixture for apply, reject with a note, a changed digest, stale rejection even with an unchanged digest and `draft_stale`, and a test that no gateway route reaches the decision.
 - [ ] 2.3 Serve the `policy` live topic. Verification: protocol tests for authorization and a pushed revision.
 
 ## 3. App and skill
 
-- [ ] 3.1 Add the draft view, Apply and Reject, and LocalAuthentication for widening drafts to the Policy page, replacing its edit buttons. Verification: app tests for widening marks before explanations, a refused draft, cancelled authentication and the digest passed to `macus`.
+- [ ] 3.1 Add the draft view, Apply and Reject, and LocalAuthentication for widening drafts to the Policy page, replacing its edit buttons. Verification: app tests for widening marks before explanations, a refused draft, cancelled authentication and the reviewed revision and digest passed to `macus` for both decisions.
 - [ ] 3.2 Add the policy section to the delegation skill. Verification: the skill test that every operation it names is exposed by `search`.
 
 ## 4. Acceptance

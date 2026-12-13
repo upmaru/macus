@@ -8,7 +8,7 @@ Claude Code ── macus mcp ── /mcp ──▶ exOS policy.get, policy.draft
                                      exOS: validate, diff, widening marks, store
 Macus server ◀── activity channel ── policy.draft_proposed
 Macus.app Policy page ◀── /live topic "policy" (draft, diff, marks, refusals)
-Owner clicks Apply ─ Touch ID (if widening) ─▶ bundled macus policy drafts apply ID --digest D
+Owner clicks Apply ─ Touch ID (if widening) ─▶ bundled macus policy drafts apply ID --revision N --digest D
 macus ── control.sock ──▶ Macus server ── owner assertion ──▶ exOS POST /policy/drafts/{id}/apply
 Claude Code: policy.drafts.get ──▶ applied
 ```
@@ -33,8 +33,8 @@ ExOS publishes `policy.get` and `policy.drafts.propose|get|withdraw` in core's c
 
 ### 2. Deciding is local only
 
-- `macus policy drafts apply ID --digest D [--revision N]` and `macus policy drafts reject ID [--note TEXT]` reach the server over its control socket (`add-server-store`), which only the owner's user can open. The server asserts the designated owner principal to ExOS, binding draft ID, revision and digest.
-- `apply` refuses a digest that is not the draft's current one, so a draft revised after the owner looked is never applied by mistake. ExOS separately refuses a stale base (`draft_stale`).
+- `macus policy drafts apply ID --revision N --digest D` and `macus policy drafts reject ID --revision N --digest D [--note TEXT]` reach the server over its control socket (`add-server-store`), which only the owner's user can open. The server asserts the designated owner principal to ExOS, binding draft ID, revision and digest.
+- Both commands require the reviewed revision and digest. ExOS checks both atomically with the decision and refuses mismatches with `draft_changed`. Macus refreshes the view without retrying. ExOS separately refuses a stale base (`draft_stale`).
 - The gateway has no apply or reject route, and no token profile or scope maps to the owner principal.
 - `macus policy drafts list` and `show ID` print the drafts and diffs for terminal users. `macus policy show` prints the active grants.
 
@@ -47,7 +47,7 @@ The server subscribes to ExOS draft events and serves a `policy` topic on `/live
 - A banner for each open draft: who proposed it, its summary and counts of added, removed, changed and widening entries.
 - The diff view shows the current grants with added entries in green, removed in red, changed side by side, a widening mark from ExOS on each widening entry, and the agent's explanation beneath it, in quotes and labelled as the agent's words.
 - A refused draft shows the baseline's reasons and no Apply button.
-- A revised draft replaces the view and says "Updated by claude just now"; the digest the owner applies is the one on screen.
+- A revised draft replaces the view and says "Updated by claude just now"; capture the displayed ID, revision and digest at the click for either decision, before any authentication prompt.
 - **Apply** and **Reject…** run the bundled `macus`. If the draft has any widening entry, the app asks for the owner's authentication with LocalAuthentication (Touch ID or the login password) first. A failed or cancelled authentication runs nothing.
 
 ### 5. The skill

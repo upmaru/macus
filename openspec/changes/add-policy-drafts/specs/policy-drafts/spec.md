@@ -17,7 +17,7 @@ Macus SHALL expose ExOS's `policy.get` and `policy.drafts.propose|get|withdraw` 
 
 ### Requirement: Local decisions only
 
-Macus SHALL apply or reject a draft only through `macus policy drafts apply|reject` over the server's control socket, asserting the designated owner principal to ExOS and binding the draft ID, revision and digest. `apply` SHALL refuse a digest that is not the draft's current digest. No gateway route SHALL apply or reject a draft, and no token scope SHALL map to the owner principal.
+Macus SHALL apply or reject a draft only through `macus policy drafts apply|reject` over the server's control socket, asserting the designated owner principal to ExOS and binding the draft ID, revision and digest. Both commands SHALL require `--revision N --digest D` and refuse stale selections without retry. No gateway route SHALL apply or reject a draft, and no token scope SHALL map to the owner principal.
 
 #### Scenario: Agent cannot apply
 
@@ -28,6 +28,11 @@ Macus SHALL apply or reject a draft only through `macus policy drafts apply|reje
 
 - **WHEN** the owner applies with digest D1 after the agent revised the draft to D2
 - **THEN** `macus policy drafts apply` refuses and nothing changes.
+
+#### Scenario: Rejection races a revision
+
+- **WHEN** the owner rejects revision 1 and the agent publishes revision 2 before the decision commits
+- **THEN** Macus reports `draft_changed`, leaves revision 2 undecided and asks the owner to review it again.
 
 ### Requirement: Live draft view
 
@@ -40,7 +45,7 @@ The server SHALL serve a `policy` topic on `/live` to credentials with `runtime.
 
 ### Requirement: Policy page decisions
 
-The Policy page SHALL show each open draft as a diff over the active grants, with ExOS's widening marks shown before and apart from the agent's explanations, and SHALL offer Apply and Reject only for `proposed` drafts by running the bundled `macus policy drafts apply|reject` with the digest on screen. For a draft with widening entries the app SHALL require LocalAuthentication before running Apply.
+The Policy page SHALL show each open draft as a diff over the active grants, with ExOS's widening marks shown before and apart from the agent's explanations, and SHALL offer Apply and Reject only for `proposed` drafts by running the bundled `macus policy drafts apply|reject` with the revision and digest on screen at the time of the click. For a draft with widening entries the app SHALL require LocalAuthentication before running Apply.
 
 #### Scenario: Widening draft
 

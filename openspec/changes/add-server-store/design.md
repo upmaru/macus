@@ -74,7 +74,9 @@ Scan `STATE/setup/progress.jsonl` and `STATE/setup/pending/` asynchronously at s
 
 ### 7. Import
 
-On the first start with the store, inside one transaction: create the owner and system actors, import each bearer token (verifier, principal, scopes, expiry, revocation into the matching state, with a creation event `import` by `system:macus`), each trust token and the Docker state, then commit and rename the files to `*.imported`. Nothing is deleted. A malformed file aborts the transaction, leaves every file in place and stops the server with the file and reason. A later start with both the database and an un-imported file refuses, so two sources never diverge.
+On the first start with the store, inside one transaction: create the owner and system actors, import each bearer token (verifier, principal, scopes, expiry, revocation into the matching state, with a creation event `import` by `system:macus`), each trust token and the Docker state, and persist a receipt listing original filenames and SHA-256 digests. Commit the receipt, rows and events together, even for an empty import. A malformed file aborts the transaction and leaves the files untouched. A pristine store without a receipt can retry the import.
+
+Before serving, finish each recorded rename to `*.imported` without replacement. Accept a matching destination if the source is gone. Mark cleanup complete only after all destinations match. After a crash, resume from the committed receipt without reimporting rows or events. Stop with the affected filename and preserve both sides on mismatches, conflicting destinations, unexpected inputs or a populated store without a receipt. Once complete, any newly appearing legacy source is a conflict.
 
 ### 8. Verification on the request path
 

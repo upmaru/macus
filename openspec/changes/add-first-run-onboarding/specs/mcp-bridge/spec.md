@@ -46,7 +46,9 @@ The bridge SHALL refuse to start unless the token file is a regular file owned b
 
 ### Requirement: Delegation scope profile
 
-The `delegation` profile SHALL contain exactly `runtime.read`, `incus.read`, and the ExOS grants for reading models, mounting share folders, provisioning agents and running agent tasks, and SHALL NOT contain `runtime.write`, `runtime.delete`, `incus.write`, `incus.exec`, `incus.delete` or any `incus.native.*` scope.
+Before the optional `add-policy-drafts` extension, the `delegation` profile SHALL contain exactly `runtime.read`, `incus.read`, and the ExOS grants for reading models, mounting share folders, provisioning agents and running agent tasks, and SHALL NOT contain `runtime.write`, `runtime.delete`, `incus.write`, `incus.exec`, `incus.delete` or any `incus.native.*` scope.
+
+When `add-policy-drafts` is enabled, newly issued delegation tokens SHALL also include `policy.read` and `policy.propose`. Neither version SHALL include skill scopes or owner decisions.
 
 #### Scenario: Optional skill scopes stay explicit
 

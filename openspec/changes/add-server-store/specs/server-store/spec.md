@@ -96,7 +96,12 @@ The server SHALL serve owner administration only on `STATE/server/control.sock`,
 
 ### Requirement: Import from files
 
-On first start with the store the server SHALL import `bearer-tokens.json`, `trust-tokens.json` and `docker.json` in one transaction, recording an `import` event per record by `system:macus`, and SHALL then rename each file to `*.imported`. A malformed file SHALL abort the import, leave every file in place and stop the server. A start that finds both the database and an un-imported file SHALL refuse.
+On first start with the store the server SHALL import `bearer-tokens.json`, `trust-tokens.json` and `docker.json` in one transaction, recording an `import` event per record by `system:macus`, and SHALL then rename each file to `*.imported`. A malformed file SHALL abort the import, leave every file in place and stop the server. The transaction SHALL include a receipt of imported filenames and content digests. Before serving, the server SHALL resume unfinished renames from that receipt without overwriting files or repeating events. It SHALL refuse unexpected or changed sources, conflicting destinations and new legacy files after completion.
+
+#### Scenario: Restart during rename
+
+- **WHEN** the process stops after commit with only some files renamed
+- **THEN** restart verifies the renamed files and completes the remaining renames once, leaving the same rows and events.
 
 #### Scenario: Existing tokens survive
 
