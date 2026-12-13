@@ -4,7 +4,7 @@
 
 ### Requirement: Provider registry
 
-Macus SHALL let the owner add, change and remove model providers of kind `anthropic`, `openai`, `openrouter`, `openai-compatible` or `local` with `macus models add|set|remove` over the private runtime socket, reading keys only from stdin. A key passed as an argument SHALL be refused.
+Macus SHALL let the owner add, change and remove model providers of kind `anthropic`, `openai`, `openrouter`, `openai-compatible` or `local` with `macus models add|set|remove` over the owner-only `STATE/server/control.sock` from `add-server-store`, reading keys only from stdin. A key passed as an argument SHALL be refused.
 
 #### Scenario: Add a provider
 
