@@ -6,6 +6,13 @@
 
 Macus SHALL expose ExOS `agents.provision`, `agents.access.enable`, `agents.access.disable`, `agents.sign_in.start`, `agents.slots.create`, `agents.slots.delete` and `agents.revoke` through its MCP `search` and `execute`, subject to ExOS policy. A request naming a relayed provider that is not registered and provisioned in Macus SHALL be refused with `provider_not_configured` before it reaches ExOS.
 
+Macus SHALL forward the optional `toolchain` unchanged through the same checks as the rest of the plan and SHALL refuse unsupported inputs before dispatch. Explicit toolchains SHALL require an owner-issued `toolchains.attach` scope and matching ExOS grant. Builds requiring `toolchains.build` SHALL require that scope and grant too. Neither scope SHALL be added to onboarding or delegation tokens. The implicit agent-only view SHALL confer no standalone attach authority.
+
+#### Scenario: Default delegation
+
+- **WHEN** a caller with only delegation scopes requests pi with an explicit profile
+- **THEN** the plan is refused before creation while pi alone remains available without either extra scope when no build grant is needed.
+
 #### Scenario: External agent requests Codex
 
 - **WHEN** an external agent executes `agents.provision` for Codex on a registered OpenAI model
@@ -19,6 +26,16 @@ Macus SHALL expose ExOS `agents.provision`, `agents.access.enable`, `agents.acce
 ### Requirement: Provisioning approval
 
 The approval for an `agents.provision` plan SHALL show the program, the model and provider or subscription account, the instance, the budgets, any mount (Mac path, destination and access mode), the optional task and working directory, and the requesting agent.
+
+For every plan Macus SHALL display the base or adopted instance identity and ExOS #24’s resolved `toolchain` including profile name and digest when present, nixpkgs revision, architecture, resolved attributes, closure path, attach method (`view_mount`), required builds and grants. Its `agent` record SHALL show catalogue version, program and exact version, executable path and SHA-256, user, home and skill root. Macus SHALL disable approval for a missing or incomplete resolution, preserve the original preview across refresh and require fresh approval on `resolution_changed`. It SHALL report completed steps and `not_run` for an initial task blocked before dispatch without retrying.
+
+#### Scenario: Profile changes while reviewing
+
+- **WHEN** the owner edits a profile while a plan is pending
+- **THEN** Macus retains the displayed resolution and sends only the decision for that execution, step and digest
+- **AND** a refusal from ExOS requires a new preview and decision.
+
+### Requirement: Skills on the provisioning approval
 
 For a plan with instance skills (upmaru/macus#93 and upmaru/exos#23), Macus SHALL show the source, original name, revision and digest of every skill in the order resolved by ExOS. The decision SHALL bind to the displayed execution, step and plan digest. A changed selection SHALL require a new preview and approval.
 
