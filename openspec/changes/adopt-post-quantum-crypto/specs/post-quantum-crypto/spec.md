@@ -8,12 +8,17 @@ Makes post-quantum cryptography the default wherever Macus uses public-key crypt
 
 ### Requirement: Hybrid key exchange
 
-Every TLS listener of the gateway SHALL offer the hybrid key exchange `X25519MLKEM768` with TLS 1.3. It SHALL follow the client's group preference and SHALL still accept clients that offer only classical groups. This SHALL hold for the `teals` transport and for the `ssl` transport, without configuration.
+Every TLS listener terminating in Macus SHALL support the hybrid key exchange `X25519MLKEM768` with TLS 1.3. It SHALL follow the client's group preference and SHALL still accept clients that offer only classical groups. This SHALL hold for the `teals` transport and for the `ssl` transport, without configuration.
 
 #### Scenario: Hybrid client
 
 - **WHEN** a client offering only `X25519MLKEM768` connects to the gateway
 - **THEN** the handshake completes with `X25519MLKEM768` as the negotiated group.
+
+#### Scenario: Mixed group preferences
+
+- **WHEN** a client supplies usable key shares for X25519 and `X25519MLKEM768` on each transport
+- **THEN** each selects hybrid for hybrid-first ordering and X25519 for classical-first ordering.
 
 #### Scenario: Classical client
 
@@ -22,12 +27,12 @@ Every TLS listener of the gateway SHALL offer the hybrid key exchange `X25519MLK
 
 #### Scenario: Fallback transport
 
-- **WHEN** the gateway runs with `"transport": "ssl"` and a client offers `X25519MLKEM768` first
+- **WHEN** the gateway runs with `"transport": "ssl"` and a client offers `X25519MLKEM768` first with a matching share
 - **THEN** the handshake negotiates `X25519MLKEM768`.
 
 ### Requirement: Post-quantum runtime
 
-The server SHALL run on an Erlang runtime whose `:crypto` provides ML-KEM-768 and ML-DSA-65, and the release SHALL bundle that runtime. The release manifest SHALL record the OpenSSL version that `:crypto` uses. At start, the server SHALL refuse with `crypto_not_post_quantum`, naming the missing algorithm, when either is unavailable.
+After the runtime upgrade the server SHALL run on OTP 28.4+ linked to OpenSSL 3.5+. The release SHALL bundle this runtime and verify that `:crypto` provides ML-KEM-768 and ML-DSA-65. The release manifest SHALL record the OpenSSL version that `:crypto` uses. At start, the server SHALL refuse with `crypto_not_post_quantum`, naming the missing algorithm, when either is unavailable.
 
 #### Scenario: Runtime without ML-DSA
 
@@ -36,7 +41,12 @@ The server SHALL run on an Erlang runtime whose `:crypto` provides ML-KEM-768 an
 
 ### Requirement: Post-quantum formats with exOS
 
-Macus SHALL sign exOS assertions with ML-DSA-65 and SHALL seal provider keys with the X-Wing KEM (ML-KEM-768 + X25519) in the format exOS defines. Macus SHALL NOT fall back to a classical-only signature or seal.
+Macus SHALL preserve Teals 0.3.0 ML-DSA-65 assertions and signed body trailers, enforce the 20,480-byte assertion value limit and seal provider keys with the X-Wing KEM (ML-KEM-768 + X25519) in the format exOS defines. Macus SHALL NOT fall back to a classical-only signature or seal.
+
+#### Scenario: Signing survives the runtime upgrade
+
+- **WHEN** the installed server signs an inline request and a streamed request with its existing key
+- **THEN** ExOS verifies both assertions and the final body trailers under the same wire contract and rejects altered bytes.
 
 #### Scenario: Classical recipient key
 
@@ -45,10 +55,10 @@ Macus SHALL sign exOS assertions with ML-DSA-65 and SHALL seal provider keys wit
 
 ### Requirement: Named classical exceptions
 
-Public-key cryptography in Macus SHALL be post-quantum unless it is listed as an exception in `docs/server.md`, with its reason. The listed exceptions SHALL be certificates that browsers or outside clients verify: the gateway's TLS identity, enrolled client certificates, the Macus CA and the ingress intermediate. Symmetric primitives SHALL use 256-bit strength.
+Macus SHALL document negotiated classical TLS groups and the following certificate exceptions with their reasons in `docs/server.md` — the gateway TLS identity, enrolled client certificates, the Macus CA and the ingress intermediate. These exceptions SHALL NOT extend to assertion signatures or provider key sealing.
 
 #### Scenario: Default identity
 
 - **WHEN** Macus generates the gateway's default TLS identity
 - **THEN** the certificate is ECDSA P-384, as listed in the exceptions
-- **AND** connections to it still negotiate `X25519MLKEM768` when the client offers it.
+- **AND** connections to it still negotiate `X25519MLKEM768` when the client prefers it and provides the matching share.

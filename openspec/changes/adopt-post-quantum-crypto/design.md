@@ -2,79 +2,38 @@
 
 ## Context
 
-Macus uses public-key cryptography in four places:
-
-1. **TLS on the gateway.** The gateway serves everything over one TLS 1.3 listener, `teals` by default and OTP `ssl` as a fallback, with an ECDSA P-384 identity.
-2. **Client certificates.** Enrolled Incus clients and the Docker context authenticate with ECDSA P-384 client certificates.
-3. **Assertions to exOS.** Macus signs each request it sends to exOS (upmaru/exos#12, currently Ed25519).
-4. **Sealed provider keys.** `add-model-providers` seals each provider key to the exOS agent gateway's recipient key (currently X25519).
-
-Everything else is symmetric and already 256-bit: bearer-token verifiers (SHA-256), HMAC-SHA-256, release and catalog digests, and the server store's file permissions.
+The [Macus signer](https://github.com/upmaru/macus/blob/e319631c/server/lib/macus/exos/signer.ex) and ExOS verifier already agree on the request format. Provider sealing is a separate contract in [Macus #87](https://github.com/upmaru/macus/pull/87) and [ExOS #13](https://github.com/upmaru/exos/pull/13).
 
 ## Goals
 
-- Every TLS connection the gateway serves offers post-quantum key exchange, with nothing to configure.
-- Every signature and sealed secret that Macus defines with exOS is post-quantum.
-- Each place that stays classical is named, with its reason.
-
-## Non-Goals
-
-- Refusing classical-only clients. Older `incus`, Docker and Swift clients must keep working.
-- ML-DSA certificates. No browser, Go TLS stack or Apple TLS stack verifies them yet.
-- Changing Incus's own TLS between Incus clients and Incus. Macus does not patch Incus.
+Preserve enrolled clients and signed requests, qualify hybrid negotiation and ship the native crypto capabilities needed for X-Wing.
 
 ## Decisions
 
-### 1. teals 0.2.0 is the default transport
+### 1. Gateway TLS
 
-`teals` 0.2.0 offers `X25519MLKEM768`, X25519, P-256 and P-384, and follows the client's preference. That makes the hybrid group the result for any client that lists it first, which current Go, browser and OpenSSL 3.5 clients do. The certificate policy is unchanged, so existing identities and enrolled client certificates keep working.
+Keep `teals ~> 0.3.0` as the default transport, including its AWS-LC NIF. For the OTP `ssl` transport enable `x25519mlkem768`, X25519, P-256 and P-384 and configure client preference. Test actual negotiation on each transport. With usable shares for both groups, hybrid first selects hybrid and X25519 first selects X25519. A hybrid-only client must negotiate hybrid. A classical-only client must still connect. An offer alone does not guarantee selection.
 
-### 2. The `ssl` transport prefers the hybrid group too
+Apply this policy to TLS that terminates in Macus on the gateway port, remote listener and control names on port 443. The SNI relay forwards preview TLS to `exos-caddy` under macus#86. Qualify that handshake at ingress under ExOS #13.
 
-On OTP 28.3 and later, `ssl` supports the hybrid groups. The fallback transport lists `x25519mlkem768` first, then X25519, P-256 and P-384, so choosing it never drops post-quantum key exchange.
+### 2. Runtime and packaging
 
-### 3. Runtime: OTP 28.4+ with OpenSSL 3.5
+The OTP 28.4+ and OpenSSL 3.5+ requirement is a separate deployment milestone for native crypto and hybrid TLS. At that milestone require `mlkem768` in `:crypto.supports(:kems)` and `mldsa65` in `:crypto.supports(:public_keys)` before opening listeners or changing state. Report `crypto_not_post_quantum` and the missing algorithm on failure. Keep the Teals signing API and existing key material.
 
-- `mise.toml`, CI and the release build pin OTP 28.4 or later, built and linked against OpenSSL 3.5 or later. The release bundles that ERTS, so an installed server never depends on the host's OpenSSL.
-- `macus-build.json` records the OpenSSL version that `:crypto` uses.
-- At start, the server checks `:crypto.supports/1` for `mlkem768` and `mldsa65`, and refuses with `crypto_not_post_quantum`, naming the missing algorithm. It does not fall back.
+Pin the build in `mise.toml`, CI and release packaging. Record the OpenSSL version loaded by `:crypto` in `macus-build.json`. Check actual library linkage and run the installed release without relying on a developer’s OpenSSL installation. Bundling ERTS alone does not establish that property.
 
-### 4. Formats are defined by exOS
+### 3. Gateway signatures
 
-- **Assertions:** ML-DSA-65 over the same canonical payload as today (upmaru/exos#12). A signature is 3,309 bytes, so the assertion no longer fits a 4 KiB header value. exOS defines where it is carried.
-- **Sealed provider keys:** the X-Wing KEM (ML-KEM-768 combined with X25519), HKDF-SHA-256 and AES-256-GCM, in exOS's `exos-seal/1` envelope (upmaru/exos#13).
-- **No fallback:** Macus refuses to seal to a recipient key that is not X-Wing (`recipient_not_post_quantum`), and never signs an assertion with Ed25519.
+[ExOS #12](https://github.com/upmaru/exos/pull/12) and [Macus #86](https://github.com/upmaru/macus/pull/86) already use `Teals.MLDSA65` from `teals ~> 0.3.0` on OTP 27. Preserve the [gateway assertion contract](https://github.com/upmaru/exos/blob/1d98bd03672414f60565202e32fd5b4c78c03cba/openspec/changes/define-gateway-assertions/specs/gateway-assertions/spec.md) across the runtime upgrade. Sign canonical payload bytes with the `exos-assertion/1` domain, NUL separator and empty ML-DSA context. Send one `exos-assertion: v1.<payload>.<signature>` header with unpadded base64url components and a 20,480-byte value limit. Preserve the separate `exos-body/1` signature over the assertion ID, length and digest for streamed trailers. Verify both against the shared `gateway-assertion-v1.json` fixture.
 
-### 5. Named classical exceptions
+### 4. Provider keys
 
-These stay classical, and `docs/server.md` lists them:
+Require `GET /models/recipient` to return an X-Wing public key. Bind the provider ID through the ExOS #13 `exos-seal/1` format using X-Wing (ML-KEM-768 + X25519), HKDF-SHA-256 and AES-256-GCM. Reject classical recipients with `recipient_not_post_quantum` before any provider update. Re-seal on key rotation as defined by #87.
 
-- the gateway's TLS identity (ECDSA P-384);
-- enrolled Incus and Docker client certificates (ECDSA P-384);
-- the Macus CA and the ingress intermediate (`add-network-map`, ECDSA P-384).
+### 5. Classical compatibility
 
-Browsers, Go and Apple's TLS stacks verify only classical certificate signatures today. Each exception is revisited when those clients accept ML-DSA. Their connections still use the hybrid key exchange.
+List the gateway identity, enrolled Incus and Docker certificates, Macus CA and ingress intermediate in `docs/server.md`. Preserve ECDSA P-384 defaults for compatibility. Keep client certificate authentication separate from key exchange. Incus’s own TLS and the TLS termination at preview ingress are outside this gateway policy.
 
-### 6. Verification
+## Risks and migration
 
-Key exchange is checked from outside, not trusted from configuration. Tests and acceptance connect with:
-
-- an OpenSSL 3.5 client offering only `X25519MLKEM768`, which must negotiate it;
-- a client offering only X25519, which must still connect;
-- the real `incus` and Docker CLIs.
-
-## Risks
-
-- **Bundled OpenSSL.** Building ERTS against OpenSSL 3.5 for the release is new packaging work. Mitigation: the release check records and verifies the version, and the start-up check refuses a runtime without ML-KEM or ML-DSA.
-- **Larger handshakes.** The hybrid key share adds about 1.1 KB to the ClientHello and 1.1 KB to the ServerHello. That doesn't matter on loopback or on a LAN.
-- **Clients that never offer the hybrid group.** They stay classical. Mitigation: documented, with the client versions that offer it.
-
-## Migration
-
-- Existing states keep their certificates and enrolled clients.
-- Upgrading the package switches the gateway to teals 0.2.0 and the new runtime at the next start.
-- Nothing in the state changes.
-
-## Open Questions
-
-- Whether to offer an opt-in setting that refuses connections without hybrid key exchange, for owners who want it.
+Retain current identities and enrollment. Validate native runtime support before opening the server store or applying migrations. Test the packaged release independently of local unit tests. No fallback to Ed25519 or X25519-only provider encryption is permitted.

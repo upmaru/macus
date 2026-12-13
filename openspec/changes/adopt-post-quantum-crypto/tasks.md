@@ -1,23 +1,23 @@
 # Tasks
 
-Fixture checks, the canonical checks and hardware acceptance are recorded separately.
+Record portable checks and opt-in hardware acceptance separately.
 
-## 1. Key exchange
+## 1. Existing signing and TLS
 
-- [ ] 1.1 Move the server to `teals ~> 0.2.0`, and update the release provenance and bundled-NIF checks for its AWS-LC NIF. Verification: tests that an OpenSSL 3.5 client offering only `X25519MLKEM768` negotiates it, and that a client offering only X25519 still connects, on `/runtime` and the Docker route.
-- [ ] 1.2 List `x25519mlkem768` first in the `ssl` transport's groups. Verification: the same two tests on `"transport": "ssl"`. Depends on 2.1.
+- [ ] 1.1 Retain `teals ~> 0.3.0`. Verify AWS-LC NIF provenance and the bundled native artifacts. Test the default transport with hybrid-only, X25519-only and both mixed preference orders using explicit shares.
+- [ ] 1.2 After 2.1 configure OTP `ssl` with hybrid support and client preference. Run the same negotiation matrix on both transports for the gateway, Docker, optional remote and control-name listeners. Verify preview passthrough separately.
 
 ## 2. Runtime
 
-- [ ] 2.1 Pin OTP 28.4 or later, built against OpenSSL 3.5 or later, in `mise.toml`, CI and the release build. Bundle that ERTS, and record its OpenSSL version in `macus-build.json`. Verification: the release check reads the recorded version, and `:crypto.supports/1` lists `mlkem768` and `mldsa65` in the installed release.
-- [ ] 2.2 Refuse to start with `crypto_not_post_quantum` when either algorithm is missing. Verification: a test with a stubbed `:crypto` capability list.
+- [ ] 2.1 Pin OTP 28.4+ and OpenSSL 3.5+ in development, CI and the release. Verify library linkage, capabilities and the recorded OpenSSL version on a clean installation.
+- [ ] 2.2 Gate startup before store changes. Stub each missing algorithm separately and assert `crypto_not_post_quantum` with the missing name and unchanged state.
 
-## 3. Formats with exOS
+## 3. Formats with ExOS
 
-- [ ] 3.1 Sign exOS assertions with ML-DSA-65 when Macus's exOS executor lands (upmaru/exos#12). Verification: assertions verify against exOS's test vectors, and no Ed25519 path exists.
-- [ ] 3.2 Seal provider keys with X-Wing in `exos-seal/1` in `add-model-providers` (upmaru/exos#13), and refuse classical recipients. Verification: round-trip tests against exOS's test vectors and the `recipient_not_post_quantum` refusal.
+- [ ] 3.1 Qualify the existing Teals 0.3.0 ML-DSA-65 signer and verifier across the runtime upgrade. Check the shared assertion and trailer vectors, altered inputs, Ed25519 refusal and header values at 20,480 bytes and one byte over.
+- [ ] 3.2 Exercise #87’s X-Wing `exos-seal/1` against ExOS #13 vectors, wrong provider IDs, re-sealing and `recipient_not_post_quantum` without a provider update.
 
 ## 4. Documentation and acceptance
 
-- [ ] 4.1 List the classical exceptions and the clients that offer hybrid key exchange in `docs/server.md`. Verification: review.
-- [ ] 4.2 With explicit opt-in and isolated state, confirm that the installed release negotiates `X25519MLKEM768` with the `incus` and Docker CLIs and with an OpenSSL 3.5 client, and X25519 with a classical-only client. Verification: hardware acceptance record.
+- [ ] 4.1 Document certificate exceptions, client group ordering and the separate runtime milestone in `docs/server.md`.
+- [ ] 4.2 On explicitly selected isolated hardware, test the installed release with OpenSSL 3.5, Incus and Docker. Record actual negotiated groups and each client’s offered preferences, existing enrollment and the assertion interoperability results.
