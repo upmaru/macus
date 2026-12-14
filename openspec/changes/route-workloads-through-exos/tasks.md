@@ -35,7 +35,7 @@ The exOS side is `add-routed-workload-providers` in upmaru/exos, building on upm
 
   The gateway port is unchanged.
 - [ ] 1.6 DNS (with `add-container-dns`):
-  - control names answer `127.0.0.1`;
+  - reserve control labels and answer `127.0.0.1` as each endpoint activates per design decision 8;
   - the `<instance>.default.<domain>` alias;
   - reserved-label precedence and shadowing in status and doctor.
 - [ ] 1.7 Run `Integration/scripts/check.sh` and strict OpenSpec validation.
@@ -115,7 +115,7 @@ The exOS side is `add-routed-workload-providers` in upmaru/exos, building on upm
 
 ## 6. Coordination
 
-- [ ] 6.1 `add-container-dns`: record sources from exOS, the precedence rule, the default-project alias, control and preview names answering `127.0.0.1`. Agree on the edits with that change before stage 1 implementation.
+- [x] 6.1 `add-container-dns`: record sources from exOS, the precedence rule, the default-project alias, control and preview names answering `127.0.0.1`. Agree on the edits with that change before stage 1 implementation. See [DNS decision 10](../add-container-dns/design.md) and [staged DNS requirements](../add-container-dns/specs/container-dns/spec.md).
 - [ ] 6.2 `add-local-ingress` (branch `feature/local-https-ingress`, not edited here): ask its author to adopt:
   - the `:443` SNI passthrough instead of its own macOS listener;
   - the Macus intermediate CA instead of Caddy's own local CA;

@@ -55,13 +55,13 @@ Names are matched without regard to case. Each label must be a valid DNS label o
 
 - The projects `macus-docker` and `macus-containers` are Macus's own. Their instances are named only through `docker.macus.internal`.
 - An Incus project named `docker` would be hidden by the Docker names, so its instances are skipped and status reports it.
-- A default-project instance named `docker` still answers `docker.macus.internal`. Only names below it belong to Docker.
+- A default-project instance named `docker` still answers `docker.macus.internal`. Only names below it belong to Docker. Decision 10 explains when the control label takes precedence.
 - A nested container's own address is on a Docker network inside the engine, which the Mac cannot reach. Its name resolves to the engine instance, so its published ports work by name. Native containers need no published ports, because every port on their own address is reachable.
 - A name that matches more than one workload, such as two Docker containers whose names differ only in case, answers nothing, and status lists the conflict. It never answers one of them at random.
 
 ### 4. Records follow Incus events and the Docker engines
 
-The cache is built from `GET /1.0/instances?all-projects=true&recursion=2` and kept current from the Incus lifecycle event stream, with a full resync every 30 seconds. DHCP assigns an address shortly after start, so a query for a running instance with no address yet triggers one bounded state read (500 ms) before the answer. Nested containers come from dockerd's container list and event stream through the existing Docker dialer. When the engine is unreachable, Docker names answer `SERVFAIL`, so clients retry instead of caching a negative answer. When Incus is unreachable, every workload name answers `SERVFAIL`.
+The cache is built from `GET /1.0/instances?all-projects=true&recursion=2` and kept current from the Incus lifecycle event stream, with a full resync every 30 seconds. DHCP assigns an address shortly after start, so a query for a running instance with no address yet triggers one bounded state read (500 ms) before the answer. Nested containers come from dockerd's container list and event stream through the existing Docker dialer. When the engine is unreachable, Docker names answer `SERVFAIL`, so clients retry instead of caching a negative answer. When Incus is unreachable, every workload name answers `SERVFAIL`. Decision 10 covers the switch to exOS feeds.
 
 ### 5. The Mac reaches the bridge through a route
 
@@ -117,6 +117,15 @@ This answers Zack's question of 2026-12-05: neither an agent-run Caddy setup nor
 
 The published-ports change forwards a container's published port to `localhost` on the Mac through a forwarder in the Swift runtime over vsock. That needs no root and works without this change. Once the bridge route exists, the forwarder may connect to the container's bridge address directly instead of through vsock. Both changes read the same Docker port bindings, so that inventory belongs in one server module that both use.
 
+### 10. DNS during the exOS routing migration
+
+[`route-workloads-through-exos`](../route-workloads-through-exos/design.md) changes decisions 3 and 4 in stages. Its tasks 1.6, 2.3 and 5.2 own implementation. Keep the old data path available until the corresponding hardware acceptance passes.
+
+- **Foundation.** Reserve the apex, control labels and their subtrees against previews. Protect `default.<domain>` and its subtree for automatic aliases. Every default-project instance gets `<instance>.default.<domain>` so it remains reachable if a control or preview takes its short name. Automatic Docker names under `docker.<domain>` still work.
+- **Stage 1.** Switch the workload cache to `workloads:{target}` and container events. Repair gaps from the cursor or a full snapshot. Apply the existing `SERVFAIL` rule to the affected feed.
+- **Control names.** Activate loopback answers with the matching listener. The apex comes first in stage 1, followed by `docker` in stage 2 and `incus` in stage 3. Reserving a label prevents a preview from claiming it before that endpoint is ready.
+- **Previews.** After ingress reconciliation, follow live `exos-caddy` leases. An eligible preview takes precedence over an automatic name. When the lease ends, recompute the answer so any shadowed workload becomes visible again.
+
 ## Follow-up: local ingress
 
 `add-local-ingress` adds HTTPS and hostnames from labels (for example `app.macus.internal` from a `macus.http.host` label) through Caddy, off by default. It needs a decision this change does not make:
@@ -124,7 +133,7 @@ The published-ports change forwards a container's published port to `localhost` 
 - **exOS NixOS module** (the direction agreed on 2026-12-05): a `services.exos.ingress` module in exOS, baked into the appliance but not started, which Macus starts through the guest bridge and configures through Caddy's admin API. The appliance image grows, and Caddy upgrades with the image.
 - **Macus-managed Incus OCI instance:** a pinned Caddy image in a `macus-system` project, created and configured by the server through the Incus API like the Docker engine. It needs no guest change and upgrades on its own pin.
 
-Both need Caddy's local CA trusted in the user's keychain, which is another admin action, and a wildcard record for ingress names that this name server can answer.
+The earlier wildcard DNS proposal is superseded by the per-name leases in decision 10. See `route-workloads-through-exos` for the trust and ingress requirements.
 
 ## Risks and trade-offs
 
