@@ -1,6 +1,9 @@
 [tools]
 node = "26.10.0"
-"npm:@fission-ai/openspec" = "1.14.0"
+# An exact request skips mise's transitive release cutoff. Resolve this
+# prefix at the snapshot before fastq 1.20.4 lost publisher evidence.
+# Recheck the dependency provenance when advancing this date.
+"npm:@fission-ai/openspec" = { version = "prefix:1.14.0", minimum_release_age = "2026-12-13" }
 elixir = "1.19.5-otp-27"
 erlang = "27.3.4.16"
 # Build the Linux ARM64 native init shim and the official Incus reference driver.
