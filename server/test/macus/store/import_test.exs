@@ -443,6 +443,40 @@ defmodule Macus.Store.ImportTest do
     assert receipt!(ctx)["completed_at"] =~ ~r/\A\d{4}-\d{2}-\d{2}T/
   end
 
+  test "cleanup errors allow for earlier moves and direct the owner to resume", ctx do
+    write_stores!(ctx)
+    store = repo!(ctx)
+    assert :ok = Boot.run(store, now: @now)
+    before = snapshot(ctx)
+
+    rewind!(ctx, ["docker.json"])
+    source = Path.join(ctx.gateway, "docker.json")
+    destination = source <> ".imported"
+    File.write!(destination, "conflict")
+    assert {:error, {:import_conflict, ^destination, _} = reason} = Boot.run(store, now: @now)
+    assert File.exists?(Path.join(ctx.gateway, "bearer-tokens.json.imported"))
+    assert receipt!(ctx)["completed_at"] == nil
+
+    for failure <- [
+          reason,
+          {:import_digest_mismatch, source},
+          {:import_unsafe_source, source, "unsafe"},
+          {:import_missing, source, "missing"},
+          {:import_rename_failed, source, :eacces}
+        ] do
+      message = Boot.describe(failure)
+      assert message =~ "Cleanup may be partial"
+      assert message =~ "receipt remains pending"
+      refute message =~ "nothing was renamed"
+      refute message =~ "rename it by hand"
+    end
+
+    File.rm!(destination)
+    assert :ok = Boot.run(store, now: @now)
+    assert snapshot(ctx) == before
+    assert receipt!(ctx)["completed_at"]
+  end
+
   test "an interrupted move finishes from the inode both names hold", ctx do
     write_stores!(ctx)
     store = repo!(ctx)

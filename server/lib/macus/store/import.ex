@@ -31,9 +31,9 @@ defmodule Macus.Store.Import do
   while its digest matches and the original is absent, an interrupted move
   whose two names hold one inode is finished by unlinking the source alone,
   and cleanup is marked complete only after every destination matches.
-  Missing pairs, conflicting destinations, unexpected or changed sources, a
-  receipt the build cannot read, and a store that holds records without a
-  marker or receipt are refused with every file left in place. Once the
+  Refuse missing pairs, conflicts, unexpected or changed files, unreadable
+  receipts and unmarked populated stores. A failure during cleanup can
+  leave earlier moves in place. Restart resumes the pending receipt. Once the
   import is recorded and its cleanup complete, a start that finds any of
   these files again refuses, so two sources never diverge.
 
@@ -543,7 +543,7 @@ defmodule Macus.Store.Import do
   # A pending receipt takes precedence over the marker: verify every entry
   # before touching a file, finish the moves, confirm every destination and
   # the absence of every original, confirm no unexpected input appeared, and
-  # only then mark cleanup complete. A refusal leaves every file in place.
+  # only then mark cleanup complete. Earlier moves survive a later failure.
   defp recover(state, uid, receipt, present, now) do
     entries = receipt["entries"]
     receipted = MapSet.new(entries, & &1["file"])
@@ -559,7 +559,7 @@ defmodule Macus.Store.Import do
   end
 
   # Inputs the recorded import does not name: a legacy file or a renamed
-  # copy the receipt does not hold. Nothing is touched while either remains.
+  # copy the receipt does not hold. Check before and after moving files.
   defp unexpected(state, present, receipted) do
     with :ok <- unexpected_source(present, receipted, state),
          :ok <- unexpected_destination(state, receipted) do
@@ -690,14 +690,16 @@ defmodule Macus.Store.Import do
 
   def describe({:import_rename_failed, path, reason}),
     do:
-      "#{path} was imported but could not be renamed to #{Path.basename(path)}.imported (#{:file.format_error(reason)}); rename it by hand"
+      pending(
+        "#{path} could not finish moving to #{Path.basename(path)}.imported (#{:file.format_error(reason)})"
+      )
 
   def describe({:import_failed, reason}),
     do: "the import was rolled back, nothing was stored: #{inspect(reason)}"
 
   def describe({:import_receipt_invalid, reason}),
     do:
-      "the import receipt in server/macus.db cannot be read (#{reason}); no file was touched and nothing was imported"
+      "the import receipt in server/macus.db cannot be read (#{reason}). Preserve the database and both sets of filenames for recovery."
 
   def describe({:import_receipt_orphan}),
     do:
@@ -705,21 +707,19 @@ defmodule Macus.Store.Import do
 
   def describe({:import_unexpected_source, path}),
     do:
-      "#{path} is present although the recorded import does not name it; it was left in place and nothing was renamed"
+      "#{path} is present although the recorded import does not name it. Check both original and .imported names before restarting. Earlier moves may have completed."
 
   def describe({:import_conflict, path, detail}),
-    do: "#{path} conflicts (#{detail}); every file was left in place and nothing was renamed"
+    do: pending("#{path} conflicts (#{detail})")
 
   def describe({:import_missing, path, detail}),
-    do:
-      "#{path} cannot be resumed (#{detail}); put #{Path.basename(path)} or #{Path.basename(path)}.imported back before the store can serve"
+    do: pending("#{path} cannot be resumed (#{detail})")
 
   def describe({:import_digest_mismatch, path}),
-    do:
-      "#{path} does not match the digest the import recorded; it was left untouched and nothing was renamed"
+    do: pending("#{path} does not match the digest the import recorded")
 
   def describe({:import_unsafe_source, path, reason}),
-    do: "#{path} cannot be verified (#{reason}); it was left untouched and nothing was renamed"
+    do: pending("#{path} cannot be verified (#{reason})")
 
   def describe({:import_unrecorded, tables}),
     do:
@@ -729,5 +729,13 @@ defmodule Macus.Store.Import do
     do:
       "the import facts did not save (#{inspect(other)}); the transaction was rolled back, nothing was stored and every file was left in place"
 
+  def describe(:receipt_missing),
+    do:
+      "The import receipt could not be confirmed. Preserve the database and files. Cleanup may be partial."
+
   def describe(_reason), do: nil
+
+  defp pending(detail) do
+    "#{detail}. Cleanup may be partial. The receipt remains pending. Resolve the problem and restart to resume."
+  end
 end
