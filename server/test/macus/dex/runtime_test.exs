@@ -29,8 +29,8 @@ defmodule Macus.Dex.RuntimeTest do
   }
 
   setup_all do
-    start_supervised!({Tama.Dex.Index, path: :memory, name: Macus.Dex.Index})
-    {:ok, _} = Tama.Dex.load(Macus.Dex.Index, RuntimeDocument.document(), cassette: "macus")
+    start_supervised!({TamaDEX.Index, path: :memory, name: Macus.Dex.Index})
+    {:ok, _} = TamaDEX.load(Macus.Dex.Index, RuntimeDocument.document(), cassette: "macus")
     :ok
   end
 
@@ -70,7 +70,7 @@ defmodule Macus.Dex.RuntimeTest do
   describe "the runtime document" do
     test "is a valid tama-operations/1 document of macus_runtime_* operations" do
       document = RuntimeDocument.document()
-      assert {:ok, profile} = Tama.Dex.Profile.validate(document)
+      assert {:ok, profile} = TamaDEX.Profile.validate(document)
       assert document["x-tama-source"] == "macus"
       assert length(profile.operations) == 12
 
@@ -316,7 +316,7 @@ defmodule Macus.Dex.RuntimeTest do
     test "the executor itself refuses an unverified caller, missing scope or bad token", ctx do
       call = fn operation, scopes, context ->
         RuntimeExecutor.execute(
-          %Tama.Dex.Call{
+          %TamaDEX.Call{
             cassette: "macus",
             source: "macus",
             operation_id: operation,

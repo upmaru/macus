@@ -112,6 +112,10 @@ Every error says whether the operation ran:
 
 | Error | `dispatched` | Meaning |
 | --- | --- | --- |
+| `batch_too_large` | false | A batch carries more than 32 calls |
+| `batch_refused` | false | A batch step failed its checks before dispatch; `details` names the step |
+| `mixed_sources` | false | The steps of a batch do not all use one routing source |
+| `not_batchable` | false | Macus runs one operation per `execute` call; a batch is refused and dispatches nothing |
 | `not_found` | false | Unknown cassette or operation, or one your scopes hide |
 | `not_ready` | false | The operation index, or this cassette's first import, is still loading. Try again shortly |
 | `no_executor` | false | No runner for the operation's source |

@@ -80,7 +80,7 @@ defmodule Macus.MixProject do
       {:teals, "~> 0.3.0"},
       # Operation index behind the /mcp search and execute tools. No
       # application callback; Macus supervises its index process.
-      {:tama_dex, "~> 0.1.0"},
+      {:tama_dex, "~> 0.3.0"},
       # The server's own transactional store: Ecto with SQLite at
       # STATE/server/macus.db (Macus.Repo, Macus.Store).
       {:ecto_sql, "~> 3.13"},

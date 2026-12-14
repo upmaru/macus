@@ -4,7 +4,7 @@ defmodule Macus.MCP.DexTool do
   tama-dex definitions.
 
   `TamaMCP.Tool` takes literal schemas, so `use Macus.MCP.DexTool, tool:
-  :execute_tool` injects `Tama.Dex.MCP.execute_tool/0` (or `search_tool/0`)
+  :execute_tool` injects `TamaDEX.MCP.execute_tool/0` (or `search_tool/0`)
   at compile time: its title, description, annotations and input/output
   schemas. The tools need no tool-level scope. tama-dex checks every
   operation against the caller's verified scopes, so a scope on the tool
@@ -12,7 +12,7 @@ defmodule Macus.MCP.DexTool do
   """
 
   defmacro __using__(opts) do
-    tool = apply(Tama.Dex.MCP, Keyword.fetch!(opts, :tool), [])
+    tool = apply(TamaDEX.MCP, Keyword.fetch!(opts, :tool), [])
 
     quote do
       use TamaMCP.Tool,

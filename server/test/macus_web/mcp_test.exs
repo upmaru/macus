@@ -24,8 +24,8 @@ defmodule MacusWeb.MCPTest do
     on_exit(fn -> File.rm_rf!(dir) end)
 
     cassette = DexFixtures.cassette!(dir, "opsmaru_incus", "0.2.0", [Composite.openapi()])
-    start_supervised!({Tama.Dex.Index, path: :memory, name: Macus.Dex.Index})
-    {:ok, _} = Tama.Dex.import(Macus.Dex.Index, cassette.path, sha256: cassette.sha256)
+    start_supervised!({TamaDEX.Index, path: :memory, name: Macus.Dex.Index})
+    {:ok, _} = TamaDEX.import(Macus.Dex.Index, cassette.path, sha256: cassette.sha256)
     :ok
   end
 
@@ -115,8 +115,8 @@ defmodule MacusWeb.MCPTest do
       end
 
       by_name = Map.new(tools, &{&1["name"], &1})
-      assert by_name["search"]["inputSchema"] == Tama.Dex.MCP.search_tool().input_schema
-      assert by_name["execute"]["inputSchema"] == Tama.Dex.MCP.execute_tool().input_schema
+      assert by_name["search"]["inputSchema"] == TamaDEX.MCP.search_tool().input_schema
+      assert by_name["execute"]["inputSchema"] == TamaDEX.MCP.execute_tool().input_schema
     end
 
     test "no shared operation is advertised as its own tool" do

@@ -1,6 +1,6 @@
 defmodule Macus.Dex.RuntimeExecutor do
   @moduledoc """
-  The `Tama.Dex.Executor` for the `macus` source: runs the
+  The `TamaDEX.Executor` for the `macus` source: runs the
   `Macus.Dex.RuntimeDocument` operations over the private Swift runtime API
   (`Macus.Runtime`), sending the same requests as the Swift `macus` CLI.
 
@@ -30,7 +30,7 @@ defmodule Macus.Dex.RuntimeExecutor do
   serving gateway to default from, denies every call.
   """
 
-  @behaviour Tama.Dex.Executor
+  @behaviour TamaDEX.Executor
 
   alias Macus.{Configuration, Runtime}
   alias Macus.Dex.RuntimeDocument
@@ -60,8 +60,8 @@ defmodule Macus.Dex.RuntimeExecutor do
           )
   @message_bytes 1024
 
-  @impl Tama.Dex.Executor
-  def execute(%Tama.Dex.Call{} = call, input) when is_map(input) do
+  @impl TamaDEX.Executor
+  def execute(%TamaDEX.Call{} = call, input) when is_map(input) do
     with {:ok, scope} <- scope(call.operation_id),
          {:ok, config} <- config(),
          :ok <- verify(call.context, config),

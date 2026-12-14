@@ -1,6 +1,6 @@
 defmodule Macus.Dex.IncusExecutor do
   @moduledoc """
-  The `Tama.Dex.Executor` for the `opsmaru_incus` source: runs the shared
+  The `TamaDEX.Executor` for the `opsmaru_incus` source: runs the shared
   operation with `Opsmaru.Incus.Operations.Composite.run/3`.
 
   The host is always `Macus.MCP.IncusHost` and the caller is `call.context`,
@@ -11,12 +11,12 @@ defmodule Macus.Dex.IncusExecutor do
   true`.
   """
 
-  @behaviour Tama.Dex.Executor
+  @behaviour TamaDEX.Executor
 
   alias Opsmaru.Incus.Operations.Composite
 
-  @impl Tama.Dex.Executor
-  def execute(%Tama.Dex.Call{} = call, input) do
+  @impl TamaDEX.Executor
+  def execute(%TamaDEX.Call{} = call, input) do
     case Composite.run(call.operation_id, input,
            host: Macus.MCP.IncusHost,
            caller: call.context,
