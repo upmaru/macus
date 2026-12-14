@@ -14,15 +14,34 @@ defmodule Macus.Store.Import do
 
   Expiry is left to `Macus.Store.Expiry`, which records it as
   `system:macus`. Every record gets a creation event `import` by
-  `system:macus`. Everything is imported in one transaction, which also
-  records the `imported` fact in `store_info`; only after it commits is each
-  file renamed to `<name>.imported`. Nothing is deleted.
+  `system:macus`. Everything is imported in one transaction, which records
+  the `imported` fact and a receipt of the original filenames and their
+  SHA-256 digests in `store_info`; only after it commits is each file moved
+  to `<name>.imported` — an exclusive link onto the destination, which
+  refuses an existing destination atomically, then the unlink of the source
+  — and the receipt is marked complete. Nothing is deleted.
 
   A file that is not a regular file of the owner without group or other
   access, or that does not parse, aborts the import before the transaction:
-  every file stays in place and the server does not start. Once the import
-  is recorded, a start that finds any of these files again refuses, so two
-  sources never diverge.
+  every file stays in place and the server does not start.
+
+  A start that finds a pending receipt — a crash between the commit and the
+  last move — resumes the moves before serving: every entry is verified
+  against its recorded digest first, a file already renamed is accepted only
+  while its digest matches and the original is absent, an interrupted move
+  whose two names hold one inode is finished by unlinking the source alone,
+  and cleanup is marked complete only after every destination matches.
+  Refuse missing pairs, conflicts, unexpected or changed files, unreadable
+  receipts and unmarked populated stores. A failure during cleanup can
+  leave earlier moves in place. Restart resumes the pending receipt. Once the
+  import is recorded and its cleanup complete, a start that finds any of
+  these files again refuses, so two sources never diverge.
+
+  A store the earlier release imported holds the `imported` marker without a
+  receipt. Such a marker stays valid when no original file remains; when an
+  original is present the start refuses and names it, because without a
+  recorded digest the cleanup cannot safely resume. A receipt is never
+  inferred and the import is never repeated.
   """
 
   import Bitwise
@@ -37,58 +56,155 @@ defmodule Macus.Store.Import do
   @files [@bearer, @trust, @redemptions, @docker]
   @max_bytes 8 * 1_048_576
   @marker "imported"
+  @receipt "import_receipt"
   @id ~r/\A[0-9a-f]{16}\z/
   @hex64 ~r/\A[0-9a-f]{64}\z/
+  @record_tables ["bearer_tokens", "trust_tokens", "docker_engines", "setup_runs"]
 
   @doc "The files the import reads, by name, in the state's gateway directory."
   @spec files() :: [String.t()]
   def files, do: @files
 
   @doc """
-  Imports the state's JSON stores unless the import was recorded. Returns
-  the imported counts, `{:error, {:import_malformed, path, reason}}` for a
-  file it cannot import, or `{:error, {:import_unimported, path}}` when the
-  import was recorded and a file is back.
+  Imports the state's JSON stores unless the import was recorded, and
+  resumes the renames of a pending receipt before anything else. Returns
+  the imported counts, or the reason of a refusal: `{:import_malformed,
+  path, reason}` for a file it cannot import, `{:import_unimported, path}`
+  when the import is recorded and a legacy file is back, and the recovery
+  refusals `describe/1` explains.
   """
   @spec run(Configuration.t(), non_neg_integer(), DateTime.t()) ::
           {:ok, map()} | {:error, term()}
   def run(%Configuration{} = state, uid, now) do
     present = present(state)
 
-    case {imported?(), present} do
-      {true, []} -> {:ok, %{}}
-      {true, [name | _]} -> {:error, {:import_unimported, path(state, name)}}
-      {false, _} -> import(state, uid, present, now)
+    with {:ok, facts} <- facts() do
+      cond do
+        facts.receipt && !facts.marker ->
+          {:error, {:import_receipt_orphan}}
+
+        pending?(facts.receipt) ->
+          recover(state, uid, facts.receipt, present, now)
+
+        facts.receipt ->
+          # Cleanup is complete: the receipt names the files and their
+          # renamed copies; a legacy file or an unnamed copy now refuses.
+          receipted = MapSet.new(facts.receipt["entries"], & &1["file"])
+
+          with :ok <- legacy_sources(state, present),
+               :ok <- unexpected_destination(state, receipted) do
+            {:ok, %{}}
+          end
+
+        facts.marker ->
+          # The earlier release's marker: valid while no original file
+          # remains; a receipt is never inferred for it.
+          with :ok <- legacy_sources(state, present), do: {:ok, %{}}
+
+        true ->
+          case populated() do
+            [] -> import(state, uid, present, now)
+            tables -> {:error, {:import_unrecorded, tables}}
+          end
+      end
     end
   end
 
-  defp imported? do
-    Repo.query!("SELECT 1 FROM store_info WHERE key = ?", [@marker]).num_rows == 1
+  defp pending?(%{"completed_at" => nil}), do: true
+  defp pending?(_receipt), do: false
+
+  # The import facts of the store: the marker and the receipt, both written
+  # by the import transaction. A receipt the build cannot read is refused.
+  defp facts do
+    rows =
+      Repo.query!("SELECT key, value FROM store_info WHERE key IN (?, ?)", [@marker, @receipt]).rows
+
+    with {:ok, receipt} <- receipt(rows) do
+      {:ok, %{marker: Enum.any?(rows, fn [key, _] -> key == @marker end), receipt: receipt}}
+    end
+  end
+
+  defp receipt(rows) do
+    case Enum.find_value(rows, fn [key, value] -> key == @receipt && value end) do
+      nil ->
+        {:ok, nil}
+
+      value ->
+        case parse_receipt(value) do
+          {:ok, document} -> {:ok, document}
+          {:error, reason} -> {:error, {:import_receipt_invalid, reason}}
+        end
+    end
+  end
+
+  defp parse_receipt(value) do
+    with {:ok, %{"entries" => entries, "completed_at" => completed_at} = document}
+         when map_size(document) == 2 and is_list(entries) <- Jason.decode(value),
+         true <- Enum.all?(entries, &entry?/1),
+         files = Enum.map(entries, & &1["file"]),
+         true <- length(Enum.uniq(files)) == length(files) || {:error, "a receipt file repeats"},
+         true <- valid_completed(completed_at) || {:error, "completed_at is not a time"} do
+      {:ok, document}
+    else
+      {:error, reason} when is_binary(reason) -> {:error, reason}
+      _ -> {:error, "not a receipt document with entries and completed_at"}
+    end
+  end
+
+  defp entry?(%{"file" => file, "sha256" => digest} = entry),
+    do: map_size(entry) == 2 and file in @files and hex64?(digest)
+
+  defp entry?(_entry), do: false
+
+  defp valid_completed(nil), do: true
+  defp valid_completed(value), do: time?(value)
+
+  # The import is recorded: a file of the import now is new legacy input.
+  defp legacy_sources(_state, []), do: :ok
+  defp legacy_sources(state, [name | _]), do: {:error, {:import_unimported, path(state, name)}}
+
+  # The record tables the import writes, plus the setup runs, so a store
+  # that holds records without a marker or receipt is refused, not imported.
+  defp populated do
+    Enum.filter(@record_tables, fn table ->
+      Repo.query!("SELECT 1 FROM #{table} LIMIT 1").num_rows == 1
+    end)
   end
 
   defp present(state) do
-    Enum.filter(@files, fn name ->
-      match?({:ok, _}, File.lstat(PrivatePath.system_alias(path(state, name))))
-    end)
+    Enum.filter(@files, &named?(path(state, &1)))
   end
 
   defp path(state, name), do: Path.join(Configuration.gateway_dir(state), name)
 
   defp import(state, uid, present, now) do
-    with {:ok, documents} <- read_all(state, uid, present),
-         :ok <- free_targets(state, present),
-         {:ok, counts} <- store(documents, now),
-         :ok <- rename(state, present) do
+    with {:ok, documents, digests} <- read_all(state, uid, present),
+         :ok <- free_targets(state),
+         {:ok, counts} <- store(documents, present, digests, now),
+         {:ok, _} <- resume(state, uid, now) do
       {:ok, counts}
     end
   end
 
+  # After the commit the committed receipt is the only source for the
+  # renames: the same verified path a resumed import uses, so a crash
+  # anywhere in the renames leaves exactly the state recovery handles.
+  defp resume(state, uid, now) do
+    with {:ok, %{receipt: receipt}} when not is_nil(receipt) <- facts() do
+      recover(state, uid, receipt, present(state), now)
+    else
+      _ -> {:error, :receipt_missing}
+    end
+  end
+
   defp read_all(state, uid, present) do
-    Enum.reduce_while(present, {:ok, %{}}, fn name, {:ok, acc} ->
+    Enum.reduce_while(present, {:ok, %{}, %{}}, fn name, {:ok, documents, digests} ->
       path = path(state, name)
 
-      case read(path, uid) |> then(&parse(name, &1)) do
-        {:ok, value} -> {:cont, {:ok, Map.put(acc, name, value)}}
+      with {:ok, bytes} <- read(path, uid),
+           {:ok, value} <- parse(name, {:ok, bytes}) do
+        {:cont, {:ok, Map.put(documents, name, value), Map.put(digests, name, sha256(bytes))}}
+      else
         {:error, reason} -> {:halt, {:error, {:import_malformed, path, reason}}}
       end
     end)
@@ -118,8 +234,6 @@ defmodule Macus.Store.Import do
         {:error, :file.format_error(reason) |> to_string()}
     end
   end
-
-  defp parse(_name, {:error, reason}), do: {:error, reason}
 
   defp parse(@docker, {:ok, bytes}) do
     with {:ok, record} <- Macus.Docker.State.parse(bytes),
@@ -212,19 +326,18 @@ defmodule Macus.Store.Import do
     at
   end
 
-  # A `.imported` file already in place would be replaced by the rename;
-  # refuse before anything is written instead.
-  defp free_targets(state, present) do
-    case Enum.find(
-           present,
-           &File.exists?(PrivatePath.system_alias(path(state, &1)) <> ".imported")
-         ) do
+  # A `.imported` file already in place would collide with the rename or
+  # hold a copy the import never made; refuse before anything is written.
+  defp free_targets(state) do
+    case Enum.find(@files, &named?(path(state, &1) <> ".imported")) do
       nil -> :ok
       name -> {:error, {:import_malformed, path(state, name), "#{name}.imported already exists"}}
     end
   end
 
-  defp store(documents, now) do
+  defp store(documents, present, digests, now) do
+    entries = Enum.map(present, &%{"file" => &1, "sha256" => Map.fetch!(digests, &1)})
+
     Repo.transaction(fn ->
       system = Actor.system() || Repo.rollback(:no_system_actor)
       redemptions = Map.new(Map.get(documents, @redemptions, []), &{&1["id"], &1})
@@ -235,13 +348,18 @@ defmodule Macus.Store.Import do
         docker_engine: each(List.wrap(documents[@docker]), &docker(&1, system))
       }
 
-      Repo.insert_all("store_info", [
-        %{key: @marker, value: DateTime.to_iso8601(now), inserted_at: now, updated_at: now}
-      ])
-
-      counts
+      case Repo.insert_all("store_info", [
+             %{key: @marker, value: DateTime.to_iso8601(now), inserted_at: now, updated_at: now},
+             %{key: @receipt, value: receipt_document(entries), inserted_at: now, updated_at: now}
+           ]) do
+        {2, _} -> counts
+        other -> Repo.rollback({:import_facts_unsaved, other})
+      end
     end)
   end
+
+  defp receipt_document(entries),
+    do: Jason.encode!(%{"entries" => entries, "completed_at" => nil})
 
   defp each(records, fun) do
     Enum.each(records, fn record ->
@@ -318,18 +436,247 @@ defmodule Macus.Store.Import do
     end
   end
 
-  # After the commit. A rename that fails leaves that file un-imported, so
-  # the next start refuses and names it.
-  defp rename(state, present) do
-    Enum.reduce_while(present, :ok, fn name, :ok ->
-      real = PrivatePath.system_alias(path(state, name))
-
-      case File.rename(real, real <> ".imported") do
+  # After the commit. A move that fails leaves that file un-imported, so
+  # the receipt stays pending and the next start resumes it.
+  defp rename_all(moves, uid) do
+    Enum.reduce_while(moves, :ok, fn move, :ok ->
+      case perform(move, uid) do
         :ok -> {:cont, :ok}
-        {:error, reason} -> {:halt, {:error, {:import_rename_failed, path(state, name), reason}}}
+        {:error, reason} -> {:halt, {:error, reason}}
       end
     end)
   end
+
+  # The move itself. link(2) places the source's inode at the destination
+  # and fails atomically when the destination exists, so the rename never
+  # replaces a file; the unlink that completes the move can be interrupted,
+  # and recovery recognises the interrupted pair by their shared inode.
+  # Every mutation re-verifies the recorded digest first, so a file changed
+  # since the verification stops the resumption instead of moving it.
+  defp perform({:move, source, destination, digest}, uid) do
+    with :ok <- verified(source, uid, digest) do
+      real = PrivatePath.system_alias(source)
+      target = PrivatePath.system_alias(destination)
+
+      case :file.make_link(real, target) do
+        :ok -> complete(source, destination, digest, uid)
+        {:error, :eexist} -> {:error, {:import_conflict, destination, "the destination exists"}}
+        {:error, reason} -> {:error, {:import_rename_failed, source, reason}}
+      end
+    end
+  end
+
+  # The source of an interrupted move: the destination already holds the
+  # file on the same inode, so only the source is removed.
+  defp perform({:unlink, source, destination, digest}, uid),
+    do: complete(source, destination, digest, uid)
+
+  # Removing the original after the link: the same verified path a fresh
+  # move and an interrupted pair take. Both names, their shared inode and
+  # the recorded digest are verified before the unlink.
+  defp complete(source, destination, digest, uid) do
+    with true <- same_inode(source, destination),
+         :ok <- verified(source, uid, digest),
+         :ok <- verified(destination, uid, digest) do
+      unlink(PrivatePath.system_alias(source), source)
+    else
+      false -> {:error, {:import_conflict, destination, "the pair no longer holds one inode"}}
+      {:error, reason} -> {:error, reason}
+    end
+  end
+
+  defp unlink(real, source) do
+    case File.rm(real) do
+      :ok -> :ok
+      {:error, reason} -> {:error, {:import_rename_failed, source, reason}}
+    end
+  end
+
+  # Both names of one interrupted move hold the same inode on the same
+  # device. Distinct files with identical bytes are not such a pair.
+  defp same_inode(source, destination) do
+    with {:ok, %File.Stat{inode: inode, major_device: device}} <-
+           File.lstat(PrivatePath.system_alias(source)),
+         {:ok, %File.Stat{inode: other, major_device: other_device}} <-
+           File.lstat(PrivatePath.system_alias(destination)) do
+      inode == other and device == other_device
+    else
+      _ -> false
+    end
+  end
+
+  # Only :enoent means absent: any other entry, including a dangling
+  # symbolic link, holds the name, and an unexplainable check error fails
+  # closed.
+  defp named?(path) do
+    case File.lstat(PrivatePath.system_alias(path)) do
+      {:ok, _} -> true
+      {:error, :enoent} -> false
+      {:error, _} -> true
+    end
+  end
+
+  # The receipt of a committed import is complete: every destination of the
+  # rename is in place. Written after the renames, so a crash before it
+  # leaves the receipt pending and the next start resumes.
+  defp mark_complete(now) do
+    Repo.transaction(fn ->
+      value =
+        case Repo.query!("SELECT value FROM store_info WHERE key = ?", [@receipt]).rows do
+          [[value]] -> value
+          _ -> Repo.rollback(:receipt_missing)
+        end
+
+      document = Jason.decode!(value) |> Map.put("completed_at", DateTime.to_iso8601(now))
+
+      updated =
+        Repo.query!("UPDATE store_info SET value = ?, updated_at = ? WHERE key = ?", [
+          Jason.encode!(document),
+          now,
+          @receipt
+        ])
+
+      if updated.num_rows == 1, do: :ok, else: Repo.rollback(:receipt_missing)
+    end)
+  end
+
+  # A pending receipt takes precedence over the marker: verify every entry
+  # before touching a file, finish the moves, confirm every destination and
+  # the absence of every original, confirm no unexpected input appeared, and
+  # only then mark cleanup complete. Earlier moves survive a later failure.
+  defp recover(state, uid, receipt, present, now) do
+    entries = receipt["entries"]
+    receipted = MapSet.new(entries, & &1["file"])
+
+    with :ok <- unexpected(state, present, receipted),
+         {:ok, moves} <- verify(state, uid, entries),
+         :ok <- rename_all(moves, uid),
+         :ok <- settled(state, uid, entries),
+         :ok <- unexpected(state, present(state), receipted),
+         {:ok, _} <- mark_complete(now) do
+      {:ok, %{}}
+    end
+  end
+
+  # Inputs the recorded import does not name: a legacy file or a renamed
+  # copy the receipt does not hold. Check before and after moving files.
+  defp unexpected(state, present, receipted) do
+    with :ok <- unexpected_source(present, receipted, state),
+         :ok <- unexpected_destination(state, receipted) do
+      :ok
+    end
+  end
+
+  defp unexpected_source(present, receipted, state) do
+    case Enum.find(present, &(not MapSet.member?(receipted, &1))) do
+      nil -> :ok
+      name -> {:error, {:import_unexpected_source, path(state, name)}}
+    end
+  end
+
+  # A renamed copy of a file the import never named was moved by hand.
+  defp unexpected_destination(state, receipted) do
+    case Enum.find(@files -- MapSet.to_list(receipted), &named?(path(state, &1) <> ".imported")) do
+      nil -> :ok
+      name -> {:error, {:import_unexpected_source, path(state, name) <> ".imported"}}
+    end
+  end
+
+  # Before the receipt is cleared, every entry must hold its destination
+  # with the recorded digest and no original: the moves are done and nothing
+  # reappeared in their place. A failure leaves the receipt pending for the
+  # next start.
+  defp settled(state, uid, entries) do
+    Enum.reduce_while(entries, :ok, fn entry, :ok ->
+      source = path(state, entry["file"])
+      destination = source <> ".imported"
+
+      cond do
+        named?(source) ->
+          {:halt, {:error, {:import_conflict, source, "the original reappeared"}}}
+
+        not named?(destination) ->
+          {:halt, {:error, {:import_missing, destination, "the renamed file is missing"}}}
+
+        true ->
+          case verified(destination, uid, entry["sha256"]) do
+            :ok -> {:cont, :ok}
+            {:error, reason} -> {:halt, {:error, reason}}
+          end
+      end
+    end)
+  end
+
+  # Verify every entry first: exactly one of the source and the destination
+  # exists, carrying the recorded digest — or both names hold one inode, an
+  # interrupted move whose destination is already in place. The moves start
+  # only once every entry holds, so a refusal moves nothing.
+  defp verify(state, uid, entries) do
+    Enum.reduce_while(entries, {:ok, []}, fn entry, {:ok, moves} ->
+      source = path(state, entry["file"])
+      destination = source <> ".imported"
+
+      case {named?(source), named?(destination)} do
+        {true, true} ->
+          if same_inode(source, destination) do
+            case verified(destination, uid, entry["sha256"]) do
+              :ok ->
+                {:cont, {:ok, [{:unlink, source, destination, entry["sha256"]} | moves]}}
+
+              {:error, reason} ->
+                {:halt, {:error, reason}}
+            end
+          else
+            {:halt,
+             {:error,
+              {:import_conflict, destination,
+               "#{entry["file"]} and #{entry["file"]}.imported both exist"}}}
+          end
+
+        {false, false} ->
+          {:halt,
+           {:error,
+            {:import_missing, source,
+             "neither #{entry["file"]} nor #{entry["file"]}.imported exists"}}}
+
+        {true, false} ->
+          case verified(source, uid, entry["sha256"]) do
+            :ok ->
+              {:cont, {:ok, [{:move, source, destination, entry["sha256"]} | moves]}}
+
+            {:error, reason} ->
+              {:halt, {:error, reason}}
+          end
+
+        # Already renamed: accepted only while the digest matches.
+        {false, true} ->
+          case verified(destination, uid, entry["sha256"]) do
+            :ok -> {:cont, {:ok, moves}}
+            {:error, reason} -> {:halt, {:error, reason}}
+          end
+      end
+    end)
+    |> case do
+      {:ok, moves} -> {:ok, Enum.reverse(moves)}
+      error -> error
+    end
+  end
+
+  defp verified(path, uid, digest) do
+    case read(path, uid) do
+      {:ok, bytes} ->
+        if sha256(bytes) == digest do
+          :ok
+        else
+          {:error, {:import_digest_mismatch, path}}
+        end
+
+      {:error, reason} ->
+        {:error, {:import_unsafe_source, path, reason}}
+    end
+  end
+
+  defp sha256(bytes), do: Base.encode16(:crypto.hash(:sha256, bytes), case: :lower)
 
   @doc "A one-line explanation of an import failure."
   @spec describe(term()) :: String.t() | nil
@@ -343,10 +690,52 @@ defmodule Macus.Store.Import do
 
   def describe({:import_rename_failed, path, reason}),
     do:
-      "#{path} was imported but could not be renamed to #{Path.basename(path)}.imported (#{:file.format_error(reason)}); rename it by hand"
+      pending(
+        "#{path} could not finish moving to #{Path.basename(path)}.imported (#{:file.format_error(reason)})"
+      )
 
   def describe({:import_failed, reason}),
     do: "the import was rolled back, nothing was stored: #{inspect(reason)}"
 
+  def describe({:import_receipt_invalid, reason}),
+    do:
+      "the import receipt in server/macus.db cannot be read (#{reason}). Preserve the database and both sets of filenames for recovery."
+
+  def describe({:import_receipt_orphan}),
+    do:
+      "server/macus.db holds an import receipt without the imported marker; the database was changed by hand, so the import is not guessed"
+
+  def describe({:import_unexpected_source, path}),
+    do:
+      "#{path} is present although the recorded import does not name it. Check both original and .imported names before restarting. Earlier moves may have completed."
+
+  def describe({:import_conflict, path, detail}),
+    do: pending("#{path} conflicts (#{detail})")
+
+  def describe({:import_missing, path, detail}),
+    do: pending("#{path} cannot be resumed (#{detail})")
+
+  def describe({:import_digest_mismatch, path}),
+    do: pending("#{path} does not match the digest the import recorded")
+
+  def describe({:import_unsafe_source, path, reason}),
+    do: pending("#{path} cannot be verified (#{reason})")
+
+  def describe({:import_unrecorded, tables}),
+    do:
+      "the store holds rows in #{Enum.join(tables, ", ")} but no import marker or receipt; nothing was imported and no file was touched"
+
+  def describe({:import_facts_unsaved, other}),
+    do:
+      "the import facts did not save (#{inspect(other)}); the transaction was rolled back, nothing was stored and every file was left in place"
+
+  def describe(:receipt_missing),
+    do:
+      "The import receipt could not be confirmed. Preserve the database and files. Cleanup may be partial."
+
   def describe(_reason), do: nil
+
+  defp pending(detail) do
+    "#{detail}. Cleanup may be partial. The receipt remains pending. Resolve the problem and restart to resume."
+  end
 end

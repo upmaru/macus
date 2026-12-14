@@ -64,4 +64,4 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: Integration/scripts/check.sh
       - name: Validate OpenSpec
-        run: npx --yes --package @fission-ai/openspec@1.14.0 openspec validate --all --strict --no-interactive
+        run: mise run spec:validate
