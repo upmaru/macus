@@ -98,12 +98,17 @@ The server SHALL serve owner administration only on `STATE/server/control.sock`,
 
 On first start the server SHALL import all present legacy files (`bearer-tokens.json`, `trust-tokens.json`, `trust-token-redemptions.json` and `docker.json`) in one transaction, recording one `import` event per record by `system:macus`. It SHALL rename each file to `*.imported` only after commit. A malformed file SHALL abort the import, leave every file in place and stop the server. Even for an empty import, the transaction SHALL include the `imported` marker and a receipt of imported filenames and SHA-256 digests.
 
-Before serving, the server SHALL resume unfinished renames from that receipt without overwriting files or repeating events. For each entry it SHALL verify that exactly one of the source and destination exists with the recorded digest. It SHALL mark cleanup complete only after all destinations match. It SHALL refuse unexpected or changed sources, conflicting destinations and new legacy files after completion.
+Before serving, the server SHALL resume unfinished renames from that receipt without overwriting files or repeating events. For each entry it SHALL verify that exactly one of the source and destination exists with the recorded digest, or that the source and destination hold one device and inode — one interrupted move — which it SHALL finish by unlinking the source alone, after verifying both names are owner-private regular files carrying the recorded digest. Distinct files with identical bytes SHALL still conflict. It SHALL mark cleanup complete only after every entry holds exactly one verified destination and no source. It SHALL refuse unexpected or changed sources, conflicting destinations and new legacy files after completion.
 
 #### Scenario: Restart during rename
 
 - **WHEN** the process stops after commit with only some files renamed
 - **THEN** restart verifies the renamed files and completes the remaining renames once, leaving the same rows and events.
+
+#### Scenario: Interrupted move
+
+- **WHEN** a crash leaves one source and its destination holding the same device and inode
+- **THEN** the server verifies both names as owner-private regular files with the recorded digest, unlinks the source alone, and completes the cleanup without repeating events.
 
 #### Scenario: Existing store with only the #88 marker
 
