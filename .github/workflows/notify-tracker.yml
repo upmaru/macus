@@ -1,0 +1,38 @@
+name: Notify project tracker
+
+on:
+  workflow_run:
+    workflows: [Tracker signal]
+    types: [requested]
+  push:
+    branches: [develop]
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  notify:
+    if: github.repository == 'upmaru/macus' && github.ref == 'refs/heads/develop'
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    environment:
+      name: tracker-sync
+      deployment: false
+    steps:
+      # Send a fixed signal from the default branch. Never read the triggering
+      # workflow's code, artifacts, caches, inputs or outputs.
+      - name: Request a refresh
+        env:
+          GH_TOKEN: ${{ secrets.TRACKER_DISPATCH_TOKEN }}
+          TARGET: ${{ secrets.TRACKER_REPOSITORY }}
+        run: |
+          if [[ -z "$GH_TOKEN" || -z "$TARGET" ]]; then
+            echo '::warning::Tracker notification credentials are missing.'
+            exit 0
+          fi
+          if ! gh api --silent --method POST \
+              "repos/$TARGET/actions/workflows/sync.yml/dispatches" \
+              -f ref=main >/dev/null 2>&1; then
+            echo '::error::Tracker notification failed. Check the environment and dispatch permission.'
+            exit 1
+          fi
