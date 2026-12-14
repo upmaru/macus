@@ -5,19 +5,19 @@ import Testing
 @testable import Macus
 
 @Test(arguments: [
-  "POST /v1/runtime/start HTTP/1.1\r\nContent-Length: 0\r\nContent-Length: 0",
-  "POST /v1/runtime/start HTTP/1.1\r\nTransfer-Encoding: chunked",
-  "POST /v1/runtime/start HTTP/1.1\r\nContent-Length: -1",
-  "POST /v1/runtime/start HTTP/1.1\r\nContent-Length: 1048577",
-  "POST /v1/runtime/start HTTP/1.1\r\n Content-Length: 0",
+  "POST /runtime/start HTTP/1.1\r\nContent-Length: 0\r\nContent-Length: 0",
+  "POST /runtime/start HTTP/1.1\r\nTransfer-Encoding: chunked",
+  "POST /runtime/start HTTP/1.1\r\nContent-Length: -1",
+  "POST /runtime/start HTTP/1.1\r\nContent-Length: 1048577",
+  "POST /runtime/start HTTP/1.1\r\n Content-Length: 0",
 ]) func ambiguousHTTPRejected(header: String) {
   #expect(throws: RuntimeError.self) { try HTTPRequest.parseHeader(Data(header.utf8)) }
 }
 
 @Test func validHTTPFrame() throws {
   let (method, path, size) = try HTTPRequest.parseHeader(
-    Data("PUT /v1/runtime/config HTTP/1.1\r\nHost: local\r\nContent-Length: 2".utf8))
-  #expect(method == "PUT" && path == "/v1/runtime/config" && size == 2)
+    Data("PUT /runtime/config HTTP/1.1\r\nHost: local\r\nContent-Length: 2".utf8))
+  #expect(method == "PUT" && path == "/runtime/config" && size == 2)
 }
 
 func socketPair() throws -> (SocketDescriptor, SocketDescriptor) {

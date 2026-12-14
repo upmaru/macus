@@ -20,8 +20,8 @@ defmodule Macus.Live.InstancesTest do
       "status" => "Running",
       "config" => %{"image.description" => "Alpine 3.22"}
     },
-    {"default", "v1"} => %{
-      "name" => "v1",
+    {"default", "vm1"} => %{
+      "name" => "vm1",
       "project" => "default",
       "type" => "virtual-machine",
       "status" => "Stopped",
@@ -216,9 +216,9 @@ defmodule Macus.Live.InstancesTest do
                "status" => "Running",
                "image" => "Alpine 3.22"
              },
-             {"default", "v1"} => %{
+             {"default", "vm1"} => %{
                "project" => "default",
-               "name" => "v1",
+               "name" => "vm1",
                "type" => "virtual-machine",
                "status" => "Stopped",
                "image" => "Debian trixie"
@@ -263,10 +263,10 @@ defmodule Macus.Live.InstancesTest do
     refute_received {:incus, "GET", "/1.0/instances", _, _}
 
     # Deleted: the refetch finds nothing.
-    update(context.backend, &Map.delete(&1, {"default", "v1"}))
-    send(ws, {:event, lifecycle("instance-deleted", "/1.0/instances/v1")})
+    update(context.backend, &Map.delete(&1, {"default", "vm1"}))
+    send(ws, {:event, lifecycle("instance-deleted", "/1.0/instances/vm1")})
     {subscription, {:value, instances}} = next(subscription)
-    refute Map.has_key?(instances, {"default", "v1"})
+    refute Map.has_key?(instances, {"default", "vm1"})
 
     # Renamed: the new name is fetched and the old one removed.
     update(context.backend, fn instances ->
@@ -300,7 +300,7 @@ defmodule Macus.Live.InstancesTest do
     assert entry == {:unavailable, "incus_closed"}
     # The subscription is ended and nothing is read or retried while closed.
     assert_receive {:incus_ws_closed, _}, 1_000
-    update(context.backend, &put_in(&1, [{"default", "v1"}, "status"], "Running"))
+    update(context.backend, &put_in(&1, [{"default", "vm1"}, "status"], "Running"))
     refute_receive {:incus, _, _, _, _}, 400
     quiet(subscription, 0)
 
@@ -308,7 +308,7 @@ defmodule Macus.Live.InstancesTest do
     RuntimeEventsFixture.status(context.daemon, @open)
     _ws = events_socket()
     {_subscription, {:value, instances}} = next(subscription)
-    assert instances[{"default", "v1"}]["status"] == "Running"
+    assert instances[{"default", "vm1"}]["status"] == "Running"
   end
 
   test "a broken stream just before the closing status is taken as closed, not backed off from",
@@ -380,12 +380,12 @@ defmodule Macus.Live.InstancesTest do
   test "the subscription is renewed before its stream lifetime, staying available", context do
     Application.put_env(:macus, Source, settle_ms: 100, stream_ms: 600)
     {subscription, _ws, _} = open(context)
-    update(context.backend, &put_in(&1, [{"default", "v1"}, "status"], "Running"))
+    update(context.backend, &put_in(&1, [{"default", "vm1"}, "status"], "Running"))
 
     # A new subscription and list, with no unavailable between.
     _ws = events_socket()
     {_subscription, entry} = next(subscription)
-    assert {:value, %{{"default", "v1"} => %{"status" => "Running"}}} = entry
+    assert {:value, %{{"default", "vm1"} => %{"status" => "Running"}}} = entry
   end
 
   test "a slow list does not carry the renewal past the stream lifetime", context do
@@ -396,11 +396,11 @@ defmodule Macus.Live.InstancesTest do
     Application.put_env(:macus, Source, settle_ms: 100, stream_ms: 600)
     Agent.update(context.backend, &%{&1 | list_ms: 350})
     {subscription, _ws, _} = open(context)
-    update(context.backend, &put_in(&1, [{"default", "v1"}, "status"], "Running"))
+    update(context.backend, &put_in(&1, [{"default", "vm1"}, "status"], "Running"))
 
     _ws = events_socket()
     {_subscription, entry} = next(subscription)
-    assert {:value, %{{"default", "v1"} => %{"status" => "Running"}}} = entry
+    assert {:value, %{{"default", "vm1"} => %{"status" => "Running"}}} = entry
   end
 
   test "joined while the runtime is not ready: unavailable, and nothing is read", context do

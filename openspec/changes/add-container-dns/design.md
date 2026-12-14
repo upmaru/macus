@@ -93,15 +93,15 @@ Writing `/etc/resolver/<domain>` and adding routes need root. The base install s
 
 The setting lives in the runtime configuration as `network.dns = {enabled, domain, port}`, default off.
 
-- `GET /v1/runtime/network` returns `dns.enabled`, `domain`, `port`, an overall `state` and its parts: `server` (`listening`, `port_in_use`, `stopped`), `helper` (`missing`, `outdated`, `ready`), `resolver` (`installed`, `missing`, `foreign_file`) and a `routes` list (`installed`, `route_conflict`, `waiting_for_vm`), with the conflicts and skipped names from decision 3.
-- `PUT /v1/runtime/network/dns` with `{enabled, domain?, port?}` is a serialized runtime mutation. It persists the setting, applies it at once if the VM is ready, and otherwise applies it at the next start. It returns the same document as `GET`.
+- `GET /runtime/network` returns `dns.enabled`, `domain`, `port`, an overall `state` and its parts: `server` (`listening`, `port_in_use`, `stopped`), `helper` (`missing`, `outdated`, `ready`), `resolver` (`installed`, `missing`, `foreign_file`) and a `routes` list (`installed`, `route_conflict`, `waiting_for_vm`), with the conflicts and skipped names from decision 3.
+- `PUT /runtime/network/dns` with `{enabled, domain?, port?}` is a serialized runtime mutation. It persists the setting, applies it at once if the VM is ready, and otherwise applies it at the next start. It returns the same document as `GET`.
 - `state` is `off`, `ready`, `needs_helper`, `degraded` (some part is missing or in conflict) or `waiting_for_vm`.
 
 The callers:
 
 - **CLI:** `macus network dns enable [--domain D] [--port P]`, `macus network dns disable`, `macus network status`, and `sudo macus network helper install|uninstall`. `enable` prints the exact helper command when the state is `needs_helper`.
 - **MCP:** the runtime document gains `macus_network_status` (`runtime.read`), `macus_network_dns_enable` and `macus_network_dns_disable` (`runtime.write`), run by `Macus.Dex.RuntimeExecutor` over the same private route. An agent that gets `needs_helper` tells the user the command. It cannot install the helper itself.
-- **UI:** the native app's button calls `PUT /v1/runtime/network/dns` with the owner's bearer credential, like its other runtime controls. Installing the helper from the app (with an administrator prompt) belongs to the native-app change.
+- **UI:** the native app's button calls `PUT /runtime/network/dns` with the owner's bearer credential, like its other runtime controls. Installing the helper from the app (with an administrator prompt) belongs to the native-app change.
 
 This answers Zack's question of 2026-12-05: neither an agent-run Caddy setup nor a separate orchestration. The button and the agent flip the same setting, and Macus does the work.
 

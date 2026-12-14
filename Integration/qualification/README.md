@@ -39,9 +39,9 @@ In another terminal, create the runtime and boot:
 curl --fail --silent --show-error --unix-socket .integration/zfs-state/runtime.sock \
   -X POST -H 'Content-Type: application/json' \
   --data-binary @.integration/zfs-appliance/config.json \
-  http://localhost/v1/runtime/create
+  http://localhost/runtime/create
 curl --fail --silent --show-error --unix-socket .integration/zfs-state/runtime.sock \
-  -X POST http://localhost/v1/runtime/start
+  -X POST http://localhost/runtime/start
 ```
 
 The first boot resolves signed packages from Alpine v3.24 main/community and
@@ -54,7 +54,7 @@ No pool is created until the matching kernel has booted and its module loads.
 
 ```sh
 curl --fail --silent --show-error --unix-socket .integration/zfs-state/runtime.sock \
-  -X POST http://localhost/v1/runtime/start
+  -X POST http://localhost/runtime/start
 python3 Integration/qualification/run-zfs.py --hardware-opt-in --space-exhaustion \
   --state-dir .integration/zfs-state --incus /absolute/path/to/incus \
   --report .integration/zfs-report.json
@@ -96,7 +96,7 @@ state to obtain a passing result. Stop the disposable runtime after testing:
 
 ```sh
 curl --fail --silent --show-error --unix-socket .integration/zfs-state/runtime.sock \
-  -X POST http://localhost/v1/runtime/stop
+  -X POST http://localhost/runtime/stop
 ```
 
 Repository checks perform no hardware execution:

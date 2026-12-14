@@ -222,13 +222,13 @@ struct Fixture {
   let service = try RuntimeService(driver: FakeVM(), store: StateStore(paths: fixture.paths))
   let routes = RuntimeRoutes(service: service)
   #expect(
-    await routes.handle(HTTPRequest(method: "GET", path: "/v1/runtime/status", body: Data())).status
+    await routes.handle(HTTPRequest(method: "GET", path: "/runtime/status", body: Data())).status
       == 200)
   #expect(
-    await routes.handle(HTTPRequest(method: "POST", path: "/v1/incus/instances", body: Data()))
+    await routes.handle(HTTPRequest(method: "POST", path: "/incus/instances", body: Data()))
       .status == 404)
   #expect(
-    await routes.handle(HTTPRequest(method: "DELETE", path: "/v1/runtime", body: Data("{}".utf8)))
+    await routes.handle(HTTPRequest(method: "DELETE", path: "/runtime", body: Data("{}".utf8)))
       .status == 400)
   #expect(FileManager.default.fileExists(atPath: fixture.paths.dataDisk.path))
 }
@@ -335,7 +335,7 @@ struct Fixture {
   let service = try RuntimeService(driver: FakeVM(), store: StateStore(paths: fixture.paths))
   let routes = RuntimeRoutes(service: service)
   let response = await routes.handle(
-    HTTPRequest(method: "POST", path: "/v1/runtime/create", body: minimal))
+    HTTPRequest(method: "POST", path: "/runtime/create", body: minimal))
   #expect(response.status == 400)
   var custom = fixture.configuration
   custom.cpuCount = 7

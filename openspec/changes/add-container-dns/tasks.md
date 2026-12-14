@@ -23,7 +23,7 @@
 
 ## 4. Runtime API and callers
 
-- [ ] 4.1 `network.dns` in runtime configuration, `GET /v1/runtime/network`, serialized `PUT /v1/runtime/network/dns`, and the status states.
+- [ ] 4.1 `network.dns` in runtime configuration, `GET /runtime/network`, serialized `PUT /runtime/network/dns`, and the status states.
 - [ ] 4.2 Post-start network step: read the VM address and bridge subnets from Incus, send desired state, re-send on subnet change; never fail start.
 - [ ] 4.3 CLI `macus network dns enable|disable`, `macus network status`, and doctor output.
 - [ ] 4.4 MCP runtime operations `macus_network_status`, `macus_network_dns_enable`, `macus_network_dns_disable` with their scopes and manifest.

@@ -320,7 +320,7 @@ private final class EventsConnection: @unchecked Sendable {
     }
     guard connected == 0 else { throw RuntimeError(.io, "connect \(errno)") }
     socket.timeout(seconds: 5)
-    try socket.write(Data("GET /v1/runtime/events HTTP/1.1\r\nHost: localhost\r\n\r\n".utf8))
+    try socket.write(Data("GET /runtime/events HTTP/1.1\r\nHost: localhost\r\n\r\n".utf8))
   }
 
   private func fill() throws {

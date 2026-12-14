@@ -77,47 +77,47 @@ defmodule MacusWeb.RuntimeTest do
     {conn.status, Jason.decode!(conn.resp_body), conn}
   end
 
-  test "public routes map to the private /v1/runtime routes", context do
+  test "public routes map to the private /runtime routes", context do
     swift!(context, ok())
     %{read: read, write: write, admin: admin} = context.tokens
     config = Jason.encode!(@config)
 
     for {method, path, token, body, private_method, private_path, private_body} <- [
-          {:get, "/runtime/status", read, "", "GET", "/v1/runtime/status", ""},
-          {:get, "/runtime/capabilities", read, "", "GET", "/v1/runtime/capabilities", ""},
-          {:get, "/runtime/health", read, "", "GET", "/v1/runtime/health", ""},
-          {:get, "/runtime/config", read, "", "GET", "/v1/runtime/config", ""},
-          {:get, "/runtime/progress", read, "", "GET", "/v1/runtime/progress", ""},
-          {:post, "/runtime/create", write, config, "POST", "/v1/runtime/create", config},
-          {:put, "/runtime/config", write, config, "PUT", "/v1/runtime/config", config},
-          {:post, "/runtime/start", write, "", "POST", "/v1/runtime/start", ""},
-          {:post, "/runtime/start", write, ~s({"remaining_seconds":29}), "POST",
-           "/v1/runtime/start", ~s({"remaining_seconds":29})},
-          {:post, "/runtime/stop", write, "", "POST", "/v1/runtime/stop", ~s({"force":false})},
-          {:post, "/runtime/stop", write, ~s({"force":false}), "POST", "/v1/runtime/stop",
+          {:get, "/runtime/status", read, "", "GET", "/runtime/status", ""},
+          {:get, "/runtime/capabilities", read, "", "GET", "/runtime/capabilities", ""},
+          {:get, "/runtime/health", read, "", "GET", "/runtime/health", ""},
+          {:get, "/runtime/config", read, "", "GET", "/runtime/config", ""},
+          {:get, "/runtime/progress", read, "", "GET", "/runtime/progress", ""},
+          {:post, "/runtime/create", write, config, "POST", "/runtime/create", config},
+          {:put, "/runtime/config", write, config, "PUT", "/runtime/config", config},
+          {:post, "/runtime/start", write, "", "POST", "/runtime/start", ""},
+          {:post, "/runtime/start", write, ~s({"remaining_seconds":29}), "POST", "/runtime/start",
+           ~s({"remaining_seconds":29})},
+          {:post, "/runtime/stop", write, "", "POST", "/runtime/stop", ~s({"force":false})},
+          {:post, "/runtime/stop", write, ~s({"force":false}), "POST", "/runtime/stop",
            ~s({"force":false})},
           {:post, "/runtime/stop", admin, ~s({"force":true,"confirm":"force-stop"}), "POST",
-           "/v1/runtime/stop", ~s({"force":true})},
-          {:post, "/runtime/restart", write, "", "POST", "/v1/runtime/restart", ""},
-          {:delete, "/runtime", admin, ~s({"confirm":"delete-runtime"}), "DELETE", "/v1/runtime",
+           "/runtime/stop", ~s({"force":true})},
+          {:post, "/runtime/restart", write, "", "POST", "/runtime/restart", ""},
+          {:delete, "/runtime", admin, ~s({"confirm":"delete-runtime"}), "DELETE", "/runtime",
            ~s({"confirm":true})},
-          {:post, "/runtime/upgrade/plan", read, "", "POST", "/v1/runtime/upgrade/plan", ""},
+          {:post, "/runtime/upgrade/plan", read, "", "POST", "/runtime/upgrade/plan", ""},
           {:post, "/runtime/upgrade", write, ~s({"staging_id":"#{@id}"}), "POST",
-           "/v1/runtime/upgrade", ~s({"staging_id":"#{@id}"})},
-          {:post, "/runtime/upgrade/rollback", write, "", "POST", "/v1/runtime/upgrade/rollback",
+           "/runtime/upgrade", ~s({"staging_id":"#{@id}"})},
+          {:post, "/runtime/upgrade/rollback", write, "", "POST", "/runtime/upgrade/rollback",
            ~s({"discard_data_since_upgrade":false})},
           {:post, "/runtime/upgrade/rollback", write, ~s({"backup_id":"#{@id}"}), "POST",
-           "/v1/runtime/upgrade/rollback",
+           "/runtime/upgrade/rollback",
            ~s({"backup_id":"#{@id}","discard_data_since_upgrade":false})},
           {:post, "/runtime/upgrade/rollback", admin,
            ~s({"discard_data_since_upgrade":true,"confirm":"discard-data"}), "POST",
-           "/v1/runtime/upgrade/rollback", ~s({"discard_data_since_upgrade":true})},
-          {:get, "/runtime/backups", read, "", "GET", "/v1/runtime/backups", ""},
+           "/runtime/upgrade/rollback", ~s({"discard_data_since_upgrade":true})},
+          {:get, "/runtime/backups", read, "", "GET", "/runtime/backups", ""},
           {:post, "/runtime/backups/prune", admin, ~s({"backup_id":"#{@id}"}), "POST",
-           "/v1/runtime/backups/prune", ~s({"backup_id":"#{@id}","confirm":false})},
+           "/runtime/backups/prune", ~s({"backup_id":"#{@id}","confirm":false})},
           {:post, "/runtime/backups/prune", admin,
-           ~s({"backup_id":"#{@id}","confirm":"prune-backup"}), "POST",
-           "/v1/runtime/backups/prune", ~s({"backup_id":"#{@id}","confirm":true})}
+           ~s({"backup_id":"#{@id}","confirm":"prune-backup"}), "POST", "/runtime/backups/prune",
+           ~s({"backup_id":"#{@id}","confirm":true})}
         ] do
       assert {200, _, _} = call(method, path, token, body)
       assert_receive {:swift, ^private_method, ^private_path, ^private_body}
@@ -234,13 +234,12 @@ defmodule MacusWeb.RuntimeTest do
     read = context.tokens.read
 
     assert {404, %{"error" => %{"code" => "not_found"}}, _} =
-             call(:get, "/runtime/v1/status", read)
+             call(:get, "/runtime/unknown", read)
 
     assert {404, _, _} = call(:get, "/runtime/incus.sock", read)
     assert {404, _, _} = call(:get, "/runtime/status/extra", read)
     # The private events stream has no public route.
     assert {404, _, _} = call(:get, "/runtime/events", read)
-    assert {404, _, _} = call(:get, "/runtime/v1/runtime/events", read)
     assert {405, _, conn} = call(:post, "/runtime/status", read)
     assert Plug.Conn.get_resp_header(conn, "allow") == ["GET"]
     assert {405, _, conn} = call(:get, "/runtime", read)
@@ -281,7 +280,7 @@ defmodule MacusWeb.RuntimeTest do
                Jason.encode!(Map.delete(@config, "seed_path"))
              )
 
-    assert_receive {:swift, "POST", "/v1/runtime/create", _}
+    assert_receive {:swift, "POST", "/runtime/create", _}
 
     for body <- [
           "",
@@ -397,8 +396,8 @@ defmodule MacusWeb.RuntimeTest do
 
     swift!(context, fn request ->
       case request.target do
-        "/v1/runtime/config" -> %{raw: raw(409, conflict)}
-        "/v1/runtime/start" -> %{raw: raw(400, invalid)}
+        "/runtime/config" -> %{raw: raw(409, conflict)}
+        "/runtime/start" -> %{raw: raw(400, invalid)}
       end
     end)
 
@@ -412,8 +411,8 @@ defmodule MacusWeb.RuntimeTest do
              call(:post, "/runtime/start", context.tokens.write, ~s({"remaining_seconds":0}))
 
     assert body == Jason.decode!(invalid)
-    assert_receive {:swift, "PUT", "/v1/runtime/config", _}
-    assert_receive {:swift, "POST", "/v1/runtime/start", ~s({"remaining_seconds":0})}
+    assert_receive {:swift, "PUT", "/runtime/config", _}
+    assert_receive {:swift, "POST", "/runtime/start", ~s({"remaining_seconds":0})}
   end
 
   test "bodies are bounded here, without a global parser", context do
@@ -445,7 +444,7 @@ defmodule MacusWeb.RuntimeTest do
              call(:get, "/runtime/status", context.tokens.read)
 
     assert {200, _, _} = call(:post, "/runtime/start", context.tokens.write)
-    assert_receive {:swift, "POST", "/v1/runtime/start", ""}
+    assert_receive {:swift, "POST", "/runtime/start", ""}
   end
 
   test "a boot whose Swift connection breaks is sent once; progress passes through", context do
@@ -455,8 +454,8 @@ defmodule MacusWeb.RuntimeTest do
     swift!(context, fn request ->
       case request.target do
         # Swift accepted the boot, then the connection closed without an answer.
-        "/v1/runtime/start" -> %{raw: ""}
-        "/v1/runtime/progress" -> %{raw: raw(200, progress)}
+        "/runtime/start" -> %{raw: ""}
+        "/runtime/progress" -> %{raw: raw(200, progress)}
       end
     end)
 
@@ -464,7 +463,7 @@ defmodule MacusWeb.RuntimeTest do
              call(:post, "/runtime/start", context.tokens.write, ~s({"remaining_seconds":60}))
 
     assert start["error"]["outcome"] == "unknown"
-    assert_receive {:swift, "POST", "/v1/runtime/start", ~s({"remaining_seconds":60})}
+    assert_receive {:swift, "POST", "/runtime/start", ~s({"remaining_seconds":60})}
     refute_receive {:swift, "POST", _, _}, 200
 
     assert {200, _, conn} = call(:get, "/runtime/progress", context.tokens.read)
@@ -475,7 +474,7 @@ defmodule MacusWeb.RuntimeTest do
     test = self()
 
     swift!(context, fn
-      %{target: "/v1/runtime/start"} ->
+      %{target: "/runtime/start"} ->
         send(test, :start_reached)
         Process.sleep(:infinity)
 
@@ -508,7 +507,7 @@ defmodule MacusWeb.RuntimeTest do
     setup do
       text = File.read!(Path.expand("../../../docs/api.md", __DIR__))
       [_, public] = String.split(text, "## Public runtime API\n", parts: 2)
-      [public, private] = String.split(public, "## Private runtime API v1\n", parts: 2)
+      [public, private] = String.split(public, "## Private runtime API\n", parts: 2)
       %{public: public, private: private}
     end
 
@@ -607,7 +606,7 @@ defmodule MacusWeb.RuntimeTest do
 
       assert {409, _, conn} = call(:put, "/runtime/config", context.tokens.write, config)
       assert conn.resp_body == conflict
-      assert_receive {:swift, "PUT", "/v1/runtime/config", ^config}
+      assert_receive {:swift, "PUT", "/runtime/config", ^config}
       refute_receive {:swift, _, _, _}, 200
     end
   end

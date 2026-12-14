@@ -17,34 +17,34 @@ public struct RuntimeRoutes: Sendable {
     }
     do {
       switch (request.method, request.path) {
-      case ("GET", "/v1/runtime/status"): return try HTTPResponse(value: await service.status())
-      case ("GET", "/v1/runtime/capabilities"):
+      case ("GET", "/runtime/status"): return try HTTPResponse(value: await service.status())
+      case ("GET", "/runtime/capabilities"):
         return try HTTPResponse(value: await service.capabilities())
-      case ("GET", "/v1/runtime/health"): return try HTTPResponse(value: await service.health())
-      case ("GET", "/v1/runtime/config"): return try HTTPResponse(value: await service.config())
-      case ("POST", "/v1/runtime/create"):
+      case ("GET", "/runtime/health"): return try HTTPResponse(value: await service.health())
+      case ("GET", "/runtime/config"): return try HTTPResponse(value: await service.config())
+      case ("POST", "/runtime/create"):
         return try HTTPResponse(
           value: await service.create(decode(RuntimeConfiguration.self, request.body)))
-      case ("PUT", "/v1/runtime/config"):
+      case ("PUT", "/runtime/config"):
         return try HTTPResponse(
           value: await service.update(decode(RuntimeConfiguration.self, request.body)))
-      case ("GET", "/v1/runtime/progress"):
+      case ("GET", "/runtime/progress"):
         return try HTTPResponse(value: await service.progress())
-      case ("POST", "/v1/runtime/start"):
+      case ("POST", "/runtime/start"):
         return try HTTPResponse(
           value: await service.start(remainingSeconds: try startBudget(request.body)))
-      case ("POST", "/v1/runtime/restart"): return try HTTPResponse(value: await service.restart())
-      case ("POST", "/v1/runtime/stop"):
+      case ("POST", "/runtime/restart"): return try HTTPResponse(value: await service.restart())
+      case ("POST", "/runtime/stop"):
         let force = request.body.isEmpty ? false : try decode(Stop.self, request.body).force
         return try HTTPResponse(value: await service.stop(force: force))
-      case ("POST", "/v1/runtime/upgrade/plan"):
+      case ("POST", "/runtime/upgrade/plan"):
         try requireEmpty(request.body)
         return try HTTPResponse(value: await service.upgradePlan())
-      case ("POST", "/v1/runtime/upgrade"):
+      case ("POST", "/runtime/upgrade"):
         return try HTTPResponse(
           value: await service.upgrade(
             stagingID: decode(Upgrade.self, request.body).stagingId))
-      case ("POST", "/v1/runtime/upgrade/rollback"):
+      case ("POST", "/runtime/upgrade/rollback"):
         let rollback =
           request.body.isEmpty
           ? Rollback(backupId: nil, discardDataSinceUpgrade: nil)
@@ -54,13 +54,13 @@ public struct RuntimeRoutes: Sendable {
           value: await service.rollback(
             backupID: rollback.backupId,
             discardDataSinceUpgrade: rollback.discardDataSinceUpgrade ?? false))
-      case ("GET", "/v1/runtime/backups"):
+      case ("GET", "/runtime/backups"):
         return try HTTPResponse(value: BackupList(backups: await service.backups()))
-      case ("POST", "/v1/runtime/backups/prune"):
+      case ("POST", "/runtime/backups/prune"):
         let prune = try decode(Prune.self, request.body)
         return try HTTPResponse(
           value: await service.pruneBackup(id: prune.backupId, confirm: prune.confirm))
-      case ("DELETE", "/v1/runtime"):
+      case ("DELETE", "/runtime"):
         return try HTTPResponse(
           value: await service.delete(confirm: decode(Delete.self, request.body).confirm))
       default: throw RuntimeError(.notFound, "Unknown runtime route")
@@ -94,7 +94,7 @@ public struct RuntimeRoutes: Sendable {
   }
 }
 
-/// `GET /v1/runtime/backups`: every backup, oldest first.
+/// `GET /runtime/backups`: every backup, oldest first.
 public struct BackupList: Codable, Sendable, Equatable {
   public var schemaVersion = 1
   public var backups: [BackupSummary]

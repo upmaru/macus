@@ -1,11 +1,11 @@
 import Foundation
 
-/// `GET /v1/runtime/events` on the private control socket: a chunked response of
+/// `GET /runtime/events` on the private control socket: a chunked response of
 /// newline-delimited JSON, one `RuntimeEvent` per line, the first being the current status.
 /// An empty line every `keepAlive` lets a dead reader be found and released, since a write to
 /// it fails. The route exists only here, never on the public `/runtime` API.
 enum RuntimeEventsResponse {
-  static let path = "/v1/runtime/events"
+  static let path = "/runtime/events"
 
   static func serve(
     _ request: HTTPRequest, on socket: SocketDescriptor, service: RuntimeService,

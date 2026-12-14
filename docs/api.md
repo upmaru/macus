@@ -1,6 +1,6 @@
 # Local API contract
 
-The bundled `macus` client calls the [public runtime API](#public-runtime-api) over the Macus server's pinned HTTPS endpoint for `runtime`, `doctor`, setup readiness and every lifecycle, progress and health request of `macus start`, reads the control socket only to identify an already-serving daemon while `macus start` activates the services, and registers the standard Incus CLI with the server's HTTPS endpoint. See [the CLI reference](cli.md). It does not add daemon routes or implement workload operations. Behind the server, the Swift daemon serves two owner-only Unix sockets in its state directory, default `~/.tama/incus-mac`. `runtime.sock` controls the outer VM ([private runtime API](#private-runtime-api-v1)). `incus.sock` carries unmodified Incus HTTP, WebSockets, exec, events and streaming operations. They are the server's backend, not a client interface. Possession of either socket grants privileged control of the Linux appliance, so keep them owner-only. The daemon opens no TCP listener and no SSH is used. The server opens the HTTPS gateway on loopback by default and may also open opt-in native Docker port mirrors on loopback.
+The bundled `macus` client calls the [public runtime API](#public-runtime-api) over the Macus server's pinned HTTPS endpoint for `runtime`, `doctor`, setup readiness and every lifecycle, progress and health request of `macus start`, reads the control socket only to identify an already-serving daemon while `macus start` activates the services, and registers the standard Incus CLI with the server's HTTPS endpoint. See [the CLI reference](cli.md). It does not add daemon routes or implement workload operations. Behind the server, the Swift daemon serves two owner-only Unix sockets in its state directory, default `~/.tama/incus-mac`. `runtime.sock` controls the outer VM ([private runtime API](#private-runtime-api)). `incus.sock` carries unmodified Incus HTTP, WebSockets, exec, events and streaming operations. They are the server's backend, not a client interface. Possession of either socket grants privileged control of the Linux appliance, so keep them owner-only. The daemon opens no TCP listener and no SSH is used. The server opens the HTTPS gateway on loopback by default and may also open opt-in native Docker port mirrors on loopback.
 
 ## Docker Engine API
 
@@ -28,24 +28,24 @@ The Macus server (see [the Macus server](server.md)) publishes the runtime API o
 
 | Method | Public path | Private route | Scope | Body |
 | --- | --- | --- | --- | --- |
-| GET | `/runtime/status` | `GET /v1/runtime/status` | `runtime.read` | None |
-| GET | `/runtime/capabilities` | `GET /v1/runtime/capabilities` | `runtime.read` | None |
-| GET | `/runtime/health` | `GET /v1/runtime/health` | `runtime.read` | None |
-| GET | `/runtime/config` | `GET /v1/runtime/config` | `runtime.read` | None |
-| GET | `/runtime/progress` | `GET /v1/runtime/progress` | `runtime.read` | None |
-| POST | `/runtime/create` | `POST /v1/runtime/create` | `runtime.write` | Complete configuration |
-| POST | `/runtime/start` | `POST /v1/runtime/start` | `runtime.write` | Empty, or `{"remaining_seconds":N}` |
-| POST | `/runtime/stop` | `POST /v1/runtime/stop` | `runtime.write` | Empty or `{"force":false}` |
-| POST | `/runtime/stop` | `POST /v1/runtime/stop` with `{"force":true}` | `runtime.delete` | `{"force":true,"confirm":"force-stop"}` |
-| POST | `/runtime/restart` | `POST /v1/runtime/restart` | `runtime.write` | None |
-| PUT | `/runtime/config` | `PUT /v1/runtime/config` | `runtime.write` | Complete configuration |
-| DELETE | `/runtime` | `DELETE /v1/runtime` with `{"confirm":true}` | `runtime.delete` | `{"confirm":"delete-runtime"}` |
-| POST | `/runtime/upgrade/plan` | `POST /v1/runtime/upgrade/plan` | `runtime.read` | None |
-| POST | `/runtime/upgrade` | `POST /v1/runtime/upgrade` | `runtime.write` | `{"staging_id":"20261124T120000Z-0a1b2c3d"}` |
-| POST | `/runtime/upgrade/rollback` | `POST /v1/runtime/upgrade/rollback` | `runtime.write` | Empty, or `{"backup_id":ID}` |
-| POST | `/runtime/upgrade/rollback` | `POST /v1/runtime/upgrade/rollback` with `{"discard_data_since_upgrade":true}` | `runtime.delete` | `{"discard_data_since_upgrade":true,"confirm":"discard-data"}` |
-| GET | `/runtime/backups` | `GET /v1/runtime/backups` | `runtime.read` | None |
-| POST | `/runtime/backups/prune` | `POST /v1/runtime/backups/prune` with `{"confirm":true}` | `runtime.delete` | `{"backup_id":"20261124T120000Z-0a1b2c3d","confirm":"prune-backup"}` |
+| GET | `/runtime/status` | `GET /runtime/status` | `runtime.read` | None |
+| GET | `/runtime/capabilities` | `GET /runtime/capabilities` | `runtime.read` | None |
+| GET | `/runtime/health` | `GET /runtime/health` | `runtime.read` | None |
+| GET | `/runtime/config` | `GET /runtime/config` | `runtime.read` | None |
+| GET | `/runtime/progress` | `GET /runtime/progress` | `runtime.read` | None |
+| POST | `/runtime/create` | `POST /runtime/create` | `runtime.write` | Complete configuration |
+| POST | `/runtime/start` | `POST /runtime/start` | `runtime.write` | Empty, or `{"remaining_seconds":N}` |
+| POST | `/runtime/stop` | `POST /runtime/stop` | `runtime.write` | Empty or `{"force":false}` |
+| POST | `/runtime/stop` | `POST /runtime/stop` with `{"force":true}` | `runtime.delete` | `{"force":true,"confirm":"force-stop"}` |
+| POST | `/runtime/restart` | `POST /runtime/restart` | `runtime.write` | None |
+| PUT | `/runtime/config` | `PUT /runtime/config` | `runtime.write` | Complete configuration |
+| DELETE | `/runtime` | `DELETE /runtime` with `{"confirm":true}` | `runtime.delete` | `{"confirm":"delete-runtime"}` |
+| POST | `/runtime/upgrade/plan` | `POST /runtime/upgrade/plan` | `runtime.read` | None |
+| POST | `/runtime/upgrade` | `POST /runtime/upgrade` | `runtime.write` | `{"staging_id":"20261124T120000Z-0a1b2c3d"}` |
+| POST | `/runtime/upgrade/rollback` | `POST /runtime/upgrade/rollback` | `runtime.write` | Empty, or `{"backup_id":ID}` |
+| POST | `/runtime/upgrade/rollback` | `POST /runtime/upgrade/rollback` with `{"discard_data_since_upgrade":true}` | `runtime.delete` | `{"discard_data_since_upgrade":true,"confirm":"discard-data"}` |
+| GET | `/runtime/backups` | `GET /runtime/backups` | `runtime.read` | None |
+| POST | `/runtime/backups/prune` | `POST /runtime/backups/prune` with `{"confirm":true}` | `runtime.delete` | `{"backup_id":"20261124T120000Z-0a1b2c3d","confirm":"prune-backup"}` |
 | POST | `/runtime/docker/compose/enroll` | Handled by the gateway | `runtime.write` | `{}` or `{"prefix":"myapp"}` |
 
 An enrollment success returns `{"project":NAME}` with the newly reserved name. Macus saves the project's native placement before returning the name.
@@ -87,28 +87,28 @@ curl --cacert "$STATE/server/gateway.crt" -H "Authorization: Bearer $TOKEN" \
 
 Macus never changes the runtime implicitly. Directory shares, resources and timeouts are configuration, and `PUT /runtime/config` requires a stopped VM: while it runs, Swift answers 409 `conflict` ("Configuration requires a stopped VM") and the gateway passes that through without stopping, restarting or changing anything. To add a share, stop the runtime, replace the complete configuration with the new share, then start it. Share paths must be existing absolute directories on the host; the guest exposes them under `/mnt/tama-shares/<name>`, and workloads use them only through standard Incus disk devices. Host support (Apple virtualization, nested virtualization) and live Incus evidence are read from `GET /runtime/capabilities`; nothing is provisioned to satisfy them.
 
-## Private runtime API v1
+## Private runtime API
 
-The Swift daemon serves these routes on `runtime.sock`. They are the private backend of the public API above. `macus start` reads `GET /v1/runtime/status` and `GET /v1/runtime/progress` here only to identify a compatible daemon while it activates the service; it creates, boots and checks the runtime through the public API.
+The Swift daemon serves these routes on `runtime.sock`. They are the private backend of the public API above. `macus start` reads `GET /runtime/status` and `GET /runtime/progress` here only to identify a compatible daemon while it activates the service; it creates, boots and checks the runtime through the public API.
 
 | Method | Path | Payload / response |
 | --- | --- | --- |
-| GET | `/v1/runtime/status` | State, socket path, uptime, optional last error and, once a ready guest of the state has been recorded, `upgrade_available` (its appliance or guest payload is older than the installed package's) |
-| GET | `/v1/runtime/capabilities` | Host support and live Incus/workload evidence |
-| GET | `/v1/runtime/health` | Live guest protocol, Incus version/extensions and KVM, and guest identity: `guest_contract`, `payload_revision`, `appliance_id`, `incus_package` (full APK version with release, such as `7.0.1-r2`) and `storage` (`backend`; for ZFS also `pool_guid`, `layout`, `phase`). Identity fields are absent from older guests, and a field the guest cannot read is absent; absent means unknown |
-| GET | `/v1/runtime/config` | Complete configuration |
-| GET | `/v1/runtime/progress` | Read-only boot snapshot; not live readiness |
-| POST | `/v1/runtime/create` | Complete configuration; creates verified writable root and persistent data |
-| POST | `/v1/runtime/start` | Empty body, or optional `{"remaining_seconds":N}` |
-| POST | `/v1/runtime/stop` | Optional `{"force":false}`; waits for graceful shutdown |
-| POST | `/v1/runtime/restart` | No body; graceful stop, then start |
-| PUT | `/v1/runtime/config` | Complete replacement; only when stopped |
-| DELETE | `/v1/runtime` | `{"confirm":true}`; only when stopped; destroys Incus state |
-| POST | `/v1/runtime/upgrade/plan` | No body; read-only plan for upgrading to the installed appliance: `current`, the from and to catalog IDs and payload revisions, `upgrade_class` (`reversible` or `migrating`), the recorded and target Incus packages, the pool identity (`storage`), `data_copy` (`none`, `clone` or `full`) and the free space needed. A refusal (ext4 state, older target Incus package, unknown identity, too little space) is an error |
-| POST | `/v1/runtime/upgrade` | `{"staging_id":ID}`; verifies the staged root and seed, then replaces the root and boots it under the operation `upgrade`. Returns `backup_id`, the class, `data_copy`, the `inventory` comparison and the runtime status. Any failure after the stop restores the previous state |
-| POST | `/v1/runtime/upgrade/rollback` | Empty body, or `{"backup_id":ID,"discard_data_since_upgrade":BOOL}`; restores the named or latest restorable backup and leaves the runtime stopped. The replaced state becomes a new backup (`safety_backup_id`) |
-| GET | `/v1/runtime/backups` | `{"backups":[...]}`: each backup's ID, status, operation, time, class, catalog IDs, root Incus package, data copy, allocated bytes, whether it can be restored now and what that would restore, and which backups pruning it would make unrestorable |
-| POST | `/v1/runtime/backups/prune` | `{"backup_id":ID,"confirm":BOOL}`; removes that backup only when `confirm` is true |
+| GET | `/runtime/status` | State, socket path, uptime, optional last error and, once a ready guest of the state has been recorded, `upgrade_available` (its appliance or guest payload is older than the installed package's) |
+| GET | `/runtime/capabilities` | Host support and live Incus/workload evidence |
+| GET | `/runtime/health` | Live guest protocol, Incus version/extensions and KVM, and guest identity: `guest_contract`, `payload_revision`, `appliance_id`, `incus_package` (full APK version with release, such as `7.0.1-r2`) and `storage` (`backend`; for ZFS also `pool_guid`, `layout`, `phase`). Identity fields are absent from older guests, and a field the guest cannot read is absent; absent means unknown |
+| GET | `/runtime/config` | Complete configuration |
+| GET | `/runtime/progress` | Read-only boot snapshot; not live readiness |
+| POST | `/runtime/create` | Complete configuration; creates verified writable root and persistent data |
+| POST | `/runtime/start` | Empty body, or optional `{"remaining_seconds":N}` |
+| POST | `/runtime/stop` | Optional `{"force":false}`; waits for graceful shutdown |
+| POST | `/runtime/restart` | No body; graceful stop, then start |
+| PUT | `/runtime/config` | Complete replacement; only when stopped |
+| DELETE | `/runtime` | `{"confirm":true}`; only when stopped; destroys Incus state |
+| POST | `/runtime/upgrade/plan` | No body; read-only plan for upgrading to the installed appliance: `current`, the from and to catalog IDs and payload revisions, `upgrade_class` (`reversible` or `migrating`), the recorded and target Incus packages, the pool identity (`storage`), `data_copy` (`none`, `clone` or `full`) and the free space needed. A refusal (ext4 state, older target Incus package, unknown identity, too little space) is an error |
+| POST | `/runtime/upgrade` | `{"staging_id":ID}`; verifies the staged root and seed, then replaces the root and boots it under the operation `upgrade`. Returns `backup_id`, the class, `data_copy`, the `inventory` comparison and the runtime status. Any failure after the stop restores the previous state |
+| POST | `/runtime/upgrade/rollback` | Empty body, or `{"backup_id":ID,"discard_data_since_upgrade":BOOL}`; restores the named or latest restorable backup and leaves the runtime stopped. The replaced state becomes a new backup (`safety_backup_id`) |
+| GET | `/runtime/backups` | `{"backups":[...]}`: each backup's ID, status, operation, time, class, catalog IDs, root Incus package, data copy, allocated bytes, whether it can be restored now and what that would restore, and which backups pruning it would make unrestorable |
+| POST | `/runtime/backups/prune` | `{"backup_id":ID,"confirm":BOOL}`; removes that backup only when `confirm` is true |
 
 States: `absent`, `stopped`, `starting`, `ready`, `stopping`, `failed`. Start/create/stop are idempotent when their postcondition is already satisfied. Lifecycle/configuration mutations return 409 during another mutation, except explicit force stop cancels an active boot wait; status remains readable. Initial boot allows 600 seconds by default; clients must use a matching response timeout. Stop never silently forces shutdown on timeout. Deletion leaves the externally supplied source image/seed and logs intact. Confirmed deletion records durable intent before touching owned files; daemon restart completes an interrupted reset. Invalid intent or unconfirmed incomplete state preserves data. A readiness failure may leave the outer VM running; explicitly stop it before recovery. Repeated start rechecks guest health before returning ready.
 
