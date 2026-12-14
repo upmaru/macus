@@ -8,7 +8,7 @@ Macus.app ── bundled macus ──┘                        │  Eventful.Tr
 agents ── gateway /mcp, /runtime (no admin routes) ───┘     └─ one transaction: event row + state update
 ```
 
-Today the Swift CLI writes `bearer-tokens.json` and `trust-tokens.json` with locking and atomic replacement (`GatewayDocument`), and the server re-reads them. `docker.json` records engine state. The server has no private administration socket: `runtime.sock` belongs to the Swift runtime.
+[Macus #88](https://github.com/upmaru/macus/pull/88) established the SQLite store and owner control socket. The Swift runtime owns `runtime.sock`. Decisions 5 and 7 describe the remaining setup and import recovery work.
 
 `eventful` (3.4.0, MIT) attaches state machines to Ecto schemas. A `Transitions` module declares `from`/`to`/`via` transitions; `governs(:current_state, on: Event, lock: field)` binds a field to them; `Eventful.Transit.perform(resource, actor, event_name, opts)` inserts an event (`name`, `domain`, `metadata` with the changed fields, comment and parameters, the parent and the actor) and updates the resource in one `Ecto.Multi` transaction, then runs any trigger in the same transaction.
 
@@ -47,7 +47,7 @@ Today the Swift CLI writes `bearer-tokens.json` and `trust-tokens.json` with loc
   - **agent client:** `active` → `rotated` (rotate, when a new token replaces it), `active` → `removed`.
   - **model provider:** `pending` → `provisioned` (provision), `provisioned` → `pending` (change, re-seal), `pending` → `failed`, `failed` → `pending` (retry), any → `removed`.
   - **docker engine:** `absent` → `creating` → `ready`, `creating` → `failed`, `ready` → `stopped` → `ready`, `failed` → `creating`.
-  - **setup run:** imported from `STATE/setup/progress.jsonl` at server start as `ready`, `failed` or `interrupted`; it has no transitions after import, only its creation event.
+  - **setup run:** imported once by `run_id` as `ready`, `failed` or `interrupted` with only a creation event. Never create a terminal record for a live run.
 - Each graph's tests assert its full `from`/`to`/`via` list, so adding a transition is a reviewed change.
 - Expiry runs in a periodic server job that transitions due records as `system:macus`; verification also treats a past `expires_at` as invalid, so a late job never extends a token.
 
@@ -61,6 +61,12 @@ Today the Swift CLI writes `bearer-tokens.json` and `trust-tokens.json` with loc
 
 Each record type has its own event table (`bearer_token_events`, …) created by the eventful migration shape with SQLite types. Triggers refuse `UPDATE` and `DELETE` on event tables. Records are never hard-deleted (`on_delete: :restrict`); removal is a state. A later change may prune old events with an explicit retention rule.
 
+#### Collecting setup history
+
+#88 reads provisional `run` and `status` lines at boot. With `add-first-run-onboarding`, read the writer’s header (`run_id`, PID and start time), progress events and final `result` line. Preserve previously imported history and deduplicate by run ID. Keep the owner, regular file and size checks for both current and pending files.
+
+Scan `STATE/setup/progress.jsonl` and `STATE/setup/pending/` asynchronously at server start and periodically thereafter. Never block server readiness on the bootstrap lock. Read stable files under a nonblocking acquisition of that lock and retry later while setup holds it. Use the final result when present. Only classify an unfinished file as interrupted once the writer is confirmed gone, using its PID and start time to guard against PID reuse. Defer ambiguous cases. Import only bounded metadata. Commit the record and creation event together under a unique run ID, treating duplicate imports as success. Keep the current progress file for the app. Remove a pending file only after commit, retrying safely after crashes. The next start preserves the previous file before replacing it as specified by `add-first-run-onboarding`.
+
 ### 6. Control socket
 
 - `STATE/server/control.sock`, created `0600` in the `0700` directory, HTTP/1.1 over a Unix socket. Each connection's peer UID (`getpeereid`) must equal the owner's, or it is closed without a response.
@@ -70,9 +76,11 @@ Each record type has its own event table (`bearer_token_events`, …) created by
 
 ### 7. Import
 
-On the first start with the store, inside one transaction: create the owner and system actors, import each bearer token (verifier, principal, scopes, expiry, revocation into the matching state, with a creation event `import` by `system:macus`), each trust token and the Docker state, then commit and rename the files to `*.imported`. Nothing is deleted. A malformed file aborts the transaction, leaves every file in place and stops the server with the file and reason. A later start with both the database and an un-imported file refuses, so two sources never diverge.
+**Existing stores.** Boot ensures the owner and system actors before calling the importer. #88 writes an `imported` marker in `store_info` with the imported rows and events. A marker without a receipt remains valid when no original input remains. If an original is present, stop and identify it. Without a recorded digest the server cannot safely resume cleanup. Never infer a receipt or repeat the import.
 
-As built, the actors exist before the import (created by their own boot step) and the import's transaction also records `imported` in `store_info`. `trust-token-redemptions.json` is imported with the trust tokens, so a redeemed token is `redeemed` by its recorded certificate. An imported token past its expiry stays `active` or `issued` until the expiry job records `expire` as `system:macus`; verification refuses it meanwhile. A file that is not an owner-private regular file counts as malformed, and an existing `*.imported` beside a file aborts the import rather than being replaced.
+**New imports.** Validate the owner-private regular files `bearer-tokens.json`, `trust-tokens.json`, `trust-token-redemptions.json` and `docker.json` when present. Refuse malformed files and existing rename targets before commit. Preserve token states, redemption certificates and Docker state. Verification rejects expired tokens immediately, and the expiry job records the transition as `system:macus`. Commit the marker, a receipt listing original filenames and SHA-256 digests, the rows and one `import` creation event per record by `system:macus` in one transaction, even for an empty import. A failed transaction leaves the files untouched. A pristine store with only migrations and actors may retry.
+
+**Recovery.** A pending receipt takes precedence over the marker. Before serving, verify each remaining source against its digest and finish its rename to `*.imported` without replacement. Accept an already renamed file only if its digest matches and the original is absent. Mark cleanup complete only after every destination matches. Refuse missing pairs, conflicting destinations, unexpected or changed sources and populated stores with neither marker nor receipt. Preserve the files and report the affected path. After completion refuse any new legacy input.
 
 ### 8. Verification on the request path
 

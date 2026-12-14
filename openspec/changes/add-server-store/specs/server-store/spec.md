@@ -48,6 +48,20 @@ Every server record with a lifecycle SHALL have a `current_state` governed by an
 - **WHEN** a caller tries to move a `revoked` token to `active`
 - **THEN** the transition is refused and nothing is written.
 
+### Requirement: Collect completed setup runs
+
+The server SHALL collect setup history asynchronously on startup and periodically thereafter from the canonical progress file and preserved pending files. It SHALL import a terminal result once per `run_id` with one creation event in the same transaction. It SHALL treat a missing result as `interrupted` only after acquiring the bootstrap lock and confirming the original writer has exited. The server SHALL keep the current progress file and remove a pending file only after a successful import.
+
+#### Scenario: Server starts during setup
+
+- **WHEN** setup still owns the bootstrap lock as the server starts
+- **THEN** the server becomes available without importing an outcome and later collects the actual result without requiring a restart.
+
+#### Scenario: Restart after a crash
+
+- **WHEN** setup died before its final line and a retry preserved its file
+- **THEN** the server records the old run as interrupted once, even if it restarts after commit but before cleanup.
+
 ### Requirement: Audit events
 
 Event rows SHALL be append-only, enforced by the database, SHALL hold no secrets, verifiers or ciphertext, and SHALL bound comments to 1 KiB and parameters to 4 KiB. Records SHALL never be hard-deleted.
@@ -82,7 +96,20 @@ The server SHALL serve owner administration only on `STATE/server/control.sock`,
 
 ### Requirement: Import from files
 
-On first start with the store the server SHALL import `bearer-tokens.json`, `trust-tokens.json` and `docker.json` in one transaction, recording an `import` event per record by `system:macus`, and SHALL then rename each file to `*.imported`. A malformed file SHALL abort the import, leave every file in place and stop the server. A start that finds both the database and an un-imported file SHALL refuse.
+On first start the server SHALL import all present legacy files (`bearer-tokens.json`, `trust-tokens.json`, `trust-token-redemptions.json` and `docker.json`) in one transaction, recording one `import` event per record by `system:macus`. It SHALL rename each file to `*.imported` only after commit. A malformed file SHALL abort the import, leave every file in place and stop the server. Even for an empty import, the transaction SHALL include the `imported` marker and a receipt of imported filenames and SHA-256 digests.
+
+Before serving, the server SHALL resume unfinished renames from that receipt without overwriting files or repeating events. For each entry it SHALL verify that exactly one of the source and destination exists with the recorded digest. It SHALL mark cleanup complete only after all destinations match. It SHALL refuse unexpected or changed sources, conflicting destinations and new legacy files after completion.
+
+#### Scenario: Restart during rename
+
+- **WHEN** the process stops after commit with only some files renamed
+- **THEN** restart verifies the renamed files and completes the remaining renames once, leaving the same rows and events.
+
+#### Scenario: Existing store with only the #88 marker
+
+- **WHEN** an earlier import has a committed `imported` marker without a receipt
+- **THEN** the server SHALL preserve the existing records and events and start normally when no legacy input remains
+- **AND** if an original file is present it SHALL refuse startup without renaming or reimporting it.
 
 #### Scenario: Existing tokens survive
 

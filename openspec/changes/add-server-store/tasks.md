@@ -2,9 +2,11 @@
 
 Unit and protocol tests do not establish guest behavior; hardware acceptance uses isolated state directories. Preserve existing state on every failure.
 
+[Macus #88](https://github.com/upmaru/macus/pull/88) completed sections 1–4. Hardware acceptance 4.2 ran with eventful 3.3.0. The 3.4.0 upgrade was subsequently verified by the Mix suite.
+
 ## 1. Store
 
-- [x] 1.1 Add `ecto_sql`, `ecto_sqlite3` and `eventful ~> 3.3`, `Macus.Repo`, the owner-only file checks, WAL settings and the test sandbox. Verification: tests for file modes, a foreign owner and start order.
+- [x] 1.1 Add `ecto_sql`, `ecto_sqlite3` and `eventful ~> 3.4`, `Macus.Repo`, the owner-only file checks, WAL settings and isolated test stores. Verification: tests for file modes, a foreign owner and start order.
 - [x] 1.2 Run migrations at start with backups and `store_too_new`. Verification: tests for a pending migration, a failed migration keeping its backup and a newer database refused.
 - [x] 1.3 Add actors and the event table shape with append-only triggers. Verification: tests that updates and deletes on events are refused and that the owner actor matches the gateway's owner.
 
@@ -23,3 +25,8 @@ Unit and protocol tests do not establish guest behavior; hardware acceptance use
 
 - [x] 4.1 Import the JSON files on first start. Verification: tests for valid files, a malformed file leaving everything in place, and a second start refusing an un-imported file.
 - [x] 4.2 Upgrade an isolated state from the previous release with issued, revoked and trust tokens and a Docker engine, and confirm every credential behaves as before. Verification: hardware acceptance record.
+
+## 5. Onboarding and restart recovery
+
+- [ ] 5.1 Replace the provisional startup reader with asynchronous collection of the canonical and pending files from `add-first-run-onboarding`. Test the header and result format, startup during a live run, collection after completion, dead writer recovery, PID reuse, immediate retry and a crash after commit before cleanup. Verify one event per run.
+- [ ] 5.2 Commit the import receipt with the marker, records and events and resume verified renames before serving. Test empty inputs, redemptions, failure before commit, crashes after commit and after each rename, duplicate prevention, digest mismatch, missing files, destination conflicts and new inputs after completion. Cover #88 marker-only stores with and without legacy files.
