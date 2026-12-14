@@ -17,12 +17,12 @@ defmodule Macus.MCP.SearchTest do
       DexFixtures.cassette!(dir, "opsmaru_incus", "0.2.0", [Composite.openapi(), Native.openapi()])
 
     ports_before = network_ports()
-    start_supervised!({Tama.Dex.Index, path: :memory, name: Macus.Dex.Index})
+    start_supervised!({TamaDEX.Index, path: :memory, name: Macus.Dex.Index})
 
-    {:ok, _} = Tama.Dex.import(Macus.Dex.Index, cassette.path, sha256: cassette.sha256)
+    {:ok, _} = TamaDEX.import(Macus.Dex.Index, cassette.path, sha256: cassette.sha256)
 
     macus = DexFixtures.document("macus", ["macus_instance_state", "macus_runtime_status"])
-    {:ok, _} = Tama.Dex.load(Macus.Dex.Index, macus, cassette: "macus")
+    {:ok, _} = TamaDEX.load(Macus.Dex.Index, macus, cassette: "macus")
 
     %{ports_before: ports_before}
   end
@@ -30,7 +30,7 @@ defmodule Macus.MCP.SearchTest do
   describe "the tool module" do
     test "advertises the tama-dex search definition with no tool-level scope" do
       definition = Search.definition()
-      tool = Tama.Dex.MCP.search_tool()
+      tool = TamaDEX.MCP.search_tool()
 
       assert definition["title"] == tool.title
       assert definition["inputSchema"] == tool.input_schema

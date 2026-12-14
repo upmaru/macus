@@ -33,7 +33,7 @@ defmodule Macus.Dex.Supervisor do
       with {:ok, %Config{} = config} <- Keyword.fetch!(opts, :config),
            :ok <- check_index_path(config) do
         [
-          {Tama.Dex.Index, path: config.index_path, name: index},
+          {TamaDEX.Index, path: config.index_path, name: index},
           {Bootstrap, name: bootstrap, index: index, config: config}
         ]
       else

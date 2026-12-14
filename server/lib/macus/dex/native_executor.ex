@@ -1,6 +1,6 @@
 defmodule Macus.Dex.NativeExecutor do
   @moduledoc """
-  The `Tama.Dex.Executor` for the `opsmaru_incus_native` source: runs one
+  The `TamaDEX.Executor` for the `opsmaru_incus_native` source: runs one
   native client operation with `Opsmaru.Incus.Operations.Native.run/3`.
 
   Like `Macus.Dex.IncusExecutor`, the host is always `Macus.MCP.IncusHost`,
@@ -11,12 +11,12 @@ defmodule Macus.Dex.NativeExecutor do
   trust store, which never grants access to the gateway.
   """
 
-  @behaviour Tama.Dex.Executor
+  @behaviour TamaDEX.Executor
 
   alias Opsmaru.Incus.Operations.Native
 
-  @impl Tama.Dex.Executor
-  def execute(%Tama.Dex.Call{} = call, input) do
+  @impl TamaDEX.Executor
+  def execute(%TamaDEX.Call{} = call, input) do
     case Native.run(call.operation_id, input,
            host: Macus.MCP.IncusHost,
            caller: call.context,

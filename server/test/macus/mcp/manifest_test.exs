@@ -20,9 +20,9 @@ defmodule Macus.MCP.ManifestTest do
       DexFixtures.cassette!(dir, "opsmaru_incus", version, [Composite.openapi(), Native.openapi()])
 
     index = :"manifest_index_#{System.unique_integer([:positive])}"
-    start_supervised!({Tama.Dex.Index, path: :memory, name: index})
-    {:ok, _} = Tama.Dex.import(index, cassette.path, sha256: cassette.sha256)
-    {:ok, _} = Tama.Dex.load(index, Macus.Dex.RuntimeDocument.document(), cassette: "macus")
+    start_supervised!({TamaDEX.Index, path: :memory, name: index})
+    {:ok, _} = TamaDEX.import(index, cassette.path, sha256: cassette.sha256)
+    {:ok, _} = TamaDEX.load(index, Macus.Dex.RuntimeDocument.document(), cassette: "macus")
 
     %{index: index, version: version}
   end
@@ -37,7 +37,7 @@ defmodule Macus.MCP.ManifestTest do
       operations = Manifest.operations()
 
       loaded =
-        for %{cassette: cassette, sources: sources} <- Tama.Dex.cassettes(ctx.index),
+        for %{cassette: cassette, sources: sources} <- TamaDEX.cassettes(ctx.index),
             %{source: source, operations: count} <- sources,
             into: %{},
             do: {{cassette, source}, count}
@@ -53,7 +53,7 @@ defmodule Macus.MCP.ManifestTest do
 
       for op <- operations do
         assert {:ok, loaded} =
-                 Tama.Dex.describe(ctx.index, op.cassette, op.operation_id, scopes: op.scopes),
+                 TamaDEX.describe(ctx.index, op.cassette, op.operation_id, scopes: op.scopes),
                "#{op.cassette}/#{op.operation_id} is documented but not loaded"
 
         assert loaded.source == op.source
@@ -98,7 +98,7 @@ defmodule Macus.MCP.ManifestTest do
     end
 
     test "states the search bounds the tool enforces", ctx do
-      schema = Tama.Dex.MCP.search_tool().input_schema["properties"]
+      schema = TamaDEX.MCP.search_tool().input_schema["properties"]
       limit = schema["limit"]
 
       assert ctx.guide =~
@@ -115,10 +115,17 @@ defmodule Macus.MCP.ManifestTest do
     end
 
     test "lists every execute error kind with whether it dispatched", ctx do
-      execute = Tama.Dex.MCP.execute_tool()
-      assert Enum.sort(execute.input_schema["required"]) == ~w(cassette input operation_id)
+      execute = TamaDEX.MCP.execute_tool()
+      # The input schema is the library's two disjoint branches: one call or
+      # an ordered batch. Macus registers no batch support on its executors,
+      # so a batch is refused before any dispatch.
+      [single, batch] = execute.input_schema["oneOf"]
+      assert Enum.sort(single["required"]) == ~w(cassette input operation_id)
+      assert Enum.sort(batch["required"]) == ~w(steps)
 
-      for kind <- ~w(not_found not_ready no_executor invalid_input confirmation_required) do
+      for kind <-
+            ~w(batch_too_large batch_refused mixed_sources not_batchable not_found not_ready
+               no_executor invalid_input confirmation_required) do
         assert ctx.guide =~ "| `#{kind}` | false |"
       end
 

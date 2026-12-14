@@ -3,7 +3,7 @@ defmodule Macus.Dex.Bootstrap do
   Installs the configured cassettes into the operation index and tracks each
   one's readiness.
 
-  It is a long-lived process because `Tama.Dex.import/3` with `async: true`
+  It is a long-lived process because `TamaDEX.import/3` with `async: true`
   replies by message: the call returns `{:ok, ref}` after its precheck and
   `{:tama_dex_import, ref, result}` arrives when the import finishes. Local
   documents are loaded in linked tasks, whose results also arrive as
@@ -119,7 +119,7 @@ defmodule Macus.Dex.Bootstrap do
       [sha256: spec.sha256, async: true, timeout: state.config.import_timeout] ++
         if(as = spec[:as], do: [as: as], else: [])
 
-    case guarded(fn -> Tama.Dex.import(state.index, spec.path, opts) end) do
+    case guarded(fn -> TamaDEX.import(state.index, spec.path, opts) end) do
       {:ok, ref} when is_reference(ref) ->
         state
         |> put_in([:refs, ref], {:import, name})
@@ -140,7 +140,7 @@ defmodule Macus.Dex.Bootstrap do
     task =
       Task.async(fn ->
         guarded(fn ->
-          Tama.Dex.load(index, document(source), cassette: name, timeout: timeout)
+          TamaDEX.load(index, document(source), cassette: name, timeout: timeout)
         end)
       end)
 

@@ -43,8 +43,8 @@ defmodule Macus.Incus.SharedClientTest do
     cassette =
       DexFixtures.cassette!(dir, "opsmaru_incus", "0.2.2", [Composite.openapi(), Native.openapi()])
 
-    start_supervised!({Tama.Dex.Index, path: :memory, name: Macus.Dex.Index})
-    {:ok, _} = Tama.Dex.import(Macus.Dex.Index, cassette.path, sha256: cassette.sha256)
+    start_supervised!({TamaDEX.Index, path: :memory, name: Macus.Dex.Index})
+    {:ok, _} = TamaDEX.import(Macus.Dex.Index, cassette.path, sha256: cassette.sha256)
 
     {output, status} =
       System.cmd("mise", ["exec", "--", "go", "build", "-o", @driver, "."],

@@ -40,7 +40,7 @@ defmodule Macus.MCP do
   """
   @spec search(map(), TamaMCP.Context.t(), GenServer.server()) :: map()
   def search(arguments, %TamaMCP.Context{} = context, index \\ Macus.Dex.index()) do
-    Tama.Dex.MCP.handle_search(index, arguments, caller(context))
+    TamaDEX.MCP.handle_search(index, arguments, caller(context))
   catch
     :exit, _reason -> unavailable()
   end
@@ -52,7 +52,7 @@ defmodule Macus.MCP do
   """
   @spec execute(map(), TamaMCP.Context.t(), GenServer.server()) :: map()
   def execute(arguments, %TamaMCP.Context{} = context, index \\ Macus.Dex.index()) do
-    Tama.Dex.MCP.handle_execute(index, arguments, caller(context), executors())
+    TamaDEX.MCP.handle_execute(index, arguments, caller(context), executors())
   catch
     :exit, _reason -> unavailable()
   end

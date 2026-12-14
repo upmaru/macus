@@ -3,7 +3,7 @@ defmodule Macus.Dex do
   The Macus operation index (tama-dex) behind the `/mcp` `search` and
   `execute` tools.
 
-  One `Tama.Dex.Index` at `<state-dir>/server/tama-dex.sqlite3` holds the
+  One `TamaDEX.Index` at `<state-dir>/server/tama-dex.sqlite3` holds the
   imported `opsmaru_incus` cassette, bundled with a SHA-256 pin, and the
   local `macus` cassette. `Macus.Dex.Bootstrap` installs them when the
   subtree starts and tracks each cassette's readiness. That readiness is
@@ -103,7 +103,7 @@ defmodule Macus.Dex do
   def runtime_document,
     do: %{cassette: "macus", document: {Macus.Dex.RuntimeDocument, :document, []}}
 
-  @doc "The registered index, for `Tama.Dex` calls."
+  @doc "The registered index, for `TamaDEX` calls."
   @spec index() :: atom()
   def index, do: @index
 
@@ -127,7 +127,7 @@ defmodule Macus.Dex do
   defp with_serving(cassettes, index) do
     committed =
       try do
-        for %{cassette: name, status: :ready, version: version} <- Tama.Dex.cassettes(index),
+        for %{cassette: name, status: :ready, version: version} <- TamaDEX.cassettes(index),
             into: %{},
             do: {name, version}
       catch

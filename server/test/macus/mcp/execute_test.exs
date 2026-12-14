@@ -18,13 +18,13 @@ defmodule Macus.MCP.ExecuteTest do
     cassette =
       DexFixtures.cassette!(dir, "opsmaru_incus", "0.2.0", [Composite.openapi(), Native.openapi()])
 
-    start_supervised!({Tama.Dex.Index, path: :memory, name: Macus.Dex.Index})
+    start_supervised!({TamaDEX.Index, path: :memory, name: Macus.Dex.Index})
 
     {:ok, %{cassette: "opsmaru_incus"}} =
-      Tama.Dex.import(Macus.Dex.Index, cassette.path, sha256: cassette.sha256)
+      TamaDEX.import(Macus.Dex.Index, cassette.path, sha256: cassette.sha256)
 
     macus = DexFixtures.document("macus", ["macus_fixture_status"])
-    {:ok, _} = Tama.Dex.load(Macus.Dex.Index, macus, cassette: "macus")
+    {:ok, _} = TamaDEX.load(Macus.Dex.Index, macus, cassette: "macus")
 
     native =
       Enum.find_value(Enum.sort(Native.openapi()["paths"]), fn {_path, item} ->
@@ -75,7 +75,7 @@ defmodule Macus.MCP.ExecuteTest do
   describe "the tool module" do
     test "advertises the tama-dex execute definition with no tool-level scope" do
       definition = Execute.definition()
-      tool = Tama.Dex.MCP.execute_tool()
+      tool = TamaDEX.MCP.execute_tool()
 
       assert definition["title"] == tool.title
       assert definition["inputSchema"] == tool.input_schema
@@ -202,6 +202,48 @@ defmodule Macus.MCP.ExecuteTest do
 
       assert HTTPFixture.requests(ctx.fixture) == []
     end
+
+    test "a well-formed batch request is refused and dispatches no step", ctx do
+      handler = "macus-batch-refusal-#{System.unique_integer([:positive])}"
+      on_exit(fn -> :telemetry.detach(handler) end)
+
+      :telemetry.attach(
+        handler,
+        [:tama_dex, :execute_batch, :stop],
+        fn _event, _measurements, metadata, pid ->
+          send(pid, {:execute_batch_stop, metadata})
+        end,
+        self()
+      )
+
+      # Macus registers no batch support on its executors, so the library
+      # refuses the whole batch before any executor runs: the Incus fixture
+      # sees no request and no step outcome is reported.
+      arguments = %{
+        "steps" => [
+          %{"cassette" => "opsmaru_incus", "operation_id" => "incus_server_get", "input" => %{}},
+          %{"cassette" => "opsmaru_incus", "operation_id" => "incus_server_get", "input" => %{}}
+        ],
+        "on_error" => "stop"
+      }
+
+      {:ok, response} = Execute.call(arguments, context(["incus.read"]))
+      assert response.is_error
+
+      assert %{"error" => %{"kind" => "not_batchable", "dispatched" => false}} =
+               response.structured_content
+
+      assert_receive {:execute_batch_stop, metadata}
+      assert metadata.steps == 2
+      assert metadata.source == "opsmaru_incus"
+      assert {metadata.ok, metadata.failed, metadata.unknown, metadata.not_run} == {0, 0, 0, 0}
+
+      {:ok, schema} =
+        JSONSchex.compile(Execute.definition()["outputSchema"], draft: "draft2020_12")
+
+      assert :ok = JSONSchex.validate(schema, response.structured_content)
+      assert HTTPFixture.requests(ctx.fixture) == []
+    end
   end
 
   describe "operation errors" do
@@ -241,7 +283,7 @@ defmodule Macus.MCP.ExecuteTest do
             {__MODULE__.MalformedExecutor, "invalid_output"}
           ] do
         structured =
-          Tama.Dex.MCP.handle_execute(
+          TamaDEX.MCP.handle_execute(
             Macus.Dex.Index,
             %{"cassette" => "macus", "operation_id" => "macus_fixture_status", "input" => %{}},
             context(["fixture.read"]),
@@ -349,13 +391,13 @@ defmodule Macus.MCP.ExecuteTest do
   end
 
   defmodule RaisingExecutor do
-    @behaviour Tama.Dex.Executor
+    @behaviour TamaDEX.Executor
     @impl true
     def execute(_call, _input), do: raise("executor failure")
   end
 
   defmodule MalformedExecutor do
-    @behaviour Tama.Dex.Executor
+    @behaviour TamaDEX.Executor
     @impl true
     def execute(_call, _input), do: :not_a_result
   end

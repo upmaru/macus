@@ -1,7 +1,7 @@
 defmodule Macus.MCP.Tools.Execute do
   @moduledoc """
   The `execute` tool: runs one operation, addressed by cassette and
-  operation ID, through `Tama.Dex.MCP.handle_execute/4` with the caller's
+  operation ID, through `TamaDEX.MCP.handle_execute/4` with the caller's
   verified scopes and the Macus executors (see `Macus.MCP.execute/2`).
   """
 

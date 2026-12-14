@@ -43,7 +43,7 @@ defmodule Macus.TestSupport.DexFixtures do
 
   def cassette!(dir, name, version, documents) do
     path = Path.join(dir, "#{name}-#{version}.tama-cassette")
-    {:ok, built} = Tama.Dex.Cassette.build(documents, path, name: name, version: version)
+    {:ok, built} = TamaDEX.Cassette.build(documents, path, name: name, version: version)
     %{path: path, sha256: built.sha256}
   end
 

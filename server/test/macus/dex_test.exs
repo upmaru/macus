@@ -55,10 +55,10 @@ defmodule Macus.DexTest do
       assert %{kind: :local, status: :ready} = readiness.cassettes["macus"]
 
       assert {:ok, _} =
-               Tama.Dex.describe(dex.index, "opsmaru_incus", "incus_fixture_get", scopes: @scopes)
+               TamaDEX.describe(dex.index, "opsmaru_incus", "incus_fixture_get", scopes: @scopes)
 
       assert {:ok, _} =
-               Tama.Dex.describe(dex.index, "macus", "macus_fixture_status", scopes: @scopes)
+               TamaDEX.describe(dex.index, "macus", "macus_fixture_status", scopes: @scopes)
 
       stat = File.lstat!(ctx.index_path)
       assert stat.type == :regular
@@ -73,7 +73,7 @@ defmodule Macus.DexTest do
       assert_receive {:dex_event, "opsmaru_incus", :ready}, 10_000
 
       assert [%{cassette: "opsmaru_incus", sources: [%{source: "opsmaru_incus", operations: 32}]}] =
-               Tama.Dex.cassettes(dex.index)
+               TamaDEX.cassettes(dex.index)
     end
 
     test "the same operation ID may exist in both cassettes", ctx do
@@ -85,9 +85,9 @@ defmodule Macus.DexTest do
       assert_receive {:dex_event, "macus", :ready}, 5_000
 
       assert {:ok, _} =
-               Tama.Dex.describe(dex.index, "opsmaru_incus", "shared_status", scopes: @scopes)
+               TamaDEX.describe(dex.index, "opsmaru_incus", "shared_status", scopes: @scopes)
 
-      assert {:ok, _} = Tama.Dex.describe(dex.index, "macus", "shared_status", scopes: @scopes)
+      assert {:ok, _} = TamaDEX.describe(dex.index, "macus", "shared_status", scopes: @scopes)
     end
 
     test "a document supplied as {module, function, args} is loaded", ctx do
@@ -97,7 +97,7 @@ defmodule Macus.DexTest do
       assert_receive {:dex_event, "macus", :ready}, 5_000
 
       assert {:ok, _} =
-               Tama.Dex.describe(dex.index, "macus", "macus_fixture_mfa", scopes: @scopes)
+               TamaDEX.describe(dex.index, "macus", "macus_fixture_mfa", scopes: @scopes)
     end
   end
 
@@ -121,7 +121,7 @@ defmodule Macus.DexTest do
       assert entry.serving_version == "1"
 
       assert {:error, :not_found} =
-               Tama.Dex.describe(dex.index, "opsmaru_incus", "incus_fixture_new", scopes: @scopes)
+               TamaDEX.describe(dex.index, "opsmaru_incus", "incus_fixture_new", scopes: @scopes)
     end
 
     test "an upgrade replaces the whole imported cassette and leaves macus untouched", ctx do
@@ -138,10 +138,10 @@ defmodule Macus.DexTest do
       assert Dex.readiness(dex.bootstrap).cassettes["opsmaru_incus"].version == "2"
 
       assert {:error, :not_found} =
-               Tama.Dex.describe(dex.index, "opsmaru_incus", "incus_fixture_old", scopes: @scopes)
+               TamaDEX.describe(dex.index, "opsmaru_incus", "incus_fixture_old", scopes: @scopes)
 
       assert {:ok, _} =
-               Tama.Dex.describe(dex.index, "macus", "macus_fixture_status", scopes: @scopes)
+               TamaDEX.describe(dex.index, "macus", "macus_fixture_status", scopes: @scopes)
     end
 
     test "loading the local document into an imported cassette name fails", ctx do
@@ -159,7 +159,7 @@ defmodule Macus.DexTest do
       assert entry.guidance =~ "already uses this name"
 
       assert {:ok, _} =
-               Tama.Dex.describe(dex.index, "opsmaru_incus", "incus_fixture_get", scopes: @scopes)
+               TamaDEX.describe(dex.index, "opsmaru_incus", "incus_fixture_get", scopes: @scopes)
     end
 
     test "a missing bundled cassette is reported, not fetched", ctx do
@@ -192,7 +192,7 @@ defmodule Macus.DexTest do
       assert File.exists?(ctx.index_path)
 
       assert {:ok, _} =
-               Tama.Dex.describe(dex.index, "opsmaru_incus", "incus_fixture_get", scopes: @scopes)
+               TamaDEX.describe(dex.index, "opsmaru_incus", "incus_fixture_get", scopes: @scopes)
     end
 
     test "an index with an unknown schema version is recreated", ctx do
@@ -217,7 +217,7 @@ defmodule Macus.DexTest do
       assert_receive {:dex_event, "opsmaru_incus", :ready}, 5_000
 
       assert {:ok, _} =
-               Tama.Dex.describe(dex.index, "opsmaru_incus", "incus_fixture_get", scopes: @scopes)
+               TamaDEX.describe(dex.index, "opsmaru_incus", "incus_fixture_get", scopes: @scopes)
     end
   end
 
@@ -379,7 +379,7 @@ defmodule Macus.DexTest do
       :sys.suspend(writer)
 
       {:ok, ref} =
-        Tama.Dex.import(dex.index, cassette.path, sha256: cassette.sha256, async: true)
+        TamaDEX.import(dex.index, cassette.path, sha256: cassette.sha256, async: true)
 
       context = %TamaMCP.Context{
         request_id: 1,
@@ -426,7 +426,7 @@ defmodule Macus.DexTest do
       assert readiness.cassettes["macus"].guidance =~ "deadline"
 
       assert {:error, :not_found} =
-               Tama.Dex.describe(dex.index, "macus", "macus_fixture_1", scopes: @scopes)
+               TamaDEX.describe(dex.index, "macus", "macus_fixture_1", scopes: @scopes)
     end
 
     test "a crashing index stops only the temporary subtree", ctx do
