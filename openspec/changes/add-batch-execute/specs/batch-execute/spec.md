@@ -4,11 +4,11 @@
 
 ### Requirement: Batch execute
 
-Macus `execute` SHALL accept the tama-dex batch form with 1 to 32 steps and `on_error`, SHALL validate every step before dispatching any, and for a completed batch SHALL return each step's outcome as `ok`, `failed`, `not_run` or `unknown`. A step whose outcome is `unknown` SHALL NOT be retried.
+Macus `execute` SHALL recognize the TamaDEX batch form with 1 to 32 steps and optional `on_error` (`stop` by default), SHALL validate every step before dispatching any, and for a completed batch SHALL return each step's outcome as `ok`, `failed`, `not_run` or `unknown`. A step whose outcome is `unknown` SHALL NOT be retried.
 
 #### Scenario: Build in one call
 
-- **WHEN** an agent executes three `incus_instance_exec` steps in one batch
+- **WHEN** an agent executes three admitted `incus_instance_exec` steps on a batch-capable ExOS route
 - **THEN** it receives three step outcomes in one response.
 
 #### Scenario: Refused step
@@ -25,14 +25,29 @@ For an admitted batch on a compatible ExOS host with one verified routing source
 - **WHEN** a five-step ExOS batch is executed
 - **THEN** Macus sends exactly one request to ExOS for it.
 
-### Requirement: Sequential fallback
+### Requirement: Explicit batch support
 
-For local executors without batch support, Macus SHALL run steps in order through tama-dex's fallback, honouring `on_error`.
+Macus SHALL keep the existing local executors single-call only. For a batch that passes ordinary preflight, a registered source without batch support SHALL return `not_batchable` with `dispatched: false`. An ExOS route SHALL require a batch adapter and a compatible target. Macus SHALL NOT split a remote batch into single calls or use local fallback for it.
 
-#### Scenario: Before ExOS routing
+#### Scenario: Current registrations
 
-- **WHEN** a batch targets operations Macus still runs itself
-- **THEN** the steps run in order and stop at the first failure by default.
+- **WHEN** a caller with `incus.read` submits two valid `incus_server_get` steps to the existing local Incus executor
+- **THEN** Macus returns `not_batchable` with `dispatched: false` and the Incus fixture receives no request.
+
+#### Scenario: Target lacks batch support
+
+- **WHEN** a remote batch passes preflight but the ExOS target lacks batch support
+- **THEN** Macus refuses it before sending any execution request.
+
+### Requirement: Conditional local fallback
+
+A local executor without `execute_batch/2` MAY run sequentially only with trusted `batch_fallback: :local` registration and one side-effect-free `validate_batch/2` call over the full ordered batch and mode. Only `:ok` SHALL allow the first `execute/2`. A missing or faulty validator SHALL yield `not_batchable` with no dispatch. After admission, an operation failure SHALL halt local dispatch under `stop` and permit the next step under `continue`. An uncertain outcome SHALL always halt local dispatch and leave the unstarted suffix `not_run`. An executor exporting `execute_batch/2` SHALL take the batch path exclusively.
+
+#### Scenario: Late ineligible step on an opted-in local fixture
+
+- **WHEN** the validator reports `{:error, 3, :not_batchable}` for an interactive third step
+- **THEN** Macus returns `not_batchable` with `details.step` equal to 3 and `dispatched: false`
+- **AND** neither `stop` nor `continue` permits any step to run.
 
 ### Requirement: Batch admission and approval
 

@@ -2,13 +2,13 @@
 
 ## Why
 
-Agents often need several operations in a row, such as a handful of `incus_instance_exec` calls. Each `execute` costs a model turn and a Macus-to-appliance round trip. kritama/tama-dex `add-batch-execute` adds a batch form to `execute`, and upmaru/exos#13 (`add-batch-execution`) lets ExOS run a batch as one request.
+Agents often need several operations in a row, such as a handful of `incus_instance_exec` calls. Each `execute` costs a model turn and a Macus-to-appliance round trip. [Macus #94](https://github.com/upmaru/macus/pull/94) already exposes the TamaDEX 0.3.0 batch schema. Its current executors refuse batches before dispatch. This proposal adds one-request execution through [ExOS #13](https://github.com/upmaru/exos/pull/13).
 
 ## What Changes
 
-- Macus's `execute` accepts the batch form through tama-dex: up to 32 steps and `on_error`.
+- Preserve single calls and validate 1–32 ordered steps with optional `on_error` through TamaDEX.
 - Macus's ExOS executor implements `TamaDEX.Executor.execute_batch/2` for eligible batches. Preserve one signed request, one approval, execution identity and per-step receipts. Reject mixed routing sources before dispatch.
-- Until macus#86 stage 1 routes operations to ExOS, the current executors use tama-dex's sequential fallback, so batches already save model turns.
+- Keep local fallback disabled for the current executors. A future local opt-in requires a trusted registration and whole-batch validation before the first call.
 
 ## Capabilities
 
@@ -22,5 +22,5 @@ None.
 
 ## Impact
 
-- **Prerequisites:** kritama/tama-dex `add-batch-execute`; upmaru/exos#13 `add-batch-execution` and macus#86 for the single-request path.
-- **Server:** move the `:tama_dex` dependency to `~> 0.3.0` after release. Migrate index calls, MCP definitions, executors, structs, tests and documentation from `Tama.Dex` to `TamaDEX` together. Preserve the package, profiles, cassette format, Mix command and telemetry names.
+- **Prerequisites:** Macus #86 stage 1 and ExOS #13 `add-batch-execution` for the remote path.
+- **Server:** Build on the `~> 0.3.0` dependency, migrated adapters and compiled MCP wrappers in #94. Preserve the package, profiles, cassette format, Mix command and telemetry names.
