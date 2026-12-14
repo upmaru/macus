@@ -1,7 +1,9 @@
 name: Tracker signal
 
 on:
-  pull_request:
+  # The path-scoped policy permits this event so conflicted PRs also signal.
+  # Keep the default-branch job fixed. No checkout, PR inputs, secrets or caches.
+  pull_request_target:
     types: [opened, reopened, synchronize, edited, converted_to_draft, ready_for_review, closed]
 
 permissions: {}
