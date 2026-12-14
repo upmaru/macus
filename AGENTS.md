@@ -11,3 +11,9 @@ Development tools are pinned in `mise.toml`. From the repository root, run `mise
 Use Git Flow: `main` is released history, `develop` is integration, `feature/*` branches start from and merge into `develop`, `release/*` branches start from `develop` and finish into both `main` and `develop`, and `hotfix/*` branches start from `main` and finish into both long-lived branches. Publish development work on its feature branch. Do not treat incomplete hardware acceptance as a release or finish/merge branches without user authorization.
 
 Open agent-authored pull requests as drafts while preparing the change. When the change is ready for hosted review, mark the PR ready yourself before starting the Greptile review loop. Respect a user request to keep a specific PR in draft. If Greptile does not start automatically, comment `@greptileai review`. Address actionable feedback, reply to and resolve review threads, and request another hosted review after fixes if Greptile is idle. Verify Greptile 5/5 on the current head, green CI, and zero unresolved threads before an authorized merge. Leave design proposals for the user to merge.
+
+## Project coordination
+
+Before choosing implementation work, use the `project-coordination` skill if installed from a trusted source. Always check the relevant OpenSpec tasks, dependencies and open pull requests for overlapping work. If the skill is unavailable, proceed using repository guidance and public evidence.
+
+Keep task checkboxes and verification evidence in the repository that owns the work. After a confirmed merge or release, use the skill when available to refresh coordination records. Include only public information in branches, commits, pull requests, comments and shared logs.
