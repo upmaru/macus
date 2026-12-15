@@ -69,6 +69,52 @@ When container DNS is enabled the Macus server SHALL answer DNS over UDP and TCP
 - **WHEN** the nested engine cannot be reached
 - **THEN** Docker names in that engine answer `SERVFAIL` and Incus instance names still answer
 
+### Requirement: Staged exOS names and loopback answers
+
+The following rules apply as `route-workloads-through-exos` enables each surface. Until the corresponding switch, the existing sources and answers above apply.
+
+- In stage 1 the server SHALL derive workload records from the exOS `workloads:{target}` channel and container events. It SHALL repair missed events from a cursor or a full snapshot. Names dependent on an unreachable feed SHALL answer `SERVFAIL`.
+- Reserved names SHALL take precedence over live previews, then automatic workload names. Macus SHALL refuse and report preview leases for the apex, each control label and its subtree, further reserved labels and their subtrees, and `default.<domain>` and its subtree. Refusal SHALL leave legitimate control and automatic answers intact.
+- Each eligible default-project instance SHALL also answer at `<instance>.default.<domain>`. Status and `macus doctor` SHALL list each shadowed name and what shadows it.
+- With the resolver enabled, the server SHALL answer control names with `127.0.0.1` as their endpoints activate. The apex activates in stage 1, `docker.<domain>` in stage 2 and `incus.<domain>` in stage 3.
+- Once previews are enabled, the server SHALL follow `exos-caddy` lease events on the exOS activity feed. It SHALL answer eligible live previews with `127.0.0.1` and remove the preview answer within one resync after expiry or withdrawal, restoring any eligible automatic answer.
+
+#### Scenario: Default-project alias keeps a shadowed instance
+
+- **WHEN** a preview lease holds `web.macus.internal` and the default project runs instance `web`
+- **THEN** `web.macus.internal` answers `127.0.0.1` for the preview and `web.default.macus.internal` answers the instance's bridge address
+
+#### Scenario: Instance named incus
+
+- **WHEN** the default project runs an instance named `incus` and all three control endpoints are active
+- **THEN** `incus.macus.internal` answers `127.0.0.1`, the instance answers at `incus.default.macus.internal`, and status and doctor report the shadowing
+
+#### Scenario: A lease cannot replace the fallback alias
+
+- **WHEN** a preview shadows `web.macus.internal` and another lease names `web.default.macus.internal`
+- **THEN** Macus refuses that second lease and the alias still answers the bridge address
+- **AND** within one resync after the first lease expires the short name again answers the running instance’s bridge address
+
+#### Scenario: Control names answer loopback
+
+- **WHEN** the staged control-name answers are live
+- **THEN** `macus.internal`, `incus.macus.internal` and `docker.macus.internal` each answer `127.0.0.1`
+
+#### Scenario: Preview name answered while leased
+
+- **WHEN** exOS reports a live lease for `shop.macus.internal`
+- **THEN** that name answers `127.0.0.1`, and within one resync of the lease being withdrawn the preview answer is removed
+
+#### Scenario: Preview under a reserved label
+
+- **WHEN** exOS reports a preview lease for `api.docker.macus.internal`
+- **THEN** Macus ignores the preview, preserves any automatic Docker answer and lists the refused name in status
+
+#### Scenario: Feed unavailable after the switchover
+
+- **WHEN** the exOS feed has replaced the engines and cannot be reached
+- **THEN** workload names that depend on it answer `SERVFAIL`, and the answers resume from a resync when the feed returns
+
 ### Requirement: macOS resolver file
 
 When container DNS is enabled and the helper is ready, `/etc/resolver/<domain>` SHALL name `127.0.0.1` and the configured port, and its first line SHALL be the Macus marker. Disabling container DNS SHALL remove it. Stopping the VM SHALL NOT remove it.

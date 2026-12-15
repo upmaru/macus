@@ -182,6 +182,8 @@ Several requirements here supersede text in changes that are not yet archived, s
 
 `incus-transport` and `incus-client` are handled by deltas in this change. The `incus-client` capability is removed entirely.
 
+[Container DNS decision 10](../add-container-dns/design.md) and the [staged DNS rules](../add-container-dns/specs/container-dns/spec.md) record the agreement for task 6.1. Task 6.4 still checks the archived requirements.
+
 ### 10. The server is the only exOS client
 
 **Who connects.** Only the Elixir server talks to exOS. It signs each request, calls the exOS REST routes and joins the exOS Channels, then serves the results on its own surfaces. The Swift daemon carries bytes between `exos.sock` and vsock 8446 and never parses them. Macus.app stays a client of the public gateway: it sees exOS data only through `/live`, and its own Channels client in `MacusAppCore` is unchanged. Opsmaru follows the same pattern from its own Elixir server.

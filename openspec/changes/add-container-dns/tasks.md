@@ -34,3 +34,7 @@
 
 - [ ] 5.1 On the Alpine and exOS appliances: resolve an instance, an instance in another project, a native Docker container and a nested Compose service through the system resolver; connect to a native container and a nested published port by name.
 - [ ] 5.2 Restart the VM and confirm routes return; force a subnet conflict and confirm the report; disable and uninstall and confirm nothing remains.
+
+## Follow-up
+
+Design decision 10 maps the staged DNS rules to `route-workloads-through-exos` tasks 1.6, 2.3 and 5.2. Implementation and hardware acceptance remain there.

@@ -19,6 +19,8 @@ Zack decided on 2026-12-05 that container DNS is built into Macus and the exOS a
 - **A small privileged helper.** Resolver files and routes need root. The base install stays root-free. An explicit, one-time `sudo macus network helper install` installs a root LaunchDaemon that does only these two things, for the user who installed it, within strict limits.
 - **One API, three callers.** The private runtime API gains `GET /runtime/network` and `PUT /runtime/network/dns`. The CLI (`macus network dns enable|disable|status`), the MCP runtime operations `macus_network_status`, `macus_network_dns_enable` and `macus_network_dns_disable`, and the future native app's button all call it. Enabling without the helper records the choice and reports `needs_helper` with the exact install command, because neither an agent nor a button can grant root.
 - **Truthful status.** Status reports the name server, the resolver file, each bridge route and its conflicts. `macus doctor` reports the same.
+- **DNS during the routing migration.** Design decision 10 describes how `route-workloads-through-exos` will switch record sources, protect default-project aliases and introduce loopback answers. That change owns implementation and acceptance.
+
 
 ## Capabilities
 
