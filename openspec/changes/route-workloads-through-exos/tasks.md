@@ -46,7 +46,7 @@ The exOS side is `add-routed-workload-providers` in upmaru/exos, building on upm
   - `search` asks Macus's index and exOS `POST /catalog/search` on every call, each with the full limit, and returns host results first, then exOS results, each in its own order and labelled by source (design decision 11);
   - `execute` forwards exOS operations to `POST /executions` and reports denial, `needs_approval` and failure truthfully;
   - host operations stay local.
-- [ ] 2.2 Using the 1.4 Channels client, `/live` workload topics relay `workloads:{target}`, `workload:{target}:{project}/{name}` and `activity:{target}` with `workloads.read` assertions. On exOS restart, resubscribe and send a fresh snapshot.
+- [ ] 2.2 Using the 1.4 Channels client, `/live` workload topics relay `workloads:{target}`, `workload:{target}:{project}/{name}` and `activity:{target}`. The two workload topics join with `workloads.read` assertions. For activity, sign `executions.read` for the same principal and target with `api_version` set to `"1"`. Verify that exOS denies access without a current `read_own` grant. On exOS restart, resubscribe and send a fresh snapshot.
 - [ ] 2.3 Container DNS records from exOS channels instead of Incus.
 - [ ] 2.4 `exos_unavailable` tool errors, and search results that report exOS as unavailable.
 - [ ] 2.5 Fixture tests for every scenario in `exos-relay` "Workload operations through exOS" and "Live data from exOS Channels".
@@ -121,5 +121,5 @@ The exOS side is `add-routed-workload-providers` in upmaru/exos, building on upm
   - the Macus intermediate CA instead of Caddy's own local CA;
   - route writes only through `exos-caddy`;
   - the name precedence.
-- [ ] 6.3 Keep the vsock port, socket path, scopes, Channel topics, header and trailer names, and the `exos_unavailable` code in agreement with exOS `add-routed-workload-providers`.
+- [x] 6.3 Keep the vsock port, socket path, scopes, Channel topics, header and trailer names, and the `exos_unavailable` code in agreement with exOS `add-routed-workload-providers`. See the [contract comparison and open dependencies](evidence/task-6.3-exos-agreement.md).
 - [ ] 6.4 Before archiving, reconcile the superseded requirements listed in design decision 9 against the archived text of those changes, as `MODIFIED` or `REMOVED` deltas.
