@@ -1,0 +1,18 @@
+# Routing agreement with ExOS
+
+Task 6.3 compares the [relay requirements](../specs/exos-relay/spec.md) and [scope mapping](../design.md) with ExOS at [`8d4fb8c`](https://github.com/upmaru/exos/blob/8d4fb8c42399542c98dd44da21eb8ed786820e72/openspec/changes/add-routed-workload-providers/design.md). This records the protocol for implementation. Live routing and recovery still require separate tests.
+
+| Boundary | Agreement |
+| --- | --- |
+| [Router](https://github.com/upmaru/exos/blob/8d4fb8c42399542c98dd44da21eb8ed786820e72/openspec/changes/add-routed-workload-providers/specs/workload-router/spec.md) | The server connects to `<state-dir>/exos.sock`. The daemon relays to guest vsock 8446 from host CID 2 and the guest helper connects to `/run/exos-router/router.sock`. Ports 8444 and 8445 retain health and published-port traffic respectively. |
+| [Request identity](https://github.com/upmaru/exos/blob/8d4fb8c42399542c98dd44da21eb8ed786820e72/openspec/changes/define-gateway-assertions/specs/gateway-assertions/spec.md) | Replace the client Host with the canonical host. Incus uses `incus.native` and Docker uses `docker.engine`. Bind the TLS client certificate fingerprint as `tls_client_sha256` when present. |
+| Signed requests | Strip client `exos-*` headers and trailers. Send one `exos-assertion` header with at most 20,480 bytes of `v1.<payload>.<signature>`. ML-DSA-65 signs the `exos-assertion/1` domain, NUL and canonical payload. |
+| Streamed body | Bind inline bodies up to 4,194,304 bytes in the assertion. For streams use `exos-body-length`, `exos-body-sha256` and `exos-body-signature`. The `exos-body/1` signature binds the assertion ID, length and digest with NUL separators. The [Macus fixture](../../../../server/test/fixtures/gateway-assertion-v1.json) matches the [ExOS vector](https://github.com/upmaru/exos/blob/8d4fb8c42399542c98dd44da21eb8ed786820e72/test/fixtures/gateway-assertion-v1.json) byte for byte. |
+| Channel joins | Sign `JOIN` for `/<topic>`, adding `?after=<cursor>` only when resuming. Send the assertion in the join payload with the empty header digest and a zero-length inline body. |
+| [Workload topics](https://github.com/upmaru/exos/blob/8d4fb8c42399542c98dd44da21eb8ed786820e72/openspec/changes/add-routed-workload-providers/specs/workload-providers/spec.md) | Both `workloads:{target}` and `workload:{target}:{project}/{name}` require `workloads.read`. Snapshot and change delivery depend on the provider implementation. The current ExOS socket admits the list topic only, pending provider support for the per-instance topic. |
+| [Activity](https://github.com/upmaru/exos/blob/8d4fb8c42399542c98dd44da21eb8ed786820e72/docs/execution-intake.md) | `activity:{target}` uses execution API `"1"`, `executions.read` and a current `read_own` grant. The [ExOS read check](https://github.com/upmaru/exos/blob/8d4fb8c42399542c98dd44da21eb8ed786820e72/lib/exos/executions.ex) enforces that grant separately from the signed scope. Workload access alone gives no access to execution history. |
+| Outage | When core is unreachable the router returns HTTP 503 with `exos_unavailable`. Preserve the code in each surface's error shape. Do not replay requests that reached `exos.sock` or bypass admission. Workloads and the host runtime remain available. |
+
+## Remaining dependencies
+
+Confirm the readiness route and version negotiation, inventory transport and shared-folder provisioning route before implementing their clients. Reconcile the preview tunnel with the ingress provider before stage 5. The [staged DNS agreement](../../add-container-dns/design.md) still applies.

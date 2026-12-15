@@ -87,7 +87,8 @@ For every forwarded request the server signs under [`gateway-assertions`](https:
 | --- | --- |
 | Incus client on `incus.macus.internal` or the gateway port | `incus.native` plus the certificate fingerprint |
 | Docker client, by TLS certificate or the Mac's Unix socket | `docker.engine`, plus the fingerprint when TLS is used |
-| `/live` subscriber | `workloads.read` |
+| `/live` subscriber on `workloads:{target}` or `workload:{target}:{project}/{name}` | `workloads.read` |
+| `/live` subscriber on `activity:{target}` | `executions.read` with `api_version` set to `"1"`. exOS also requires a current `read_own` grant for the gateway, principal and target |
 | MCP caller | the operation scopes its bearer credential holds |
 
 **Key distribution.** The public key reaches exOS through the appliance seed. The private key stays owner-private on the Mac. Rotate keys with an overlapping seed as defined by `gateway-assertions`.

@@ -206,6 +206,8 @@ MCP `search` SHALL return Macus host operations from Macus's own index, together
   - `workloads:{target}` for instance lists;
   - `workload:{target}:{project}/{name}` for one instance;
   - `activity:{target}` for activity.
+- The `workloads:{target}` and `workload:{target}:{project}/{name}` joins SHALL carry the `workloads.read` scope.
+- For `activity:{target}`, Macus SHALL sign a fresh join for the socket's principal and target with `executions.read` and `api_version` set to `"1"` only when authorized for execution reads. exOS checks the current `read_own` grant for the gateway, principal and target and filters visible events. Macus SHALL NOT substitute its own identity or widen the caller's access.
 - The runtime topic SHALL remain Macus's.
 - Macus SHALL NOT observe Incus itself for `/live`.
 - When exOS becomes unavailable, workload topics SHALL report it and resume by resubscribing, without inventing state.
@@ -214,6 +216,11 @@ MCP `search` SHALL return Macus host operations from Macus's own index, together
 
 - **WHEN** the native app subscribes to the instances topic on `/live`
 - **THEN** Macus joins `workloads:{target}` with the app principal's assertion and relays its snapshots and updates
+
+#### Scenario: Workload access alone does not authorize activity
+
+- **WHEN** a caller with only `workloads.read` requests activity on the same target
+- **THEN** Macus refuses the subscription without signing an execution read or relaying activity
 
 #### Scenario: exOS restarts
 
