@@ -1,12 +1,13 @@
 # Tasks
 
-Planning only. All tasks remain unchecked until implementation and their specified verification pass. Hardware acceptance is opt-in, uses only isolated state directories and is recorded apart from unit test success.
+Checked Swift package and client tasks record the reference implementation. Keep those results and verify the GPUI client separately. For open UI tasks, implement the views and adapters in `upmaru/opsmaru-desktop` and record Macus contract and packaged integration evidence here. Hardware acceptance is opt-in and uses isolated state only.
 
 ## 1. Project rules and package
 
 - [x] 1.1 Update `AGENTS.md` and `openspec/config.yaml`: the runtime, services and installation stay headless and never require an application; an optional client application is allowed; cross-platform requirements stay excluded; `/live` is a public route. Verify strict OpenSpec validation passes. Done 2026-12-06: both files allow the optional `MacusApp` client of the public gateway only, keep the runtime headless and list `/runtime`, `/1.0`, `/mcp` and the read-only `/live` as public routes; strict validation passes.
 - [x] 1.2 Add the `App/` package (`macus-app`, depending on the root package by path) with the `MacusAppCore` library, `MacusApp` executable and `MacusAppCoreTests` targets. Verify that the root package names no app target or UI dependency and resolves no app dependency, that `swift build` of `macus` links no SwiftUI, AppKit or SwiftTerm symbol, that `MacusAppCore` and `MacusApp` reference no `VZ` symbol, and extend `Integration/scripts/check.sh` to build, test and release-build `App/` with warnings as errors and swift-format. Done 2026-12-06: `App/Package.swift` with a placeholder window; SwiftTerm is deferred to 6.4 because it needs the Metal Toolchain component. `Integration/scripts/check-app-boundary.sh` checks the root manifest and lock, `otool`/`nm` of `.build/debug/macus`, and `nm -u` of every `MacusAppCore`/`MacusApp` object; a probe referencing `VZVirtualMachineConfiguration` failed it at source and object level. `check.sh` runs it after building, testing, release-building and linting `App/`.
 - [x] 1.3 Make public in `Macus` what the app reuses: endpoint discovery, the pinning delegate, bound trust token issuance (with the `incus` scope only) and revocation, gateway trust lookup across both scope files with each entry's scope, and the reading and following surface of `GatewayAccessLog` (merged with `add-gateway-access-log`) (with a follow API that does not depend on the CLI's signal handling). Verify existing tests pass unchanged. Done 2026-12-06: `GatewayEndpoint.token`, `HTTPSGatewayClient.sessionConfiguration(timeout:)`, `GatewayPin` and `PinnedGatewayDelegate` (also used by the CLI's pinned exchange), a public incus-only `TrustTokenStore.issueBound` beside `revoke`, `GatewayTrust.entries`/`entry(fingerprint:)` returning `GatewayTrust.Entry` with its scope (a fingerprint in both files, or any record the server's `Macus.Proxy.Trust` would refuse, is refused), and `GatewayAccessLog` with `FollowReader` (`start`, `recentLines`, `poll`), whose follow loop and signal handling stay internal to the CLI. Existing tests pass unchanged; new tests cover the incus-only issuance, both scope files and the pin, and `MacusAppCoreTests` imports `Macus` without `@testable`.
+- [ ] 1.4 Before switching clients, reconcile the project rules and boundary checks with the external desktop. Verify a headless build never fetches a GUI or needs Cargo and the desktop has no VM or launchd control. Preserve the Swift reference until parity is reviewed.
 
 ## 2. Live channel in the server
 
@@ -156,9 +157,10 @@ Planning only. All tasks remain unchecked until implementation and their specifi
     - an unreadable frame is retried;
     - cancelling a connect or stopping the client while the server stalls the upgrade closes the socket at once, and starting again opens exactly one new socket.
   Mutation checks were each caught: accepting any server certificate, a token in the URL, dropping the client certificate, padded base64, matching replies by `join_ref`, delivering stale frames, resetting the backoff without an answer, no heartbeat timeout, retrying a refusal, ignoring cancellation during the upgrade, and answering a full socket with Phoenix's default 403. The heartbeat is the protocol's keepalive, not a data refresh; task 4.3 adds the no-repeating-timer check.
-- [ ] 4.3 Connect when `endpoint.json` is published, using a file-system event source. Verify no repeating timer is scheduled for data anywhere in `MacusAppCore`.
+- [ ] 4.3 Connect when `endpoint.json` is published, using a file-system event source. Verify no repeating timer is scheduled for data in the shared desktop adapter.
 - [ ] 4.4 Add the app identity: P-256 key and self-signed certificate as 0600 files in a 0700 directory, created once. Verify modes, reuse across launches and refusal of an identity directory that is not owner-private.
 - [ ] 4.5 Add explicit enrollment: bound token with the `incus` scope, native enrollment request, revocation of an unredeemed token. Verify nothing is enrolled before the owner action, the token record carries no other scope, enrollment is idempotent when already trusted, a certificate trust holds as `docker` is reported (409) and not retried, and a socket closed by revocation returns the app to the unconnected state without re-enrolling.
+- [ ] 4.6 Replay 4.1 and 4.2 against the pinned macOS adapter. Check unsafe state, bad pins, revoked credentials, heartbeat loss, unsupported capabilities and a late reply after switching state directories. Keep enrollment explicit.
 
 ## 5. Overview and instances
 
@@ -170,7 +172,7 @@ Planning only. All tasks remain unchecked until implementation and their specifi
 - [ ] 6.1 Add the process model on `instance:PROJECT:NAME`, joined only while the view is visible. Verify join on appear, leave on disappear, and each unavailable reason shown.
 - [ ] 6.2 Add agent matching with the default list and the Settings editor, and the process tree. Verify matching by executable and by first argument, nesting of children and an empty match.
 - [ ] 6.3 Add the Processes view with addresses and resource use.
-- [ ] 6.4 Add the native transport for exec (pinned TLS, the app's certificate, WebSockets), the interactive exec client (PTY, control channel, resize) and the SwiftTerm view, with explicit open, close on view removal and the four-session limit. Add SwiftTerm to `App/Package.swift` here, pinned exactly to the current release and linked only into `MacusApp`; document the Metal Toolchain component it needs in `docs/development.md`, make `check.sh` fail with that instruction when it is missing, and confirm CI has it. Verify framing against the recorded exec fixture, the limit, and that closing the view ends the operation.
+- [ ] 6.4 Qualify the shared terminal with pinned TLS, the app certificate and native exec WebSockets. Verify PTY framing against the recorded fixture, explicit open, resize, keyboard input, closure on view removal and the four-session limit.
 
 ## 7. Access log
 
@@ -179,11 +181,14 @@ Planning only. All tasks remain unchecked until implementation and their specifi
 
 ## 8. Packaging and documentation
 
-- [ ] 8.1 Add `Packaging/app/build-app.sh` and `Info.plist` producing an ad-hoc signed `Macus.app` from the `App/` package's release build. Verify the bundle launches from a clean build and that the Homebrew candidate differs only by the server release's live channel.
+- [ ] 8.1 Verify the upstream version, target, SHA-256 and contract range. Assemble and ad-hoc sign the client with `Packaging/app/build-app.sh`. Test mismatches, clean launch, absence of fixture data and unchanged headless installation. Require 1.4 and 4.6 before client cutover.
 - [ ] 8.2 Document the live channel in `docs/api.md` and `docs/server.md` (path, topics, payloads and their version, authorization per topic including that only the `incus` scope opens Incus topics, revocation, both transports, bounds, that it is read-only and not in the access log). Write `docs/app.md` and update `docs/architecture.md` and `README.md`.
 - [ ] 8.3 Run `Integration/scripts/check.sh` and `openspec validate --all --strict --no-interactive`.
+- [ ] 8.4 Compare the reference and GPUI client on a 50,000-row log with concurrent search and live updates. Record memory, interaction latency and idle activity. Verify focus, keyboard controls and VoiceOver on the supported macOS build.
 
 ## 9. Hardware acceptance (opt-in)
+
+Record the exact desktop and Macus revisions and OS version for these runs. Recheck results if the selected client changes.
 
 - [ ] 9.1 On an isolated state directory with its own `INCUS_CONF`, on the default `teals` gateway transport, run `macus start`, launch a container and a VM, start a listed agent program in the container, then open the app with that state. Record: the overview, connection by explicit action, both instances listed and updating when one is stopped with `incus`, the agent shown with its working directory and disappearing when it exits, a shell session with resize, the app's shell session appearing in the access log view as its exchange ends, removal of its certificate with `incus config trust remove` returning the app to unconnected, and that quitting the app leaves the runtime and instances running. Preserve Incus data on failure.
 - [ ] 9.2 On the same state, record that restarting the runtime is shown in the overview as it happens, that the in-instance observer process is gone after the Processes view is closed, and that `incus exec`, an SFTP mount and `incus file push` behave as before while two live subscribers are connected.

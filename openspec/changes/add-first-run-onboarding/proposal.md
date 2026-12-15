@@ -8,6 +8,8 @@ An external MCP client on the Mac can drive governed work in plain containers un
 
 ## What Changes
 
+- Use the Macus build of `upmaru/opsmaru-desktop` for the local first-run flow. Macus owns the helper, progress format and installed acceptance. Connecting the app and pairing an agent work without signing in to Opsmaru or registering the Mac.
+
 - **First-run onboarding in the app.** When the default state has no installation, the app shows four steps: Welcome, Set up, Connect and Ready. Nothing happens before the owner clicks Set Up.
 - **Setup with a progress bar.** The app runs its bundled `macus start` and shows an overall progress bar with the time left, and every stage with a plain explanation of what it does: its state, how long it took, the download's bytes and speed, and the guest phase during first boot. A failure names the stage, keeps all data and offers Try Again, which resumes at that stage.
 - **Setup survives the app.** `macus start` gains `--progress json` and `--progress-file PATH`. The app starts it detached with progress written to a file in the state directory, so quitting the app neither stops setup nor loses its progress, and the app picks it up again when reopened. The app still never opens `runtime.sock`.

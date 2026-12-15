@@ -2,7 +2,7 @@
 
 ## Context
 
-Split out of `add-elixir-server` on 2026-10-13. That change now delivers a standalone Macus: one authenticated gateway serving `/runtime`, native Incus (via the `:opsmaru_incus` gateway) and `/mcp` (shared `:opsmaru_incus` Incus operations plus Macus runtime tools), with no durable tasks and no central dependency. The section below is the registration design as previously approved, kept unchanged for later revision.
+Split out of `add-elixir-server` on 2026-10-13. That change now delivers a standalone Macus: one authenticated gateway serving `/runtime`, native Incus (via the `:opsmaru_incus` gateway) and `/mcp` (shared `:opsmaru_incus` Incus operations plus Macus runtime tools), with no durable tasks and no central dependency. The transport choice remains open. The desktop session boundary applies to either transport.
 
 Central Opsmaru (`upmaru/opsmaru`) is the multi-target service. It operates registered Incus targets with the same `:opsmaru_incus` operations Macus exposes locally.
 
@@ -13,6 +13,12 @@ Central Opsmaru (`upmaru/opsmaru`) is the multi-target service. It operates regi
 **Non-Goals:** automatic registration, a third service or inbound port opened by Macus, central identity as local owner authority, or Macus becoming a multi-target controller.
 
 ## Decisions
+
+### Distinguish viewing a managed workspace from enrolling this Mac
+
+The optional desktop session uses the central API under the user's organization identity. The Macus registration below has a separate device identity and requires an explicit owner action. Signing in or out cannot issue or revoke device grants. Disconnecting a device cannot authorize local use of a managed credential.
+
+Display the organization, target and effective authority when switching workspaces. Detach old subscriptions, invalidate pending confirmations and discard late replies from other contexts. If central access expires or fails, stop managed actions. Never retry them through the local gateway or relax enrollment policy. This change defines the separation only. The managed desktop client depends on a separately qualified central API.
 
 ### 1. Transport (open; decide when this change is revised)
 

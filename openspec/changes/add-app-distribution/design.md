@@ -30,7 +30,9 @@ The owner wants Macus installable from Homebrew **or** a DMG, with in-app update
 
 ### 1. One application, two channels; the formula stays headless
 
-`Macus.app` contains the native app and the runtime from the same commit. The DMG and the cask (`upmaru/tap/macus-app`) ship that same notarized bundle; the cask points at the DMG and pins its real SHA-256. The formula keeps shipping only the headless runtime.
+Macus consumes a precompiled `upmaru/opsmaru-desktop` archive containing the Rust and GPUI Kit executable and resources. Its version can advance independently of the Swift helper and Elixir release, which must match each other. The Macus release records the exact pair. The upstream archive is a build input. Only Macus produces the installable application.
+
+Before extraction check the archive against a reviewed SHA-256 pin. Check the expected version, revision, Apple Silicon target, OS minimum, resources and supported gateway and helper contract versions before signing. Reject mismatches, retain the last compatible pair, and never fetch a floating latest build. Attach to an existing formula installation only within its supported range. On mismatch explain which component needs updating and leave that installation untouched. The DMG and the cask (`upmaru/tap/macus-app`) ship that same notarized bundle; the cask points at the DMG and pins its real SHA-256. The formula keeps shipping only the headless runtime.
 
 | Option | Decision |
 | --- | --- |
@@ -43,7 +45,8 @@ The owner wants Macus installable from Homebrew **or** a DMG, with in-app update
 
 ```
 Macus.app/Contents/
-  MacOS/Macus                  the native app
+  MacOS/Macus                  pinned Opsmaru Desktop executable
+  Resources/                   matching icons and desktop assets
   Helpers/macus                the Swift runtime executable (virtualization entitlement)
   Helpers/macus-server/        the server release: bin/macus, releases/, lib/, erts-*/
   Frameworks/Sparkle.framework
@@ -87,7 +90,7 @@ The app offers these actions only from a stable location: `/Applications` or `~/
 
 ### 6. Updates with Sparkle 2
 
-The app embeds Sparkle 2 (the `App/` package only, never the root package) with an EdDSA public key in `Info.plist` and a feed at a stable HTTPS URL, `https://github.com/upmaru/macus/releases/latest/download/appcast.xml`. Each release's appcast entry is signed by the release workflow.
+The Macus bundle embeds Sparkle 2 through the upstream macOS adapter, outside the headless Swift package. Update the whole product together. Disable independent desktop replacement. Configure Sparkle with an EdDSA public key in `Info.plist` and a feed at a stable HTTPS URL, `https://github.com/upmaru/macus/releases/latest/download/appcast.xml`. Each release's appcast entry is signed by the release workflow.
 
 Downloading may happen in the background. Installing does not happen silently while the bundled runtime is registered: replacing the bundle replaces the executable and release that the jobs run. The app shows the update and, on the owner's confirmation:
 

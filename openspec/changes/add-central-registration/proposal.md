@@ -6,6 +6,8 @@ A standalone Macus is the first milestone (see `add-elixir-server`). Later, an o
 
 ## What Changes
 
+- Keep optional sign-in to managed workspaces in `upmaru/opsmaru-desktop` separate from machine registration. A user can access an organization without enrolling this Mac.
+
 - Add `macus connect [url]`, `macus connection status` and `macus disconnect` for explicit registration with central Opsmaru.
 - Let central operate this Mac's Incus through the shared `:opsmaru_incus` operations, under central identity and Macus-approved projects and operations, without central identity becoming local owner authority.
 - Choose the transport: register a reachable Mac as a direct HTTPS Incus target through its existing gateway, and use an outbound connector only for Macs behind NAT (see design).

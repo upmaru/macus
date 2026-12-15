@@ -6,7 +6,8 @@ Planning only. All tasks remain unchecked until implementation and their specifi
 
 - [ ] 1.1 Update `AGENTS.md` and `openspec/config.yaml`: Macus installs through the Homebrew formula (headless) or `Macus.app` (DMG or cask), each complete; the runtime stays headless; the application may run only its own bundled `macus`, for explicit owner actions, and its process still never uses Virtualization.framework or the private sockets. Verify strict OpenSpec validation passes.
 - [ ] 1.2 Once `add-native-app` is archived, turn this change's exception to its client-only rules (`native-app`: "Optional client application", "Gateway-only connection", "Read-only boundary") into MODIFIED `native-app` requirements here, and rebase the `service-delivery` and `startup-bootstrap` deltas on whatever `add-elixir-server` and `add-runtime-upgrade` archived. Verify strict validation.
-- [ ] 1.3 Before building on the layout, prove it: assemble a minimal `Macus.app` with the placeholder app, `Contents/Helpers/macus` and the real server release under `Contents/Helpers/macus-server`, sign every Mach-O with the Developer ID identity, the hardened runtime and a timestamp, notarize and staple the DMG, and on a clean macOS 15 account confirm Gatekeeper accepts it, `macus capabilities` runs from the bundle, and the release boots (`beam.smp` with only the entitlements it needs, `com.apple.security.cs.allow-jit` expected). Record what was needed. If the tree under `Helpers` does not seal or notarize, switch to `Contents/Resources/macus-server` (design decision 2) and record why.
+- [ ] 1.3 After 1.4, assemble a minimal `Macus.app` with the pinned GPUI executable and resources, `Contents/Helpers/macus` and the real server release under `Contents/Helpers/macus-server`. Sign each Mach-O with Developer ID, hardened runtime and timestamp. Notarize and staple the DMG. On a clean account at the declared GUI minimum, verify Gatekeeper acceptance, desktop launch, bundled `macus capabilities` and server boot. Record the minimum entitlements for `beam.smp`, including whether it needs `com.apple.security.cs.allow-jit`. If the release cannot seal under `Helpers`, test `Contents/Resources/macus-server` per decision 2.
+- [ ] 1.4 Implement the desktop pin and compatibility checks before 1.3. Test corrupted archives, wrong target, missing assets, unsupported minimum OS and incompatible gateway or helper versions. Verify refusal preserves the old pair. Test the headless formula separately on macOS 15.
 
 ## 2. Bundle layout in the runtime
 
@@ -21,7 +22,9 @@ Planning only. All tasks remain unchecked until implementation and their specifi
 
 ## 4. Runtime actions in the app
 
-- [ ] 4.1 Add the helper runner in `MacusAppCore`: runs only `Bundle.main`'s `Contents/Helpers/macus`, with machine-readable output, cancellation and bounded output. Verify it refuses any other executable and maps each documented error.
+Implement client behavior in the shared macOS adapter. Macus owns the helper and verifies each action against the exact packaged pair.
+
+- [ ] 4.1 Qualify the upstream macOS adapter against the helper contract. Allow only the enclosing app’s `Contents/Helpers/macus`, with machine-readable output, cancellation and bounded output. Verify it refuses any other executable and maps each documented error.
 - [ ] 4.2 Add the location check: actions are offered only from `/Applications` or `~/Applications`, not translocated and not on a read-only volume. Verify each refused location with its explanation.
 - [ ] 4.3 Add installation detection for the default state: none, served by this bundle, served by another installation (Homebrew, another copy, a missing bundle path). Verify each, and that a state served by another installation offers no runtime action.
 - [ ] 4.4 Add Set Up (`macus start`, with `--without-client` only when no Incus client is on the PATH) with progress. Verify the confirmation, progress mapping, a failed stage, and that quitting the app afterwards leaves the runtime running.
@@ -30,7 +33,7 @@ Planning only. All tasks remain unchecked until implementation and their specifi
 
 ## 5. Updates
 
-- [ ] 5.1 Add Sparkle 2 to `App/Package.swift` only, pinned exactly, with the feed URL and EdDSA public key in `Info.plist`. Extend `check-app-boundary.sh` so the root package never resolves Sparkle.
+- [ ] 5.1 Pin Sparkle 2 in the product bundle. Test the upstream adapter against the signed feed and EdDSA key in `Info.plist`. Verify the headless package never resolves Sparkle and the client cannot self-update separately.
 - [ ] 5.2 Gate installation: when the bundled runtime is registered, postpone Sparkle's install until the owner confirms; then run the current bundled `macus services remove`, let Sparkle replace and relaunch, and run the new bundled `macus start`. Verify with fixture feeds: postponement leaves everything unchanged, a confirmed update leaves both jobs registered for the new revision with the state untouched, a runtime set up without an Incus client restarts with `--without-client` on a host with neither an Incus client nor Homebrew, a start that fails after relaunch is reported and retried by Set Up, a refused appliance boot is reported with `macus runtime upgrade` offered and not run, an unsigned or older update is refused, and a client-only app updates without touching the runtime.
 
 ## 6. Signing, DMG, feed and cask

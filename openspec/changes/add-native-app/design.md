@@ -6,7 +6,7 @@ See [proposal.md](proposal.md). Today's client is the `macus` CLI. It reads `STA
 
 Gateway trust is scoped (`add-docker-engine`, its task 3.2). Each enrolled certificate holds exactly one scope, and the scope is the file it is stored in: `server/trusted-certificates.json` for `incus`, `server/trusted-docker-certificates.json` for `docker`. A `docker` certificate is admitted only to the Docker Engine API paths; native routes refuse it. Both are listed and removed through `/1.0/certificates`, so `incus config trust remove` revokes either. Native exchanges recheck their grant within the 5 s gateway bound themselves (`Macus.Proxy.Host.valid?/3`); Docker relays do not, so `Macus.Docker.Revocation` sweeps them, reading trust once per sweep (`Macus.Proxy.Trust.snapshot/1`).
 
-The server is Phoenix 1.8 on Cowboy. `Macus.Application` already supervises `{Phoenix.PubSub, name: Macus.PubSub}` and the endpoint is configured with it, but nothing publishes or subscribes and no socket is mounted. Every public request enters one Cowboy TLS listener, on `teals` (the default since 2026-12-05) or, with `"transport": "ssl"`, on OTP `:ssl`. `Opsmaru.Incus.Gateway.CowboyHandler` serves native raw upgrades. On `ssl` it hands everything else to `MacusWeb.Endpoint`; on `teals`, `Macus.Gateway.DockerHandler` sits between them, takes the Docker paths (`Macus.Docker.docker_path?/1`: `/_ping`, `/grpc`, `/session` and versioned `/vN.NN/…`) and hands the rest to the endpoint. `Macus.Auth.Streams` closes streams of a revoked bearer credential within 5 seconds. `Macus.Runtime.Client` makes passive requests to Swift's `runtime.sock`, whose routes are request/response only.
+The Swift reference client already exercises the Phoenix channel and a pinned gateway connection. Preserve the existing server behavior on both `teals` and OTP `:ssl` during the client transition. Decisions 3–5 describe the wire contract and observation rules. Server implementation evidence remains in the task list.
 
 `add-gateway-access-log` adds `STATE/logs/gateway-access.log`, one JSON line per finished exchange with schema version `v` and an `id` (`BOOT-SEQ`), rotated by size, and a Swift reader for `macus server logs`. Docker exchanges are recorded there too, with `"protocol": "docker"`, the library's route template as `operation` and `"admitted_as": "docker"`.
 
@@ -14,7 +14,7 @@ The runtime status (`RuntimeProgress`) carries a `state` (`absent`, `stopped`, `
 
 ## Goals / Non-Goals
 
-**Goals:** one window that shows runtime state, instances, the processes and agents inside an instance, a terminal into an instance and the gateway access log; updates pushed by the server, never polled by the client; built with the project's toolchains; no effect on a headless install.
+**Goals.** Show runtime state, instances, processes, agents, an instance terminal and the access log in one workspace. Use server push for live updates and package the client independently of the headless installation.
 
 **Non-Goals:**
 
@@ -28,30 +28,19 @@ The runtime status (`RuntimeProgress`) carries a `state` (`absent`, `stopped`, `
 
 ## Decisions
 
-### 1. SwiftUI, in its own SwiftPM package in this repository
+### 1. Package the shared Opsmaru Desktop application
 
-| Option | Verdict |
-| --- | --- |
-| **SwiftUI app as a second SwiftPM package, `App/`, depending on this one by path** | Chosen. Reuses `GatewayEndpoint`, the pinning code, trust stores and the log reader through `Macus`'s public API; one toolchain, one `check.sh`, strict Swift 6 concurrency throughout. |
-| SwiftUI app as targets in the root package | Rejected at implementation (task 1.2). The Homebrew formula and `install-local.sh` run `swift build -c release` for every product, so they would compile the app; and SwiftPM resolves every dependency of a package whatever product is built, so even `--product macus` would fetch the app's dependencies for a headless install. |
-| Xcode project in or beside the repository | Rejected. Adds a second build system the canonical checks do not cover. SwiftPM cannot produce a bundle, but a short script can (decision 10). |
-| Web UI served by Phoenix (LiveView) | Rejected. Adds HTML, session auth and assets to the gateway; cannot read the log when the server is stopped; is not what was asked for. The live channel in decision 3 would serve one later. |
-| Tauri/Electron | Rejected. A second runtime and none of the Swift reuse. |
-| Terminal UI in `macus` | Rejected. Grows the executable that is meant to stay small. |
+Use the Apple Silicon build of `upmaru/opsmaru-desktop` as the Macus application. Keeping only widgets upstream would duplicate navigation, state reduction, filtering, subscriptions and recovery in each product. Keep that logic together in Rust and GPUI Kit. The macOS adapter handles platform menus, keyboard shortcuts, accessibility and the gateway contract below. Macus owns the local endpoints, reference fixtures, bundle identity, packaging and installed integration tests. The Swift VM runtime, SwiftPM package, CLI and Elixir services have no dependency on Rust or a display.
 
-Targets of `App/Package.swift` (package `macus-app`, depending on `.package(name: "macus", path: "..")`):
+The upstream client contract describes supported protocol versions, capabilities, target identity and freshness. The adapter derives these from the product's documented interfaces. This adds no gateway route. Bind state and subscriptions to the selected installation. On a change, cancel old subscriptions, clear stale selections and ignore late replies. Unsupported capabilities remain unavailable. Keep sample screens in a separate design review build.
 
-- `MacusAppCore` (library): discovery, channel client, native transport, exec, log tailing, and `@Observable` view models. Depends on `Macus`. No SwiftUI or AppKit, so it is unit-testable.
-- `MacusApp` (executable): SwiftUI scenes and views, plus the SwiftTerm view. Depends on `MacusAppCore`.
-- `MacusAppCoreTests`: imports `Macus` without `@testable`, so the app's tests prove that what it uses is public.
-
-The root package gains no target or dependency, and `Integration/scripts/check-app-boundary.sh` checks that it names no app target or UI dependency, that its `Package.resolved` pins no app dependency and that `macus` links no UI framework or SwiftTerm symbol. VZ code stays in `Sources/Macus/Virtualization` and the app never calls it. `MacusAppCore` depends on the whole `Macus` target, so the app binary does link Virtualization.framework; the promise is that it never uses it (no VM is created, started or configured from the app), checked by a test that the app targets reference no `VZ` symbol. Splitting a client-only library out of `Macus` so the app does not link the framework at all is left for later.
+Treat the existing `App/` targets and [SwiftUI workspace PR](https://github.com/upmaru/macus/pull/92) as reference work. Compare discovery, TLS, channel frames, access history and rendering against synthetic fixtures before switching. Keep the reference available until the client passes the relevant integration and hardware checks. Reconcile overlapping tasks before retiring it. A successful Swift build cannot qualify the GPUI executable.
 
 ### 2. Client of the public gateway only
 
-The app uses what the CLI uses: `endpoint.json`, the pinned certificate, TLS 1.3, no system trust, proxies, cookies or redirects. It does not open `runtime.sock` or `incus.sock`, and does not run `macus` or `incus` as a subprocess. A missing endpoint is shown as "Macus is not set up here; run `macus start`", not repaired.
+The macOS adapter reads `endpoint.json` under the CLI ownership checks. It pins the published certificate for TLS 1.3 and disables system trust fallback, proxies, cookies and redirects. It never opens `runtime.sock` or `incus.sock` or runs `macus` or `incus` under this change. If the endpoint is missing, explain how to run `macus start` without repairing state. Only the later distribution plan introduces narrowly scoped bundled helper actions.
 
-### 3. Server push over Phoenix Channels, not client polling
+### 3. Server push over Phoenix Channels
 
 The first draft of this design had the app poll `/runtime/status` every 5 s, refresh resource figures every 10 s and run a process-listing exec every 5 s per open view. That makes every client pay for every refresh, multiplies with clients, and shows changes late. It is replaced.
 
@@ -89,7 +78,7 @@ Payloads are versioned with `v`, like the access log. Uptime is not pushed: the 
 
 **Not in the access log.** `/live` is not a native Incus exchange and is not recorded there, like `/runtime` and `/mcp`.
 
-**Client.** `MacusAppCore` implements the Phoenix Channels V2 JSON protocol on `URLSessionWebSocketTask` with the pinning delegate: join, reply matching, the protocol heartbeat (30 s; one unanswered when the next is due ends the connection), and reconnecting and rejoining with backoff doubling from 1 s to 30 s, reset once the server has answered. A certificate mismatch or refused credentials stop it rather than retry: the first needs the endpoint discovered again, the second new credentials. Its tests replay frames that the server's own test records from the real socket and checks on every run. It is about one file; a third-party client library is not justified and would have to meet strict Swift 6 concurrency.
+**Client.** The macOS adapter implements Phoenix Channels V2 JSON over the pinned WebSocket connection, including join, reply matching, the protocol heartbeat (30 s; one unanswered when the next is due ends the connection), and reconnecting and rejoining with backoff doubling from 1 s to 30 s, reset once the server has answered. A certificate mismatch or refused credentials stop it rather than retry: the first needs the endpoint discovered again, the second new credentials. Its tests replay frames that the server's own test records from the real socket and checks on every run.
 
 **Reconnecting without a timer.** When the socket cannot connect because the server is down, the app watches `STATE/server/endpoint.json` with a file-system event source and connects when the server publishes it. Backoff applies only to a server that is published but refusing.
 
@@ -143,7 +132,7 @@ The app needs a certificate with the `incus` scope for the Incus topics and the 
 
 - **Rejected: reuse the `incus` CLI's key** from `INCUS_CONF`. Revoking one would revoke both, and the app would read another program's private key.
 - **Rejected: a bearer scope that admits Incus observation.** It changes the gateway's authentication model for one client.
-- **Chosen: a dedicated identity.** On first use the app generates a P-256 key and a self-signed certificate named `Macus.app`. When the owner clicks *Connect to workloads*, it issues a bound enrollment token through `TrustTokenStore.issueBound` (owner-local file administration, as `macus client setup` does) and redeems it with the native enrollment request. The token carries the `incus` scope (the default, as `macus client setup` issues it); the app never issues a `docker` token, and a certificate that trust already holds with the `docker` scope cannot be re-enrolled as `incus` (the server answers 409), which the app reports instead of retrying. An unredeemed token is revoked. Nothing is enrolled before the click; until then the app joins `runtime` with the local CLI credential and shows the access log.
+- **Chosen: a dedicated identity.** On first use the app generates a P-256 key and a self-signed certificate named `Macus.app`. When the owner clicks *Connect to workloads*, it issues a bound enrollment token under the same checks as `TrustTokenStore.issueBound` (owner-local file administration, as `macus client setup` does) and redeems it with the native enrollment request. The token carries the `incus` scope (the default, as `macus client setup` issues it); the app never issues a `docker` token, and a certificate that trust already holds with the `docker` scope cannot be re-enrolled as `incus` (the server answers 409), which the app reports instead of retrying. An unredeemed token is revoked. Nothing is enrolled before the click; until then the app joins `runtime` with the local CLI credential and shows the access log.
 
 The key and certificate are stored as 0600 files in a 0700 directory, `~/Library/Application Support/Macus/app-identity/`, one identity for all state directories. The Keychain was considered and deferred: with ad-hoc signing each rebuild is a different code identity and would prompt or lose access.
 
@@ -160,18 +149,18 @@ If the certificate is later removed from trust, the socket closes. The app retur
 
 **Agents.** "Agent" here means (confirmed by the owner, 2026-11-23) a process whose executable or first argument matches a list of known agent programs. The default list is `claude`, `codex`, `gemini`, `opencode`, `aider`, `amp`, `goose`, and is editable in the app's Settings. Matching is done in the app, so the server stays a neutral feed. Matching processes are grouped at the top with PID, command, working directory, age, CPU time and resident memory; their child processes are nested under them. This is observation only: nothing can signal a process.
 
-**Terminal.** An interactive exec over the native `/1.0` WebSockets with a PTY, opened by the app with its own certificate and rendered by SwiftTerm, with window-resize control messages. This is not on the live channel: it is an Incus stream and stays native. The command is the instance's login shell (`su -l` for the selected user, default root, falling back to `sh`). It opens only when the owner clicks *Open shell*, closes with its view, and is limited to four concurrent sessions. It is recorded in the access log under the app's certificate.
+**Terminal.** An interactive exec over the native `/1.0` WebSockets with a PTY, opened by the app with its own certificate and rendered by the shared desktop terminal component, with window-resize control messages. This is not on the live channel: it is an Incus stream and stays native. The command is the instance's login shell (`su -l` for the selected user, default root, falling back to `sh`). It opens only when the owner clicks *Open shell*, closes with its view, and is limited to four concurrent sessions. It is recorded in the access log under the app's certificate.
 
 ### 8. Views
 
-A `NavigationSplitView` with three sidebar entries.
+Use the GPUI workspace sidebar for Overview, Instances and Access Log. Keep selection and keyboard focus stable through live updates.
 
 - **Overview.** The `runtime` topic. Three distinct conditions: server not reachable; server up with the runtime not ready, showing which of `absent`, `stopped`, `starting`, `stopping` or `failed` it is, the running `operation` (`start`, `upgrade`, `rollback`) and its `phase` while one runs, and `last_error` (the failure reason, or the operation a daemon restart undid); runtime ready (state, uptime and endpoint URL from the runtime status; Incus version from `GET /1.0` and CPUs, memory and disk from `GET /1.0/resources`). An upgrade that has closed Incus while `state` is still `ready` is shown as the upgrade with its phase, and the Incus figures are marked as not current; the Overview presents the runtime as ready only while `incus_access` is `"open"`. The runtime status carries no Incus or resource figures, so the `runtime` observer reads those two Incus routes once each time `incus_access` becomes `"open"` and adds them to the status it pushes; a figure whose read failed is pushed as `unavailable` with the reason and shown that way, never left blank or stale. No controls.
 - **Instances.** The `instances` topic. Columns: name, project, type (container/VM), status, image. Addresses and resource use change without a lifecycle event, so they are shown in the instance detail, from its live snapshot, not in the list. The list includes every project, so it shows the Docker engine instance in `macus-containers` once `macus docker setup` has created it; it is listed like any other instance and is not hidden or given controls.
 - **Instance detail.** *Summary*, *Processes* (joins `instance:PROJECT:NAME` while visible, leaves when hidden), *Terminal*.
 - **Access log.** Decision 9.
 
-One state directory per window: `--state-dir DIR` at launch, else the one picked in Settings, else the CLI's default (`MACUS_STATE_DIR`, `TIM_STATE_DIR`, `~/.tama/incus-mac`). A launch with `--state-dir` keeps its directory while Settings change; the Settings choice is the app's own preference and applies to later launches. An unusable selection is shown, never replaced by another directory. The CLI's path and ownership checks apply unchanged because the same functions are called, and discovery reports which condition stopped it (state missing, not set up, credential missing, unsafe ownership, malformed endpoint) without creating or repairing anything.
+One state directory per window: `--state-dir DIR` at launch, else the one picked in Settings, else the CLI's default (`MACUS_STATE_DIR`, `TIM_STATE_DIR`, `~/.tama/incus-mac`). A launch with `--state-dir` keeps its directory while Settings change; the Settings choice is the app's own preference and applies to later launches. An unusable selection is shown, never replaced by another directory. The CLI's path and ownership checks apply unchanged and are verified by shared fixtures, and discovery reports which condition stopped it (state missing, not set up, credential missing, unsafe ownership, malformed endpoint) without creating or repairing anything.
 
 ### 9. Access log: a topic for live records, the files for history
 
@@ -189,10 +178,10 @@ The topic carries exactly the records the handler formats. A record the handler 
 - While not joined (server stopped, or the socket is down), it follows the files with a file-system event source. Neither path is polling.
 - A record with no `id` (written before this change) can only come from a file and is keyed by its position.
 
-For the files it uses the reader `add-gateway-access-log` adds for `macus server logs` (ownership validation, archives oldest first, follow across rotation). That reader, `GatewayAccessLog` in `Sources/Macus/Client`, is internal to the `Macus` module; this change makes the part the app needs public (task 1.3).
+Match the Swift `GatewayAccessLog` reader on ownership checks, archive ordering and rotation. Exercise the Rust adapter against the same saved histories, including unsafe paths and a server restart.
 
 - Loads the most recent 5,000 records and follows new ones. The oldest rows are discarded past 50,000.
-- Columns: time, caller, method, path, status, outcome, duration, bytes in/out. Caller is a short fingerprint, replaced by a name when it is the app's own or matches a gateway trust entry of either scope; a `docker` caller is labelled as such. Trust is read through the `Macus` library's lookup, which covers both trust files, never by parsing `trusted-certificates.json` alone.
+- Columns: time, caller, method, path, status, outcome, duration, bytes in/out. Caller is a short fingerprint, replaced by a name when it is the app's own or matches a gateway trust entry of either scope; a `docker` caller is labelled as such. Match the Macus lookup across both trust files, including rejection of ambiguous identities.
 - Docker exchanges (`"protocol": "docker"`) are rows like any other. Their path column shows the recorded route template (`operation`), and the protocol filter offers `docker` alongside the native protocols. A record whose `protocol` or `admitted_as` value the app does not know is still shown, with the raw value.
 - Filters: text over path, caller, outcome, protocol. A `dropped_before` marker is its own row.
 - A record with a higher `v` than the app knows is shown from the keys it understands; a malformed line is skipped and counted.
@@ -200,7 +189,7 @@ For the files it uses the reader `add-gateway-access-log` adds for `macus server
 
 ### 10. Building and delivering
 
-`swift build -c release --product MacusApp` in `App/` produces a plain executable. `Packaging/app/build-app.sh` assembles `Macus.app` (executable, `Info.plist` with bundle identifier `com.upmaru.macus.app` and `LSMinimumSystemVersion` 15.0, icon), then ad-hoc signs it. No entitlements are needed: the app is not sandboxed (it must read the state directory) and uses no VZ.
+Macus pins a desktop version, source revision, Apple Silicon target, archive SHA-256, required resources and supported contract range. Verify them before assembly. Reject mismatches without changing the installed application. Package the executable and assets under `com.upmaru.macus.app` and ad-hoc sign the development bundle without virtualization entitlements. Record the minimum OS declared by the artifact and prove launch on that version. Target macOS 15 where feasible. The SwiftUI prototype's deployment target does not set the GPUI minimum. The runtime retains its macOS 15 baseline.
 
 The Homebrew formula keeps installing only `macus` and the server release. Installing or removing the app never touches state, launchd jobs or gateway trust; removing its trust entry is done by the owner with a standard Incus client (`incus config trust remove`), which the gateway serves from its own trust store.
 
@@ -210,14 +199,14 @@ The live channel ships with the server release whether or not anyone builds the 
 
 - **Server:** `Phoenix.ChannelTest` for connect and join authorization (each credential combination against each topic, including `access` refused to every credential but the owner-local one), rejection of client events, payload shapes, revocation closing the socket, observers starting on first join and stopping after the last, the snapshot parser, and every bound. Observers take their source as a behaviour so tests feed them fixtures.
 - **Swift daemon:** the events route emits on each transition, enforces its reader bound and releases a reader that disconnects.
-- **App:** view models are `@MainActor @Observable`; clients are actors or `Sendable` structs behind protocols. `MacusAppCore` tests cover discovery failures, enrollment, the channel protocol (join, reply, heartbeat, rejoin), reduction of `upsert`/`remove`/`snapshot` pushes, agent matching, exec framing and log tailing across rotation. A test asserts the app schedules no repeating timer for data.
+- **App.** Replay discovery, enrollment, pinned connection, heartbeat, rejoin, push reduction, agent matching, terminal and log rotation fixtures against the desktop adapter. Keep I/O off the UI thread. Check that data refresh uses events without repeating timers.
 
-`Integration/scripts/check.sh` and `check-server.sh` cover the new code. There are no UI snapshot tests in this change.
+Run the Macus integration and server checks alongside upstream client tests. Confirm that headless builds neither resolve GUI dependencies nor need the desktop artifact.
 
 ## Risks / Trade-offs
 
 - **A new public route.** `/live` is new surface on the security boundary. Mitigation: no new credential type or scope; authorization per topic by the two existing rules; read-only channels; bounded sockets and frames; the same revocation bound.
-- **The Phoenix socket behind the shared Cowboy handler is unproven here.** Non-native requests reach `MacusWeb.Endpoint` as a plug, and Phoenix upgrades through the plug adapter, but this path has only carried HTTP so far. Mitigation: task 2.1 proves the upgrade through the real listener before anything is built on it.
+- **The Phoenix socket behind the shared Cowboy handler was initially unproven.** Non-native requests reach `MacusWeb.Endpoint` as a plug, and Phoenix upgrades through the plug adapter, but this path has only carried HTTP so far. Mitigation: task 2.1 proves the upgrade through the real listener before anything is built on it.
 - **Server-side observation acts with the server's Incus access.** A subscriber causes an exec in an instance. Mitigation: only a trusted certificate can join those topics, which already permits exec; the script is fixed; watched instances are bounded.
 - **Process observation is still sampling.** It is one loop per watched instance instead of one request per client per interval, and it stops with the last subscriber, but a 2 s loop runs in the instance while someone is watching.
 - **The sampling exec is not in the gateway access log**, because it does not pass through the gateway. Mitigation: the server logs when an instance observer starts and stops, and for which certificate.
@@ -226,7 +215,7 @@ The live channel ships with the server release whether or not anyone builds the 
 - **Revocation needs its own sweep.** A Phoenix socket is not covered by native grant rechecks or by `Macus.Docker.Revocation`. Mitigation: `Macus.Live.Revocation`, modelled on the Docker sweeper and tested the same way (removed, expired, rescoped and unreadable store).
 - **Concurrent work in the server.** `add-docker-engine` is still open. Its gateway work (dispatch, transports, scopes) is done, and its remaining server tasks (the engine catalog loader, the engine project and the init shim) do not touch the handler chain, but both changes edit `server/` at the same time. Mitigation: the server phase of this change starts from the current `develop`, and task 2.1 is rerun if the gateway handler chain changes before this change merges.
 - **Coupling to an unarchived change.** The `id` key and the Swift reader belong to `add-gateway-access-log`. Mitigation: the key is implemented there; task 2.9 confirms it is merged before the topic is built.
-- **SwiftTerm is a new dependency.** Pinned exactly, linked only into `MacusApp`, and only in the `App/` package. SwiftTerm 1.21 compiles a Metal shader, which on Xcode 26 and later needs the separately installed Metal Toolchain component (`xcodebuild -downloadComponent MetalToolchain`). It is therefore added with the terminal (task 6.4), not with the targets, and from then on development machines and CI need that component to run `check.sh`.
+- **Terminal parity.** Qualify PTY framing, resize, focus, input methods and session cleanup with the selected desktop build before enabling terminal access.
 - **Ad-hoc signing.** Gatekeeper will not open a copied build without the owner's override. Documented; the supported path in this change is building locally.
 - **Rule reversal invites scope growth.** The `native-app` spec states the read-only boundary as a requirement, so a workload or lifecycle control needs its own change.
 

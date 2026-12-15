@@ -4,7 +4,14 @@
 
 ### Requirement: First-run flow
 
+The shared desktop SHALL complete local setup and pairing without central sign-in or host registration. It MUST NOT invoke an incompatible bundled helper.
+
 `Macus.app` SHALL show a first-run flow of Welcome, Set up, Connect and Ready when its installation detection finds no installation for the default state, and SHALL show only Connect and Ready when another installation serves that state. The app SHALL NOT register services, create state or start anything before the owner clicks Set Up. Welcome SHALL show the download size, resources and state directory from `macus start --plan --json`.
+
+#### Scenario: Unsupported helper contract
+
+- **WHEN** the selected bundle cannot interpret the helper contract
+- **THEN** the client reports incompatibility without running setup or selecting a different installation
 
 #### Scenario: Fresh Mac
 

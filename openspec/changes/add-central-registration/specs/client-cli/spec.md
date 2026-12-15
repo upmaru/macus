@@ -4,7 +4,14 @@
 
 ### Requirement: Explicit central connect
 
+Desktop sign-in and sign-out SHALL leave device registration untouched. Managed requests MUST NOT fall back to local owner authority.
+
 `macus connect [url]` SHALL enroll this installation and enable its outbound connector. First use SHALL require a valid trusted HTTPS service URL; later use SHALL resume the saved registration idempotently. Enrollment SHALL require authorized external-provider browser authentication and device key proof. Switching service MUST NOT overwrite an active registration implicitly.
+
+#### Scenario: Desktop session without enrollment
+
+- **WHEN** the owner signs into Opsmaru in the desktop, selects a managed host and loses connectivity
+- **THEN** no registration or connector is created, no managed request is replayed locally and independent local use remains subject to existing policy
 
 #### Scenario: First connect
 
