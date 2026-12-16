@@ -49,12 +49,13 @@ The exOS side is `add-routed-workload-providers` in upmaru/exos, building on upm
 - [ ] 2.2 Using the 1.4 Channels client, `/live` workload topics relay `workloads:{target}`, `workload:{target}:{project}/{name}` and `activity:{target}`. The two workload topics join with `workloads.read` assertions. For activity, sign `executions.read` for the same principal and target with `api_version` set to `"1"`. Verify that exOS denies access without a current `read_own` grant. On exOS restart, resubscribe and send a fresh snapshot.
 - [ ] 2.3 Container DNS records from exOS channels instead of Incus.
 - [ ] 2.4 `exos_unavailable` tool errors, and search results that report exOS as unavailable.
-- [ ] 2.5 Fixture tests for every scenario in `exos-relay` "Workload operations through exOS" and "Live data from exOS Channels".
+- [ ] 2.5 Run fixtures for every scenario in `exos-relay` “Workload operations through exOS” and “Live data from exOS Channels” and the stage 1 acceptance scenarios. Count submissions across a lost reply, denial, provider withdrawal and a gateway restart.
 - [ ] 2.6 Hardware acceptance on Apple Silicon, isolated state, explicit opt-in:
-  - an agent creates, runs and deletes an instance through exOS, and the journal records it;
-  - `/live` reflects it;
-  - stopping exOS yields `exos_unavailable` while host operations work;
-  - restarting exOS resumes.
+  - discover `incus_instance_create` through MCP. Deny one request. Record the pending execution ID for a separate request and approve its exact plan with `start: true`. Disconnect after native submission. Recover status by target and execution ID and resume progress from the last cursor. Correlate the journal, dispatch and native operation. Verify zero native submissions for denial and one for success.
+  - verify the running container in `/live` and workload DNS. Refuse agent exec, stop, delete and writes via direct MCP, native Incus or Docker with no additional mutation.
+  - stop exOS. Check `exos_unavailable` for workload execution, local search results with the exOS source unavailable, working host operations and `/runtime`, unavailable workload topics and `SERVFAIL` for feed-dependent names.
+  - exercise restart and a broken-release rollback through the host runtime. Verify workload continuity, fresh admission, journal gap, live snapshots and DNS recovery without replay or fallback.
+  - after recovery, have the owner stop and delete the test container through the existing gateway port with separate native credentials. Verify attributed `ungoverned_change` events, live removal and DNS withdrawal. Retain a redacted hardware record.
 - [ ] 2.7 After 2.6 passes, remove `Macus.Dex.IncusExecutor`, `Macus.Dex.NativeExecutor`, `Macus.MCP.IncusHost` and the `/live` Incus observers.
 
 ## 3. Stage 2: Docker through exos-containers-gateway
@@ -77,7 +78,7 @@ The exOS side is `add-routed-workload-providers` in upmaru/exos, building on upm
   - `docker run`, attach, exec, build, Compose up and down;
   - a published port on `localhost`;
   - a bind mount from a share, on both the Unix socket and `docker.macus.internal`;
-  - exOS stopped and restarted.
+  - stop exOS and repeat the stage 1 outage checks. Verify Docker 503 with `exos_unavailable` on the gateway port, Unix socket and named endpoint. Restart exOS. Check workload continuity, renewed admission, the journal gap and no replay of interrupted writes.
 - [ ] 3.7 After 3.6 passes, remove `Macus.Docker` except forwarding and the context, `Macus.Gateway.DockerHandler`'s engine use, and the `opsmaru_containers` dependency.
 
 ## 4. Stage 3: native /1.0 through exos-incus-gateway and removal
@@ -92,7 +93,9 @@ The exOS side is `add-routed-workload-providers` in upmaru/exos, building on upm
   - `exos_unavailable` in Incus error shape.
 - [ ] 4.5 Hardware acceptance, isolated state, explicit opt-in:
   - `incus list`, exec, console, file push and pull, image import and export, snapshot, and migration to another host, by name and on the gateway port;
-  - a broken exOS release recovered by root rollback through `/runtime`, with Incus data preserved;
+  - correlate one owner read on `incus.macus.internal` with a routed journal request and outcome and zero governed executions. Refuse an agent credential before Incus access.
+  - stop exOS and repeat the MCP and Docker checks. Verify Incus 503 with `exos_unavailable` by name and on the gateway port. Check that workloads continue and no request uses a direct path.
+  - recover a broken exOS release by root rollback through `/runtime`. Verify admission on all three surfaces, journal continuity with the outage gap recorded, no replay and preserved Incus data.
   - the upgrade inventory check with exOS down.
 - [ ] 4.6 After 4.5 passes:
   - remove `Macus.Proxy` with its trust, enrollment and access log, `Macus.Incus.Coverage`, `Macus.Incus.Evidence` and their Mix tasks, and the `opsmaru_incus` dependency;

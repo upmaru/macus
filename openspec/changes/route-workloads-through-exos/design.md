@@ -166,6 +166,10 @@ The stages are ordered by blast radius and by the exOS work each one needs:
 
 **Each stage keeps its old path until acceptance.** Acceptance is explicit opt-in hardware acceptance on isolated state, and it is recorded separately from unit and fixture results.
 
+The stage 1 test starts the container as part of the approved `incus_instance_create` plan (`start: true`). An authorized client observes the running workload through `/live`. The agent cannot use the old executors, native Incus or Docker to recover a missing operation. Keep the old implementation available for an explicit stage rollback only. Never redirect a failed request or grant a governed principal direct access on rollback.
+
+After recovery and feed resynchronization, the owner uses a separate trusted Incus client on the existing gateway port to stop and delete the test container. The journal follower records the lifecycle events and the requester Incus reports. Only stage 3 can prove native request admission through `incus.macus.internal`.
+
 ### 9. Requirements in other active changes
 
 Several requirements here supersede text in changes that are not yet archived, so `MODIFIED` deltas cannot target that text yet. This change archives after `add-elixir-server`, `flow-controlled-incus-relay`, `add-docker-engine`, `default-native-compose`, `add-container-dns` and `cache-gateway-trust`. Before it archives, the deltas below are reconciled against the archived text (task 6.4).
@@ -229,7 +233,8 @@ Host results go first because they are few and always available, and an agent as
 
 ## Migration
 
-- **Stages 1 and 2** add paths and remove only the in-Macus implementations of surfaces that already passed acceptance. Clients see no change, except that operations now appear in the exOS journal.
+- **Stage 1** narrows the agent catalog to operations available through exOS for the target and Macus host operations. Command execution returns with governed instance access. Agent stop and delete require separate governed contracts. The owner's native clients retain their existing paths until their respective cutovers.
+- **Stage 2** moves Docker to exOS and removes the in-Macus engine only after Docker acceptance.
 - **Stage 3** keeps the gateway port's `/1.0` working. Existing gateway-trusted Incus certificates are exported to exOS trust once, as the owner principal, before `Macus.Proxy.Trust` is removed. The owner can re-register a remote by name with `macus client setup`.
 - **The appliance.** An appliance that does not serve vsock 8446 needs `macus runtime upgrade`. Incus data is preserved throughout. A failed stage leaves the old path in place.
 

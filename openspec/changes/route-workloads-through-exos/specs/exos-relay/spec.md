@@ -47,10 +47,10 @@ Runtime health and status SHALL report exOS readiness separately from VM and ser
 ### Requirement: No bypass when exOS is unavailable
 
 Once the switchover is complete, Macus SHALL have no path to Incus or a Docker engine that bypasses exOS.
-- While exOS is not `ready`, each surface SHALL fail with the stable code `exos_unavailable` in its own protocol's error shape:
+- While exOS is not `ready`, each surface already routed through exOS SHALL report `exos_unavailable` in its own protocol's error shape:
   - native Incus requests: an Incus error response with status 503;
   - Docker requests: a Docker error body with status 503;
-  - MCP `execute` and `search` of exOS operations: a tool error.
+  - MCP `execute` for exOS operations: a tool error. Combined `search` SHALL return local results and explicitly report the unavailable exOS source.
 - Macus host operations and `/runtime` SHALL keep working.
 - Recovery SHALL be appliance-level, through `/runtime`: restart, root upgrade, rollback to a previous root, and backup and restore. No recovery step SHALL require an Incus or Docker connection from the Mac.
 - Workloads SHALL keep running while exOS is down.
@@ -265,11 +265,30 @@ The switchover SHALL happen in three stages, in order:
 3. Native `/1.0`.
 
 Each stage:
-- SHALL route its surface through exOS while the previous path remains available.
+- SHALL test the new route through exOS and retain the previous path for explicit rollback. Requests MUST NOT fall back.
 - SHALL pass fixture tests.
 - SHALL pass explicit opt-in hardware acceptance on isolated state before the old path for that surface is removed.
 
-A stage that fails acceptance SHALL leave the previous path in use and preserve Incus data. Unit and fixture success MUST NOT be reported as hardware acceptance.
+A failed stage SHALL preserve Incus data and the previous configuration. Rollback SHALL NOT grant agents direct access. Fixture results SHALL NOT count as hardware acceptance.
+
+#### Scenario: Stage 1 create and recovery
+
+- **WHEN** the agent receives a pending execution ID, the owner approves its exact create plan with `start: true` and the gateway loses the outcome after submission
+- **THEN** the gateway recovers status by target and execution ID, with one native create, a running container in `/live` and a workload DNS answer
+- **AND** agent exec, stop and delete attempts against the create-only provider and direct writes through legacy paths are refused before any native mutation
+
+#### Scenario: Stage 1 outage and owner cleanup
+
+- **WHEN** exOS stops while the container runs
+- **THEN** workload execution fails closed, host operations remain available, workload topics report unavailability and names dependent on the unreachable feed return `SERVFAIL`
+- **AND** after recovery the gateway resubscribes, refreshes snapshots and repairs DNS without replaying the create
+- **AND** the owner can then stop and delete the test container through the existing native gateway, with separate lifecycle events and no governed cleanup execution
+
+#### Scenario: Each client joins outage qualification at its cutover
+
+- **WHEN** core is stopped during stage 2 and again during stage 3
+- **THEN** Docker returns its 503 error in both stages, and native Incus returns its 503 error in stage 3
+- **AND** previously routed surfaces still fail closed, workloads keep running and recovery restores admission without retrying interrupted writes
 
 #### Scenario: Docker stage fails acceptance
 
