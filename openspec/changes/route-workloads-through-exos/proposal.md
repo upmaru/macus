@@ -55,7 +55,7 @@ The owner decided on 2026-12-11 that Macus authenticates and exOS executes. Macu
 - Port forwarding and container DNS records follow exOS events. Macus provisions the shared-folder path table to exOS.
 
 **Staged switchover.** Each stage keeps today's path until it passes explicit hardware acceptance on isolated state:
-1. Agent operations and live data go through exOS.
+1. Agent operations, live data and workload DNS use exOS. The first governed Incus operation creates a container with optional start. Agents lose direct Incus operations at cutover. Command execution needs governed instance access, and agent stop and delete need separate provider contracts. The owner cleans up the test container through the existing native gateway after recovery.
 2. Docker goes through `exos-containers-gateway`.
 3. `/1.0` goes through `exos-incus-gateway`. Then both libraries, the Incus coverage tooling, `incus.sock` and the 8443 bridge are removed.
 
