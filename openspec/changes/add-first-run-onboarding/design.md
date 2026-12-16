@@ -37,6 +37,12 @@ Claude Code ── stdio ──▶ macus mcp ── pinned TLS + bearer ──�
 
 ## Decisions
 
+### Client and product responsibilities
+
+The shared Rust and GPUI Kit workspace owns Welcome, Set up, Connect and Ready. Its Macus adapter checks the supported helper contract before dispatching a named owner action. Unknown versions fail with a compatibility diagnostic before any mutation. Macus supplies recorded plan and progress fixtures, runs detached setup, and verifies recovery using the pinned client. On relaunch the client resumes observing the original setup without starting another one.
+
+Label the local machine and state directory on review. Connect enrolls the app for local workload access and guides agent pairing. Keep optional central sign-in and host registration outside this flow. A central session or outage cannot change which local installation receives an action.
+
 ### 1. When onboarding appears
 
 The app uses `add-app-distribution`'s installation detection for the default state:

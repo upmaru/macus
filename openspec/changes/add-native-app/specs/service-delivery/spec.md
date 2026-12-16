@@ -4,7 +4,7 @@
 
 ### Requirement: SwiftPM delivery
 
-The project SHALL build and test with SwiftPM and strict Swift 6 concurrency, with a package named macus, library product Macus and one minimal macus executable serving daemon and client commands. The repository MAY additionally contain the native macOS application as a separate SwiftPM package that depends on the macus package and uses only its public API. The macus package MUST NOT depend on, resolve or build the application or its dependencies, and user-interface code and its dependencies MUST NOT be linked into the Macus library or the macus executable. Debug/release builds, tests, formatting and warnings-as-errors SHALL be canonical commands and SHALL cover the application package.
+The project SHALL build and test with SwiftPM and strict Swift 6 concurrency, with a package named macus, library product Macus and one minimal macus executable serving daemon and client commands. A separate SwiftPM client MAY remain for compatibility tests during migration. The macus package MUST NOT depend on, resolve or build the application or its dependencies, and user-interface code and its dependencies MUST NOT be linked into the Macus library or the macus executable. Debug/release builds, tests, formatting and warnings-as-errors SHALL be canonical commands and SHALL cover the Swift reference package while retained.
 
 #### Scenario: Clean toolchain build
 
@@ -13,7 +13,7 @@ The project SHALL build and test with SwiftPM and strict Swift 6 concurrency, wi
 
 #### Scenario: Application product
 
-- **WHEN** the application package is built
+- **WHEN** Macus assembles the desktop artifact
 - **THEN** the macus executable is unchanged and links no user-interface framework or application dependency
 
 #### Scenario: Headless resolution
@@ -25,7 +25,7 @@ The project SHALL build and test with SwiftPM and strict Swift 6 concurrency, wi
 
 ### Requirement: Optional application delivery
 
-The native macOS application SHALL be assembled from the SwiftPM build by a documented script and SHALL NOT be installed, required or activated by the package that delivers the macus executable and server. Building, installing or removing the application MUST NOT modify state directories, launchd jobs or gateway trust. Signed and notarized distribution of the application SHALL remain future scope and MUST NOT be claimed.
+The native macOS application SHALL be assembled from a verified, versioned Apple Silicon executable and resource archive from `upmaru/opsmaru-desktop` by a documented script and SHALL NOT be installed, required or activated by the package that delivers the macus executable and server. Building, installing or removing the application MUST NOT modify state directories, launchd jobs or gateway trust. Signed and notarized distribution of the application SHALL remain future scope and MUST NOT be claimed.
 
 #### Scenario: Package install
 

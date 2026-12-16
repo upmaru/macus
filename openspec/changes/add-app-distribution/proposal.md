@@ -8,7 +8,7 @@ A DMG install is an application, so this change reverses two current rules: inst
 
 ## What Changes
 
-- **Two installation routes.** The Homebrew formula keeps installing the headless runtime (`macus` and the paired server release) exactly as now. A notarized `Macus.app`, distributed as a DMG and also as a Homebrew cask, carries the same runtime from the same commit inside its bundle, plus the native app (`add-native-app`). Either route alone gives a working Macus.
+- **Two installation routes.** The Homebrew formula keeps installing the headless runtime (`macus` and the paired server release) exactly as now. A notarized `Macus.app`, distributed as a DMG and also as a Homebrew cask, carries the Swift helper and server from one Macus revision plus a separately pinned Apple Silicon build from `upmaru/opsmaru-desktop` (`add-native-app`). Either route alone gives a working Macus.
 - **Developer ID signing and notarization** of `Macus.app` and everything in it, the server release's ERTS and native libraries included, with the hardened runtime. The DMG is notarized and stapled. Signing secrets live only in CI; nothing is published without the owner's authorization, and the cask carries the DMG's real checksum.
 - **Runtime setup from the app.** An explicit owner action in the app runs the bundled `macus start` for the default state. The app never reimplements lifecycle: every runtime action is the bundled `macus` executable, whose existing checks and JSON output the app uses. The app refuses to set up a runtime while it runs from the disk image, a translocated path or anywhere but an Applications folder.
 - **Start without the Incus CLI.** `macus start` gains an explicit option to finish with a ready runtime when no Incus client is present, leaving `macus client setup` for later, so a Mac without Homebrew can complete setup. The default behaviour is unchanged.
@@ -34,7 +34,8 @@ A DMG install is an application, so this change reverses two current rules: inst
 ## Impact
 
 - **Rules:** `AGENTS.md` and `openspec/config.yaml` (installation through an application, the app running its bundled `macus`).
-- **Swift:** `ServerRelease` and `ServiceExecutable` (the bundle layout), `BuildIdentity` (identity of a nested executable), `StartupCoordinator` (start without a client), a new `services remove` command, and the app (`App/`): setup, update, command line link, removal, coexistence and moved-app handling, and Sparkle as its one new dependency.
+- **Swift:** `ServerRelease` and `ServiceExecutable` (the bundle layout), `BuildIdentity` (identity of a nested executable), `StartupCoordinator` (start without a client), and a new `services remove` command.
+- **Desktop integration.** The upstream macOS adapter presents setup, updates, command line installation, removal and recovery. Macus verifies these against its bundled helper and owns Sparkle packaging and release policy.
 - **Packaging:** `Packaging/app/` (bundle assembly with the runtime, DMG, signing, notarization, appcast), a release workflow, and a cask in `upmaru/homebrew-tap`. The formula is unchanged.
 - **Documentation:** installation choices, the DMG and cask, updates, removal, and how the two routes coexist.
 - **Accounts and secrets:** the Upmaru Apple Developer Program account (Developer ID Application certificate, a notarization API key) and a Sparkle EdDSA key, stored as CI secrets.

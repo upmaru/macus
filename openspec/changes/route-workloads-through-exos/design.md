@@ -191,7 +191,7 @@ Several requirements here supersede text in changes that are not yet archived, s
 
 ### 10. The server is the only exOS client
 
-**Who connects.** Only the Elixir server talks to exOS. It signs each request, calls the exOS REST routes and joins the exOS Channels, then serves the results on its own surfaces. The Swift daemon carries bytes between `exos.sock` and vsock 8446 and never parses them. Macus.app stays a client of the public gateway: it sees exOS data only through `/live`, and its own Channels client in `MacusAppCore` is unchanged. Opsmaru follows the same pattern from its own Elixir server.
+**Who connects.** Only the Elixir server talks to exOS. It signs each request, calls the exOS REST routes and joins the exOS Channels, then serves the results on its own surfaces. The Swift daemon carries bytes between `exos.sock` and vsock 8446 and never parses them. Macus.app stays a client of the public gateway: it sees exOS data only through `/live`, and the macOS adapter in `upmaru/opsmaru-desktop` follows the same Channels contract as the Swift reference client. Opsmaru follows the same pattern from its own Elixir server.
 
 **REST: Mint over `exos.sock`.** The server already pins Mint and uses it over the daemon's Unix socket in `Macus.Runtime.Client`. The exOS client uses the same pattern: `Mint.HTTP.connect(:http, {:local, path}, 0, hostname: "macus.internal")`, so the router sees the exOS apex as the host. Mint gives the control this relay needs:
 - request bodies are streamed, so the server can hash a large body as it sends it and append the signed trailers;

@@ -2,9 +2,23 @@
 
 ## ADDED Requirements
 
+### Requirement: Verified product assembly
+
+Macus SHALL pin the `upmaru/opsmaru-desktop` version, revision and archive digest separately from its paired runtime. It SHALL verify the target, declared resources, OS minimum and contract compatibility before signing. Product updates MUST NOT independently replace the desktop inside a registered bundle.
+
+#### Scenario: Compatible input
+
+- **WHEN** the release assembles a verified desktop with a compatible helper and gateway
+- **THEN** Macus records both revisions and delivers the same signed and notarized bundle through the DMG and cask without requiring a Rust toolchain
+
+#### Scenario: Incompatible input
+
+- **WHEN** the digest, target, resources or supported versions fail verification
+- **THEN** assembly stops before signing or publication and the previous compatible release remains available
+
 ### Requirement: Two installation routes
 
-Macus SHALL be installable through the Homebrew formula, which installs the headless runtime, or through `Macus.app`, distributed as a DMG and as a Homebrew cask, which carries the native application and the same runtime built from the same commit. Either route alone SHALL provide a working runtime and its command line, and neither SHALL require the other.
+Macus SHALL be installable through the Homebrew formula, which installs the headless runtime, or through `Macus.app`, distributed as a DMG and as a Homebrew cask, which carries the verified desktop and a Swift helper and server built from one Macus revision. Either route alone SHALL provide a working runtime and its command line, and neither SHALL require the other.
 
 #### Scenario: DMG only
 
