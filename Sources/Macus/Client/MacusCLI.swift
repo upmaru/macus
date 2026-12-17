@@ -128,6 +128,9 @@ public enum MacusCLI {
     Startup:
       start [--remote NAME] [--set-default] [--incus ABSOLUTE_PATH] [--progress auto|plain|none]
         Prepare the appliance, wait for readiness and connect the Incus client.
+      start --without-client [--progress auto|plain|none]
+        Start the runtime and gateway without local client setup or Homebrew.
+        Run macus client setup later to configure an Incus remote.
 
     Inspection:
       runtime status    Observe the outer runtime.
@@ -287,7 +290,8 @@ private enum Command {
   case dockerStatus(DockerOptions)
   case dockerComposeEnroll(prefix: String?)
   case start(
-    remote: String, setDefault: Bool, incus: String?, progress: ProgressSelection,
+    remote: String, setDefault: Bool, incus: String?, withoutClient: Bool,
+    progress: ProgressSelection,
     docker: Bool, dockerOptions: DockerOptions)
   case serverConfigShow
   case serverConfigSet(GatewayConfigurationChange)
@@ -374,6 +378,7 @@ private func parse(_ arguments: [String]) throws -> Invocation {
   var setDefault = false
   var remote: String?
   var incusOverride: String?
+  var withoutClient = false
   var startDocker = false
   var docker = DockerOptions()
   var progress: String?
@@ -437,6 +442,9 @@ private func parse(_ arguments: [String]) throws -> Invocation {
     case "--confirm":
       guard !confirm else { throw UsageError(message: "Duplicate --confirm") }
       confirm = true
+    case "--without-client":
+      guard !withoutClient else { throw UsageError(message: "Duplicate --without-client") }
+      withoutClient = true
     case "--set-default":
       guard !setDefault else { throw UsageError(message: "Duplicate --set-default") }
       setDefault = true
@@ -631,6 +639,7 @@ private func parse(_ arguments: [String]) throws -> Invocation {
   } else if positionals == ["start"] {
     command = .start(
       remote: remote ?? MacusCLI.defaultRemoteName, setDefault: setDefault, incus: incusOverride,
+      withoutClient: withoutClient,
       progress: ProgressSelection(rawValue: progress ?? "auto") ?? .auto,
       docker: startDocker, dockerOptions: docker)
   } else if positionals == ["server", "config", "show"] {
@@ -718,6 +727,17 @@ private func parse(_ arguments: [String]) throws -> Invocation {
   if confirm, case .runtimeBackupsPrune = command {
   } else if confirm {
     throw UsageError(message: "--confirm is only valid with runtime backups prune")
+  }
+  if withoutClient {
+    guard case .start = command else {
+      throw UsageError(message: "--without-client is only valid with start")
+    }
+    guard remote == nil, !setDefault, incusOverride == nil, !startDocker, docker.isEmpty else {
+      throw UsageError(
+        message:
+          "--without-client cannot be combined with --remote, --set-default, --incus or Docker setup flags"
+      )
+    }
   }
   if remote != nil || setDefault || incusOverride != nil {
     switch command {
@@ -926,10 +946,13 @@ private func execute(
       presentation: presentation,
       docker: dockerAdministration(
         environment: environment, runner: runner, gateway: gateway, overrides: overrides))
-  case .start(let remote, let setDefault, let incus, let progress, let docker, let dockerOptions):
+  case .start(
+    let remote, let setDefault, let incus, let withoutClient, let progress, let docker,
+    let dockerOptions):
     try await runStart(
       directory: directory, remote: remote, setDefault: setDefault, incusOverride: incus,
-      docker: docker, dockerOptions: dockerOptions, progress: progress, timeout: timeout,
+      withoutClient: withoutClient, docker: docker, dockerOptions: dockerOptions,
+      progress: progress, timeout: timeout,
       json: json,
       environment: environment, transport: transport, gateway: gateway, runner: runner,
       streams: streams, overrides: overrides)

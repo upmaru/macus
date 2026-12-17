@@ -20,6 +20,7 @@ runtime backups prune ID [--confirm]
 doctor
 client setup [--remote NAME] [--set-default] [--incus ABSOLUTE_PATH]
 start [--remote NAME] [--set-default] [--incus ABSOLUTE_PATH] [--progress auto|plain|none]
+start --without-client [--progress auto|plain|none]
       [--docker] [--docker-cli ABSOLUTE_PATH] [--docker-context NAME] [--docker-set-default]
 docker setup [--docker-cli ABSOLUTE_PATH] [--docker-context NAME] [--docker-set-default]
              [--forward-ports | --no-forward-ports]
@@ -46,6 +47,10 @@ The `server` commands are owner-local administration of `<state-dir>/server/`: t
 
 `start` is the high-level first-use command. It validates the host, entitlement and Incus/Homebrew prerequisite, acquires the pinned exOS LTS appliance and prepares its seed for new state, activates the per-user background services when needed, waits for Incus readiness, and registers the standard Incus client. `serve`, `runtime`, `doctor` and `client setup` stay explicit lower-level commands. `runtime start` requires an existing runtime. `runtime upgrade` downloads the target appliance and activates the jobs for an existing state. See [Appliance upgrade](#appliance-upgrade).
 
+Use `macus start --without-client` to finish once the runtime and gateway are ready. This skips Incus client discovery, Homebrew and remote registration. It also skips local Docker setup for this run, preserving saved preferences. Omit `--remote`, `--incus`, `--set-default` and Docker setup options in this mode. Run `macus client setup` later against the same state to configure an Incus remote.
+
+With `--without-client --json`, success reports `ready: true`, `connected: false`, `installed: false` and `client_setup: "skipped"`. The result includes both services, the endpoint and a state-specific setup command in `next_commands`. It omits `remote` and `incus` because this invocation configured neither.
+
 ### Service pair
 
 Each state has two per-user launchd jobs: `com.upmaru.macus` runs `<prefix>/bin/macus serve --state-dir STATE` (the Swift daemon that owns the VM), and `com.upmaru.macus.server` runs the bundled-ERTS release launcher `<prefix>/libexec/macus/bin/macus start` in the foreground with `MACUS_STATE_DIR=STATE`, `MACUS_SERVE=1`, `RELEASE_DISTRIBUTION=none` and `MACUS_EXPECTED_REVISION` (this executable's source revision, which the release's own build must equal before it serves) in its environment. A Homebrew installation registers both through the stable `opt/macus` link. The default state uses those labels with plists in `~/Library/LaunchAgents`. Any other state gets the same state-hash suffix on both labels (`com.upmaru.macus.<hash>`, `com.upmaru.macus.server.<hash>`), keeps both plists in `STATE/launchd/` so neither is loaded at login, and leaves the default jobs untouched. Logs are `STATE/logs/service.*.log` and `STATE/logs/server.*.log`, and the server's gateway access log `STATE/logs/gateway-access.log` (see [Gateway access log](#gateway-access-log)).
@@ -64,7 +69,7 @@ Timeout is an integer from 1 to 3600 seconds and one monotonic deadline for each
 
 `--progress auto` animates on an interactive stderr terminal whose `TERM` is not `dumb`. Redirected stderr, `TERM=dumb`, `--progress plain` and `--json` use plain stage lines without cursor escapes. `--progress none` suppresses progress. `--json` writes one result object to stdout. Progress, when enabled, stays on stderr. Byte percentages appear only when a trustworthy total length is known. Exit 130 means start was interrupted; the command does not force-stop a daemon-owned guest.
 
-The `start --json` result keeps its fields: `ready`, `connected`, `remote`, `incus`, `installed`, `next_commands`, `state_directory`, `capabilities`, optional `path_guidance`, and `service_ownership` (`launchd` or `foreground`) with `service_label` under launchd, both describing the Swift runtime service. It adds the Elixir server's `server_ownership`, its `server_label` under launchd, and `server_endpoint` (`url` and `certificate_fingerprint`, the public endpoint the CLI pins). The human report adds a matching Server section. A start is successful only when the runtime is ready and the client is connected. Anything less exits 1 (or 130 when interrupted) with no result on stdout and the usual error object. Once both services were serving, the error message also says what start left in place: the runtime service and the server, each as its launchd label or a foreground process, and the server URL. Start never stops, unloads or replaces either job, and it activates nothing besides that pair. The failed progress row keeps the stage's own message.
+The default `start --json` result includes `ready`, `connected`, `remote`, `incus`, `installed`, `next_commands`, `state_directory`, `capabilities`, optional `path_guidance`, and `service_ownership` (`launchd` or `foreground`) with `service_label` under launchd, both describing the Swift runtime service. It adds the Elixir server's `server_ownership`, its `server_label` under launchd, and `server_endpoint` (`url` and `certificate_fingerprint`, the public endpoint the CLI pins). The human report adds a matching Server section. Default startup succeeds only when the runtime is ready and the client is connected. Anything less exits 1 (or 130 when interrupted) with no result on stdout and the usual error object. Once both services were serving, the error message also says what start left in place: the runtime service and the server, each as its launchd label or a foreground process, and the server URL. Start never stops, unloads or replaces either job, and it activates nothing besides that pair. The failed progress row keeps the stage's own message.
 
 Exit status is 0 on success, 1 on operational failure and 2 on invalid arguments. `--json` writes the result to stdout. Operational and usage errors go to stderr as `{"error":{"code":"...","message":"..."}}` when `--json` is set. Setup installation progress also goes to stderr so the JSON result stays valid. Stable codes include `conflict`, `timeout`, `unavailable`, `invalid_configuration`, `invalid_request` and `io`.
 
@@ -169,7 +174,7 @@ Both commands include forwarding status in JSON
 mode. Run `macus docker setup --no-forward-ports` to close the mirrors without
 setting up the Docker context again. See [shares and published ports](docker.md#shares-and-published-ports).
 
-The server records Docker enablement in its store (`<state-dir>/server/macus.db`) after a successful engine setup, and `macus start` reads it through the server's control socket. Subsequent `macus start` runs the Docker stage for that state. Supply any custom CLI path or context name again. If the first engine setup fails, a later ordinary start skips the Docker stage. There is not yet a command that stops that stage for a previously enabled state. The engine and its data stay in Incus.
+The server records Docker enablement in its store (`<state-dir>/server/macus.db`) after a successful engine setup, and `macus start` reads it through the server's control socket. Subsequent `macus start` runs the Docker stage for that state unless you pass `--without-client`. Supply any custom CLI path or context name again. If the first engine setup fails, a later ordinary start skips the Docker stage. Skipping setup leaves the preference enabled for the next ordinary start. The engine and its data stay in Incus.
 
 Use `macus docker compose enroll [PREFIX]` to reserve a fresh project on a qualified native target. It prints the exact name for `docker compose -p NAME`. With `--json`, the name is returned in the `project` field.
 
@@ -258,8 +263,8 @@ Incompatible API versions offer `macus --help`; failed or changing runtimes offe
 an explicit status inspection. A healthy fixture reports `Macus is healthy`.
 
 Interactive startup counts **resolved stages out of nine**, counting complete
-and skipped stages once. This is not a time percentage or ETA. Only a successful
-live-ready and connected startup result confirms completion. Acquisition can
+and skipped stages once. Completion requires live readiness and either a connected
+client or an explicit `--without-client` skip. Acquisition can
 show a separate measured byte percentage when the total is positive; unknown
 length downloads show bytes and elapsed time. Waits name the observed stage. A fresh prebuilt LTS start shows image
 verification before storage preparation. Noora's 30-cell download bar is used where it fits;

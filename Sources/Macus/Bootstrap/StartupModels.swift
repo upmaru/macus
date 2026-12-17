@@ -99,8 +99,8 @@ struct StartupResult: Sendable {
   var ready: Bool
   var connected: Bool
   var stateDirectory: String
-  var remote: String
-  var incus: String
+  var remote: String?
+  var incus: String?
   var installed: Bool
   var serviceOwnership: String
   var serviceLabel: String?
@@ -133,5 +133,6 @@ struct StartupRequest: Sendable {
   var incusOverride: String?
   var timeout: Int
   var environment: [String: String]
+  var withoutClient = false
   var operationID: String = UUID().uuidString
 }

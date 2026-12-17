@@ -58,7 +58,7 @@ func startupDependencies(
 
 func runStart(
   directory: URL, remote: String, setDefault: Bool, incusOverride: String?,
-  docker: Bool = false, dockerOptions: DockerOptions = DockerOptions(),
+  withoutClient: Bool, docker: Bool = false, dockerOptions: DockerOptions = DockerOptions(),
   progress: ProgressSelection,
   timeout: Int, json: Bool, environment: [String: String], transport: any LocalHTTPTransport,
   gateway: any GatewayTransport = HTTPSGatewayClient(), runner: any LocalCommandRunner,
@@ -90,10 +90,12 @@ func runStart(
     downloader: draft?.downloader, catalog: draft?.catalog, sink: sink)
   let request = StartupRequest(
     stateDirectory: directory, remote: remote, setDefault: setDefault, incusOverride: incusOverride,
-    timeout: timeout, environment: environment)
+    timeout: timeout, environment: environment, withoutClient: withoutClient)
   let budget = StartupBudget(seconds: timeout, now: dependencies.now())
   let task = Task {
     var result = try await StartupCoordinator(dependencies: dependencies).run(request)
+    // A saved Docker preference can also run Homebrew during local client setup.
+    if withoutClient { return result }
     do {
       var enabled = docker
       if !enabled {
@@ -146,14 +148,18 @@ func runStart(
 func resultObject(_ result: StartupResult) -> [String: Any] {
   var object: [String: Any] = [
     "connected": result.connected,
-    "incus": result.incus,
     "installed": result.installed,
     "next_commands": result.nextCommands,
     "ready": result.ready,
-    "remote": result.remote,
     "service_ownership": result.serviceOwnership,
     "state_directory": result.stateDirectory,
   ]
+  if let remote = result.remote, let incus = result.incus {
+    object["remote"] = remote
+    object["incus"] = incus
+  } else {
+    object["client_setup"] = "skipped"
+  }
   if let label = result.serviceLabel { object["service_label"] = label }
   if let ownership = result.serverOwnership { object["server_ownership"] = ownership }
   if let label = result.serverLabel { object["server_label"] = label }

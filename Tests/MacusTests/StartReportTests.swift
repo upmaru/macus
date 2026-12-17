@@ -29,6 +29,91 @@ private func errorObject(_ text: String) throws -> [String: Any] {
   return error
 }
 
+private struct UnexpectedClientCommand: LocalCommandRunner {
+  func run(
+    executable: String, arguments: [String], environment: [String: String], timeout: Int
+  ) async throws -> LocalCommandResult {
+    Issue.record("Unexpected client command: \(executable)")
+    throw RuntimeError(.io, "No client commands expected")
+  }
+}
+
+@Test func startWithoutClientPublishesGatewayWithoutInstallingOrConfiguringTools() async throws {
+  let pair = try PairFixture(layout: .bundle)
+  defer { pair.remove() }
+  let config = pair.tools.root.appendingPathComponent("unused-incus")
+  pair.environment = [
+    "PATH": "/usr/bin:/bin", "MACUS_BREW_FALLBACK": "0", "INCUS_CONF": config.path,
+  ]
+  let capture = StartCapture()
+  let status = await pair.run(
+    ["start", "--without-client", "--json", "--progress", "plain"], capture: capture
+  ) { $0.runner = UnexpectedClientCommand() }
+  try #require(status == 0, "\(capture.error)")
+  let object = try jsonObject(Data(capture.output.utf8))
+  #expect(object["ready"] as? Bool == true)
+  #expect(object["connected"] as? Bool == false)
+  #expect(object["installed"] as? Bool == false)
+  #expect(object["client_setup"] as? String == "skipped")
+  #expect(object["remote"] == nil && object["incus"] == nil)
+  #expect((object["server_endpoint"] as? [String: String])?["url"] == (try publishedURL(pair)))
+  #expect(
+    object["next_commands"] as? [String] == [
+      MacusCLI.command(stateDirectory: pair.state, ["client", "setup"])
+    ])
+  #expect(capture.error.contains("Skipped client setup"))
+  #expect(capture.error.contains("9/9 stages resolved"))
+  #expect(!capture.error.contains("Client connected"))
+  #expect(!FileManager.default.fileExists(atPath: config.path))
+}
+
+@Test func withoutClientSkipsAvailableToolsAndReportsHowToConnectLater() async throws {
+  let pair = try PairFixture()
+  defer { pair.remove() }
+  let brew = pair.tools.root.appendingPathComponent("brew")
+  try FileManager.default.copyItem(atPath: pair.tools.incus, toPath: brew.path)
+  pair.environment["PATH"] = pair.tools.root.path + ":/usr/bin:/bin"
+  let capture = StartCapture()
+  let status = await pair.run(
+    ["start", "--without-client", "--progress", "none"], capture: capture
+  ) {
+    $0.runner = UnexpectedClientCommand()
+  }
+  try #require(status == 0, "\(capture.error)")
+  #expect(capture.output.contains("Macus is ready"))
+  #expect(capture.output.contains("No Incus remote was configured"))
+  #expect(capture.output.contains("client setup"))
+  #expect(!capture.output.contains("Reused existing client"))
+  #expect(capture.error.isEmpty)
+}
+
+@Test func withoutClientStillRequiresLiveHealth() async throws {
+  let pair = try PairFixture()
+  defer { pair.remove() }
+  pair.probe.drop("GET", "/runtime/health", .beforeDispatch)
+  let capture = StartCapture()
+  let status = await pair.run(
+    ["start", "--without-client", "--json", "--progress", "plain"], capture: capture)
+  #expect(status == 1)
+  #expect(capture.output.isEmpty)
+  #expect(capture.error.contains("unavailable"))
+  #expect(!capture.error.contains("9/9 stages resolved"))
+}
+
+@Test func withoutClientRejectsAmbiguousOrUnrelatedOptions() async throws {
+  for arguments in [
+    ["client", "setup"], ["runtime", "start"], ["start", "--without-client"],
+    ["start", "--remote", "other"], ["start", "--incus", "/bin/false"],
+    ["start", "--set-default"], ["start", "--docker"], ["start", "--docker-cli", "/bin/false"],
+  ] {
+    let capture = StartCapture()
+    let code = await MacusCLI.run(
+      arguments: arguments + ["--without-client"], environment: [:], streams: capture.streams)
+    #expect(
+      code == 2 && capture.error.contains("--without-client"), "\(arguments): \(capture.error)")
+  }
+}
+
 @Test func startReportsBothServicesAndTheEndpointWithoutChangingItsContract() async throws {
   let pair = try PairFixture()
   defer { pair.remove() }
