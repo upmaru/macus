@@ -58,6 +58,10 @@ script = fn
   %{method: "GET", path: "/internal/ready"} ->
     {:sync, %{}}
 
+  # The standard Incus client checks for a default project during remote add.
+  %{method: "GET", path: "/1.0/projects", qs: ""} ->
+    {:sync, ["/1.0/projects/default"]}
+
   %{method: "GET", path: "/1.0/instances", qs: qs} when qs != "" ->
     cond do
       # instance_get_full: each record carries its state, snapshots and backups.

@@ -42,4 +42,18 @@ On Apple Silicon macOS 27.2.1 (26B131), Macus `01546f1bc239f6afe0ddba0bacc033ecb
 - A corrupt archive failed before staging. The original executable and resource seal hashes were unchanged and the bundle still verified.
 - The unpacked GPUI application opened a window with an empty temporary state directory and menu disabled. No VM, launch agent or installed runtime was needed.
 
-The helper's startup-time identity lookup, headless formula on macOS 15, installed service lifecycle, VoiceOver, Developer ID signing and notarization remain separate checks.
+The headless formula on macOS 15, installed service lifecycle, VoiceOver, Developer ID signing and notarization remain separate checks.
+
+## Bundled startup fixture
+
+With a trusted local development bundle, the server's test dependencies and the standard Incus CLI, run the following from the checkout.
+
+```sh
+python3 Integration/scripts/cross-component-fixture.py --app "$app" --incus "$(command -v incus)"
+```
+
+The fixture copies the app, changes the outer version and source revision to incompatible values and signs the copy ad hoc. It runs the nested `macus start` with temporary state, a launchctl stand-in and a simulated guest. A successful start must pass the helper's pairing check. The fixture inspects both registered jobs and checks the server's `MACUS_EXPECTED_REVISION` against the release and bundle receipt. No jobs are installed in the user's launchd domain.
+
+On 2026-12-18, Macus `e7891b909b4688971ad9874951459cca413c4f59` with Opsmaru Desktop `8270bde2eeaf69cb04b41a2ba92c5b3934ac31d3` passed on Apple Silicon macOS 27.2.1 with Incus CLI 7.5.1. The helper paired as 0.1.0 despite the outer 99.0.0. The two jobs named `Contents/Helpers/macus` and `Contents/Resources/macus-server/bin/macus`. The server recovered during startup and the simulated disks stayed unchanged.
+
+[Swift tests](../../Tests/MacusTests/ServiceIdentityTests.swift) exercise both installation directions with the same state and build. They present the other installation's runtime and server jobs separately and verify that each conflict prevents activation.

@@ -175,6 +175,52 @@ import Testing
   #expect(pair.launch.kickstarted.isEmpty)
 }
 
+@Test func bundledStartRegistersItsOwnPair() async throws {
+  let pair = try PairFixture(layout: .bundle)
+  defer { pair.remove() }
+  let capture = StartCapture()
+  try #require(await pair.start(capture: capture) == 0, "\(capture.error)")
+  let jobs = pair.launch.bootstrapped
+  try #require(jobs.count == 2)
+  let runtime = try plistObject(jobs[0])
+  let server = try plistObject(jobs[1])
+  #expect(runtime["Label"] as? String == pair.runtimeLabel)
+  #expect(
+    runtime["ProgramArguments"] as? [String] == [
+      pair.executable, "serve", "--state-dir", pair.state.path,
+    ])
+  #expect(server["Label"] as? String == pair.serverLabel)
+  #expect(server["ProgramArguments"] as? [String] == [pair.launcher, "start"])
+  let environment = try #require(server["EnvironmentVariables"] as? [String: String])
+  #expect(environment["MACUS_EXPECTED_REVISION"] == pair.build.revision)
+  #expect(environment["MACUS_STATE_DIR"] == pair.state.path)
+}
+
+@Test func bundleAndHomebrewRejectEachOthersJobsBeforeActivation() async throws {
+  // Exercise each label independently. An earlier server conflict must not mask
+  // a missing runtime check. Both installations have the same build and state.
+  for server in [false, true] {
+    let bundle = try PairFixture(layout: .bundle)
+    defer { bundle.remove() }
+    let brew = try PairFixture(state: bundle.state, layout: .homebrew)
+    defer { brew.remove() }
+    try #require(brew.executable.hasSuffix("/opt/macus/bin/macus"))
+    for (caller, owner) in [(bundle, brew), (brew, bundle)] {
+      let job = server ? owner.serverJob(loaded: false) : owner.runtimeJob(loaded: false)
+      caller.launch.register(job)
+      let capture = StartCapture()
+      #expect(await caller.start(capture: capture) == 1)
+      #expect(
+        capture.error.contains("conflict") && capture.error.contains(job.label), "\(capture.error)")
+      #expect(caller.launch.bootstrapped.isEmpty)
+      #expect(caller.launch.kickstarted.isEmpty)
+      #expect(!caller.launch.runtimeOpened)
+      let jobs = caller.state.appendingPathComponent("launchd")
+      #expect(!FileManager.default.fileExists(atPath: jobs.path))
+    }
+  }
+}
+
 @Test func stoppedServerJobAloneIsKickstartedBesideAForegroundDaemon() async throws {
   let pair = try PairFixture()
   defer { pair.remove() }
@@ -235,7 +281,7 @@ import Testing
   for damage in ["launcher", "erts"] {
     let pair = try PairFixture()
     defer { pair.remove() }
-    let release = pair.prefix.appendingPathComponent("libexec/macus")
+    let release = pair.release
     switch damage {
     case "launcher":
       try FileManager.default.removeItem(at: release.appendingPathComponent("bin/macus"))
@@ -460,12 +506,12 @@ import Testing
 
 // MARK: - Fixtures
 
-/// An existing isolated runtime, an installed fake package (`<prefix>/bin/macus` and its release
-/// under `libexec/macus`), and a launchd stand-in that serves each job when it is started.
+/// An isolated runtime, a fake installation and a launchd stand-in that serves each started job.
 final class PairFixture: @unchecked Sendable {
   let tools: StartTools
   let state: URL
-  let prefix: URL
+  enum Layout { case prefix, bundle, homebrew }
+  let release: URL
   let agents: URL
   let executable: String
   let launcher: String
@@ -474,13 +520,12 @@ final class PairFixture: @unchecked Sendable {
   let probe = FakeServerProbe(serving: false, publishes: true)
   let launch: PairLaunch
   var build = BuildIdentity(version: "0.1.0", revision: String(repeating: "ab", count: 20))
-  var release: URL { prefix.appendingPathComponent("libexec/macus") }
 
   let downloader = RecordingDownloader()
 
   /// `existing: false` leaves the state without a runtime, so start would acquire an appliance.
   /// `state` uses a state another fixture prepared, as it is.
-  init(existing: Bool = true, state given: URL? = nil) throws {
+  init(existing: Bool = true, state given: URL? = nil, layout: Layout = .prefix) throws {
     tools = try StartTools()
     state = given ?? URL(fileURLWithPath: "/tmp/macus-pair-\(UUID().uuidString.prefix(8))")
     try FileManager.default.createDirectory(
@@ -494,9 +539,24 @@ final class PairFixture: @unchecked Sendable {
       try Data(#"{"appliance_manifest_path":"/tmp/manifest.json"}"#.utf8).write(
         to: state.appendingPathComponent("config.json"))
     }
-    prefix = tools.root.appendingPathComponent("prefix")
-    executable = try makeExecutable(prefix.appendingPathComponent("bin/macus")).path
-    let release = prefix.appendingPathComponent("libexec/macus")
+    if layout == .bundle {
+      let contents = tools.root.appendingPathComponent("Test Macus.app/Contents")
+      executable = try makeExecutable(contents.appendingPathComponent("Helpers/macus")).path
+      release = contents.appendingPathComponent("Resources/macus-server")
+    } else {
+      let prefix = tools.root.appendingPathComponent(
+        layout == .homebrew ? "Cellar/macus/0.1.0" : "prefix")
+      let binary = try makeExecutable(prefix.appendingPathComponent("bin/macus"))
+      if layout == .homebrew {
+        let opt = tools.root.appendingPathComponent("opt")
+        try FileManager.default.createDirectory(at: opt, withIntermediateDirectories: true)
+        try FileManager.default.createSymbolicLink(
+          at: opt.appendingPathComponent("macus"), withDestinationURL: prefix)
+      }
+      executable = ServiceExecutable.stablePath(for: binary.path)
+      let stable = layout == .homebrew ? tools.root.appendingPathComponent("opt/macus") : prefix
+      release = stable.appendingPathComponent("libexec/macus")
+    }
     launcher = try makeExecutable(release.appendingPathComponent("bin/macus")).path
     try FileManager.default.createDirectory(
       at: release.appendingPathComponent("releases/0.1.0"), withIntermediateDirectories: true)
