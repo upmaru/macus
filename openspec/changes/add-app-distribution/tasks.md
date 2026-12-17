@@ -9,6 +9,8 @@ Check tasks only after implementation and their specified verification pass. Har
 - [ ] 1.3 After 1.4, assemble a minimal `Macus.app` with the pinned GPUI executable and resources, `Contents/Helpers/macus` and the real server release under `Contents/Helpers/macus-server`. Sign each Mach-O with Developer ID, hardened runtime and timestamp. Notarize and staple the DMG. On a clean account at the declared GUI minimum, verify Gatekeeper acceptance, desktop launch, bundled `macus capabilities` and server boot. Record the minimum entitlements for `beam.smp`, including whether it needs `com.apple.security.cs.allow-jit`. If the release cannot seal under `Helpers`, test `Contents/Resources/macus-server` per decision 2.
 - [ ] 1.4 Implement the desktop pin and compatibility checks before 1.3. Test corrupted archives, wrong target, missing assets, unsupported minimum OS and incompatible gateway or helper versions. Verify refusal preserves the old pair. Test the headless formula separately on macOS 15.
 
+[Development assembly evidence](../../../Packaging/app/README.md#assembly-evidence--2026-12-17) covers the pinned GPUI client and paired runtime with ad-hoc signing. The signing proof and macOS 15 formula check remain open.
+
 ## 2. Bundle layout in the runtime
 
 - [x] 2.1 Teach `ServerRelease.launcher` and `ServiceExecutable.stablePath` the bundle layout (`<app>/Contents/Helpers/macus` → `<app>/Contents/Resources/macus-server/bin/macus` under the decision 2 fallback; the bundle path is its own stable path). Verify every existing layout resolves unchanged and an executable merely named `Helpers/macus` outside an `.app` is not treated as a bundle.

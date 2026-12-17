@@ -32,3 +32,14 @@ The first check compares the receipt in `Contents/Resources/pair.json` with the 
 The client lives at `Contents/MacOS/Macus`. Only `Contents/Helpers/macus` carries the virtualization entitlement. The server uses the [Resources fallback](../../openspec/changes/add-app-distribution/design.md) because signing the versioned Elixir library directories as nested code under Helpers failed. Verify the existing signatures inside the release before sealing the app so NIF digests stay intact.
 
 For an offline window, run `"$app/Contents/MacOS/Macus" --no-menu --state-dir "$(mktemp -d)"`. Quit the window when finished. Leave installation, service activation, hardware testing and public distribution to their separate checks.
+
+## Assembly evidence · 2026-12-17
+
+On Apple Silicon macOS 27.2.1 (26B131), Macus `01546f1bc239f6afe0ddba0bacc033ecbfed67f8` assembled helper and server 0.1.0 with Opsmaru Desktop `8270bde2eeaf69cb04b41a2ba92c5b3934ac31d3` from the [merged native build](https://github.com/upmaru/opsmaru-desktop/actions/runs/50063775742). The archive and external manifest matched the [reviewed hashes](desktop.json). This covers the Apple Silicon portion of [desktop candidate assembly](https://github.com/upmaru/opsmaru-desktop/blob/8270bde2eeaf69cb04b41a2ba92c5b3934ac31d3/openspec/changes/add-shared-desktop/tasks.md#L29).
+
+- The Helpers layout failed ad-hoc signing at a versioned Elixir library directory. With the Resources fallback, all 24 server Mach-O signatures verified. Deep strict verification passed before and after a ZIP round trip.
+- The nested helper reported host capabilities and its embedded identity matched the release and receipt. The bundled launcher evaluated OTP 27. The isolated release smoke passed with one listener and a clean server-only shutdown.
+- A corrupt archive failed before staging. The original executable and resource seal hashes were unchanged and the bundle still verified.
+- The unpacked GPUI application opened a window with an empty temporary state directory and menu disabled. No VM, launch agent or installed runtime was needed.
+
+The helper's startup-time identity lookup, headless formula on macOS 15, installed service lifecycle, VoiceOver, Developer ID signing and notarization remain separate checks.
