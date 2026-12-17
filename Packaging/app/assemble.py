@@ -40,7 +40,8 @@ def verify_desktop(archive, manifest, pin):
     require(re.fullmatch("[0-9a-f]{40}", info["revision"]), "invalid desktop revision")
     require(info["target"] == TARGET, "expected an Apple Silicon desktop")
     require(info["minimum_platform"] == "macOS 15.0", "unsupported desktop minimum OS")
-    require(json.dumps(info["protocols"], sort_keys=True) == '{"macus-live": {"max": 1, "min": 1}}'
+    require(info["protocols"] == {"macus-live": {"min": 1, "max": 1}}
+            and all(type(v) is int for v in info["protocols"]["macus-live"].values())
             and pin["protocol"] == "macus-live-v1", "incompatible gateway protocol")
 
     # Never extract paths from an archive. Consume only the expected regular file.
@@ -58,7 +59,8 @@ def verify_desktop(archive, manifest, pin):
     require(isinstance(resources, dict) and set(resources) == ICONS, "missing or unexpected desktop assets")
     for name, resource in resources.items():
         start, size = resource["offset"], resource["size"]
-        require(type(start) is int and type(size) is int and 0 <= start < start + size <= len(binary) and name.encode() in binary
+        require(type(start) is int and type(size) is int
+                and 0 <= start < start + size <= len(binary) and name.encode() in binary
                 and digest(binary[start:start + size]) == resource["sha256"],
                 f"invalid embedded asset {name}")
     return binary
@@ -102,7 +104,7 @@ def assemble(desktop, destination, cassette=None):
         prefix = stage / "prefix"
         command = ["sh", "Packaging/install-local.sh", "--prefix", prefix]
         if cassette:
-            command.extend(["--cassette", cassette.resolve()])
+            command.extend(["--cassette", cassette.absolute()])
         # The existing installer validates cassette provenance, helper entitlement,
         # embedded identity, ERTS and release pins in this private prefix.
         subprocess.run(command, cwd=ROOT, check=True)
@@ -131,6 +133,9 @@ def assemble(desktop, destination, cassette=None):
         (contents / "Resources/pair.json").write_text(json.dumps(receipt, indent=2) + "\n")
         subprocess.run(["codesign", "--force", "--sign", "-", bundle], check=True)
         subprocess.run(["codesign", "--verify", "--deep", "--strict", bundle], check=True)
+        require(subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip() == revision
+                and not subprocess.check_output(["git", "status", "--porcelain", "--untracked-files=no"], cwd=ROOT),
+                "Macus checkout changed during assembly")
         require(not os.path.lexists(destination), "destination appeared during assembly")
         bundle.rename(destination)
 

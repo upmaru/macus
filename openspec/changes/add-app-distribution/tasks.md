@@ -1,6 +1,6 @@
 # Tasks
 
-Planning only. All tasks remain unchecked until implementation and their specified verification pass. Hardware acceptance is opt-in, uses only isolated state directories and is recorded apart from build, signing and notarization success. Nothing is published without the owner's authorization.
+Check tasks only after implementation and their specified verification pass. Hardware acceptance is opt-in, uses only isolated state directories and is recorded apart from build, signing and notarization success. Nothing is published without the owner's authorization.
 
 ## 1. Rules, dependencies and a signing proof
 
@@ -11,7 +11,7 @@ Planning only. All tasks remain unchecked until implementation and their specifi
 
 ## 2. Bundle layout in the runtime
 
-- [ ] 2.1 Teach `ServerRelease.launcher` and `ServiceExecutable.stablePath` the bundle layout (`<app>/Contents/Helpers/macus` → `<app>/Contents/Helpers/macus-server/bin/macus`; the bundle path is its own stable path). Verify every existing layout resolves unchanged and an executable merely named `Helpers/macus` outside an `.app` is not treated as a bundle.
+- [x] 2.1 Teach `ServerRelease.launcher` and `ServiceExecutable.stablePath` the bundle layout (`<app>/Contents/Helpers/macus` → `<app>/Contents/Resources/macus-server/bin/macus` under the decision 2 fallback; the bundle path is its own stable path). Verify every existing layout resolves unchanged and an executable merely named `Helpers/macus` outside an `.app` is not treated as a bundle.
 - [ ] 2.2 Prove `BuildIdentity` reads the nested executable's own embedded identity, not the enclosing application's `Info.plist`, or change it to read the embedded section directly. Verify with a test bundle whose app `Info.plist` carries a different version.
 - [ ] 2.3 Verify `macus start` from a bundled executable registers both jobs naming the bundle paths and the paired revision, and that the existing executable-conflict checks treat a Homebrew executable and a bundled one as different installations in both directions.
 

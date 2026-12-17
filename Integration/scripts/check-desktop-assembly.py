@@ -41,9 +41,12 @@ def verify(app, work):
     subprocess.run([server / "bin/macus", "eval", "IO.puts(:erlang.system_info(:otp_release))"],
                    cwd=work, env=env, check=True)
 
-    # A failed upgrade is built beside the active pair. Never uninstall the old one.
-    signature = contents / "_CodeSignature/CodeResources"
-    before = hashlib.sha256(signature.read_bytes()).digest()
+    # Check the sealed resources and main executable across a rejected upgrade.
+    def fingerprint():
+        return [hashlib.sha256((contents / path).read_bytes()).digest()
+                for path in ("_CodeSignature/CodeResources", "MacOS/Macus")]
+
+    before = fingerprint()
     stem = f"opsmaru-desktop-{pin['version']}-{pin['target']}"
     (work / (stem + ".tar")).write_bytes(b"corrupt")
     (work / (stem + ".json")).write_bytes(b"{}")
@@ -53,7 +56,7 @@ def verify(app, work):
     check(attempt.returncode and b"archive digest mismatch" in attempt.stderr,
           "unexpected result for corrupted candidate")
     check(not os.path.lexists(next_app), "failed candidate left an app")
-    check(before == hashlib.sha256(signature.read_bytes()).digest(), "prior seal changed")
+    check(before == fingerprint(), "prior pair changed")
     subprocess.run(seal, check=True)
     print("Verified desktop", pin["revision"], "with Macus", release["revision"])
 
