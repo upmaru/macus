@@ -1,0 +1,9 @@
+{
+  "version": "0.1.0",
+  "revision": "8270bde2eeaf69cb04b41a2ba92c5b3934ac31d3",
+  "target": "aarch64-apple-darwin",
+  "protocol": "macus-live-v1",
+  "sha256": "76185bb783f9ac9d4ecf68bf16623d33761c3c28abe8f77e28530bb016b7fb2d",
+  "manifest_sha256": "6a9801e7ab535495f306dab79e6f37e3f307d599d8dc2d8708776c56562d11d0",
+  "helper_version": "0.1.0"
+}

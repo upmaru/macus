@@ -1,5 +1,7 @@
 # Per-user packaging
 
+For a separate, ad-hoc GPUI development bundle, see [Macus.app assembly and verification](app/README.md).
+
 One Macus installation supplies the `macus` executable and the paired bundled-ERTS Macus server release. From a checkout with Swift installed:
 
 ```sh

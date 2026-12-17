@@ -71,8 +71,17 @@ enum ServiceExecutable {
 /// launcher from the stable Swift path keeps both jobs on the same Homebrew opt link.
 enum ServerRelease {
   static func launcher(forServiceExecutable executable: String) -> String {
-    URL(fileURLWithPath: executable).deletingLastPathComponent().deletingLastPathComponent()
-      .appendingPathComponent("libexec/macus/bin/macus").path
+    let binary = URL(fileURLWithPath: executable)
+    let directory = binary.deletingLastPathComponent()
+    let prefix = directory.deletingLastPathComponent()
+    if binary.lastPathComponent == "macus", directory.lastPathComponent == "Helpers",
+      prefix.lastPathComponent == "Contents",
+      prefix.deletingLastPathComponent().pathExtension == "app"
+    {
+      // The Elixir release contains data directories that cannot seal as nested code.
+      return prefix.appendingPathComponent("Resources/macus-server/bin/macus").path
+    }
+    return prefix.appendingPathComponent("libexec/macus/bin/macus").path
   }
 
   /// The launcher and the ERTS it runs must both live inside the installed release, so the job
