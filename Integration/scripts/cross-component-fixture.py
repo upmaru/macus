@@ -1,12 +1,13 @@
 #!/usr/bin/env python3
 """Run the installed Swift and server processes with the standard Incus CLI against a fixture guest.
 
-Usage: cross-component-fixture.py (--prefix ABSOLUTE_PATH | --cassette ABSOLUTE_PATH)
+Usage: cross-component-fixture.py (--prefix PATH | --cassette PATH | --app PATH)
                                   --incus ABSOLUTE_PATH [--report PATH] [--keep]
                                   [--incus-socket ABSOLUTE_PATH [--exec-instance NAME]]
 
 Task 10.2. `--prefix` names a prefix that Packaging/install-local.sh installed; with
-`--cassette` the script installs into its own temporary prefix first. Everything else lives
+`--cassette` the script installs into its own temporary prefix first. `--app` tests a private
+copy of a trusted local Macus.app with an intentionally different outer identity. Everything else lives
 in one new owner-private directory beneath /private/tmp:
 
   * the installed `macus serve` runs with MACUS_FIXTURE_GUEST_DIR. Its guest's vsock ports
@@ -248,13 +249,41 @@ class FixtureGuest:
             listener.close()
 
 
+def bundled_helper(source, root):
+    """Challenge the packaged helper's identity lookup without modifying the input app."""
+    check(source.suffix == ".app" and source.is_dir() and not source.is_symlink(),
+          "expected a local application directory")
+    app = root / "Fixture Macus.app"
+    subprocess.run(["ditto", source, app], check=True)
+    subprocess.run(["codesign", "--verify", "--deep", "--strict", app], check=True)
+    contents = app / "Contents"
+    resources = contents / "Resources"
+    pair = json.loads((resources / "pair.json").read_bytes())["macus"]
+    release = json.loads((resources / "macus-server/macus-build.json").read_bytes())
+    check(all(pair[key] == release[key] for key in ("revision", "version")),
+          "bundle receipt does not match the server release")
+
+    # Use valid but incompatible values. Reading Bundle.main from the outer app
+    # would now fail the real start command's release pairing preflight.
+    plist = contents / "Info.plist"
+    check(not contents.is_symlink() and not plist.is_symlink() and plist.is_file(), "expected a regular app plist")
+    info = plistlib.loads(plist.read_bytes())
+    version = "99.0.0" if pair["version"] != "99.0.0" else "98.0.0"
+    revision = "a" * 40 if pair["revision"] != "a" * 40 else "b" * 40
+    info.update(CFBundleShortVersionString=version, MacusVersion=version, MacusSourceRevision=revision)
+    plist.write_bytes(plistlib.dumps(info))
+    subprocess.run(["codesign", "--force", "--sign", "-", app], check=True)
+    subprocess.run(["codesign", "--verify", "--deep", "--strict", app], check=True)
+    return contents / "Helpers/macus", pair
+
+
 class Harness:
-    def __init__(self, root, prefix, incus, incus_socket=None, exec_instance=None):
+    def __init__(self, root, macus, incus, incus_socket=None, exec_instance=None, pair=None):
         self.root = root
         self.incus_socket = incus_socket
         self.exec_instance = exec_instance
-        self.prefix = prefix
-        self.macus = prefix / "bin" / "macus"
+        self.macus = macus
+        self.pair = pair
         self.incus = incus
         self.state = root / "state"
         self.home = root / "home"
@@ -459,6 +488,22 @@ class Harness:
             ["bootstrap", "gui/%d" % uid, self.job(labels["server"])["path"]],
         ]
         check(self.calls() == expected_first, "macus gave launchctl %s" % self.calls())
+        if self.pair:
+            runtime = runtime_job["plist"]
+            server = self.job(labels["server"])["plist"]
+            launcher = self.macus.parents[1] / "Resources/macus-server/bin/macus"
+            arguments = runtime["ProgramArguments"]
+            # Foundation can spell /private/tmp as /tmp in a standardized state URL.
+            check(len(arguments) == 4 and arguments[:3] == [str(self.macus), "serve", "--state-dir"]
+                  and self.state.samefile(arguments[3]),
+                  "runtime job does not name the bundled helper and fixture state")
+            check(server["ProgramArguments"] == [str(launcher), "start"],
+                  "server job does not name the bundled release")
+            check(self.state.samefile(server["EnvironmentVariables"]["MACUS_STATE_DIR"]),
+                  "server job does not name the fixture state")
+            check(server["EnvironmentVariables"]["MACUS_EXPECTED_REVISION"] == self.pair["revision"],
+                  "server job does not pin the bundled helper revision")
+            checks["bundled_start"] = {"outer_identity_ignored": True, "macus": self.pair}
         checks["lost_server_during_boot"] = {
             "recovered": True, "boot_resent": False, "runtime_launches": 1, "server_launches": 2,
             "launchctl": self.calls(),
@@ -678,6 +723,7 @@ class Harness:
 def main():
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     source = parser.add_mutually_exclusive_group(required=True)
+    source.add_argument("--app", type=Path, help="trusted local Macus.app development bundle")
     source.add_argument("--prefix", type=Path)
     source.add_argument("--cassette", type=Path)
     parser.add_argument("--incus", type=Path, required=True)
@@ -688,19 +734,23 @@ def main():
     arguments = parser.parse_args()
     if arguments.exec_instance and not arguments.incus_socket:
         parser.error("--exec-instance needs --incus-socket")
-    for value in (arguments.prefix, arguments.cassette, arguments.incus, arguments.incus_socket):
+    for value in (arguments.app, arguments.prefix, arguments.cassette, arguments.incus, arguments.incus_socket):
         if value is not None and not value.is_absolute():
             parser.error("paths must be absolute: %s" % value)
     root = Path(tempfile.mkdtemp(prefix="macus-x-", dir="/private/tmp"))
     harness = None
     try:
-        prefix = arguments.prefix
-        if prefix is None:
-            prefix = root / "prefix"
-            subprocess.run(["sh", str(REPOSITORY / "Packaging" / "install-local.sh"), "--prefix",
-                            str(prefix), "--cassette", str(arguments.cassette)], check=True)
-        harness = Harness(root, prefix, arguments.incus, arguments.incus_socket,
-                          arguments.exec_instance)
+        pair = None
+        if arguments.app:
+            macus, pair = bundled_helper(arguments.app, root)
+        else:
+            prefix = arguments.prefix or root / "prefix"
+            if arguments.cassette:
+                subprocess.run(["sh", str(REPOSITORY / "Packaging" / "install-local.sh"), "--prefix",
+                                str(prefix), "--cassette", str(arguments.cassette)], check=True)
+            macus = prefix / "bin/macus"
+        harness = Harness(root, macus, arguments.incus, arguments.incus_socket,
+                          arguments.exec_instance, pair)
         harness.run(free_port())
     except (Failure, subprocess.SubprocessError, OSError, KeyError, ValueError) as failure:
         if harness:

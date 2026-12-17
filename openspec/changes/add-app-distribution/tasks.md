@@ -14,8 +14,8 @@ Check tasks only after implementation and their specified verification pass. Har
 ## 2. Bundle layout in the runtime
 
 - [x] 2.1 Teach `ServerRelease.launcher` and `ServiceExecutable.stablePath` the bundle layout (`<app>/Contents/Helpers/macus` → `<app>/Contents/Resources/macus-server/bin/macus` under the decision 2 fallback; the bundle path is its own stable path). Verify every existing layout resolves unchanged and an executable merely named `Helpers/macus` outside an `.app` is not treated as a bundle.
-- [ ] 2.2 Prove `BuildIdentity` reads the nested executable's own embedded identity, not the enclosing application's `Info.plist`, or change it to read the embedded section directly. Verify with a test bundle whose app `Info.plist` carries a different version.
-- [ ] 2.3 Verify `macus start` from a bundled executable registers both jobs naming the bundle paths and the paired revision, and that the existing executable-conflict checks treat a Homebrew executable and a bundled one as different installations in both directions.
+- [x] 2.2 Prove `BuildIdentity` reads the nested executable's own embedded identity, not the enclosing application's `Info.plist`, or change it to read the embedded section directly. Verify with a test bundle whose app `Info.plist` carries a different version.
+- [x] 2.3 Verify `macus start` from a bundled executable registers both jobs naming the bundle paths and the paired revision, and that the existing executable-conflict checks treat a Homebrew executable and a bundled one as different installations in both directions.
 
 ## 3. Command line changes
 
