@@ -47,3 +47,21 @@ import Testing
   #expect(ServiceExecutable.stablePath(for: "/usr/bin/true") == "/usr/bin/true")
   #expect(!ServiceExecutable.matches(reported: "/usr/bin/true", expected: alias.path))
 }
+
+@Test func appHelperUsesOnlyItsBundledRelease() {
+  let app = "/Applications/Test Macus.app/Contents"
+  let helper = app + "/Helpers/macus"
+  #expect(ServiceExecutable.stablePath(for: helper) == helper)
+  #expect(
+    ServerRelease.launcher(forServiceExecutable: helper)
+      == app + "/Resources/macus-server/bin/macus")
+  for path in [
+    "/tmp/Contents/Helpers/macus", "/tmp/Macus.app/Other/Helpers/macus",
+    "/tmp/Macus.app/Contents/Helpers/another", "/tmp/Macus.app/Contents/bin/macus",
+  ] {
+    let prefix = URL(fileURLWithPath: path).deletingLastPathComponent().deletingLastPathComponent()
+    #expect(
+      ServerRelease.launcher(forServiceExecutable: path) == prefix.path + "/libexec/macus/bin/macus"
+    )
+  }
+}
