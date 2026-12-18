@@ -126,6 +126,9 @@ public enum MacusCLI {
     Usage: macus [--state-dir ABSOLUTE_PATH] [--json] [--timeout SECONDS] <command>
 
     Startup:
+      services remove [--stale]
+        Stop the runtime and remove this installation’s jobs, keeping data and credentials.
+        Use --stale only for a moved app whose registered executables are missing.
       start [--remote NAME] [--set-default] [--incus ABSOLUTE_PATH] [--progress auto|plain|none]
         Prepare the appliance, wait for readiness and connect the Incus client.
       start --without-client [--progress auto|plain|none]
@@ -280,6 +283,7 @@ private enum Command {
   case runtimeStatus
   case runtimeStart
   case runtimeStop(force: Bool)
+  case servicesRemove(stale: Bool)
   case runtimeRestart
   case runtimeUpgrade(RuntimeUpgradeAction, progress: ProgressSelection)
   case runtimeBackups
@@ -351,7 +355,7 @@ private func validComposeName(_ name: String, maxBytes: Int) -> Bool {
 
 private func defaultTimeout(_ command: Command) -> Int {
   switch command {
-  case .runtimeStart, .runtimeStop, .runtimeRestart, .clientSetup, .dockerSetup,
+  case .runtimeStart, .runtimeStop, .runtimeRestart, .servicesRemove, .clientSetup, .dockerSetup,
     .runtimeBackupsPrune, .dockerComposeEnroll:
     MacusCLI.lifecycleTimeout
   case .runtimeUpgrade(.upgrade(dryRun: false), _), .start: MacusCLI.startTimeout
@@ -378,6 +382,7 @@ private func parse(_ arguments: [String]) throws -> Invocation {
   var setDefault = false
   var remote: String?
   var incusOverride: String?
+  var stale = false
   var withoutClient = false
   var startDocker = false
   var docker = DockerOptions()
@@ -442,6 +447,9 @@ private func parse(_ arguments: [String]) throws -> Invocation {
     case "--confirm":
       guard !confirm else { throw UsageError(message: "Duplicate --confirm") }
       confirm = true
+    case "--stale":
+      guard !stale else { throw UsageError(message: "Duplicate --stale") }
+      stale = true
     case "--without-client":
       guard !withoutClient else { throw UsageError(message: "Duplicate --without-client") }
       withoutClient = true
@@ -590,6 +598,8 @@ private func parse(_ arguments: [String]) throws -> Invocation {
     command = .capabilities
   } else if positionals == ["runtime", "status"] {
     command = .runtimeStatus
+  } else if positionals == ["services", "remove"] {
+    command = .servicesRemove(stale: stale)
   } else if positionals == ["runtime", "start"] {
     command = .runtimeStart
   } else if positionals == ["runtime", "stop"] {
@@ -728,6 +738,9 @@ private func parse(_ arguments: [String]) throws -> Invocation {
   } else if confirm {
     throw UsageError(message: "--confirm is only valid with runtime backups prune")
   }
+  if stale, positionals != ["services", "remove"] {
+    throw UsageError(message: "--stale is only valid with services remove")
+  }
   if withoutClient {
     guard case .start = command else {
       throw UsageError(message: "--without-client is only valid with start")
@@ -860,6 +873,25 @@ private func execute(
       streams.writeOutput(try jsonText(jsonObject(response.body)))
     } else {
       presentation.runtime(try jsonObject(response.body), directory: directory)
+    }
+  case .servicesRemove(let stale):
+    let launchctl = try FixtureSeam.path(
+      FixtureSeam.launchctlVariable, environment: environment, stateDirectory: directory,
+      kind: .executable)
+    let dependencies = startupDependencies(
+      environment: environment, transport: transport, gateway: gateway, runner: runner,
+      overrides: overrides, launchctl: launchctl, downloader: nil, catalog: nil,
+      sink: CollectingProgressSink())
+    let removed = try await ServiceRemoval(
+      directory: directory, dependencies: dependencies, stale: stale,
+      budget: StartupBudget(seconds: timeout, now: dependencies.now())
+    ).run()
+    if json {
+      streams.writeOutput(try jsonText(["removed": removed, "state_directory": directory.path]))
+    } else {
+      streams.writeOutput(
+        removed ? "Removed Macus services. Runtime data kept.\n" : "No Macus services registered.\n"
+      )
     }
   case .runtimeStop(let force):
     // The public API asks for an explicit confirmation of a forced stop.

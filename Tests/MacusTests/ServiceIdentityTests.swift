@@ -660,6 +660,18 @@ final class PairLaunch: LaunchControl, @unchecked Sendable {
   private var bootstraps: [URL] = []
   private var kickstarts: [String] = []
   private var prints: [String] = []
+  private var unloaded: [String] = []
+  private var refused: String?
+  func refuseBootout(_ label: String?) { lock.withLock { refused = label } }
+  var bootedOut: [String] { lock.withLock { unloaded } }
+
+  func bootout(label: String, timeout: Int) async throws {
+    try lock.withLock {
+      guard label != refused else { throw RuntimeError(.io, "Bootout failed") }
+      guard jobs.removeValue(forKey: label) != nil else { throw RuntimeError(.io, "No such job") }
+      unloaded.append(label)
+    }
+  }
   private var runtime: ScriptedSocket?
   let state: URL
   let probe: FakeServerProbe

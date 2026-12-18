@@ -225,7 +225,7 @@ public actor RuntimeService {
       defer { mutationActive = false }
       return try await stopLocked(force: true)
     }
-    try beginMutation()
+    try beginMutation(stopping: true)
     defer { mutationActive = false }
     return try await stopLocked(force: force)
   }
@@ -885,7 +885,9 @@ public actor RuntimeService {
     )
   }
 
-  private func beginMutation() throws {
+  private func beginMutation(stopping: Bool = false) throws {
+    // Removal and SIGTERM both need a graceful stop while new work is excluded.
+    if !stopping { try ServiceRemovalLock.checkMutation(directory: store.paths.directory) }
     if let recoveryError { throw RuntimeError(.conflict, recoveryError) }
     guard !mutationActive else {
       throw RuntimeError(.conflict, "A runtime mutation is already in progress")
