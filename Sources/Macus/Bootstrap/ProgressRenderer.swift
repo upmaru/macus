@@ -49,7 +49,7 @@ struct ProgressOperation: Sendable, Equatable {
 struct ProgressLedger: Sendable {
   private(set) var stages: [StartupStage: StartupStageState] = [:]
   private var operationID: String?
-  private var confirmedReady = false
+  private(set) var confirmedReady = false
   var operation: ProgressOperation
 
   init(operation: ProgressOperation = .startup) { self.operation = operation }
@@ -71,7 +71,10 @@ struct ProgressLedger: Sendable {
     stages[event.stage] = event.state
     return true
   }
-  mutating func confirm(ready: Bool, connected: Bool) { confirmedReady = ready && connected }
+  mutating func confirm(ready: Bool, connected: Bool) {
+    let runtimeOnly = stages[.readiness] == .complete && stages[.clientSetup] == .skipped
+    confirmedReady = ready && (connected || runtimeOnly)
+  }
   var count: String { "\(resolvedStages)/\(operation.stages) stages" }
   var bar: String {
     let resolved = min(resolvedStages, operation.stages)
@@ -108,6 +111,7 @@ extension StartupStage {
     case .preparation: "Skipped preparation (using existing appliance)"
     case .runtimeCreation: "Skipped creation (using existing runtime)"
     case .provisioning: "Skipped provisioning (Linux already ready)"
+    case .clientSetup: "Skipped client setup"
     case .runtimeStop: "Skipped stop (runtime was not running)"
     default: label + " (skipped)"
     }

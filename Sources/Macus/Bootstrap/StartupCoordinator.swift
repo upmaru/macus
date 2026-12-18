@@ -121,16 +121,20 @@ private final class StartContext: @unchecked Sendable {
       if kind == .absent { try await createRuntime(paths, manifest: try publishedManifest(paths)) }
       let (capabilities, upgradeAvailable) = try await bootAndWait(paths)
       let client = try await configureClient(paths)
-      emit(.clientSetup, .complete)
+      emit(.clientSetup, client == nil ? .skipped : .complete)
       return StartupResult(
-        ready: true, connected: true, stateDirectory: paths.directory.path, remote: request.remote,
-        incus: client.executable, installed: client.installed,
+        ready: true, connected: client != nil, stateDirectory: paths.directory.path,
+        remote: client == nil ? nil : request.remote,
+        incus: client?.executable, installed: client?.installed ?? false,
         serviceOwnership: ownership.ownership, serviceLabel: ownership.label,
         serverOwnership: serverOwnership,
         serverLabel: serverOwnership == "launchd" ? serverLabel : nil,
         serverEndpoint: endpoint?.url.absoluteString, serverFingerprint: endpoint?.fingerprint,
         serverControl: localCredentialReady, capabilities: capabilities,
-        nextCommands: client.commands, pathGuidance: client.guidance,
+        nextCommands: client?.commands ?? [
+          MacusCLI.command(stateDirectory: paths.directory, ["client", "setup"])
+        ],
+        pathGuidance: client?.guidance,
         observedState: "ready", upgradeAvailable: upgradeAvailable)
     } catch is CancellationError {
       throw StartupInterrupted(message: await interruptedMessage())
@@ -210,6 +214,10 @@ private final class StartContext: @unchecked Sendable {
         .unavailable,
         "The macus executable is missing the virtualization entitlement. Install the entitled binary before macus start."
       )
+    }
+    if request.withoutClient {
+      emit(.preflight, .complete)
+      return
     }
     let client = IncusClientService(
       runner: dependencies.runner,
@@ -530,8 +538,8 @@ private final class StartContext: @unchecked Sendable {
 
   private func configureClient(_ paths: RuntimePaths) async throws -> (
     executable: String, installed: Bool, commands: [String], guidance: String?
-  ) {
-    emit(.clientSetup, .active)
+  )? {
+    if !request.withoutClient { emit(.clientSetup, .active) }
     let status = try await statusObject(paths)
     guard jsonString(status["state"]) == "ready" else {
       throw RuntimeError(
@@ -539,6 +547,7 @@ private final class StartContext: @unchecked Sendable {
         "Runtime is not ready. Client setup was not started and runtime data was preserved."
       )
     }
+    if request.withoutClient { return nil }
     let service = IncusClientService(
       runner: dependencies.runner,
       streams: MacusStreams(

@@ -293,6 +293,11 @@ final class BootScript: @unchecked Sendable {
   let enabled = StartCapture()
   #expect(await pair.run(arguments, capture: enabled) == 1)
   #expect(enabled.error.contains("engine fixture"), "\(enabled.error)")
+  // Runtime-only startup must not repeat Docker setup or clear its saved preference.
+  let original = try Data(contentsOf: record)
+  let skipped = StartCapture()
+  #expect(await pair.run(["start", "--without-client"], capture: skipped) == 0, "\(skipped.error)")
+  #expect(try Data(contentsOf: record) == original)
   #expect(pair.probe.requests.filter { $0.path == "/docker/engine" }.count == 1)
 }
 

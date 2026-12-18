@@ -216,16 +216,20 @@ struct HumanPresentation {
     next([shellCommand([result.onPath ? "incus" : result.executable, "list", result.remote + ":"])])
   }
   func startup(_ result: StartupResult) {
-    heading(result.ready && result.connected ? "Macus is ready" : "Macus needs attention")
+    heading(result.ready ? "Macus is ready" : "Macus needs attention")
     heading("\nRuntime")
     field("Status", result.observedState?.capitalized ?? (result.ready ? "Ready" : "Unavailable"))
     field("State directory", result.stateDirectory)
     if result.upgradeAvailable == true { field("Upgrade", upgradeAvailableText) }
     heading("\nClient")
-    field("Connection", result.connected ? "Connected" : "Unavailable")
-    field("Remote", result.remote)
-    field("Executable", result.incus)
-    field("Installation", result.installed ? "Installed with Homebrew" : "Reused existing client")
+    if let remote = result.remote, let incus = result.incus {
+      field("Connection", result.connected ? "Connected" : "Unavailable")
+      field("Remote", remote)
+      field("Executable", incus)
+      field("Installation", result.installed ? "Installed with Homebrew" : "Reused existing client")
+    } else {
+      text("  No Incus remote was configured. Run macus client setup later.\n")
+    }
     heading("\nService")
     field("Ownership", result.serviceOwnership.capitalized)
     if let label = result.serviceLabel { field("Label", label) }

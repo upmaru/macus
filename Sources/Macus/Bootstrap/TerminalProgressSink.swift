@@ -326,7 +326,7 @@ final class TerminalProgressSink: StartupProgressSink, @unchecked Sendable {
     clearLine()
     showCursor()
     ledger.confirm(ready: ready, connected: connected)
-    if rendering != .none, ready && connected {
+    if rendering != .none, ledger.confirmedReady {
       output("\(ledger.operation.title): \(ledger.count) resolved\n")
     }
   }
