@@ -88,7 +88,49 @@ public struct RuntimePaths: Sendable {
   }
 }
 
+/// BootstrapLock also covers ordinary startup, when the daemon must allow mutations.
+/// Use the existing state directory as a separate, process-scoped removal lock.
+/// No marker survives an interrupted command.
+enum ServiceRemovalLock {
+  static func acquire(directory: URL, exclusive: Bool) throws -> Int32 {
+    let fd = open(directory.path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
+    guard fd >= 0 else {
+      throw RuntimeError(.io, "Cannot open state directory for service removal lock")
+    }
+    guard flock(fd, (exclusive ? LOCK_EX : LOCK_SH) | LOCK_NB) == 0 else {
+      close(fd)
+      throw RuntimeError(.conflict, "Macus service removal conflicts with a runtime operation")
+    }
+    return fd
+  }
+
+  static func checkMutation(directory: URL) throws {
+    // The actor holds its own mutation gate until the operation finishes. If removal
+    // starts immediately after this check, its stop must still acquire that gate.
+    close(try acquire(directory: directory, exclusive: false))
+  }
+}
+
 public final class StateLock {
+  /// Probe the daemon's lifetime lock without preparing state or creating a lock file.
+  static func daemonPresent(directory: URL) throws -> Bool {
+    let fd = open(
+      directory.appendingPathComponent("daemon.lock").path,
+      O_RDONLY | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK)
+    guard fd >= 0 else {
+      if errno == ENOENT { return false }
+      throw RuntimeError(.io, "Cannot inspect daemon lock")
+    }
+    defer { close(fd) }
+    var info = stat()
+    guard fstat(fd, &info) == 0, info.st_mode & S_IFMT == S_IFREG, info.st_uid == getuid() else {
+      throw RuntimeError(.invalidConfiguration, "Unsafe daemon lock")
+    }
+    if flock(fd, LOCK_SH | LOCK_NB) == 0 { return false }
+    guard errno == EWOULDBLOCK else { throw RuntimeError(.io, "Cannot inspect daemon lock") }
+    return true
+  }
+
   private let descriptor: Int32
   public init(paths: RuntimePaths) throws {
     try paths.prepare()

@@ -32,6 +32,8 @@ struct ServiceRemoval {
     // Never prepare a new state or create a lock for an empty or foreign installation.
     let lock = try BootstrapLock(directory: directory)
     defer { lock.release() }
+    let removal = try ServiceRemovalLock.acquire(directory: directory, exclusive: true)
+    defer { close(removal) }
     try await verify(expected)
     if let runtime = expected.runtime.job, runtime.loaded {
       try await stop(runtime)
@@ -45,11 +47,16 @@ struct ServiceRemoval {
         label: expected.server.label, timeout: remaining())
       expected.server.job = nil
     }
-    if expected.runtime.job != nil {
+    if let runtime = expected.runtime.job {
       try await verify(expected)
       try await dependencies.launchControl.bootout(
         label: expected.runtime.label, timeout: remaining())
       expected.runtime.job = nil
+      // bootout can return before SIGTERM handling and daemon teardown finish.
+      while runtime.loaded, try StateLock.daemonPresent(directory: directory) {
+        _ = try remaining()
+        try await Task.sleep(for: .milliseconds(50))
+      }
     }
     try await verify(expected)
     for entry in [expected.server, expected.runtime] where entry.data != nil {
@@ -80,10 +87,23 @@ struct ServiceRemoval {
     // running daemon is a failure, never permission to force the VM down.
     let socket = RuntimePaths(directory: directory).controlSocket
     var info = stat()
-    if runtime.spawnScheduled, lstat(socket.path, &info) != 0, errno == ENOENT { return }
-    let response = try await dependencies.transport.request(
-      socket: socket, method: "POST", path: "/runtime/stop",
-      body: Data(#"{"force":false}"#.utf8), timeout: remaining())
+    if runtime.spawnScheduled, lstat(socket.path, &info) != 0, errno == ENOENT,
+      try !StateLock.daemonPresent(directory: directory)
+    {
+      return
+    }
+    guard
+      let response = try await dependencies.transport.requestIfListening(
+        socket: socket, method: "POST", path: "/runtime/stop",
+        body: Data(#"{"force":false}"#.utf8), timeout: remaining())
+    else {
+      // A crashed daemon can leave a private socket inode while launchd waits to respawn.
+      guard runtime.spawnScheduled, try !StateLock.daemonPresent(directory: directory) else {
+        throw RuntimeError(
+          .unavailable, "The runtime refused the graceful stop connection. Services kept.")
+      }
+      return
+    }
     guard response.status == 200 else {
       throw responseFailure(status: response.status, body: response.body)
     }

@@ -13,9 +13,20 @@ public struct LocalHTTPResponse: Sendable, Equatable {
 public protocol LocalHTTPTransport: Sendable {
   func request(socket: URL, method: String, path: String, body: Data, timeout: Int) async throws
     -> LocalHTTPResponse
+  /// Only an explicitly refused connection may produce nil. A peer's response or a
+  /// failure after connecting must always reach the caller.
+  func requestIfListening(socket: URL, method: String, path: String, body: Data, timeout: Int)
+    async throws
+    -> LocalHTTPResponse?
 }
 
 extension LocalHTTPTransport {
+  public func requestIfListening(
+    socket: URL, method: String, path: String, body: Data, timeout: Int
+  ) async throws -> LocalHTTPResponse? {
+    try await request(socket: socket, method: method, path: path, body: body, timeout: timeout)
+  }
+
   public func request(socket: URL, method: String, path: String, timeout: Int) async throws
     -> LocalHTTPResponse
   {
@@ -37,6 +48,18 @@ public struct UnixHTTPClient: LocalHTTPTransport, Sendable {
   public func request(socket: URL, method: String, path: String, body: Data = Data(), timeout: Int)
     async throws -> LocalHTTPResponse
   {
+    guard
+      let response = try await requestIfListening(
+        socket: socket, method: method, path: path, body: body, timeout: timeout)
+    else {
+      throw RuntimeError(.unavailable, "Cannot connect to \(socket.path); start the macus daemon")
+    }
+    return response
+  }
+
+  public func requestIfListening(
+    socket: URL, method: String, path: String, body: Data, timeout: Int
+  ) async throws -> LocalHTTPResponse? {
     guard socket.isFileURL, socket.path.hasPrefix("/"), socket.path.utf8.count < 104,
       !socket.path.utf8.contains(0), path.hasPrefix("/"),
       !path.utf8.contains(where: { $0 < 33 || $0 == 127 }),
@@ -66,6 +89,7 @@ public struct UnixHTTPClient: LocalHTTPTransport, Sendable {
         }
       }
       if connected != 0 {
+        if errno == ECONNREFUSED { return nil }
         guard errno == EINPROGRESS || errno == EINTR else {
           throw RuntimeError(
             .unavailable, "Cannot connect to \(socket.path); start the macus daemon")
@@ -73,8 +97,11 @@ public struct UnixHTTPClient: LocalHTTPTransport, Sendable {
         try io.wait(for: Int16(POLLOUT))
         var error: Int32 = 0
         var length = socklen_t(MemoryLayout<Int32>.size)
-        guard getsockopt(descriptor.rawValue, SOL_SOCKET, SO_ERROR, &error, &length) == 0,
-          error == 0
+        guard getsockopt(descriptor.rawValue, SOL_SOCKET, SO_ERROR, &error, &length) == 0 else {
+          throw RuntimeError(.io, "Cannot check local socket connection")
+        }
+        if error == ECONNREFUSED { return nil }
+        guard error == 0
         else { throw RuntimeError(.unavailable, "Local socket connection failed") }
       }
       var uid: uid_t = 0

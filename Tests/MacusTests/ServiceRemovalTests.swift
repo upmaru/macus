@@ -160,6 +160,11 @@ extension PairFixture {
     let owner = try PairFixture()
     defer { owner.remove() }
     let files = try owner.installPair(running: true)
+    if failure == "error" {
+      var waiting = owner.runtimeJob(loaded: true)
+      waiting.spawnScheduled = true
+      owner.launch.register(waiting)
+    }
     if failure != "missing" {
       owner.launch.responder = { _, _, _ in
         if failure == "error" {
@@ -179,6 +184,62 @@ extension PairFixture {
     #expect(owner.launch.bootedOut.isEmpty)
     #expect(files.allSatisfy { FileManager.default.fileExists(atPath: $0.path) })
   }
+}
+
+@Test @MainActor func servicesRemoveBlocksNewMutationsThroughDaemonExit() async throws {
+  let fixture = try Fixture()
+  defer { fixture.clean() }
+  let owner = try PairFixture(state: fixture.paths.directory)
+  defer { owner.remove() }
+  let files = try owner.installPair(running: true)
+  let driver = FakeVM()
+  let service = try RuntimeService(driver: driver, store: StateStore(paths: fixture.paths))
+  let server = try APIServer(service: service, paths: fixture.paths)
+  defer { server.stop() }
+  _ = try await service.start()
+  var daemon: StateLock? = try StateLock(paths: fixture.paths)
+  let removal = Task { await owner.run(removeServices + ["--timeout", "10"]) }
+  let deadline = ContinuousClock.now.advanced(by: .seconds(5))
+  while owner.launch.bootedOut.count < 2 && ContinuousClock.now < deadline {
+    try await Task.sleep(for: .milliseconds(10))
+  }
+  #expect(owner.launch.bootedOut.count == 2)
+  #expect(await service.status().state == .stopped)
+  #expect(await driver.stopCount == 1)
+  #expect(files.allSatisfy { FileManager.default.fileExists(atPath: $0.path) })
+  await #expect(throws: RuntimeError.self) { try await service.start() }
+  await #expect(throws: RuntimeError.self) { try await service.restart() }
+  #expect(await driver.startCount == 1)
+  withExtendedLifetime(daemon) {}
+  daemon = nil
+  #expect(await removal.value == 0)
+  #expect(try await service.start().state == .ready)
+}
+
+@Test func servicesRemoveRecoversOnlyARefusedSocketWithNoDaemonAwaitingRespawn() async throws {
+  let owner = try PairFixture(layout: .bundle)
+  defer { owner.remove() }
+  _ = try owner.installPair(running: true)
+  try owner.moveApp()
+  let args = removeServices + ["--stale"]
+  let socket = try PrivateUNIXSocket(
+    name: "runtime.sock", directory: owner.state, removesDirectory: false)
+  let leftover = owner.state.appendingPathComponent("leftover.sock")
+  try FileManager.default.moveItem(at: socket.url, to: leftover)
+  socket.stop()
+  try FileManager.default.moveItem(at: leftover, to: socket.url)
+  #expect(await owner.run(args) == 1)
+  var waiting = owner.runtimeJob(loaded: true)
+  waiting.spawnScheduled = true
+  owner.launch.register(waiting)
+  do {
+    let daemon = try StateLock(paths: RuntimePaths(directory: owner.state))
+    defer { withExtendedLifetime(daemon) {} }
+    #expect(await owner.run(args) == 1)
+  }
+  #expect(owner.launch.bootedOut.isEmpty)
+  #expect(await owner.run(args) == 0)
+  #expect(owner.launch.bootedOut == [owner.serverLabel, owner.runtimeLabel])
 }
 
 @Test func servicesRemoveRetriesAnInterruptedBootoutOfAMovedApp() async throws {
