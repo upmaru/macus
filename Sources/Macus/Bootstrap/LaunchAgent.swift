@@ -6,6 +6,8 @@ struct LaunchJob: Sendable, Equatable {
   var label: String
   /// True when launchctl reports the job running or starting. A registered stopped job is false.
   var loaded: Bool
+  /// KeepAlive can be waiting to retry a missing executable with no daemon to stop.
+  var spawnScheduled = false
   var executable: String
   var programArguments: [String]
   /// The job's own `environment` block (its plist's EnvironmentVariables plus launchd's additions).
@@ -20,6 +22,9 @@ enum ServiceRole: Sendable, Equatable {
 
 protocol LaunchControl: Sendable {
   func printJob(label: String, timeout: Int) async throws -> LaunchJob?
+  /// Removal needs positive evidence of absence before deleting a plist.
+  func registeredJob(label: String, timeout: Int) async throws -> LaunchJob?
+  func bootout(label: String, timeout: Int) async throws
   func bootstrap(plist: URL, timeout: Int) async throws
   func kickstart(label: String, timeout: Int) async throws
   func plist(at url: URL) throws -> [String: Any]?
@@ -53,7 +58,8 @@ extension LaunchJob {
         isAbsoluteExecutablePath(executable)
       else { throw ambiguous(label) }
       return LaunchJob(
-        label: label, loaded: loaded, executable: executable, programArguments: arguments.values,
+        label: label, loaded: loaded, spawnScheduled: state == "spawn scheduled",
+        executable: executable, programArguments: arguments.values,
         environment: try environment(lines, indentation: arguments.indentation, label: label))
     }
 
@@ -148,12 +154,39 @@ struct ProcessLaunchControl: LaunchControl {
   var executable = "/bin/launchctl"
 
   func printJob(label: String, timeout: Int) async throws -> LaunchJob? {
+    try await lookup(label: label, timeout: timeout, strict: false)
+  }
+
+  func registeredJob(label: String, timeout: Int) async throws -> LaunchJob? {
+    try await lookup(label: label, timeout: timeout, strict: true)
+  }
+
+  private func lookup(label: String, timeout: Int, strict: Bool) async throws -> LaunchJob? {
     let result = try await runner.run(
       executable: executable, arguments: ["print", "gui/\(uid)/\(label)"],
       environment: environment, timeout: timeout)
-    guard result.status == 0 else { return nil }
+    guard result.status == 0 else {
+      // Only a missing service in an existing GUI domain proves absence.
+      if !strict
+        || (result.status == 113
+          && String(decoding: result.stderr, as: UTF8.self).contains("Could not find service"))
+      {
+        return nil
+      }
+      throw RuntimeError(.io, "Cannot verify launchd registration for \(label)")
+    }
     let text = String(decoding: result.stdout, as: UTF8.self)
     return try LaunchJob.Parser.parse(text: text, label: label)
+  }
+
+  func bootout(label: String, timeout: Int) async throws {
+    let result = try await runner.run(
+      executable: executable, arguments: ["bootout", "gui/\(uid)/\(label)"],
+      environment: environment, timeout: timeout)
+    guard result.status == 0 else {
+      throw RuntimeError(
+        .io, "Cannot unload \(label). Its plist was kept. Retry macus services remove.")
+    }
   }
 
   func kickstart(label: String, timeout: Int) async throws {

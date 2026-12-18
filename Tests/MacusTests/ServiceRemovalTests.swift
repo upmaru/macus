@@ -1,0 +1,247 @@
+import Darwin
+import Foundation
+import Testing
+
+@testable import Macus
+
+// Startup-only fakes have no destructive operations.
+extension LaunchControl {
+  func registeredJob(label: String, timeout: Int) async throws -> LaunchJob? {
+    try await printJob(label: label, timeout: timeout)
+  }
+
+  func bootout(label: String, timeout: Int) async throws {
+    throw RuntimeError(.io, "Unexpected bootout in a startup fixture")
+  }
+}
+
+private let removeServices = ["services", "remove"]
+
+extension PairFixture {
+  fileprivate func installPair(running: Bool) throws -> [URL] {
+    launch.register(runtimeJob(loaded: running))
+    launch.register(serverJob(loaded: running))
+    return try [ServiceRole.runtime, .server].map { role in
+      try LaunchAgentPlan.write(
+        stateDirectory: state, home: tools.root, launchAgents: agents,
+        executable: role == .runtime ? executable : launcher, role: role, revision: build.revision)
+    }
+  }
+
+  fileprivate func moveApp() throws {
+    let app = tools.root.appendingPathComponent("Test Macus.app")
+    try FileManager.default.moveItem(at: app, to: tools.root.appendingPathComponent("Moved.app"))
+  }
+}
+
+@Test func servicesRemoveStopsBeforeUnloadingAndPreservesStateAcrossInstallations() async throws {
+  for stale in [false, true] {
+    let owner = try PairFixture(layout: stale ? .bundle : .homebrew)
+    defer { owner.remove() }
+    let files = try owner.installPair(running: true)
+    let server = owner.state.appendingPathComponent("server")
+    try FileManager.default.createDirectory(
+      at: server, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+    let sentinels = [
+      server.appendingPathComponent("macus.db"), server.appendingPathComponent("local-cli.token"),
+      owner.tools.root.appendingPathComponent("incus.json"),
+    ]
+    for file in sentinels {
+      try Data(file.path.utf8).write(to: file)
+      chmod(file.path, 0o600)
+    }
+    let kept =
+      sentinels
+      + ["runtime/root.raw", "runtime/data.raw", "config.json"].map {
+        owner.state.appendingPathComponent($0)
+      }
+    let next = try PairFixture(state: owner.state, layout: stale ? .homebrew : .bundle)
+    defer { next.remove() }
+    // Keep the same credential store across the simulated package transition.
+    next.probe.serving = true
+    _ = try await next.probe.prepareLocalCredential(stateDirectory: owner.state, timeout: 5)
+    next.probe.serving = false
+    let before = try kept.map { try Data(contentsOf: $0) }
+    if stale { try owner.moveApp() }
+    let socket = try ScriptedSocket(
+      name: "runtime.sock", directory: owner.state, removesDirectory: false
+    ) { method, path, body in
+      #expect(owner.launch.bootedOut.isEmpty)
+      #expect(method == "POST" && path == "/runtime/stop")
+      #expect((try? jsonObject(body)["force"] as? Bool) == false)
+      return mustJSON(
+        200,
+        statusObject(state: "stopped", incus: owner.state.appendingPathComponent("incus.sock").path)
+      )
+    }
+    let capture = StartCapture()
+    let command = removeServices + ["--json"] + (stale ? ["--stale"] : [])
+    let caller = stale ? next : owner
+    let code = await caller.run(command, capture: capture) { $0.launchControl = owner.launch }
+    #expect(code == 0, "\(capture.error)")
+    #expect(try jsonObject(Data(capture.output.utf8))["removed"] as? Bool == true)
+    #expect(socket.requests().count == 1)
+    #expect(owner.launch.bootedOut == [owner.serverLabel, owner.runtimeLabel])
+    #expect(files.allSatisfy { !FileManager.default.fileExists(atPath: $0.path) })
+    #expect(try kept.map { try Data(contentsOf: $0) } == before)
+    socket.stop()
+    let start = StartCapture()
+    #expect(await next.run(["start", "--without-client"], capture: start) == 0, "\(start.error)")
+    #expect(next.downloader.calls == 0)
+    #expect(next.launch.bootstrapped.count == 2)
+    for (file, original) in zip(kept, before) {
+      #expect(try Data(contentsOf: file) == original, "\(file.lastPathComponent)")
+    }
+  }
+}
+
+@Test func servicesRemoveRejectsOtherInstallationsAndMixedRegistrations() async throws {
+  for layout in [PairFixture.Layout.bundle, .homebrew] {
+    let owner = try PairFixture(layout: layout)
+    defer { owner.remove() }
+    let other = try PairFixture(state: owner.state)
+    defer { other.remove() }
+    let files = try owner.installPair(running: true)
+    let socket = try owner.openRuntime()
+    for flags in [[], ["--stale"]] {
+      let capture = StartCapture()
+      let code = await other.run(removeServices + flags, capture: capture) {
+        $0.launchControl = owner.launch
+      }
+      #expect(code == 1)
+      #expect(capture.error.contains(owner.executable))
+    }
+    owner.launch.register(other.serverJob(loaded: true))
+    let conflict = StartCapture()
+    #expect(await owner.run(removeServices, capture: conflict) == 1)
+    #expect(conflict.error.contains(other.launcher))
+    #expect(socket.requests().isEmpty)
+    #expect(owner.launch.bootedOut.isEmpty)
+    #expect(files.allSatisfy { FileManager.default.fileExists(atPath: $0.path) })
+  }
+}
+
+@Test func servicesRemoveStaleChecksLabelsPathsStateAndPlistType() async throws {
+  for change in ["label", "state", "program", "link", "missing-prefix", "live-server"] {
+    let owner = try PairFixture(layout: change == "missing-prefix" ? .prefix : .bundle)
+    defer { owner.remove() }
+    let files = try owner.installPair(running: true)
+    if change == "missing-prefix" || change == "live-server" {
+      try FileManager.default.removeItem(atPath: owner.executable)
+      if change == "missing-prefix" { try FileManager.default.removeItem(atPath: owner.launcher) }
+    } else {
+      try owner.moveApp()
+      let file = files[1]
+      var plist = try #require(try owner.launch.plist(at: file))
+      switch change {
+      case "label": plist["Label"] = "com.upmaru.macus.server"
+      case "state": plist["EnvironmentVariables"] = ["MACUS_STATE_DIR": "/other"]
+      case "program": plist["Program"] = "/other/bin/macus"
+      default: break
+      }
+      try PropertyListSerialization.data(fromPropertyList: plist, format: .xml, options: 0).write(
+        to: file)
+      if change == "link" {
+        let target = owner.state.appendingPathComponent("other.plist")
+        try FileManager.default.moveItem(at: file, to: target)
+        try FileManager.default.createSymbolicLink(at: file, withDestinationURL: target)
+      }
+    }
+    let socket = try owner.openRuntime()
+    #expect(await owner.run(removeServices + ["--stale"]) == 1, "\(change)")
+    #expect(socket.requests().isEmpty)
+    #expect(owner.launch.bootedOut.isEmpty)
+    #expect(files.allSatisfy { FileManager.default.fileExists(atPath: $0.path) })
+  }
+}
+
+@Test func servicesRemoveKeepsJobsOnStopFailureOrRegistrationChange() async throws {
+  for failure in ["missing", "error", "unconfirmed", "changed"] {
+    let owner = try PairFixture()
+    defer { owner.remove() }
+    let files = try owner.installPair(running: true)
+    if failure != "missing" {
+      owner.launch.responder = { _, _, _ in
+        if failure == "error" {
+          return mustJSON(500, errorObject(code: "io", message: "stop failed"))
+        }
+        if failure == "changed" {
+          var replacement = owner.serverJob(loaded: true)
+          replacement.executable = "/other/bin/macus"
+          owner.launch.register(replacement)
+        }
+        return mustJSON(
+          200, ["api_version": 1, "state": failure == "changed" ? "stopped" : "ready"])
+      }
+      _ = try owner.openRuntime()
+    }
+    #expect(await owner.run(removeServices) == 1, "\(failure)")
+    #expect(owner.launch.bootedOut.isEmpty)
+    #expect(files.allSatisfy { FileManager.default.fileExists(atPath: $0.path) })
+  }
+}
+
+@Test func servicesRemoveRetriesAnInterruptedBootoutOfAMovedApp() async throws {
+  let owner = try PairFixture(layout: .bundle)
+  defer { owner.remove() }
+  let files = try owner.installPair(running: false)
+  try owner.moveApp()
+  var waiting = owner.runtimeJob(loaded: true)
+  waiting.spawnScheduled = true
+  owner.launch.register(waiting)
+  owner.launch.refuseBootout(owner.runtimeLabel)
+  let args = removeServices + ["--stale"]
+  #expect(await owner.run(args) == 1)
+  #expect(owner.launch.bootedOut == [owner.serverLabel])
+  #expect(files.allSatisfy { FileManager.default.fileExists(atPath: $0.path) })
+  owner.launch.refuseBootout(nil)
+  #expect(await owner.run(args) == 0)
+  #expect(owner.launch.bootedOut == [owner.serverLabel, owner.runtimeLabel])
+  #expect(files.allSatisfy { !FileManager.default.fileExists(atPath: $0.path) })
+}
+
+@Test func servicesRemoveRequiresDiskEvidenceForStaleJobsOnly() async throws {
+  let owner = try PairFixture(layout: .bundle)
+  defer { owner.remove() }
+  owner.launch.register(owner.runtimeJob(loaded: false))
+  #expect(await owner.run(removeServices + ["--stale"]) == 1)
+  #expect(owner.launch.bootedOut.isEmpty)
+  #expect(await owner.run(removeServices) == 0)
+  #expect(owner.launch.bootedOut == [owner.runtimeLabel])
+
+  // An orphan server plist can only be stale if its own bundle helper is gone too.
+  let file = try LaunchAgentPlan.write(
+    stateDirectory: owner.state, home: owner.tools.root, launchAgents: owner.agents,
+    executable: owner.launcher, role: .server, revision: owner.build.revision)
+  try FileManager.default.removeItem(atPath: owner.launcher)
+  #expect(await owner.run(removeServices + ["--stale"]) == 1)
+  #expect(FileManager.default.fileExists(atPath: file.path))
+  try owner.moveApp()
+  #expect(await owner.run(removeServices + ["--stale"]) == 0)
+  #expect(!FileManager.default.fileExists(atPath: file.path))
+}
+
+@Test func servicesRemoveHandlesStoppedJobsAndDoesNothingWhenAbsent() async throws {
+  let owner = try PairFixture()
+  defer { owner.remove() }
+  let capture = StartCapture()
+  #expect(await owner.run(removeServices + ["--json"], capture: capture) == 0)
+  #expect(try jsonObject(Data(capture.output.utf8))["removed"] as? Bool == false)
+  #expect(
+    !FileManager.default.fileExists(
+      atPath: owner.state.appendingPathComponent("bootstrap.lock").path))
+  let files = try owner.installPair(running: false)
+  let lock = try BootstrapLock(directory: owner.state)
+  #expect(await owner.run(removeServices) == 1)
+  #expect(owner.launch.bootedOut.isEmpty)
+  lock.release()
+  #expect(await owner.run(removeServices) == 0)
+  #expect(await owner.run(removeServices + ["--stale"]) == 0)
+  #expect(owner.launch.bootedOut == [owner.serverLabel, owner.runtimeLabel])
+  #expect(files.allSatisfy { !FileManager.default.fileExists(atPath: $0.path) })
+  for args in [
+    ["start", "--stale"], removeServices + ["--force"], removeServices + ["--stale", "--stale"],
+  ] {
+    #expect(await owner.run(args) == 2)
+  }
+}

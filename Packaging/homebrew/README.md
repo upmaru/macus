@@ -141,7 +141,9 @@ A package rollback alone never replaces or downgrades guest disks, server creden
 
 ### Removal
 
-After stop and unload, remove both owned plists, then the package:
+For versions with `services remove`, use the owning installation before uninstalling it. For the default state, run `macus services remove` and then `brew uninstall upmaru/tap/macus` only if removal succeeded. For a custom state, pass the same `--state-dir` you used with `start`.
+
+For older versions, follow the manual stop and unload steps above, then remove both owned plists and the package.
 
 ```sh
 rm "$HOME/Library/LaunchAgents/com.upmaru.macus.server.plist" "$HOME/Library/LaunchAgents/com.upmaru.macus.plist"

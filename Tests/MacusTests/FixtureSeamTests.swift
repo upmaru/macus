@@ -131,11 +131,17 @@ private func refusal(_ body: () throws -> URL?) -> String? {
     runner: runner, environment: ["HOME": "/private/tmp/h"], uid: 501,
     executable: "/private/tmp/fx/launchctl")
   _ = try await control.printJob(label: "com.upmaru.macus.x", timeout: 5)
+  await #expect(throws: RuntimeError.self) {
+    try await control.registeredJob(label: "com.upmaru.macus.x", timeout: 5)
+  }
+  try await control.bootout(label: "com.upmaru.macus.x", timeout: 5)
   try await control.kickstart(label: "com.upmaru.macus.x", timeout: 5)
   try await control.bootstrap(plist: URL(fileURLWithPath: "/private/tmp/p.plist"), timeout: 5)
   #expect(
     runner.calls == [
       ["/private/tmp/fx/launchctl", "print", "gui/501/com.upmaru.macus.x"],
+      ["/private/tmp/fx/launchctl", "print", "gui/501/com.upmaru.macus.x"],
+      ["/private/tmp/fx/launchctl", "bootout", "gui/501/com.upmaru.macus.x"],
       ["/private/tmp/fx/launchctl", "kickstart", "gui/501/com.upmaru.macus.x"],
       ["/private/tmp/fx/launchctl", "bootstrap", "gui/501", "/private/tmp/p.plist"],
     ])
