@@ -2,6 +2,25 @@
 
 ## ADDED Requirements
 
+### Requirement: Service inspection
+
+`macus services inspect --json` SHALL report the selected state directory and which installation, if any, registered services for it. It SHALL inspect both runtime and server jobs and their saved registrations without creating state, starting or stopping processes under management, writing files or contacting runtime endpoints. A successful report SHALL identify the registered runtime executable whenever a registration exists. It MUST NOT authorize a service change.
+
+#### Scenario: No registration
+
+- **WHEN** neither job nor saved registration exists
+- **THEN** the result reports `none` and omits the executable
+
+#### Scenario: Registered owner
+
+- **WHEN** the available job and saved registration evidence agrees
+- **THEN** the result distinguishes the invoking installation, a different Homebrew installation, another installation and a missing app eligible for stale removal
+
+#### Scenario: Incomplete evidence
+
+- **WHEN** the registration cannot be read, identifies conflicting owners or fails the checks for a missing app
+- **THEN** inspection fails without a success result or any change to the services
+
 ### Requirement: Service removal
 
 `macus services remove` SHALL stop the selected state's runtime gracefully and unload and delete its two launchd jobs only when they name the executable running the command. Otherwise it SHALL refuse before changing anything and name the registered executable. With `--stale`, it SHALL instead accept jobs of the selected state's own labels whose registered executable is a `macus` inside an application bundle path where no file exists. It SHALL stop the runtime gracefully through the state's control socket before unloading them, and SHALL refuse when that executable exists. It MUST NOT delete the state directory, appliance data, gateway trust, credentials or Incus remotes, and it SHALL succeed without change when no job is registered.

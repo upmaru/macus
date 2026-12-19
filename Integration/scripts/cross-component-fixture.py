@@ -509,6 +509,15 @@ class Harness:
             "launchctl": self.calls(),
         }
 
+        if self.pair:
+            registration = self.macus_json("services", "inspect")
+            check(registration == {"installation": "current", "executable": str(self.macus),
+                                   "state_directory": str(self.state)},
+                  "inspection did not identify the bundled runtime")
+            check(self.calls() == expected_first + list(reversed(expected_first[:2])),
+                  "inspection must only print the runtime and server jobs")
+            checks["bundled_inspection"] = {"installation": "current", "read_only": True}
+
         # 2. Runtime mapping through the public endpoint.
         status = self.macus_json("runtime", "status")
         check(status.get("state") == "ready", "runtime status is %s" % status)

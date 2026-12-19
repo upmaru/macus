@@ -13,7 +13,7 @@ struct ServiceRemoval {
     let label: String
     let plist: URL
     let data: Data?
-    var staleHelper: String?
+    var registeredHelper: String?
     var job: LaunchJob?
 
     var present: Bool { data != nil || job != nil }
@@ -22,6 +22,41 @@ struct ServiceRemoval {
   private struct Pair: Equatable {
     var runtime: Registration
     var server: Registration
+  }
+
+  /// Read both registrations without taking a lock, preparing state or contacting a service.
+  /// A snapshot never authorizes removal. That operation validates the pair again under lock.
+  func installation() async throws -> (kind: String, executable: String?) {
+    try BootstrapStore.validateState(directory)
+    let runtime = try await registration(.runtime, inspecting: true)
+    let server = try await registration(
+      .server, runtime: runtime.registeredHelper, inspecting: true)
+    guard let helper = runtime.registeredHelper ?? server.registeredHelper else {
+      return ("none", nil)
+    }
+    if helper.hasSuffix(".app/Contents/Helpers/macus") {
+      var info = stat()
+      if lstat(helper, &info) != 0 {
+        // Stale removal needs a saved plist for each role and no surviving launcher.
+        guard errno == ENOENT, !runtime.present || runtime.data != nil,
+          !server.present
+            || (server.data != nil && missing(ServerRelease.launcher(forServiceExecutable: helper)))
+        else {
+          throw RuntimeError(.conflict, "Cannot verify the registered application.")
+        }
+        return ("missing_bundle", helper)
+      }
+    }
+    if helper == dependencies.executablePath() { return ("current", helper) }
+    let components = helper.split(separator: "/")
+    if helper.hasSuffix("/opt/macus/bin/macus")
+      || (components.count >= 5
+        && components.suffix(5).prefix(2).elementsEqual(["Cellar", "macus"])
+        && helper.hasSuffix("/bin/macus"))
+    {
+      return ("homebrew", helper)
+    }
+    return ("other", helper)
   }
 
   func run() async throws -> Bool {
@@ -115,13 +150,13 @@ struct ServiceRemoval {
 
   private func inspect() async throws -> Pair {
     let runtime = try await registration(.runtime)
-    let server = try await registration(.server, runtime: runtime.staleHelper)
+    let server = try await registration(.server, runtime: runtime.registeredHelper)
     return Pair(runtime: runtime, server: server)
   }
 
-  private func registration(_ role: ServiceRole, runtime: String? = nil) async throws
-    -> Registration
-  {
+  private func registration(
+    _ role: ServiceRole, runtime: String? = nil, inspecting: Bool = false
+  ) async throws -> Registration {
     let home = dependencies.homeDirectory
     let label = LaunchAgentPlan.label(stateDirectory: directory, home: home, role: role)
     let plist = LaunchAgentPlan.plistURL(
@@ -138,14 +173,37 @@ struct ServiceRemoval {
     let arguments = object?["ProgramArguments"] as? [String]
     let path = arguments?.first ?? job?.programArguments.first ?? ""
     func refuse(_ executable: String) -> RuntimeError {
-      RuntimeError(
+      if inspecting {
+        return RuntimeError(.conflict, "Cannot verify the installation registered for \(label).")
+      }
+      return RuntimeError(
         .conflict,
         "Refusing to remove \(label) registered for \(terminalSafe(executable)). Check the installation and state."
       )
     }
 
     let helper: String
-    if stale {
+    if inspecting {
+      // Infer one candidate from argv, then apply the same checks as removal to
+      // every available source. A server-only registration can survive a partial install.
+      guard isAbsoluteExecutablePath(path), path.hasSuffix("/macus"),
+        !path.split(separator: "/", omittingEmptySubsequences: false).dropFirst().contains(where: {
+          $0.isEmpty || $0 == "." || $0 == ".."
+        })
+      else { throw refuse(path) }
+      if role == .runtime {
+        helper = path
+      } else if let runtime {
+        helper = runtime
+      } else if path.hasSuffix(".app/Contents/Resources/macus-server/bin/macus") {
+        helper = String(path.dropLast("Resources/macus-server/bin/macus".count)) + "Helpers/macus"
+      } else if path.hasSuffix("/libexec/macus/bin/macus") {
+        helper = String(path.dropLast("libexec/macus/bin/macus".count)) + "bin/macus"
+      } else {
+        throw refuse(path)
+      }
+      entry.registeredHelper = helper
+    } else if stale {
       // A moved bundle leaves its original plist even if launchd has stopped retrying.
       guard let file = arguments?.first, isAbsoluteExecutablePath(file),
         !file.split(separator: "/").contains(where: { $0 == ".." || $0 == "." }),
@@ -164,7 +222,7 @@ struct ServiceRemoval {
         guard missing(helper) else { throw refuse(helper) }
       }
       guard helper.hasSuffix(".app/Contents/Helpers/macus") else { throw refuse(file) }
-      entry.staleHelper = helper
+      entry.registeredHelper = helper
     } else {
       helper = dependencies.executablePath()
     }
