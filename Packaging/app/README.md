@@ -51,6 +51,17 @@ The [adapter fixtures](https://github.com/upmaru/opsmaru-desktop/tree/1b9b48da36
 
 The Swift fixtures check both setup modes, normal and stale removal, no-op removal and the CLI error envelopes. The [desktop decoder tests](https://github.com/upmaru/opsmaru-desktop/blob/1b9b48da368afa56cf204ef3562ecd57fa5a04a2/crates/macus-helper/src/protocol/tests.rs) verify the typed result for each code. Exit 1 covers `conflict`, `invalid_configuration`, `not_found`, `unavailable`, `timeout`, `io` and `invalid_request`. Usage errors return `invalid_request` with exit 2. Interrupted setup returns `interrupted` with exit 130. The packaged desktop exposes only the capability check. Setup and removal are tested with fixtures.
 
+### Results for the December 19 development pair
+
+On Apple Silicon macOS 27.2.1, Macus `8def072f20f45f6faa33ebdda5dc6830180f9f3c` assembled the [pinned desktop](desktop.json) from the [merged macOS build](https://github.com/upmaru/opsmaru-desktop/actions/runs/50485122518/job/155775375829). Both verifiers accepted the independently checked archive and manifest hashes, all 11 icons, macOS 15 minimum and Macus live v1.
+
+- The receipt, helper identity and server manifest agreed on Macus 0.1.0 and the same source revision. Deep strict signature checks passed before and after ZIP extraction. A corrupt replacement left the prior executable and seal intact.
+- The desktop returned `compatible` with exit 0 for the real pair. Missing and redirected helpers returned `refused` with exit 1 in the second layout. The unpacked app ran with the menu disabled and left the temporary state directory empty.
+- All 10 adapter tests, 23 selected Swift tests and six desktop assembly tests passed. The isolated release smoke verified one listener and clean shutdown. The bundled startup fixture used simulated launchd and Incus, recovered after interruption and preserved both fixture disks. No VM or installed services were used.
+- The current skipped-client decoder accepts ordinary paths and shell quoting for spaces and apostrophes. A home path containing a control or bidirectional formatting character can produce escaped guidance the decoder rejects. The app does not execute guidance or retry setup.
+
+These checks cover the development pair. Location eligibility, installation detection, owner actions, hardware and distribution remain separate.
+
 ## Assembly evidence · 2026-12-17
 
 On Apple Silicon macOS 27.2.1 (26B131), Macus `01546f1bc239f6afe0ddba0bacc033ecbfed67f8` assembled helper and server 0.1.0 with Opsmaru Desktop `8270bde2eeaf69cb04b41a2ba92c5b3934ac31d3` from the [merged native build](https://github.com/upmaru/opsmaru-desktop/actions/runs/50063775742). The archive and external manifest matched the [then-current hashes](https://github.com/upmaru/macus/blob/80dc95b2113f00b78c3b89a0683bfb7da6469335/Packaging/app/desktop.json). This covers the Apple Silicon portion of [desktop candidate assembly](https://github.com/upmaru/opsmaru-desktop/blob/8270bde2eeaf69cb04b41a2ba92c5b3934ac31d3/openspec/changes/add-shared-desktop/tasks.md#L29).

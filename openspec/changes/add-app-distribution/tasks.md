@@ -26,7 +26,10 @@ Check tasks only after implementation and their specified verification pass. Har
 
 Implement client behavior in the shared macOS adapter. Macus owns the helper and verifies each action against the exact packaged pair.
 
-- [ ] 4.1 Qualify the upstream macOS adapter against the helper contract. Allow only the enclosing app’s `Contents/Helpers/macus`, with machine-readable output, cancellation and bounded output. Verify it refuses any other executable and maps each documented error.
+- [x] 4.1 Qualify the upstream macOS adapter against the helper contract. Allow only the enclosing app’s `Contents/Helpers/macus`, with machine-readable output, cancellation and bounded output. Verify it refuses any other executable and maps each documented error.
+
+[Helper qualification evidence](../../../Packaging/app/README.md#bundled-helper-qualification) covers the signed development pair, the CLI fixtures and the matching adapter tests. Location and ownership checks follow separately.
+
 - [ ] 4.2 Add the location check: actions are offered only from `/Applications` or `~/Applications`, not translocated and not on a read-only volume. Verify each refused location with its explanation.
 - [ ] 4.3 Add installation detection for the default state: none, served by this bundle, served by another installation (Homebrew, another copy, a missing bundle path). Verify each, and that a state served by another installation offers no runtime action.
 - [ ] 4.4 Add Set Up (`macus start`, with `--without-client` only when no Incus client is on the PATH) with progress. Verify the confirmation, progress mapping, a failed stage, and that quitting the app afterwards leaves the runtime running.
