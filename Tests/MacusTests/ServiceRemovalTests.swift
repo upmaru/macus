@@ -34,6 +34,132 @@ extension PairFixture {
   }
 }
 
+private let inspectServices = ["services", "inspect", "--json"]
+
+@Test func servicesInspectDistinguishesInstallationsWithoutChangingThem() async throws {
+  for (layout, kind) in [
+    (PairFixture.Layout.bundle, "other"), (.homebrew, "homebrew"),
+    (.prefix, "other"),
+  ] {
+    let owner = try PairFixture(layout: layout)
+    defer { owner.remove() }
+    let app = try PairFixture(state: owner.state, layout: .bundle)
+    defer { app.remove() }
+    let empty = StartCapture()
+    #expect(await app.run(inspectServices, capture: empty) == 0)
+    let result = try jsonObject(Data(empty.output.utf8))
+    #expect(result["installation"] as? String == "none")
+    #expect(result["executable"] == nil)
+    #expect(result["state_directory"] as? String == app.state.path)
+    #expect(!FileManager.default.fileExists(atPath: app.agents.path))
+
+    let files = try owner.installPair(running: true)
+    let before = try files.map { try Data(contentsOf: $0) }
+    for (caller, expected) in [(owner, "current"), (app, kind)] {
+      let capture = StartCapture()
+      let status = await caller.run(inspectServices, capture: capture) {
+        $0.launchControl = owner.launch
+        $0.launchAgentsDirectory = owner.agents
+        $0.homeDirectory = owner.tools.root
+      }
+      #expect(status == 0, "\(capture.error)")
+      let report = try jsonObject(Data(capture.output.utf8))
+      #expect(report["installation"] as? String == expected)
+      #expect(report["executable"] as? String == owner.executable)
+    }
+    if layout == .bundle {
+      try owner.moveApp()
+      let stale = StartCapture()
+      let status = await app.run(inspectServices, capture: stale) {
+        $0.launchControl = owner.launch
+        $0.launchAgentsDirectory = owner.agents
+        $0.homeDirectory = owner.tools.root
+      }
+      #expect(status == 0, "\(stale.error)")
+      let report = try jsonObject(Data(stale.output.utf8))
+      #expect(report["installation"] as? String == "missing_bundle")
+      #expect(report["executable"] as? String == owner.executable)
+    }
+    #expect(try files.map { try Data(contentsOf: $0) } == before)
+    #expect(owner.launch.bootedOut.isEmpty)
+    #expect(owner.launch.bootstrapped.isEmpty)
+    #expect(owner.launch.kickstarted.isEmpty)
+    #expect(owner.downloader.calls == 0)
+  }
+}
+
+@Test func servicesInspectChecksBothRolesAndRejectsConflicts() async throws {
+  let app = try PairFixture(layout: .bundle)
+  defer { app.remove() }
+  let other = try PairFixture(state: app.state, layout: .homebrew)
+  defer { other.remove() }
+  app.launch.register(other.serverJob(loaded: false))
+  let serverOnly = StartCapture()
+  #expect(await app.run(inspectServices, capture: serverOnly) == 0)
+  let report = try jsonObject(Data(serverOnly.output.utf8))
+  #expect(report["installation"] as? String == "homebrew")
+  #expect(report["executable"] as? String == other.executable)
+  app.launch.register(app.runtimeJob(loaded: true))
+  let mixed = StartCapture()
+  #expect(await app.run(inspectServices, capture: mixed) == 1)
+  #expect(mixed.output.isEmpty)
+  #expect(await app.run(inspectServices + ["--stale"]) == 2)
+  #expect(app.launch.bootedOut.isEmpty)
+}
+
+@Test func servicesInspectReadsDefaultLabelsAndSavedRegistrationsWithoutALiveJob() async throws {
+  let app = try PairFixture(layout: .bundle)
+  defer { app.remove() }
+  let home = app.tools.root
+  let state = home.appendingPathComponent(".tama/incus-mac", isDirectory: true)
+  let overrides = app.tools.overrides(
+    downloader: app.downloader, launchControl: app.launch, agents: app.agents)
+  func inspect(_ capture: StartCapture) async -> Int32 {
+    await MacusCLI.run(
+      arguments: inspectServices, environment: ["MACUS_STATE_DIR": state.path],
+      streams: capture.streams, overrides: overrides)
+  }
+  #expect(await inspect(StartCapture()) == 0)
+  #expect(app.launch.printed == ["com.upmaru.macus", "com.upmaru.macus.server"])
+  #expect(!FileManager.default.fileExists(atPath: state.path))
+  let saved = try LaunchAgentPlan.write(
+    stateDirectory: state, home: home, launchAgents: app.agents, executable: app.launcher,
+    role: .server, revision: app.build.revision)
+  let capture = StartCapture()
+  #expect(await inspect(capture) == 0)
+  let report = try jsonObject(Data(capture.output.utf8))
+  #expect(report["installation"] as? String == "other")
+  #expect(report["executable"] as? String == app.executable)
+  try Data("broken".utf8).write(to: saved)
+  let invalid = StartCapture()
+  #expect(await inspect(invalid) == 1)
+  #expect(invalid.output.isEmpty)
+  #expect(try Data(contentsOf: saved) == Data("broken".utf8))
+}
+
+@Test func servicesInspectRequiresProofBeforeReportingAMovedBundle() async throws {
+  let owner = try PairFixture(layout: .bundle)
+  defer { owner.remove() }
+  let app = try PairFixture(state: owner.state, layout: .bundle)
+  defer { app.remove() }
+  let files = try owner.installPair(running: false)
+  try FileManager.default.removeItem(atPath: owner.executable)
+  // A surviving launcher is inconsistent. A missing plist cannot authorize recovery either.
+  func expectConflict() async {
+    let capture = StartCapture()
+    let status = await app.run(inspectServices, capture: capture) {
+      $0.launchControl = owner.launch
+    }
+    #expect(status == 1)
+    #expect(capture.output.isEmpty)
+  }
+  await expectConflict()
+  try FileManager.default.removeItem(atPath: owner.launcher)
+  try FileManager.default.removeItem(at: files[0])
+  await expectConflict()
+  #expect(owner.launch.bootedOut.isEmpty)
+}
+
 @Test func servicesRemoveStopsBeforeUnloadingAndPreservesStateAcrossInstallations() async throws {
   for stale in [false, true] {
     let owner = try PairFixture(layout: stale ? .bundle : .homebrew)

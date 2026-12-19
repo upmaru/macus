@@ -136,6 +136,7 @@ public enum MacusCLI {
         Run macus client setup later to configure an Incus remote.
 
     Inspection:
+      services inspect  Identify the registered installation without changing services.
       runtime status    Observe the outer runtime.
       doctor            Diagnose live runtime, host and guest health.
       capabilities      Report host support; add --json for machine output.
@@ -283,6 +284,7 @@ private enum Command {
   case runtimeStatus
   case runtimeStart
   case runtimeStop(force: Bool)
+  case servicesInspect
   case servicesRemove(stale: Bool)
   case runtimeRestart
   case runtimeUpgrade(RuntimeUpgradeAction, progress: ProgressSelection)
@@ -360,7 +362,7 @@ private func defaultTimeout(_ command: Command) -> Int {
     MacusCLI.lifecycleTimeout
   case .runtimeUpgrade(.upgrade(dryRun: false), _), .start: MacusCLI.startTimeout
   case .runtimeUpgrade: MacusCLI.lifecycleTimeout
-  case .runtimeBackups: MacusCLI.readOnlyTimeout
+  case .runtimeBackups, .servicesInspect: MacusCLI.readOnlyTimeout
   case .capabilities, .runtimeStatus, .doctor, .dockerStatus, .serverConfigShow, .serverConfigSet,
     .serverConfigReset, .serverTokenIssue, .serverTokenList, .serverTokenRevoke,
     .serverTrustTokenIssue, .serverTrustTokenList, .serverTrustTokenRevoke, .serverLogs:
@@ -598,6 +600,8 @@ private func parse(_ arguments: [String]) throws -> Invocation {
     command = .capabilities
   } else if positionals == ["runtime", "status"] {
     command = .runtimeStatus
+  } else if positionals == ["services", "inspect"] {
+    command = .servicesInspect
   } else if positionals == ["services", "remove"] {
     command = .servicesRemove(stale: stale)
   } else if positionals == ["runtime", "start"] {
@@ -874,7 +878,7 @@ private func execute(
     } else {
       presentation.runtime(try jsonObject(response.body), directory: directory)
     }
-  case .servicesRemove(let stale):
+  case .servicesInspect, .servicesRemove:
     let launchctl = try FixtureSeam.path(
       FixtureSeam.launchctlVariable, environment: environment, stateDirectory: directory,
       kind: .executable)
@@ -882,16 +886,32 @@ private func execute(
       environment: environment, transport: transport, gateway: gateway, runner: runner,
       overrides: overrides, launchctl: launchctl, downloader: nil, catalog: nil,
       sink: CollectingProgressSink())
-    let removed = try await ServiceRemoval(
-      directory: directory, dependencies: dependencies, stale: stale,
-      budget: StartupBudget(seconds: timeout, now: dependencies.now())
-    ).run()
+    let budget = StartupBudget(seconds: timeout, now: dependencies.now())
+    if case .servicesRemove(let stale) = command {
+      let removed = try await ServiceRemoval(
+        directory: directory, dependencies: dependencies, stale: stale, budget: budget
+      ).run()
+      if json {
+        streams.writeOutput(try jsonText(["removed": removed, "state_directory": directory.path]))
+      } else {
+        streams.writeOutput(
+          removed
+            ? "Removed Macus services. Runtime data kept.\n" : "No Macus services registered.\n"
+        )
+      }
+      return
+    }
+    let owner = try await ServiceRemoval(
+      directory: directory, dependencies: dependencies, stale: false, budget: budget
+    ).installation()
     if json {
-      streams.writeOutput(try jsonText(["removed": removed, "state_directory": directory.path]))
+      var result = ["installation": owner.kind, "state_directory": directory.path]
+      result["executable"] = owner.executable
+      streams.writeOutput(try jsonText(result))
+    } else if let executable = owner.executable {
+      streams.writeOutput("Registered installation (\(owner.kind)) — \(terminalSafe(executable))\n")
     } else {
-      streams.writeOutput(
-        removed ? "Removed Macus services. Runtime data kept.\n" : "No Macus services registered.\n"
-      )
+      streams.writeOutput("No Macus services registered.\n")
     }
   case .runtimeStop(let force):
     // The public API asks for an explicit confirmation of a forced stop.
