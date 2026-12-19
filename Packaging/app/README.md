@@ -62,6 +62,20 @@ On Apple Silicon macOS 27.2.1, Macus `8def072f20f45f6faa33ebdda5dc6830180f9f3c` 
 
 These checks cover the development pair. Location eligibility, installation detection, owner actions, hardware and distribution remain separate.
 
+## Service inspection evidence
+
+The read-only [inspection command](../../docs/cli.md#service-pair) supplies registration evidence for [installation detection](../../openspec/changes/add-app-distribution/tasks.md#4-runtime-actions-in-the-app). Run the following from the checkout used to build the development app.
+
+```sh
+swift test --no-parallel -Xswiftc -warnings-as-errors --filter 'servicesInspect|servicesRemove'
+python3 -B Integration/scripts/cross-component-fixture.py \
+  --app "$PWD/.integration/assembly/Macus.app" --incus "$(command -v incus)"
+```
+
+On Apple Silicon, Macus `14aeabbf7d5cc5010b54bf90b495e85c76ae6e2a` with desktop `1b9b48da368afa56cf204ef3562ecd57fa5a04a2` passed all 13 focused Swift tests and the isolated bundled startup fixture. The packaged helper reported `current` for its own jobs and issued only two launchd reads during inspection. With synthetic saved registrations and a launchd stand-in, it also distinguished no registration, Homebrew, another app and a missing app. A conflicting program produced no success result. No installed service or VM was used.
+
+The packaged desktop still needs to present the location and registration results and demonstrate that a foreign registration disables runtime actions. Neither distribution task is complete on helper evidence alone.
+
 ## Assembly evidence · 2026-12-17
 
 On Apple Silicon macOS 27.2.1 (26B131), Macus `01546f1bc239f6afe0ddba0bacc033ecbfed67f8` assembled helper and server 0.1.0 with Opsmaru Desktop `8270bde2eeaf69cb04b41a2ba92c5b3934ac31d3` from the [merged native build](https://github.com/upmaru/opsmaru-desktop/actions/runs/50063775742). The archive and external manifest matched the [then-current hashes](https://github.com/upmaru/macus/blob/80dc95b2113f00b78c3b89a0683bfb7da6469335/Packaging/app/desktop.json). This covers the Apple Silicon portion of [desktop candidate assembly](https://github.com/upmaru/opsmaru-desktop/blob/8270bde2eeaf69cb04b41a2ba92c5b3934ac31d3/openspec/changes/add-shared-desktop/tasks.md#L29).
