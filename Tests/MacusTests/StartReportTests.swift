@@ -29,6 +29,46 @@ private func errorObject(_ text: String) throws -> [String: Any] {
   return error
 }
 
+// Exercise the CLI's real error encoder without inspecting or unloading a host job.
+private struct FailedInspection: LaunchControl {
+  let failure: RuntimeError
+
+  func printJob(label: String, timeout: Int) async throws -> LaunchJob? { throw failure }
+  func bootstrap(plist: URL, timeout: Int) async throws { throw failure }
+  func kickstart(label: String, timeout: Int) async throws { throw failure }
+  func plist(at url: URL) throws -> [String: Any]? { throw failure }
+}
+
+@Test func bundledHelperErrorEnvelopesMatchDesktopDecoder() async throws {
+  let pair = try PairFixture(layout: .bundle)
+  defer { pair.remove() }
+  let cases: [(RuntimeError.Code, String)] = [
+    (.conflict, "conflict"), (.invalidConfiguration, "invalid_configuration"),
+    (.notFound, "not_found"), (.unavailable, "unavailable"), (.timeout, "timeout"),
+    (.io, "io"), (.invalidRequest, "invalid_request"),
+  ]
+  for (code, expected) in cases {
+    let capture = StartCapture()
+    let status = await pair.run(["services", "remove", "--json"], capture: capture) {
+      $0.launchControl = FailedInspection(failure: RuntimeError(code, "fixture"))
+    }
+    #expect(status == 1)
+    #expect(capture.output.isEmpty)
+    let error = try errorObject(capture.error)
+    #expect(error["code"] as? String == expected)
+    #expect(error["message"] as? String == "fixture")
+  }
+
+  // A usage error shares the invalid_request code but exits with 2.
+  let usage = StartCapture()
+  let invalid = ["start", "--without-client", "--without-client", "--json"]
+  #expect(await pair.run(invalid, capture: usage) == 2)
+  #expect(usage.output.isEmpty)
+  let error = try errorObject(usage.error)
+  #expect(error["code"] as? String == "invalid_request")
+  #expect(error["message"] is String)
+}
+
 private struct UnexpectedClientCommand: LocalCommandRunner {
   func run(
     executable: String, arguments: [String], environment: [String: String], timeout: Int
