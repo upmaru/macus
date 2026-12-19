@@ -5,6 +5,7 @@ import json
 import os
 from pathlib import Path
 import plistlib
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -17,6 +18,40 @@ def check(condition, message):
         raise SystemExit(message)
 
 
+def check_diagnostic(desktop, work, env, status, code):
+    result = subprocess.run([desktop, "--check-macus-helper"], cwd=work, env=env,
+                            stdin=subprocess.DEVNULL, capture_output=True, timeout=20)
+    expected = f'{{"status":"{status}"}}\n'.encode()
+    check((result.returncode, result.stdout, result.stderr) == (code, expected, b""),
+          f"unexpected desktop helper result, expected {status}")
+
+
+def check_helper(contents, work, env):
+    helper = contents / "Helpers/macus"
+    desktop = contents / "MacOS/Macus"
+    capabilities = subprocess.check_output([helper, "capabilities", "--json"], cwd=work,
+                                           env=env, stdin=subprocess.DEVNULL, timeout=20)
+    host = json.loads(capabilities)
+    check(host.get("platform") == "darwin" and host.get("architecture") == "arm64"
+          and host.get("virtualization") == "apple-vz" and type(host.get("supported")) is bool,
+          "unexpected helper capabilities")
+    status, code = ("compatible", 0) if host["supported"] else ("unsupported_host", 1)
+    check_diagnostic(desktop, work, env, status, code)
+
+    # Keep the signed pair intact. Run its desktop in a second layout where
+    # the genuine helper is on PATH but is outside the enclosing bundle.
+    other = work / "Other Macus.app/Contents"
+    copy = other / "MacOS/Macus"
+    copy.parent.mkdir(parents=True)
+    shutil.copy2(desktop, copy)
+    (other / "Helpers").mkdir()
+    redirected = dict(env, PATH=str(helper.parent) + os.pathsep + env["PATH"])
+    check_diagnostic(copy, work, redirected, "refused", 1)
+    (other / "Helpers/macus").symlink_to(helper)
+    check_diagnostic(copy, work, redirected, "refused", 1)
+    print("Desktop helper check", status, "with missing and redirected helpers refused")
+
+
 def verify(app, work):
     contents = app / "Contents"
     helper = contents / "Helpers/macus"
@@ -25,6 +60,10 @@ def verify(app, work):
     pair = json.loads(receipt.read_bytes())
     pin = json.loads((ROOT / "Packaging/app/desktop.json").read_bytes())
     check(pair["desktop"] == pin, "unexpected desktop pin")
+    # Older desktops can ignore unknown options and open a normal window.
+    # Require explicit support in the reviewed pin before launching the app.
+    check(pin.get("helper_diagnostic") == "--check-macus-helper",
+          "desktop pin does not declare the helper diagnostic")
     release = json.loads((server / "macus-build.json").read_bytes())
     identity = work / "embedded.plist"
     subprocess.run(["segedit", helper, "-extract", "__TEXT", "__info_plist", identity], check=True)
@@ -36,8 +75,7 @@ def verify(app, work):
     seal = ["codesign", "--verify", "--deep", "--strict", app]
     subprocess.run(seal, check=True)
     env = {"HOME": str(work), "PATH": "/usr/bin:/bin:/usr/sbin:/sbin"}
-    capabilities = subprocess.check_output([helper, "capabilities", "--json"], env=env)
-    check(b"apple-vz" in capabilities, "unexpected helper capabilities")
+    check_helper(contents, work, env)
     subprocess.run([server / "bin/macus", "eval", "IO.puts(:erlang.system_info(:otp_release))"],
                    cwd=work, env=env, check=True)
 

@@ -1,14 +1,21 @@
 """Offline checks for the optional development bundle. No downloads or signing."""
 import hashlib
+import importlib.util
 import io
 import json
 from pathlib import Path
+import subprocess
 import tarfile
 import tempfile
 import unittest
 from unittest.mock import patch
 
 from Packaging.app import assemble as app
+
+spec = importlib.util.spec_from_file_location(
+    "check_desktop_assembly", app.ROOT / "Integration/scripts/check-desktop-assembly.py")
+checks = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(checks)
 
 
 class DesktopAssembly(unittest.TestCase):
@@ -56,6 +63,32 @@ class DesktopAssembly(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "revision"):
             app.check_pair(self.release, pin, "a" * 40)
 
+    def test_requires_overview_icons(self):
+        for name in ("chevron-right", "refresh-cw", "square-terminal"):
+            key = f"icons/{name}.svg"
+            with self.subTest(icon=name):
+                resource = self.info["resources"].pop(key)
+                with self.assertRaisesRegex(ValueError, "assets"):
+                    app.verify_desktop(*self.fixture())
+                self.info["resources"][key] = resource
+
+    @patch.object(subprocess, "run")
+    def test_requires_consistent_diagnostic_and_no_extra_output(self, run):
+        desktop = Path("Macus.app/Contents/MacOS/Macus")
+        for status, code in [("compatible", 0), ("unsupported_host", 1), ("refused", 1)]:
+            reply = json.dumps({"status": status}, separators=(",", ":")).encode() + b"\n"
+            for exit_code, out, err in [(code, reply, b""), (1 - code, reply, b""),
+                                        (code, reply * 2, b""), (code, reply, b"canary"),
+                                        (code, b'{"status":"incompatible"}\n', b"")]:
+                with self.subTest(status=status, exit_code=exit_code, stdout=out, stderr=err):
+                    run.return_value = subprocess.CompletedProcess([], exit_code, out, err)
+                    if (exit_code, out, err) == (code, reply, b""):
+                        checks.check_diagnostic(desktop, Path("."), {}, status, code)
+                    else:
+                        with self.assertRaisesRegex(SystemExit, "unexpected desktop helper result"):
+                            checks.check_diagnostic(desktop, Path("."), {}, status, code)
+                    self.assertEqual(run.call_args.args[0], [desktop, "--check-macus-helper"])
+
     def test_reject_even_with_matching_digests(self):
         for key, value, reason in [
             ("minimum_platform", "macOS 16.0", "minimum OS"),
@@ -75,6 +108,21 @@ class DesktopAssembly(unittest.TestCase):
         self.binary = b"X" + self.binary[1:]
         with self.assertRaisesRegex(ValueError, "arm64"):
             app.verify_desktop(*self.fixture())
+
+    @patch.object(subprocess, "run")
+    def test_pin_must_explicitly_support_the_diagnostic(self, run):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            receipt = root / "Contents/Resources/pair.json"
+            receipt.parent.mkdir(parents=True)
+            legacy = {k: v for k, v in self.pin.items() if k != "helper_diagnostic"}
+            receipt.write_text(json.dumps({"desktop": legacy}))
+            pin = root / "Packaging/app/desktop.json"
+            pin.parent.mkdir(parents=True)
+            pin.write_text(json.dumps(legacy))
+            with patch.object(checks, "ROOT", root), self.assertRaisesRegex(SystemExit, "diagnostic"):
+                checks.verify(root, root)
+            run.assert_not_called()
 
     @patch.object(app.subprocess, "run")
     def test_corruption_stops_before_build_and_keeps_installed_pair(self, run):

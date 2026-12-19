@@ -16,7 +16,7 @@ PIN = Path(__file__).with_name("desktop.json")
 TARGET = "aarch64-apple-darwin"
 ICONS = {"icons/" + name + ".svg" for name in (
     "check", "circle-check", "circle-x", "triangle-alert", "info",
-    "layout-dashboard", "globe", "file-text",
+    "layout-dashboard", "globe", "file-text", "chevron-right", "refresh-cw", "square-terminal",
 )}
 
 
