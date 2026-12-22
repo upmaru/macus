@@ -77,6 +77,8 @@ private final class StartContext: @unchecked Sendable {
   var endpoint: GatewayEndpoint?
   var startDispatched = false
   var currentStage: StartupStage = .preflight
+  /// Files the LaunchAgents scan already reported; start runs the scan more than once.
+  var skippedPlists: Set<String> = []
 
   init(
     request: StartupRequest, budget: StartupBudget, dependencies: StartupCoordinator.Dependencies,
@@ -667,14 +669,14 @@ private final class StartContext: @unchecked Sendable {
       }
       for name in names where name.hasSuffix(".plist") {
         let url = directory.appendingPathComponent(name)
-        guard let object = try dependencies.launchControl.plist(at: url),
+        let shared = directory == dependencies.launchAgentsDirectory
+        guard let (object, owned) = try scannedPlist(url, shared: shared, paths: paths),
           LaunchAgentPlan.targets(plist: object, stateDirectory: paths.directory)
         else { continue }
         let arguments = object["ProgramArguments"] as? [String] ?? []
         let variables = object["EnvironmentVariables"] as? [String: String]
         let label = (name as NSString).deletingPathExtension
-        let legacy = LegacyService.labels.contains(label) || label.hasPrefix("com.kritama.")
-        if legacy {
+        if LegacyService.isLegacy(label) {
           throw RuntimeError(
             .conflict,
             "Legacy service \(label) targets this state. Unload it explicitly and remove its plist before macus start. Data was preserved and no second daemon was created."
@@ -686,6 +688,12 @@ private final class StartContext: @unchecked Sendable {
           throw RuntimeError(
             .conflict,
             "Service \(label) already targets this state. macus start will not replace it or start a second daemon."
+          )
+        }
+        guard owned else {
+          throw RuntimeError(
+            .conflict,
+            "Service \(label) targets this state, but its plist is a symlink or belongs to another user. macus start will not use or replace it."
           )
         }
         let matches: Bool
@@ -705,6 +713,43 @@ private final class StartContext: @unchecked Sendable {
             "Service \(label) points at a different executable or state. macus start will not replace that plist."
           )
         }
+      }
+    }
+  }
+
+  /// The strict read covers the owner's regular files. Other applications share the LaunchAgents
+  /// folder, so there a file it refuses is judged by its content instead of its owner or type.
+  /// One that cannot be judged is a conflict if its name or bytes point at Macus or this state;
+  /// any other is reported once and skipped.
+  private func scannedPlist(_ url: URL, shared: Bool, paths: RuntimePaths) throws -> (
+    object: [String: Any], owned: Bool
+  )? {
+    do {
+      return try dependencies.launchControl.plist(at: url).map { ($0, true) }
+    } catch {
+      guard shared else { throw error }
+      switch SharedPlist.read(url) {
+      case .absent:
+        return nil
+      case .job(let object):
+        return (object, false)
+      case .unverified(let reason, let data):
+        let label = url.deletingPathExtension().lastPathComponent
+        let state = Data(paths.directory.standardizedFileURL.path.utf8)
+        guard !LegacyService.isLegacy(label), !LaunchAgentPlan.isMacusLabel(label),
+          data.range(of: state) == nil
+        else {
+          throw RuntimeError(
+            .conflict,
+            "Service \(label) may target this state, but its plist cannot be checked because \(reason). Unload the service if it is loaded and repair or remove its plist before retrying. macus start will not replace it."
+          )
+        }
+        if skippedPlists.insert(url.lastPathComponent).inserted {
+          dependencies.sink.diagnostic(
+            "Warning: skipped \(url.lastPathComponent) in LaunchAgents because \(reason). macus could not check whether it targets this state."
+          )
+        }
+        return nil
       }
     }
   }

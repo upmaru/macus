@@ -221,6 +221,38 @@ struct ProcessLaunchControl: LaunchControl {
   }
 }
 
+/// A property list another application may own in the shared LaunchAgents folder. Its owner and
+/// file type say nothing about what it targets, so only its content is read here. Macus's own
+/// destinations use `requireOwnedRegular` and `refuseConflictingDestination` instead.
+enum SharedPlist {
+  case absent
+  case job([String: Any])
+  /// Not usable as a property list; carries whatever bytes could be read.
+  case unverified(reason: String, data: Data)
+
+  static func read(_ url: URL) -> SharedPlist {
+    // Follows symlinks, as launchd may; O_NONBLOCK keeps a FIFO from blocking start.
+    let descriptor = open(url.path, O_RDONLY | O_NONBLOCK | O_CLOEXEC)
+    guard descriptor >= 0 else {
+      return errno == ENOENT
+        ? .absent : .unverified(reason: "it cannot be read", data: Data())
+    }
+    let file = FileHandle(fileDescriptor: descriptor, closeOnDealloc: true)
+    var info = stat()
+    guard fstat(descriptor, &info) == 0, info.st_mode & S_IFMT == S_IFREG else {
+      return .unverified(reason: "it is not a regular file", data: Data())
+    }
+    guard let data = try? file.readToEnd() ?? Data() else {
+      return .unverified(reason: "it cannot be read", data: Data())
+    }
+    guard
+      let object = try? PropertyListSerialization.propertyList(from: data, format: nil)
+        as? [String: Any]
+    else { return .unverified(reason: "it is not a valid property list", data: data) }
+    return .job(object)
+  }
+}
+
 enum LaunchAgentPlan {
   static let runtimeLabel = "com.upmaru.macus"
   static let serverLabel = "com.upmaru.macus.server"
@@ -433,4 +465,8 @@ enum LaunchAgentPlan {
 
 enum LegacyService {
   static let labels = ["com.kritama.macus", "com.kritama.tama-incus-mac"]
+
+  static func isLegacy(_ label: String) -> Bool {
+    labels.contains(label) || label.hasPrefix("com.kritama.")
+  }
 }
