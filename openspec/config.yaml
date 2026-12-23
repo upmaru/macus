@@ -1,6 +1,6 @@
 schema: spec-driven
 context: |
-  Macus supports Apple Silicon and macOS 15+. Swift 6 and Apple
+  Macus supports Apple Silicon and macOS 26+. Swift 6 and Apple
   Virtualization.framework own the outer VM; VZ code stays in
   Sources/Macus/Virtualization and the SwiftPM executable remains small.
   A separate headless Phoenix/Cowboy OTP application :macus in server/ uses

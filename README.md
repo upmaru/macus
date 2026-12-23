@@ -2,7 +2,7 @@
 
 A headless macOS compatibility layer that boots a Linux Incus host using Apple's **Virtualization.framework directly**. Tama uses native Incus on Linux and this appliance on macOS; Incus remains the workload API and portable artifact layer.
 
-Requires Apple Silicon, macOS 15+ and Swift 6.4. SwiftPM builds one library (`Macus`) and one `macus` command for foreground serving and local runtime/client setup. Noora 0.57.5 provides CLI presentation; SwiftPM downloads its locked dependencies during source builds. No separate client repository or host VM runtime is required.
+Requires Apple Silicon, macOS 26+ and Swift 6.4. SwiftPM builds one library (`Macus`) and one `macus` command for foreground serving and local runtime/client setup. Noora 0.57.5 provides CLI presentation; SwiftPM downloads its locked dependencies during source builds. No separate client repository or host VM runtime is required.
 
 **Development status:** Installation is currently from source. Local prebuilt Homebrew candidates are documented in [Homebrew packaging](Packaging/homebrew/README.md). For a new runtime, `macus start` downloads and verifies the pinned exOS LTS appliance. To replace the root of an existing ZFS appliance, use `macus runtime upgrade`. Hardware results and distribution status are recorded in [the acceptance record](docs/acceptance.md).
 
@@ -12,7 +12,7 @@ Macus runs two per-user services. The Swift runtime service owns the VM and serv
 
 ## Start Macus
 
-On a supported Apple Silicon Mac with macOS 15+, install the entitled `macus` executable, then run one command:
+On a supported Apple Silicon Mac with macOS 26+, install the entitled `macus` executable, then run one command:
 
 ```sh
 macus start

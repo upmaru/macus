@@ -7,7 +7,7 @@ import PackageDescription
 // the public API of `Macus`.
 let package = Package(
   name: "macus-app",
-  platforms: [.macOS(.v15)],
+  platforms: [.macOS(.v26)],
   products: [
     .executable(name: "MacusApp", targets: ["MacusApp"])
   ],

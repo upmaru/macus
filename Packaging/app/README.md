@@ -4,7 +4,7 @@ This Apple Silicon build packages the read-only GPUI client with the Swift helpe
 
 ## Build from a clean checkout
 
-Use macOS 15 or later, Xcode, Python 3, authenticated GitHub CLI and the [Macus build tools](../../docs/development.md). Select the Apple Silicon artifact from [the pinned desktop build](https://github.com/upmaru/opsmaru-desktop/actions/runs/50485122518). Keep the tar and JSON together. Leave the tar intact.
+Use macOS 26 or later, Xcode, Python 3, authenticated GitHub CLI and the [Macus build tools](../../docs/development.md). Select the Apple Silicon artifact from [the pinned desktop build](https://github.com/upmaru/opsmaru-desktop/actions/runs/50485122518). Keep the tar and JSON together. Leave the tar intact.
 
 ```sh
 mkdir -p .integration/desktop .integration/assembly
@@ -16,6 +16,8 @@ python3 Packaging/app/assemble.py --desktop .integration/desktop \
 ```
 
 CI retains inputs for five days. Keep a reviewed copy of both files for rebuilds. If they expire, obtain the retained pair or review and pin a new build. Never substitute the latest download. Check the full revision, target and both file digests against the trusted build record independently of the download before updating [desktop.json](desktop.json). The accepted gateway is Macus live payload v1. The helper compatibility pin uses the Macus package version. The `helper_diagnostic` field records support for the explicit read-only check. Confirm that option in the [reviewed desktop source](https://github.com/upmaru/opsmaru-desktop/blob/1b9b48da368afa56cf204ef3562ecd57fa5a04a2/crates/desktop/src/main.rs) before accepting a new pin. Older applications can ignore it and open a window.
+
+The assembled app requires macOS 26. The pinned desktop was built for macOS 15.0, and `assemble.py` checks for exactly that value, so change the check together with a pin that declares another minimum.
 
 The builder checks both hashes before reading the archive, checks each embedded icon and validates the platform and contract. It runs [install-local.sh](../install-local.sh) into a temporary prefix with its normal provenance and identity checks. Pass `--cassette /absolute/path/to/opsmaru_incus-0.2.11.tama-cassette` to reuse a local release cassette with its checksum and GitHub attestation. Use a trusted, writable parent and a fresh output path. A failed build never replaces a prior app.
 

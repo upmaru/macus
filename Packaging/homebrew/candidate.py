@@ -227,7 +227,7 @@ def prepare(output, repo=ROOT, stamp=None, cassette=None):
                 "bottle_root": root.as_uri(),
                 "formula_template_sha256": digest(root / "formula.rb.in"),
                 "signing_mode": "ad-hoc-development", "architecture": platform.machine(),
-                "host_macos": platform.mac_ver()[0], "deployment_target": "15.0",
+                "host_macos": platform.mac_ver()[0], "deployment_target": "26.0",
                 "swift_version": run(["swift", "--version"]), "bottles": {}}
     save(root, manifest)
     run(["git", "init", "-b", "main"], cwd=root / "tap")

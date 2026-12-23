@@ -2,7 +2,7 @@
 
 The shared tap is [upmaru/homebrew-tap](https://github.com/upmaru/homebrew-tap). Its scaffold is ready; `brew install upmaru/tap/macus` becomes available after verified candidate assets and a completed formula are published. The source formula template here is canonical for both local generation and shared export.
 
-Candidates are development packages, ad-hoc signed with `com.apple.security.virtualization`, without Developer ID signing or notarization. Runtime support is Apple Silicon and macOS 15+. Bottle coverage is the actual verified ARM64 macOS tag; the deployment target alone does not prove bottle compatibility. Source builds require Xcode 27 / Swift 6.4. Packaging requires Python 3.11+ and Homebrew 7 with formula trust support.
+Candidates are development packages, ad-hoc signed with `com.apple.security.virtualization`, without Developer ID signing or notarization. Runtime support is Apple Silicon and macOS 26+. Bottle coverage is the actual verified ARM64 macOS tag; the deployment target alone does not prove bottle compatibility. Source builds require Xcode 27 / Swift 6.4. Packaging requires Python 3.11+ and Homebrew 7 with formula trust support.
 
 ## Local generation and package acceptance
 
@@ -51,7 +51,7 @@ The Macus identity is one: the version in `server/mix.exs` and the candidate's c
 
 The workflow in [`.github/workflows/homebrew-candidate.yml`](../../.github/workflows/homebrew-candidate.yml) prepares the candidate from the PR head, assembles the release with the mise-pinned Elixir/OTP (downloading and attestation-verifying the locked cassette), builds and pours the bottle on the `xcode-27` runner, and retains per run: `candidate.json`, the bottle JSON, the release log, and the two separate reports `source-build-acceptance.json` (built as a bottle, not poured) and `package-acceptance.json` (poured). A passing run proves, on that runner and for the local tap: the bottle's digest and receipt, the entitlement and signature, the embedded identity, the full release payload, the stable `opt` paths, the absence of host Swift/Elixir/Erlang/OpenSSL, and passive installation.
 
-It does not prove anything beyond that run: nothing is pushed to the shared tap and no formula is distributed outside the candidate, no VM is booted (hardware acceptance stays opt-in and separate, and so does remote-tap verification), the tested runner is not the whole advertised macOS 15+ coverage, and the signing is ad-hoc development signing without notarization. The acceptance record in [docs/acceptance.md](../../docs/acceptance.md) keeps the package evidence and the separately executed hardware runs distinct.
+It does not prove anything beyond that run: nothing is pushed to the shared tap and no formula is distributed outside the candidate, no VM is booted (hardware acceptance stays opt-in and separate, and so does remote-tap verification), the tested runner is not the whole advertised macOS 26+ coverage, and the signing is ad-hoc development signing without notarization. The acceptance record in [docs/acceptance.md](../../docs/acceptance.md) keeps the package evidence and the separately executed hardware runs distinct.
 
 ## Explicit hardware acceptance
 

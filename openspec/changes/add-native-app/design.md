@@ -189,7 +189,7 @@ Match the Swift `GatewayAccessLog` reader on ownership checks, archive ordering 
 
 ### 10. Building and delivering
 
-Macus pins a desktop version, source revision, Apple Silicon target, archive SHA-256, required resources and supported contract range. Verify them before assembly. Reject mismatches without changing the installed application. Package the executable and assets under `com.upmaru.macus.app` and ad-hoc sign the development bundle without virtualization entitlements. Record the minimum OS declared by the artifact and prove launch on that version. Target macOS 15 where feasible. The SwiftUI prototype's deployment target does not set the GPUI minimum. The runtime retains its macOS 15 baseline.
+Macus pins a desktop version, source revision, Apple Silicon target, archive SHA-256, required resources and supported contract range. Verify them before assembly. Reject mismatches without changing the installed application. Package the executable and assets under `com.upmaru.macus.app` and ad-hoc sign the development bundle without virtualization entitlements. Record the minimum OS declared by the artifact and prove launch on that version. Target macOS 26, the runtime baseline. The SwiftUI prototype's deployment target does not set the GPUI minimum. The assembled application requires macOS 26 even while the pinned desktop declares an older minimum.
 
 The Homebrew formula keeps installing only `macus` and the server release. Installing or removing the app never touches state, launchd jobs or gateway trust; removing its trust entry is done by the owner with a standard Incus client (`incus config trust remove`), which the gateway serves from its own trust store.
 

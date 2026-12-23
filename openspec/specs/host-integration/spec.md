@@ -8,7 +8,7 @@ Integrates native Apple virtualization devices with truthful capabilities, netwo
 
 ### Requirement: Supported hosts
 
-The runtime SHALL support Apple Silicon on macOS 15+ and use Apple Virtualization.framework directly. Unsupported hardware or denied virtualization policy SHALL produce explicit capability errors.
+The runtime SHALL support Apple Silicon on macOS 26+ and use Apple Virtualization.framework directly. Unsupported hardware or denied virtualization policy SHALL produce explicit capability errors.
 
 #### Scenario: No virtualization
 

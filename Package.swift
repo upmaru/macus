@@ -3,7 +3,7 @@ import PackageDescription
 
 let package = Package(
   name: "macus",
-  platforms: [.macOS(.v15)],
+  platforms: [.macOS(.v26)],
   products: [
     .library(name: "Macus", targets: ["Macus"]),
     .executable(name: "macus", targets: ["MacusCommand"]),

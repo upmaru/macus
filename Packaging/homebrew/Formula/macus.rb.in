@@ -9,7 +9,7 @@ class Macus < Formula
 @BOTTLE@
   depends_on xcode: ["27.0", :build]
   depends_on arch: :arm64
-  depends_on macos: :sequoia
+  depends_on macos: :tahoe
 
   # The Macus server release from the same commit: bundled ERTS, the server and its pinned
   # opsmaru_incus library and cassette. It is assembled when the candidate is prepared, with the

@@ -2,6 +2,6 @@
 public enum AppBundle {
   public static let identifier = "com.upmaru.macus.app"
   public static let name = "Macus"
-  /// `LSMinimumSystemVersion`, matching the package's macOS 15 platform.
-  public static let minimumSystemVersion = "15.0"
+  /// `LSMinimumSystemVersion`, matching the package's macOS 26 platform.
+  public static let minimumSystemVersion = "26.0"
 }
