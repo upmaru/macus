@@ -1,215 +1,130 @@
 # macus
 
-`macus` is the single command for foreground serving, host capability discovery, local runtime control and standard Incus CLI setup. The executable delegates to the Macus library; Virtualization.framework code lives in `Sources/Macus/Virtualization`. Workload operations belong to the standard `incus` client.
+Use `macus` to start Macus, check it, upgrade it and connect other tools to it. To manage containers and virtual machines, use `incus` or `docker`.
+
+```sh
+macus start
+macus doctor
+macus runtime stop
+```
+
+In this page, the *runtime* is the Linux system that Macus runs. The *server* is the part that other tools connect to.
 
 ## Commands
 
-```text
-macus [--state-dir ABSOLUTE_PATH] [--json] [--timeout SECONDS] <command>
+| Command | What it does |
+| --- | --- |
+| [`macus start`](#macus-start) | Start Macus and connect `incus` to it |
+| [`macus runtime status`](#macus-runtime-status) | Show whether Linux is running |
+| [`macus runtime start`](#macus-runtime-start) | Start Linux again after you stopped it |
+| [`macus runtime stop`](#macus-runtime-stop) | Stop Linux |
+| [`macus runtime restart`](#macus-runtime-restart) | Stop Linux and start it again |
+| [`macus serve`](#macus-serve) | Run Macus in this terminal instead of in the background |
+| [`macus doctor`](#macus-doctor) | Check that everything works |
+| [`macus capabilities`](#macus-capabilities) | Show what your Mac supports |
+| [`macus runtime upgrade`](#macus-runtime-upgrade) | Upgrade the Linux system, or go back to an earlier one |
+| [`macus runtime backups`](#macus-runtime-backups) | List or remove backups |
+| [`macus client setup`](#macus-client-setup) | Connect `incus` to Macus |
+| [`macus docker setup`](#macus-docker-setup) | Connect `docker` to Macus |
+| [`macus docker status`](#macus-docker-status) | Show the state of Docker |
+| [`macus docker compose enroll`](#macus-docker-compose-enroll) | Get a name for a native Compose project |
+| [`macus server config`](#macus-server-config) | Change the server's address, port or certificate |
+| [`macus server token`](#macus-server-token) | Manage tokens for agents and the API |
+| [`macus server trust token`](#macus-server-trust-token) | Let another computer use Macus |
+| [`macus server logs`](#macus-server-logs) | Show recent requests |
+| [`macus services inspect`](#macus-services-inspect) | Show which installation runs in the background |
+| [`macus services remove`](#macus-services-remove) | Stop Macus and remove its background services |
 
-serve [--state-dir ABSOLUTE_PATH]
-capabilities
-runtime status
-runtime start
-runtime stop [--force]
-runtime restart
-runtime upgrade [--dry-run] [--progress auto|plain|none]
-runtime upgrade --rollback [ID] [--discard-data-since-upgrade] [--progress auto|plain|none]
-runtime backups
-runtime backups prune ID [--confirm]
-doctor
-client setup [--remote NAME] [--set-default] [--incus ABSOLUTE_PATH]
-start [--remote NAME] [--set-default] [--incus ABSOLUTE_PATH] [--progress auto|plain|none]
-      [--docker] [--docker-cli ABSOLUTE_PATH] [--docker-context NAME] [--docker-set-default]
-start --without-client [--progress auto|plain|none]
-services inspect
-services remove [--stale]
-docker setup [--docker-cli ABSOLUTE_PATH] [--docker-context NAME] [--docker-set-default]
-             [--forward-ports | --no-forward-ports]
-docker status [--docker-cli ABSOLUTE_PATH] [--docker-context NAME]
-server config show
-server config set [--bind-address IP] [--port PORT] [--advertised-url URL]
-                  [--certificate-file ABSOLUTE_PATH --key-file ABSOLUTE_PATH]
-server config reset
-server token issue --principal NAME --scope SCOPE [--scope SCOPE ...]
-                   [--expires-in DURATION] --output ABSOLUTE_PATH
-server token list
-server token revoke ID
-server trust token issue --name NAME --address HOST:PORT [--address HOST:PORT ...]
-                         --server-certificate ABSOLUTE_PATH [--expires-in DURATION]
-                         --output ABSOLUTE_PATH
-server trust token list
-server trust token revoke ID
-server logs [--lines N] [--follow] [--json]
-```
+`macus` or `macus --help` prints the full list.
 
-The `server` commands are owner-local administration of `<state-dir>/server/`: the gateway listener configuration, bearer tokens and certificate enrollment tokens. `server logs` reads the gateway access log in `<state-dir>/logs/`. They require an existing state directory, never start or restart a service, contact the runtime or Incus, or touch VM disks, do not accept `--timeout`, and never print a token. `macus start` also prepares the local CLI's own runtime token once in `<state-dir>/server/local-cli.token`. See [the Macus server](server.md) for HTTPS configuration, gateway trust and credential rotation.
+## Options for every command
 
-`macus` and `macus --help` print this contract and exit 0. For client commands, global flags may appear around the command. `macus serve` runs the foreground daemon and accepts only its optional `--state-dir` after `serve`; `macus capabilities` reports host capabilities without contacting the daemon or booting a guest. Serve does not accept JSON/timeout flags. Capabilities accepts only `--json`, before or after the command; its default output is human-readable. Scripts that previously parsed unflagged capabilities must request `macus capabilities --json` or `macus --json capabilities` to retain the existing HostCapabilities object. `--force` is valid only on `runtime stop`. `--dry-run` and `--rollback` are valid only on `runtime upgrade`, and not together; `--discard-data-since-upgrade` only with `--rollback`; `--confirm` only on `runtime backups prune`. A word after `--rollback` is taken as the backup ID only when it has the backup ID form. `--remote`, `--set-default` and `--incus` are valid on `start` and `client setup`. `--progress` is valid only on `start` and `runtime upgrade` (with `--dry-run` or `--rollback` too). `list`, `show` and other workload commands fail before networking or installation. The default remote name is `macus`. `--incus` must be an absolute executable and skips PATH and Homebrew; it is the isolated-acceptance hook.
+| Option | What it does |
+| --- | --- |
+| `--state-dir PATH` | Use another state directory. See [below](#state-directory) |
+| `--json` | Print the result as one JSON object |
+| `--timeout SECONDS` | Give up after this time, from 1 to 3600 seconds. See [below](#timeouts) |
 
-`start` is the high-level first-use command. It validates the host, entitlement and Incus/Homebrew prerequisite, acquires the pinned exOS LTS appliance and prepares its seed for new state, activates the per-user background services when needed, waits for Incus readiness, and registers the standard Incus client. `serve`, `runtime`, `doctor` and `client setup` stay explicit lower-level commands. `runtime start` requires an existing runtime. `runtime upgrade` downloads the target appliance and activates the jobs for an existing state. See [Appliance upgrade](#appliance-upgrade).
+You can put these before or after the command. Three commands accept less:
 
-Use `macus start --without-client` to finish once the runtime and gateway are ready. This skips Incus client discovery, Homebrew and remote registration. It also skips local Docker setup for this run, preserving saved preferences. Omit `--remote`, `--incus`, `--set-default` and Docker setup options in this mode. Run `macus client setup` later against the same state to configure an Incus remote.
+- `macus capabilities` accepts only `--json`.
+- `macus serve` accepts only `--state-dir`, after `serve`.
+- `macus server ...` commands don't accept `--timeout`.
 
-With `--without-client --json`, success reports `ready: true`, `connected: false`, `installed: false` and `client_setup: "skipped"`. The result includes both services, the endpoint and a state-specific setup command in `next_commands`. It omits `remote` and `incus` because this invocation configured neither.
+Every path you pass must be absolute. If an option doesn't fit the command, `macus` stops before it does anything.
 
-### Service pair
+### State directory
 
-Each state has two per-user launchd jobs: `com.upmaru.macus` runs `<prefix>/bin/macus serve --state-dir STATE` (the Swift daemon that owns the VM), and `com.upmaru.macus.server` runs the bundled-ERTS release launcher `<prefix>/libexec/macus/bin/macus start` in the foreground with `MACUS_STATE_DIR=STATE`, `MACUS_SERVE=1`, `RELEASE_DISTRIBUTION=none` and `MACUS_EXPECTED_REVISION` (this executable's source revision, which the release's own build must equal before it serves) in its environment. A Homebrew installation registers both through the stable `opt/macus` link. The default state uses those labels with plists in `~/Library/LaunchAgents`. Any other state gets the same state-hash suffix on both labels (`com.upmaru.macus.<hash>`, `com.upmaru.macus.server.<hash>`), keeps both plists in `STATE/launchd/` so neither is loaded at login, and leaves the default jobs untouched. Logs are `STATE/logs/service.*.log` and `STATE/logs/server.*.log`, and the server's gateway access log `STATE/logs/gateway-access.log` (see [Gateway access log](#gateway-access-log)).
+The state directory holds your containers, settings and tokens. Macus uses the first of these that is set:
 
-Before starting or creating either job, `start` reads both from `launchctl print`. Each job's actual program, full arguments and, for the server, its environment's selected state and serve flag must match; otherwise start fails with `conflict` and preserves the plist and runtime data. A plist that targets the state through its arguments or `MACUS_STATE_DIR`/`TIM_STATE_DIR`, but is a legacy job or outside the `com.upmaru.macus` namespace, is also a conflict. Other applications share `~/Library/LaunchAgents`, so a plist there that belongs to another user or is a symlink is judged by the same rule, and is always a conflict if it targets the state. Such a plist is read only up to 1 MiB. A file that cannot be read or parsed, or that exceeds that limit, is a conflict if it has a Macus or legacy name or the bytes read contain the state path; otherwise start skips it and names it in a warning on stderr. No third job (Opsmaru or other) is ever created. A matching running job is waited for, a matching stopped job is kickstarted alone, and an absent one is bootstrapped, Swift first. Recovering the server job never stops or restarts the Swift job or the VM. A foreground `macus serve` is reused as before. A server already answering an authenticated `/runtime/status` on the state's pinned published endpoint is reused outside launchd; a port that merely accepts connections is not. A server job registered by another package revision (only its `MACUS_EXPECTED_REVISION` differs) is a `conflict` that names the `launchctl bootout` and plist removal to perform; start never replaces it.
+1. `--state-dir`
+2. `MACUS_STATE_DIR`
+3. `TIM_STATE_DIR`, an older name
+4. `~/.tama/incus-mac`
 
-Run `macus services inspect --json` to identify the selected state's registered installation. The planned desktop check will use this command with the default state. It reads the runtime and server registrations from launchd and their saved property lists without starting or stopping services, contacting the gateway or creating state. A registration can exist while the runtime is stopped.
+Each state directory is a separate Macus with its own Linux system. Choosing one doesn't create it. `macus start` does.
 
-The result includes `state_directory` and `installation`. A result of `none` means neither job nor saved registration exists. Otherwise `executable` names the registered runtime path. The value is `current` for this installation, `homebrew` for a different formula installation, `other` for a different copy or source install and `missing_bundle` for a verified moved app. An error, including ambiguous or inconsistent registrations, yields no result. Never infer permission to change services from this snapshot. Removal and startup check ownership again.
+### Timeouts
 
-Run `macus services remove` from the installation that owns the services before switching installations. Use the same `--state-dir` as for `start`. The command verifies both jobs and their plists, asks the running daemon to stop the guest gracefully, unloads the server and then the daemon, and removes their plists. It keeps the runtime disks, gateway trust, credentials, Incus remotes and command line link. Run `macus start` from the new installation to reuse that state. With no services registered, removal succeeds without making changes. `--json` reports `removed` and `state_directory`.
+| Default | Commands |
+| --- | --- |
+| 10 seconds | `runtime status`, `runtime backups`, `doctor`, `docker status`, `services inspect` |
+| 650 seconds | `runtime start`, `runtime stop`, `runtime restart`, `runtime upgrade --dry-run`, `runtime upgrade --rollback`, `runtime backups prune`, `client setup`, `docker setup`, `docker compose enroll`, `services remove` |
+| 1800 seconds | `start`, `runtime upgrade` |
 
-If the jobs belong to another installation, the error names the executable. Use that installation to remove them. If you moved or renamed the app and the old bundle executables are missing, run `macus services remove --stale` from the new copy. This requires the selected state's original plists and refuses live executables and Homebrew paths. While removal is in progress, the daemon rejects new starts and restarts. A failed graceful stop leaves the registrations in place. A disconnected socket left by a crashed daemon can be recovered when launchd is waiting to respawn and the daemon lock is free. See [Upgrade, rollback and removal](../Packaging/homebrew/README.md#upgrade-rollback-and-removal) for package transitions.
+For `start`, the time covers everything: the download, starting Linux and connecting `incus`. If your connection is slow, use a larger `--timeout`.
 
-Before any appliance download, job activation or guest request, start also checks the server side inside the bootstrap lock and the same deadline. The selected `server/gateway.json` (if any) must be valid and its certificate and key acceptable, as `macus server config` requires. Unless a server already serves the state outside launchd, the release that launchd would run must be paired with this executable: launcher, `releases/` and exactly one bundled `erts-*`; a `macus-build.json` at the release root (schema 1, not writable by others) whose `version` and `revision` equal this executable's embedded `MacusVersion` and `MacusSourceRevision`; and exactly one `lib/opsmaru_incus-<version>` at the version that record names, whose application resource declares it. A plain `swift build` records no identity and cannot be paired. Any mismatch fails with `invalid_configuration` and reinstall guidance; nothing is downloaded, no job is started or created and the guest is not contacted.
+### Results and errors
 
-Once both jobs serve, every lifecycle request `start` makes goes through the server's public `/runtime` API over the same pinned HTTPS endpoint and local credential as `runtime`: `POST /runtime/create` for an absent runtime, `GET /runtime/status`, `POST /runtime/start` with `{"remaining_seconds": N}` (the rest of the start deadline), `GET /runtime/progress` (including the expected kernel restart), and live readiness from `GET /runtime/health` and `GET /runtime/capabilities`. The private `runtime.sock` is only used to identify a Swift daemon that is already serving the state while the jobs are activated. If the connection to the server is lost while the boot request is outstanding, Swift may already have accepted it, so start never sends it again: it keeps reading the status through the server, within the same deadline, while the server restarts. A runtime that becomes ready completes the start. One that is no longer starting is reported as `unavailable`, so you can rerun `macus start`. An interrupt reports the runtime state the server last observed and leaves the guest running.
+| Exit status | Meaning |
+| --- | --- |
+| 0 | It worked |
+| 1 | It failed |
+| 2 | The command or an option is wrong |
+| 130 | You interrupted `start` or `server logs --follow` |
 
-State directory precedence is `--state-dir`, then `MACUS_STATE_DIR`, then legacy `TIM_STATE_DIR`, then `~/.tama/incus-mac`. Every selected path must be absolute. Selecting it does not create the directory. Status, doctor and lifecycle commands never run `brew` or change Incus client configuration.
-
-Timeout is an integer from 1 to 3600 seconds and one monotonic deadline for each request or subprocess, including connect, write, read and child output. The default is 10 seconds for status, `services inspect`, doctor and `runtime backups`, and 650 seconds for runtime start, stop, restart, `services remove`, `runtime upgrade --dry-run`, `runtime upgrade --rollback`, `runtime backups prune` and client setup. `runtime upgrade` defaults to 1800 seconds, like `start`, because it downloads the appliance and boots the new root. `macus start` defaults to 1800 seconds so first provisioning, the expected kernel restart and client installation share one deadline. Later stages, including each Incus or Homebrew child, receive only the remaining whole seconds. A partial second is not rounded up into a new per-command timeout. Standalone `client setup` still gives each of its own commands the selected timeout. Restart includes shutdown plus boot. Setup uses the 650-second default because installing the Incus CLI can be slow. Raise `--timeout` when those operations need longer.
-
-`--progress auto` animates on an interactive stderr terminal whose `TERM` is not `dumb`. Redirected stderr, `TERM=dumb`, `--progress plain` and `--json` use plain stage lines without cursor escapes. `--progress none` suppresses progress. `--json` writes one result object to stdout. Progress, when enabled, stays on stderr. Byte percentages appear only when a trustworthy total length is known. Exit 130 means start was interrupted; the command does not force-stop a daemon-owned guest.
-
-The default `start --json` result includes `ready`, `connected`, `remote`, `incus`, `installed`, `next_commands`, `state_directory`, `capabilities`, optional `path_guidance`, and `service_ownership` (`launchd` or `foreground`) with `service_label` under launchd, both describing the Swift runtime service. It adds the Elixir server's `server_ownership`, its `server_label` under launchd, and `server_endpoint` (`url` and `certificate_fingerprint`, the public endpoint the CLI pins). The human report adds a matching Server section. Default startup succeeds only when the runtime is ready and the client is connected. Anything less exits 1 (or 130 when interrupted) with no result on stdout and the usual error object. Once both services were serving, the error message also says what start left in place: the runtime service and the server, each as its launchd label or a foreground process, and the server URL. Start never stops, unloads or replaces either job, and it activates nothing besides that pair. The failed progress row keeps the stage's own message.
-
-Exit status is 0 on success, 1 on operational failure and 2 on invalid arguments. `--json` writes the result to stdout. Operational and usage errors go to stderr as `{"error":{"code":"...","message":"..."}}` when `--json` is set. Setup installation progress also goes to stderr so the JSON result stays valid. Stable codes include `conflict`, `timeout`, `unavailable`, `invalid_configuration`, `invalid_request` and `io`.
-
-### Gateway access log
-
-While it serves, the Macus server appends one JSON line per finished native Incus exchange to `STATE/logs/gateway-access.log`: relayed HTTP requests, locally served discovery and trust, WebSocket and raw (SFTP/NBD) upgrades, and refused requests. A line is written when the exchange has really ended, so a stream appears when it closes. Requests to `/runtime` and `/mcp` are not recorded here.
+With `--json`, the result goes to standard output. Errors go to standard error:
 
 ```json
-{"v":1,"id":"9c1f6a02b47de853-4127","time":"2026-11-23T10:15:02.412Z","protocol":"http","method":"GET","path":"/1.0/instances/web","project":"default","target":null,"all_projects":false,"operation":null,"peer":"192.168.1.20:51422","certificate":"3f9a…","admitted_as":"caller","status":200,"outcome":"ok","reason":null,"duration_ms":12,"request_bytes":0,"response_bytes":1834}
+{"error":{"code":"unavailable","message":"..."}}
 ```
 
-- `v` is the schema version. Adding a key keeps it; renaming or removing one increments it. Keys appear in the order above.
-- `id` is `BOOT-SEQ`. `BOOT` is 64 random bits chosen when the server starts, as 16 lowercase hexadecimal digits, so ids from different server runs do not collide. `SEQ` is a decimal counter from 1 for that run. Within one run it orders the records, and a gap marks a record that was not written. Concurrent exchanges can reach the file slightly out of `SEQ` order.
-- `time` is when the exchange ended, UTC with milliseconds. `peer` is `address:port`, IPv6 in brackets.
-- `certificate` is the SHA-256 of the client certificate the caller presented, or `null`. With `admitted_as: "caller"` it is the trusted certificate that authorized the request; for a refusal it is only what was presented.
-- `admitted_as` is `caller`, `anonymous`, `operation_peer`, `image_peer`, or `null` when the request was not admitted. `outcome` is `ok` when the exchange completed as relayed or served, whatever the native status, otherwise `not_sent`, `uncertain` or `sent`, with a `reason` such as `unauthorized`, `capacity`, `revoked`, `idle`, `lifetime` or `caller_closed`. `project` is `null` when the caller selected none.
-- `duration_ms`, `request_bytes` and `response_bytes` count the exchange's lifetime and body (or frame payload, or tunnelled) bytes each way.
-- `dropped_before: N` follows the other keys on the first line written after `N` records were dropped.
+Codes include `conflict`, `timeout`, `unavailable`, `invalid_configuration`, `invalid_request`, `not_found`, `interrupted` and `io`.
 
-The log never contains bearer or enrollment tokens, `authorization` values, query strings, operation or image secrets, headers, bodies, WebSocket frames, private keys or certificate bodies. The server writes only the keys above and ignores any other value the shared library supplies.
+## Start and stop
 
-The log is bounded and owner-private: it rotates at 10 MiB and keeps 5 archives (`gateway-access.log.0`, newest, to `gateway-access.log.4`, oldest), at most about 60 MiB. The files are created 0600 (the release runs with `umask 077`) inside the 0700 `STATE/logs`, which the server creates only when absent. An unsafe `STATE/logs` disables the access log with one error line in the server's launchd log and the gateway still serves. Recording never delays an exchange: when the writer falls behind, records are dropped, counted and marked with `dropped_before`. This is an access log, not an audit trail: a dropped record, a handler error or a crash between the exchange and the write loses a line, and no line is signed.
+### macus start
 
-`macus server logs` prints the most recent records, newest last, reading the files directly after checking that the state directory and `STATE/logs` are owner-private (otherwise it fails with `invalid_configuration`). It contacts neither the server nor the runtime, so it works while the server is stopped, and it starts, issues and changes nothing. `--lines N` (1 to 100000, default 50) reads into the archives, oldest first, when the current file holds fewer lines. Human output is one row per exchange: time, caller (certificate prefix, `anonymous`, `operation-peer`, `image-peer` or `refused`), status, method and path, outcome and reason when not `ok`, duration and bytes in and out; malformed lines are skipped and counted. `--json` prints the stored lines unchanged, one per line. `--follow` keeps printing new records across rotation, without repeating or skipping one, until interrupted (exit status 130). Without a log, the command prints nothing and exits 0.
-
-## Appliance upgrade
-
-`start` never replaces the root disk of an existing state. The daemon records each ready guest's contract, guest payload revision, appliance and Incus package beside the disks. With that record, `start` and `runtime status` report `upgrade_available` when the appliance or payload is older than the installed package's, and `start` refuses with `conflict` before booting a guest this Macus can no longer serve. A state without a record is booted and probed; a guest without the flow-controlled relay is then stopped gracefully, recorded, and reported as `unavailable`. Each message names `macus runtime upgrade`, and no runtime data is removed.
-
-```text
-macus runtime upgrade --dry-run
-macus runtime upgrade
-macus runtime upgrade --rollback [ID] [--discard-data-since-upgrade]
-macus runtime backups
-macus runtime backups prune ID [--confirm]
-```
-
-`runtime upgrade` activates the runtime and server jobs the way `start` does, under the same bootstrap lock, but boots nothing, so it works after `start` refused the guest. It then asks the daemon for a read-only plan (`POST /runtime/upgrade/plan`). The plan is refused for an ext4 state, an older target Incus package, a pool identity that cannot be found (neither `runtime/storage-identity.json` nor a `TAMA_STORAGE_ZFS_READY` line in `serial.log`) or too little free space. Otherwise it names:
-
-- the current and target catalog IDs;
-- the class: `reversible` when the recorded Incus package equals the target's exactly, `migrating` when the target is newer or the recorded one is unknown;
-- the data copy: none, a `clonefile(2)` clone, or a full copy where the volume cannot clone;
-- the space needed, and that every workload restarts.
-
-The human output prints the plan before anything is stopped. `--dry-run` ends there, and downloads, stages and stops nothing. A state that is already current reports so and changes nothing.
-
-Otherwise the command acquires the appliance this executable ships (never a draft qualification catalog) and stages its root with an upgrade seed in `STATE/upgrade-<id>/`. It then posts the staging ID (`POST /runtime/upgrade`); if that request certainly never reached the runtime service, the staging is removed. A plan from a runtime service still running from another package (another appliance or guest payload) is refused, even when it reports nothing to do. `runtime stop` does not end that process: the refusal names the `launchctl bootout` of the runtime job, after which the next `runtime upgrade` starts it from the installed package; a foreground `macus serve` is ended and started again by hand. The daemon re-plans, verifies the staged root against the installed catalog and the seed against the planned pool, and then:
-
-1. closes Incus to clients until the upgrade ends, waits for running Incus tasks and reads the Incus inventory of a ready guest; a stopped guest, or one whose start was refused, is not read, so the comparison is skipped and the result says so (check the inventory it returns);
-2. stops the guest gracefully (a timeout leaves it running with nothing moved);
-3. journals every file in `STATE/upgrade.pending`;
-4. clones the data disk for a migrating upgrade;
-5. moves the old root, firmware store and seed into `STATE/backups/<id>/`;
-6. boots the new root, which adopts the existing pool by its GUID without force;
-7. requires the same pool, a compatible guest and, when it was read, every earlier instance, volume, network and profile name in Incus, then commits.
-
-Instances come back according to their own Incus autostart settings; the upgrade starts, stops and changes none. Any failure after the stop restores the previous files, and for a migrating upgrade the data disk copy, and the command names the failure. An interrupted upgrade is rolled back the next time the daemon starts. `--json` writes `{"upgraded":true,"plan":...,"result":...}`; a dry run writes `{"dry_run":true,"upgraded":false,"plan":...}` and a current state `{"upgraded":false,"plan":...}`. The human result names the new appliance, the backup ID and the inventory comparison.
-
-`runtime upgrade --rollback` restores the latest backup that still holds a root, or the one named, and leaves the runtime stopped; `start` then boots it. A root never boots against data at a different Incus package or holding a different pool:
-
-- when the backup's Incus package and pool equal the current data's, only the root, firmware store and seed are restored and the data disk stays;
-- otherwise its own data copy, or the earliest later backup's copy at its package and pool, is restored with it;
-- otherwise rollback is refused.
-
-Restoring a data copy discards everything written since that copy, so it needs `--discard-data-since-upgrade`, and the error without it names when that copy was taken. Rollback only renames files. The state it replaces becomes a new backup, so a rollback can itself be rolled back.
-
-Upgrade, its dry run and rollback show progress on stderr with the same native steps, `--progress` modes and `--json` handling as `start`, and end with a resolved-stage count (`Upgrade: 9/9 stages resolved`, `Upgrade dry run: 3/3`, `Rollback: 5/5`). Upgrade steps: checking the host, activating the service, planning, downloading the appliance (a measured bar, or `Skipped download` when the verified cache is reused), verifying it, staging the new root and seed, stopping the runtime, booting the new appliance and verifying the pool and inventory. Rollback steps: checking the host, activating the service, checking the backup, stopping the runtime and restoring the backup. A dry run, or a runtime that is already current, ends after planning. The plan table is printed between planning and the download, before anything is stopped. While the runtime service works, the client reads `GET /runtime/progress` and advances the steps from its `upgrade` or `rollback` phases (for example reading the inventory, copying the data disk, the guest's own boot phases, restoring the previous state after a failure); the last steps resolve only with the runtime service's answer. A stop the runtime service did not need, because the runtime was already stopped, is shown as skipped. A failure marks the step it happened in before the error. Interrupting the command still ends it at once; an animated display restores the cursor first.
-
-`runtime backups` lists each backup with its time, operation, class, catalog IDs, Incus package, whether it holds a data copy, its allocated size and whether it can be restored now. Nothing removes a backup automatically, and runtime reset keeps them. `runtime backups prune ID` without `--confirm` removes nothing and names any backup that depends on that one's data copy; with `--confirm` it removes it.
-
-None of these commands runs a package manager or changes the installed package. To change the package itself, follow [Upgrade, rollback and removal](../Packaging/homebrew/README.md#upgrade-rollback-and-removal). These commands have passed unit and fixture tests; hardware acceptance is recorded separately in [the acceptance record](acceptance.md).
-
-## Outer runtime and the standard Incus CLI
-
-`runtime` commands and `doctor` describe the outer Apple VZ appliance through the Macus server's public `/runtime/*` API (see [the API contract](api.md#public-runtime-api)). `runtime stop` sends `{"force":false}`; `runtime stop --force` sends `{"confirm":"force-stop","force":true}`. These commands do not list or mutate instances. `runtime upgrade` reads instance, volume, network and profile names through Incus to compare them and changes none.
-
-`client setup` reads `/runtime/status` from the Macus server and continues only when API version is 1, the outer runtime is ready and `runtime_ready` is not false. It does not boot a stopped appliance, and a stopped runtime leaves Incus client configuration, `INCUS_CONF` and gateway trust untouched. It then registers the server's public HTTPS endpoint from `server/endpoint.json` (for example `https://127.0.0.1:8443`), using only standard `incus` commands under the caller's `INCUS_CONF`; it never writes Incus configuration itself and never registers the private `incus.sock`. For a new remote it asks `incus remote get-client-certificate` for the certificate the client will present (incus creates one if there is none) and enrolls that certificate in gateway trust. Usually that means issuing an expiring (5-minute) single-use enrollment token, recorded in the server store and bound to that certificate's SHA-256 fingerprint, and running `incus remote add NAME TOKEN`. The token names the gateway certificate, so incus checks the server before sending it. Because the token is on that command line, the server refuses it, without consuming it, from any other certificate, and setup revokes it if `incus remote add` fails. When the gateway already trusts the certificate (another remote name for the same client), setup runs `incus remote add NAME URL` and answers incus's certificate prompt with the pinned fingerprint instead of issuing a token. Either way `incus query NAME:/1.0` must then report the client trusted by a server presenting the endpoint's certificate, and `incus list NAME:` must succeed, so instance listing stays an Incus operation. Repeating setup for a remote that already names this endpoint issues nothing and only repeats those checks; if they fail (the client's trust was removed, or the remote stored an earlier server identity), setup reports it and leaves the remote alone. A name that points elsewhere fails with `conflict` and is not overwritten. A name holding a direct-socket `unix:` registration from an earlier macus is also a `conflict`: keep it and choose another `--remote`, or remove it yourself with `incus remote remove NAME` and rerun. The default remote changes only with `--set-default`. Unrelated remotes, projects, aliases and certificates are left in place.
-
-If `--incus` is omitted, setup uses an `incus` executable on `PATH`. Otherwise, when Homebrew is already installed (`PATH`, `/opt/homebrew/bin/brew` or `/usr/local/bin/brew`), it runs `brew install incus` for the official formula and discovers the binary through `brew --prefix` even if that bin directory is not on `PATH`. `HOMEBREW_NO_AUTO_UPDATE=1` is set when absent so setup does not update unrelated formulae. An existing Homebrew copy is reused without reinstalling. If Homebrew is missing, setup tells the operator to install it from https://brew.sh and does not install Homebrew, use a shell installer, sudo, another package manager or a custom tap. `MACUS_BREW_FALLBACK=0` disables the two standard Homebrew locations for tests; users should not set it.
-
-Subprocesses use fixed argument arrays, preserve the relevant environment, drain bounded output while the child runs, and are terminated and reaped on failure, deadline or cancellation. Full client configuration and credentials are not printed.
-
-## Docker client setup
-
-Run `macus start --docker` to set up Docker after Macus connects the Incus client, or `macus docker setup` on an already running Macus state. Setup requires the gateway's `teals` transport and a measured engine image pinned in the installation. If the Docker stage fails, Macus reports the failing step and leaves the runtime and Incus remote ready.
-
-On a fresh Macus state, run `macus start` first. Download the [pinned Docker engine archive](https://github.com/upmaru/macus-appliance/releases/download/docker-engine-29.10.0-2/docker-engine-29.10.0-2.incus.tar.xz) and verify its SHA-256, `2c6644521b5184dfe1452c876f6e2aebafd816a4a4acf70700d63f1830ce82ad`. Import it into the Macus remote’s default Incus project before running `macus docker setup`:
+Starts Macus. Run it the first time you use Macus, after you restart your Mac, and any time something isn't running.
 
 ```sh
-incus image import docker-engine-29.10.0-2.incus.tar.xz macus: --project default
+macus start
 ```
 
-Use your selected remote name if you configured one. Docker setup selects the existing image by fingerprint and fails if that fingerprint is missing.
+The first time, it downloads and checks the Linux image, sets up the background services, starts Linux, and connects `incus`. Later it reuses all of that. It never replaces your disks or changes your settings.
 
-Setup creates and verifies a Docker context named `macus`. Use `docker --context macus version` to verify it again. Select another name with `--docker-context NAME`, or change your default with `--docker-set-default`. Macus uses `DOCKER_CONFIG` when set. An explicit `--docker-cli` uses your chosen executable and skips Homebrew for Docker, Compose and Buildx. Otherwise, setup can install those official Homebrew formulae when needed. Use `macus docker status` to see the engine API range, image currency, context endpoint and installed versions. Use `macus doctor` to check reachability and detect `DOCKER_HOST` or `DOCKER_CONTEXT` overrides.
+| Option | What it does |
+| --- | --- |
+| `--remote NAME` | The name `incus` uses for Macus. The default is `macus` |
+| `--set-default` | Make Macus the default server for `incus` |
+| `--incus PATH` | Use this `incus` program. Macus then doesn't look for another one or use Homebrew |
+| `--without-client` | Don't set up `incus` or Docker. You don't need Homebrew. You can't combine it with the `incus` or Docker options |
+| `--docker` | Also [set up Docker](#docker-client-setup). Import the engine image first |
+| `--docker-cli PATH` | As for [`docker setup`](#macus-docker-setup) |
+| `--docker-context NAME` | As for `docker setup` |
+| `--docker-set-default` | As for `docker setup` |
+| `--progress MODE` | `auto`, `plain` or `none`. See [Progress](#progress) |
 
-Run `macus docker setup --forward-ports` to opt in to mirroring native Docker IPv4 TCP
-published ports on macOS `127.0.0.1`. The forwarding section in
-`macus docker status` and `macus doctor` shows active mirrors, conflicts, and
-unsupported publications. Nested Docker publications stay inside exOS.
-Both commands include forwarding status in JSON
-mode. Run `macus docker setup --no-forward-ports` to close the mirrors without
-setting up the Docker context again. See [shares and published ports](docker.md#shares-and-published-ports).
+What to expect:
 
-The server records Docker enablement in its store (`<state-dir>/server/macus.db`) after a successful engine setup, and `macus start` reads it through the server's control socket. Subsequent `macus start` runs the Docker stage for that state unless you pass `--without-client`. Supply any custom CLI path or context name again. If the first engine setup fails, a later ordinary start skips the Docker stage. Skipping setup leaves the preference enabled for the next ordinary start. The engine and its data stay in Incus.
+- If `incus` is missing, Macus installs it with Homebrew. Macus doesn't install Homebrew and doesn't use `sudo`.
+- If the name in `--remote` already belongs to another server, start stops and changes nothing.
+- If you press Ctrl-C, the command stops waiting. Linux keeps running if it has already started.
+- If connecting `incus` fails, run `macus start` again. Linux isn't restarted.
+- If the installation is incomplete, start stops with `invalid_configuration` before it downloads anything. Install Macus again.
+- After you have set up Docker once, a normal `macus start` sets it up again. Repeat your own `--docker-cli` or `--docker-context` if you use them. `--without-client` skips this once.
 
-Use `macus docker compose enroll [PREFIX]` to reserve a fresh project on a qualified native target. It prints the exact name for `docker compose -p NAME`. With `--json`, the name is returned in the `project` field.
-
-See [Docker on Macus](docker.md) for native and nested container placement,
-explicit shares, and published port behavior.
-
-## Transport limits
-
-`runtime`, `doctor` and the readiness check in `client setup` use only the published HTTPS server. The client reads `<state-dir>/server/endpoint.json` and its own credential `<state-dir>/server/local-cli.token`, both 0600 regular files owned by the current user in the 0700 `server` directory, opened without following links and with safe ancestry; it creates and repairs nothing. The endpoint must be schema version 1 with an `https` base URL (no user information, path, query or fragment) and a lowercase SHA-256 `certificate_fingerprint`. Owner requests send `Authorization: Bearer` with that credential to a `/runtime/*` path or `/docker/engine`, require TLS 1.3 and the exact leaf certificate the metadata records (checked before any request byte is sent), and use no proxy, cache, cookies, stored credentials or redirects. A missing endpoint or credential, a refused connection or a rejected credential is `unavailable` and asks for `macus start`; the client never falls back to `runtime.sock`. Responses are limited to 16 MiB and the selected timeout is one deadline for the whole exchange.
-
-`macus start` reaches the daemon directly to recognize one that is already serving during activation. `macus services remove` uses the same private socket for graceful shutdown, so removal can work even when the gateway is unavailable after moving an app. The client opens a new nonblocking Unix connection per control request. Headers are limited to 16 KiB and bodies to 16 MiB. It accepts content-length, chunked and connection-close bodies, and rejects ambiguous or truncated framing. Before connecting, it rejects unsafe symlink ancestry, a non-socket endpoint, and a socket or parent directory that is not mode-private and owned by the current user. The peer UID must match. These checks do not create or chmod state.
-
-## Installation
-
-Local installation from source requires Swift and Elixir/Erlang and is documented in [development](development.md) and [packaging](../Packaging/README.md). It installs the release executable with the virtualization entitlement at `<prefix>/bin/macus` and the paired Macus server release at `<prefix>/libexec/macus`, both recording one Macus version and source revision. It does not install the Incus CLI, register or activate a launch agent, or create runtime state. `macus client setup` is the explicit later step for the standard Incus CLI. On an installation without a paired release, `macus start` fails with `invalid_configuration` and reinstall guidance before any download, job activation or guest request. A server already serving the state outside launchd is the exception. The release bundles its own ERTS and the `:opsmaru_incus` library, which needs no separate install, job or activation. Production signed, notarized or Homebrew delivery of the release remains future work.
-
-`macus` replaces both legacy executable names. The existing state path and persisted formats are retained. New registrations use `macus`; pass `--remote tama-mac` to reuse the earlier default remote.
-
-Human reports use readable labels and explicit Supported, Unsupported and
-Unavailable observations. `doctor` groups Runtime, Host support, Workload support
-and Guest health. Host nesting and host file-sharing support appear only in Host
-support; Workload support reports effective container/OCI/VM availability,
-separately from usable guest KVM and configured nesting. Missing live observations
-are unavailable; only JSON includes the full API-extension list. Paths, failure details and next commands are printed in full.
-
-The following are presentation examples based on fixtures, not hardware evidence.
-Spacing and optional Noora table borders depend on terminal width.
+The result looks like this:
 
 ```text
 Macus is ready
@@ -237,6 +152,52 @@ Next steps
   incus list macus:
 ```
 
+In this example, Linux runs from a terminal with [`macus serve`](#macus-serve). Normally both parts run in the background and show `Launchd`.
+
+With `--json`, the result has these fields:
+
+| Field | Meaning |
+| --- | --- |
+| `ready` | Linux and Incus are ready |
+| `connected` | `incus` is connected to Macus |
+| `remote`, `incus`, `installed` | The name, the `incus` program, and whether Macus installed it |
+| `client_setup` | `skipped`, only with `--without-client`. `remote` and `incus` are then left out |
+| `state_directory` | The state directory in use |
+| `service_ownership`, `service_label` | How the runtime service runs: `launchd` with its label, or `foreground` |
+| `server_ownership`, `server_label` | The same for the server |
+| `server_endpoint` | The server's `url` and `certificate_fingerprint` |
+| `capabilities` | What Linux and your Mac support |
+| `upgrade_available` | Whether a newer Linux system is available, when known |
+| `docker` | The Docker result, when Docker was set up |
+| `path_guidance` | How to put `incus` on your `PATH`, when needed |
+| `next_commands` | What you can run next |
+
+### Progress
+
+`macus start` and `macus runtime upgrade` show progress on standard error.
+
+| `--progress` | What you see |
+| --- | --- |
+| `auto` | Live progress in a terminal, plain lines elsewhere. This is the default |
+| `plain` | Plain lines |
+| `none` | Nothing |
+
+`--json` always uses plain lines, unless you choose `none`. Set `NO_COLOR` to turn off colors.
+
+```text
+✔︎ Host checked [0.1s]
+⠋ Downloading appliance 128.0 MiB / 785.4 MiB, 16% (3s)
+⠋ Provisioning Linux (1m 12s) | Verifying installed appliance image
+```
+
+### macus runtime status
+
+Shows whether Linux is running. It never starts anything.
+
+```sh
+macus runtime status
+```
+
 ```text
 Macus runtime: Stopped
 
@@ -248,6 +209,170 @@ Runtime
 Next steps
   macus --state-dir /tmp/macus-demo runtime start
 ```
+
+It also tells you when an [appliance upgrade](#appliance-upgrade) is available.
+
+### macus runtime start
+
+Starts Linux after you stopped it. If you have never run Macus, or its background services aren't running, use `macus start` instead.
+
+### macus runtime stop
+
+Stops Linux and all your containers and virtual machines. Your data is kept.
+
+| Option | What it does |
+| --- | --- |
+| `--force` | Stop at once, without shutting down cleanly. Use it only when a normal stop doesn't work |
+
+If a normal stop takes too long, Linux keeps running. The background services keep running after a stop, so other `macus` commands still work.
+
+### macus runtime restart
+
+Stops Linux cleanly and starts it again. The time limit covers both. Use a larger `--timeout` if you need one.
+
+### macus serve
+
+Runs the runtime service in this terminal. Most people don't need it, because `macus start` runs it in the background.
+
+```sh
+macus serve
+```
+
+It doesn't start Linux by itself. Closing the terminal stops the service, and Linux with it.
+
+## Check Macus
+
+### macus doctor
+
+Checks Linux, Incus, your Mac and Docker. Run it when something doesn't work. It changes nothing.
+
+```sh
+macus doctor
+```
+
+You see `Macus is healthy`, or `Macus needs attention` with a diagnosis and the next command to run. When Macus isn't ready, the exit status is 1.
+
+*Unavailable* means Macus couldn't check something, for example because Linux is stopped. *Unsupported* means it checked and your system can't do it. `--json` adds the full list of Incus API extensions.
+
+### macus capabilities
+
+Shows what your Mac supports, such as virtual machines inside Linux. It works before you start Macus.
+
+```sh
+macus capabilities
+```
+
+It only checks your Mac. It doesn't say that Linux or your containers are ready. In scripts, use `macus capabilities --json`.
+
+## Appliance upgrade
+
+The *appliance* is the Linux system that Macus runs. A new Macus version can bring a newer one. `macus start` and `macus runtime status` tell you when an upgrade is available. If your current appliance is too old for this Macus, `macus start` stops and tells you to upgrade. Your data is kept.
+
+These commands don't update Macus itself. For that, see [Update Macus](../README.md#update-macus).
+
+### macus runtime upgrade
+
+```sh
+macus runtime upgrade --dry-run
+macus runtime upgrade
+```
+
+| Option | What it does |
+| --- | --- |
+| `--dry-run` | Show the plan. Download and stop nothing |
+| `--rollback [ID]` | Go back to the latest backup, or to the one you name |
+| `--discard-data-since-upgrade` | Accept that a rollback also restores older data. Only with `--rollback` |
+| `--progress MODE` | `auto`, `plain` or `none`. See [Progress](#progress) |
+
+You can't use `--dry-run` and `--rollback` together.
+
+The upgrade shows its plan first. Then it:
+
+1. Downloads and checks the new appliance.
+2. Closes Incus to other tools and notes what you have.
+3. Stops Linux cleanly.
+4. Keeps the old system in a backup.
+5. Starts the new system with your existing data.
+6. Checks that your instances, volumes, networks and profiles are still there.
+
+**Everything restarts.** Containers and virtual machines come back according to their own Incus autostart settings.
+
+**Run `macus start` first.** If Linux isn't ready before the upgrade, Macus can't compare what you had with what you have now. It says so, and you need to check yourself.
+
+**If the upgrade fails**, Macus puts the old system back. If it is interrupted, Macus does this the next time its background service starts.
+
+The plan shows one of two kinds of upgrade:
+
+| Kind | What it means |
+| --- | --- |
+| Reversible | Incus stays at the same version. Your data stays in place. A rollback keeps your newest data |
+| Migrating | Incus gets a new version, or Macus doesn't know the current one. Macus copies your data first, because Incus may change its database |
+
+Macus refuses to upgrade when:
+
+- your data isn't stored on ZFS, which only affects old installations
+- the new appliance has an older Incus version
+- Macus can't identify your data disk
+- there isn't enough free space
+
+It may also say that the runtime service runs from another Macus version. The message tells you which commands to run. Then try again.
+
+#### Go back to an earlier appliance
+
+```sh
+macus runtime upgrade --rollback
+macus start
+```
+
+A rollback leaves Linux stopped, so you start it yourself. The system you had becomes a new backup, so you can undo a rollback too.
+
+An older system only runs with data from the same Incus version. If your data now belongs to another version, Macus also restores the copy it made at the time. **You then lose everything written since that copy.** Macus tells you when the copy was made and does nothing until you add `--discard-data-since-upgrade`. If there is no matching copy, Macus refuses the rollback.
+
+### macus runtime backups
+
+Lists your backups. For each one you see when it was made, its size, whether it includes a copy of your data, and whether you can restore it now.
+
+```sh
+macus runtime backups
+```
+
+Macus never removes a backup by itself. To remove one:
+
+```sh
+macus runtime backups prune ID
+macus runtime backups prune ID --confirm
+```
+
+| Option | What it does |
+| --- | --- |
+| `--confirm` | Remove the backup. Without it, nothing is removed, and you see which other backups need this one |
+
+## Outer runtime and the standard Incus CLI
+
+### macus client setup
+
+Connects the `incus` command to Macus. `macus start` already does this. Use it after `macus start --without-client`, or to add another name.
+
+```sh
+macus client setup
+incus list macus:
+```
+
+Linux must be running. Setup doesn't start it.
+
+| Option | What it does |
+| --- | --- |
+| `--remote NAME` | The name `incus` uses for Macus. The default is `macus` |
+| `--set-default` | Make Macus the default server for `incus` |
+| `--incus PATH` | Use this `incus` program, and don't use Homebrew |
+
+What to expect:
+
+- If `incus` is missing, setup installs it with Homebrew. If you don't have Homebrew, setup asks you to install it from [brew.sh](https://brew.sh).
+- Your other Incus servers and settings stay as they are.
+- If the name already belongs to another server, setup stops with `conflict`. Choose another name.
+- An early version of Macus connected `incus` in a different way. If you still have that entry, choose another name, or remove it with `incus remote remove NAME` and run setup again.
+- If you run setup again, it only checks the connection. If the check fails, setup tells you and changes nothing.
 
 ```text
 Incus client is connected
@@ -264,38 +389,247 @@ Next steps
   incus list macus:
 ```
 
-A stopped doctor fixture reports `Macus needs attention`, retains the runtime
-status and any last error, labels missing host/workload/guest observations
-Unavailable, and offers `macus --state-dir /tmp/macus-demo runtime start`.
-Incompatible API versions offer `macus --help`; failed or changing runtimes offer
-an explicit status inspection. A healthy fixture reports `Macus is healthy`.
+## Docker client setup
 
-Interactive startup counts **resolved stages out of nine**, counting complete
-and skipped stages once. Completion requires live readiness and either a connected
-client or an explicit `--without-client` skip. Acquisition can
-show a separate measured byte percentage when the total is positive; unknown
-length downloads show bytes and elapsed time. Waits name the observed stage. A fresh prebuilt LTS start shows image
-verification before storage preparation. Noora's 30-cell download bar is used where it fits;
-compact text or plain output handles narrow, unknown or resized widths.
+Start Macus with `macus start`. Then set up Docker in three steps.
 
-Illustrative progress (fixtures, not a VM run):
+**1. Download the engine image and check it:**
 
-```text
-✔︎ Host checked [0.1s]
-⠋ Downloading appliance 128.0 MiB / 785.4 MiB, 16% (3s)
-⠋ Provisioning Linux (1m 12s) | Verifying installed appliance image
+```sh
+curl -LO https://github.com/upmaru/macus-appliance/releases/download/docker-engine-29.10.0-2/docker-engine-29.10.0-2.incus.tar.xz
+echo "2c6644521b5184dfe1452c876f6e2aebafd816a4a4acf70700d63f1830ce82ad  docker-engine-29.10.0-2.incus.tar.xz" | shasum -a 256 -c
 ```
 
-Stages use Noora’s native progress-step component: completed stages retain a
-checkmark and elapsed time, failures retain a cross, and skipped stages explicitly
-name the reused resource. Macus owns the spinner refresh and cursor cleanup.
-Completed lines and human reports return to the left margin even when the terminal
-disables automatic newline translation.
+Continue only if you see `OK`.
 
-Plain mode preserves state/detail transitions immediately and throttles repeated
-byte/elapsed updates to at most one per five seconds. Automatic refresh is
-bounded to ten frames per second. `TERM=dumb`, redirected stderr and JSON use
-plain output, while `NO_COLOR` suppresses optional styling. `--progress none`
-suppresses progress entirely. The active row and cursor are restored before any
-final result or error. Human diagnostic lines escape controls, including embedded
-newlines; bounded Homebrew diagnostics retain their deliberate line boundaries.
+**2. Import it into Macus:**
+
+```sh
+incus image import docker-engine-29.10.0-2.incus.tar.xz macus: --project default
+```
+
+If you chose another name with `--remote`, use that name instead of `macus:`.
+
+**3. Connect Docker:**
+
+```sh
+macus docker setup
+docker --context macus version
+```
+
+You only do this once. Macus needs exactly this image, and setup fails without it. If setup fails, it names the step. Linux and `incus` keep working.
+
+Next, read [Docker on Macus](docker.md).
+
+### macus docker setup
+
+Starts the Docker engine inside Macus and creates a Docker context named `macus`.
+
+| Option | What it does |
+| --- | --- |
+| `--docker-context NAME` | Use another name for the context |
+| `--docker-set-default` | Make it your default context |
+| `--docker-cli PATH` | Use this `docker` program, and don't use Homebrew |
+| `--forward-ports` | Also open published ports on your Mac. See [Shares and published ports](docker.md#shares-and-published-ports) |
+| `--no-forward-ports` | Close those ports again. This does nothing else, so you can't combine it with `--docker-set-default` |
+
+If `docker`, Compose or Buildx is missing, setup can install it with Homebrew. Macus uses your `DOCKER_CONFIG` folder if you set one.
+
+Docker needs the server's normal connection setting, `teals`. See [`macus server config`](#macus-server-config).
+
+### macus docker status
+
+Shows the engine, its image, the context, the versions you have and the ports that are open on your Mac. It changes nothing.
+
+| Option | What it does |
+| --- | --- |
+| `--docker-context NAME` | Check this context |
+| `--docker-cli PATH` | Use this `docker` program |
+
+With `--json`, you get the same details, including the ports. It also warns you when `DOCKER_HOST` or `DOCKER_CONTEXT` sends your commands somewhere else. `macus doctor` shows the same.
+
+### macus docker compose enroll
+
+Reserves a new Compose project that runs [natively](docker.md#native-compose), and prints its name.
+
+```sh
+macus docker compose enroll myapp
+```
+
+Use the exact name it prints with `docker compose -p NAME`. The prefix is optional. It can have 1 to 32 lowercase letters, digits, underscores or hyphens, and starts with a letter or digit. With `--json`, the name is in `project`.
+
+## Manage the server
+
+These commands change only the server's own settings. They never start or restart anything, and they never print a token. The state directory must already exist.
+
+[The server page](server.md) explains certificates, tokens and access from other computers.
+
+### macus server config
+
+```sh
+macus server config show
+macus server config set --port 9443
+macus server config reset
+```
+
+`show` prints the settings. `reset` goes back to the defaults: only this Mac, at `https://127.0.0.1:8443`. `set` changes what you name and keeps the rest:
+
+| Option | What it does |
+| --- | --- |
+| `--bind-address IP` | The address to listen on. It can't be `0.0.0.0` or `::` |
+| `--port PORT` | The port, from 1 to 65535. The default is 8443 |
+| `--advertised-url URL` | The `https://` address other computers use. Needed when you listen on anything but this Mac |
+| `--certificate-file PATH` | Your certificate. Use it together with `--key-file` |
+| `--key-file PATH` | The certificate's private key |
+| `--transport MODE` | `teals`, the default, or `ssl`. `ssl` serves Incus but not Docker. Use it only for a [key that `teals` refuses](server.md#tls-implementation) |
+
+Changes apply the next time the server starts. See [LAN or remote HTTPS](server.md#lan-or-remote-https) for the rules and an example.
+
+### macus server token
+
+Manages tokens for [agents](mcp.md) and the [runtime API](api.md). The server must be running.
+
+```sh
+macus server token issue --principal laptop --scope incus.read \
+  --expires-in 30d --output "$HOME/laptop.token"
+macus server token list
+macus server token revoke ID
+```
+
+| Option for `issue` | What it does |
+| --- | --- |
+| `--principal NAME` | Who the token is for. Required |
+| `--scope SCOPE` | What the token allows. Required. Repeat it for more. See [the list of scopes](mcp.md#scopes-decide-what-an-agent-sees) |
+| `--output PATH` | A new file for the token. Required. Only you can read it |
+| `--expires-in TIME` | When the token stops working, such as `90m`, `12h` or `30d`. From 1 minute to 3650 days. Without it, the token never expires |
+
+`list` shows the tokens, but not their secrets. A revoked token stops working at the next request.
+
+Macus keeps a token named `macus-local-cli` for its own commands. If you revoke it, the next `macus start` makes a new one.
+
+### macus server trust token
+
+Lets `incus` on another computer use Macus. First [set up an address](server.md#lan-or-remote-https) that computer can reach. The server must be running.
+
+```sh
+macus server trust token issue --name laptop --address macus.example.net:8443 \
+  --server-certificate /Users/me/certs/macus.example.net.pem \
+  --output "$HOME/laptop.trust-token"
+macus server trust token list
+macus server trust token revoke ID
+```
+
+| Option for `issue` | What it does |
+| --- | --- |
+| `--name NAME` | A name for the other computer. Required |
+| `--address HOST:PORT` | Where that computer reaches Macus. Required. Repeat it for up to 8 addresses |
+| `--server-certificate PATH` | The server's certificate. Required |
+| `--output PATH` | A new file for the token. Required. Only you can read it |
+| `--expires-in TIME` | From 1 minute to 30 days. The default is 1 hour |
+
+Move the file to the other computer and use it there:
+
+```sh
+incus remote add macus "$(cat laptop.trust-token)"
+```
+
+The token works once. **It gives that computer full access to Incus on Macus.** Revoking a used token doesn't remove that access. Remove the certificate with `incus config trust remove` instead.
+
+### macus server logs
+
+Shows the most recent requests from Incus and Docker clients, newest last. It works while the server is stopped.
+
+```sh
+macus server logs --lines 200
+```
+
+| Option | What it does |
+| --- | --- |
+| `--lines N` | How many to show, from 1 to 100000. The default is 50 |
+| `--follow` | Keep showing new ones until you press Ctrl-C |
+| `--json` | Print the stored records, one JSON object per line |
+
+Each line shows the time, who asked, the status, the request, the outcome when it isn't `ok`, how long it took, and the bytes in and out. If there is no log yet, the command prints nothing.
+
+### Gateway access log
+
+The records are in `STATE/logs/gateway-access.log`. The server writes one line when each request ends, so a long connection appears when it closes. Requests from agents (`/mcp`) and to the runtime API (`/runtime`) are not in this log.
+
+```json
+{"v":1,"id":"9c1f6a02b47de853-4127","time":"2026-11-23T10:15:02.412Z","protocol":"http","method":"GET","path":"/1.0/instances/web","project":"default","target":null,"all_projects":false,"operation":null,"peer":"192.168.1.20:51422","certificate":"3f9a…","admitted_as":"caller","status":200,"outcome":"ok","reason":null,"duration_ms":12,"request_bytes":0,"response_bytes":1834}
+```
+
+| Field | Meaning |
+| --- | --- |
+| `v` | The version of this format. New fields can appear without a new version |
+| `id` | A unique ID for this request |
+| `time` | When the request ended, in UTC |
+| `peer` | The caller's address and port |
+| `certificate` | The fingerprint of the caller's certificate, or `null` |
+| `admitted_as` | How the caller was let in: `caller`, `anonymous`, `operation_peer`, `image_peer`, or `null` when it was refused |
+| `project` | The Incus project, or `null` when the caller named none |
+| `outcome` | `ok`, `not_sent`, `uncertain` or `sent`. `ok` means the request completed, even if Incus answered with an error |
+| `reason` | Why it didn't complete, such as `unauthorized`, `capacity`, `revoked`, `idle`, `lifetime` or `caller_closed` |
+| `duration_ms`, `request_bytes`, `response_bytes` | How long it took, and the bytes each way |
+| `dropped_before` | How many records are missing before this one. Only there when some are |
+
+The log never contains tokens, headers, query strings, content or keys. It uses at most about 60 MiB, and only you can read it.
+
+It isn't an audit trail. A record can be missing after a crash or when the server is very busy. See [how the log is written](cli-internals.md#access-log).
+
+## Background services
+
+### Service pair
+
+Macus runs two background services for you. Together they are one Macus.
+
+| Service | Label | What it does |
+| --- | --- | --- |
+| Runtime service | `com.upmaru.macus` | Runs Linux |
+| Server | `com.upmaru.macus.server` | Answers `macus`, `incus`, Docker and agents |
+
+macOS starts them again when you log in. They don't start Linux until you run `macus start`. With another state directory, the labels get a suffix, and the services don't start when you log in.
+
+`macus start` refuses to replace a service that belongs to another installation or another version. The error tells you what to do. Your data is kept. The services' own logs are in `STATE/logs`.
+
+### macus services inspect
+
+Shows which Macus installation the background services belong to. It changes nothing.
+
+```sh
+macus services inspect --json
+```
+
+The result has `state_directory`, `installation` and, when there is one, `executable`.
+
+| `installation` | Meaning |
+| --- | --- |
+| `none` | No services are set up |
+| `current` | They belong to the `macus` you just ran |
+| `homebrew` | They belong to another version from Homebrew |
+| `other` | They belong to another copy |
+| `missing_bundle` | They belong to a Macus app that was moved or deleted |
+
+If Macus can't tell, you get an error and no result.
+
+### macus services remove
+
+Stops Linux, stops both services and removes them. Run it before you update, move or uninstall Macus. Use the same `--state-dir` as for `macus start`.
+
+```sh
+macus services remove
+```
+
+It keeps your containers, settings, tokens and certificates. Run `macus start` to use them again, also from a new installation.
+
+| Option | What it does |
+| --- | --- |
+| `--stale` | Remove the services of a Macus app that you moved, renamed or deleted. Run it from the new copy |
+
+If the services belong to another installation, the error names it. Run the command from there. If Linux can't stop cleanly, nothing is removed. If there are no services, the command succeeds and changes nothing. With `--json`, the result has `removed` and `state_directory`.
+
+## More
+
+- [How the macus command works](cli-internals.md), for people who work on Macus
+- [Install Macus](../README.md#install-macus)
+- [Stopping, upgrading and removing a Homebrew package](../Packaging/homebrew/README.md#upgrade-rollback-and-removal)
