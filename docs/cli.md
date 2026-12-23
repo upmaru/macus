@@ -230,6 +230,18 @@ If a normal stop takes too long, Linux keeps running. The background services ke
 
 Stops Linux cleanly and starts it again. The time limit covers both. Use a larger `--timeout` if you need one.
 
+#### What starts again
+
+When Linux restarts, all your containers and virtual machines stop. This also happens during an [appliance upgrade](#appliance-upgrade). Incus then decides what to start from each one's `boot.autostart` setting:
+
+| `boot.autostart` | After Linux restarts |
+| --- | --- |
+| Not set | Starts if it was running before |
+| `true` | Always starts |
+| `false` | Stays stopped. Start it yourself with `incus start NAME` |
+
+Docker containers follow their restart policy instead. If you want one to start again, run it with a policy such as `--restart unless-stopped`. Without a policy, it stays stopped.
+
 ### macus serve
 
 Runs the runtime service in this terminal. Most people don't need it, because `macus start` runs it in the background.
@@ -295,7 +307,7 @@ The upgrade shows its plan first. Then it:
 5. Starts the new system with your existing data.
 6. Checks that your instances, volumes, networks and profiles are still there.
 
-**Everything restarts.** Containers and virtual machines come back according to their own Incus autostart settings.
+**Everything stops during the upgrade.** Some containers and virtual machines may stay stopped afterward. See [What starts again](#what-starts-again).
 
 **Run `macus start` first.** If Linux isn't ready before the upgrade, Macus can't compare what you had with what you have now. It says so, and you need to check yourself.
 

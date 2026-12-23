@@ -96,7 +96,7 @@ macus runtime upgrade --dry-run
 macus runtime upgrade
 ```
 
-The dry run changes nothing. The upgrade restarts Linux, so all your containers and virtual machines restart too. Macus keeps the old system as a backup and restores it if the upgrade fails.
+The dry run changes nothing. The upgrade restarts Linux, which stops all your containers and virtual machines. Most of the ones that were running start again, but [some stay stopped](docs/cli.md#what-starts-again). Macus keeps the old system as a backup and restores it if the upgrade fails.
 
 Start Macus before you upgrade. Macus can then check that everything you had is still there afterward.
 
