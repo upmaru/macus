@@ -238,7 +238,9 @@ When Linux restarts, all your containers and virtual machines stop. This also ha
 | --- | --- |
 | Not set | Starts if it was running before |
 | `true` | Always starts |
-| `false` | Stays stopped. Start it yourself with `incus start NAME` |
+| `false` | Stays stopped. Start it yourself with `incus start macus:NAME` |
+
+If you connected `incus` under another name, use that name instead of `macus:`.
 
 Docker containers follow their restart policy instead. If you want one to start again, run it with a policy such as `--restart unless-stopped`. Without a policy, it stays stopped.
 
@@ -545,7 +547,12 @@ Move the file to the other computer and use it there:
 incus remote add macus "$(cat laptop.trust-token)"
 ```
 
-The token works once. **It gives that computer full access to Incus on Macus.** Revoking a used token doesn't remove that access. Remove the certificate with `incus config trust remove` instead.
+The token works once. **It gives that computer full access to Incus on Macus.** Revoking a used token doesn't remove that access. Remove the computer's certificate on your Mac instead:
+
+```sh
+incus config trust list macus:
+incus config trust remove macus:FINGERPRINT
+```
 
 ### macus server logs
 
