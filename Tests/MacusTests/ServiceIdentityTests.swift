@@ -336,6 +336,167 @@ import Testing
   #expect(stale.launch.bootstrapped.isEmpty)
 }
 
+// The LaunchAgents folder is shared: other applications' files there are judged by what they
+// target, not by who owns them.
+
+private func agentPlist(_ label: String, targeting state: URL? = nil) throws -> Data {
+  try PropertyListSerialization.data(
+    fromPropertyList: [
+      "Label": label,
+      "ProgramArguments": ["/usr/bin/true"] + (state.map { ["--state-dir", $0.path] } ?? []),
+    ], format: .xml, options: 0)
+}
+
+/// A valid property list of exactly `size` bytes.
+private func paddedPlist(_ plist: Data, to size: Int) -> Data {
+  plist + Data(repeating: UInt8(ascii: "\n"), count: size - plist.count)
+}
+
+@Test func theProductionReaderJudgesFilesOfOtherUsersByContent() throws {
+  // macOS ships readable property lists owned by root.
+  let system = URL(fileURLWithPath: "/System/Library/LaunchAgents")
+  let name = try #require(
+    try FileManager.default.contentsOfDirectory(atPath: system.path).first {
+      $0.hasSuffix(".plist")
+    })
+  let file = system.appendingPathComponent(name)
+  let launch = ProcessLaunchControl(
+    runner: ProcessCommandRunner(), environment: [:], uid: getuid(), executable: "/usr/bin/false")
+  #expect(throws: RuntimeError.self) { try launch.plist(at: file) }
+  guard case .job(let object) = SharedPlist.read(file) else {
+    Issue.record("A readable property list was not read")
+    return
+  }
+  #expect(object["Label"] is String)
+}
+
+@Test func theSharedReaderBoundsWhatItLoads() throws {
+  let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+  try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+  defer { try? FileManager.default.removeItem(at: root) }
+  let file = root.appendingPathComponent("com.example.large.plist")
+  let limit = SharedPlist.sizeLimit
+  try paddedPlist(try agentPlist("com.example.large"), to: limit).write(to: file)
+  guard case .job = SharedPlist.read(file) else {
+    Issue.record("A property list at the limit was not read")
+    return
+  }
+  try paddedPlist(try agentPlist("com.example.large"), to: 4 * limit).write(to: file)
+  guard case .unverified(_, let data) = SharedPlist.read(file) else {
+    Issue.record("A property list over the limit was read")
+    return
+  }
+  #expect(data.count == limit + 1)
+}
+
+@Test func unrelatedLaunchAgentsOfOtherOwnersDoNotBlockStart() async throws {
+  let pair = try PairFixture()
+  defer { pair.remove() }
+  try FileManager.default.createDirectory(at: pair.agents, withIntermediateDirectories: true)
+  let foreign = pair.agents.appendingPathComponent("com.example.foreign.plist")
+  let bytes = try agentPlist("com.example.foreign")
+  try bytes.write(to: foreign)
+  pair.launch.foreignFiles = [foreign.lastPathComponent]
+  let target = pair.tools.root.appendingPathComponent("target.plist")
+  try agentPlist("com.example.linked").write(to: target)
+  try FileManager.default.createSymbolicLink(
+    at: pair.agents.appendingPathComponent("com.example.linked.plist"), withDestinationURL: target)
+  try FileManager.default.createSymbolicLink(
+    at: pair.agents.appendingPathComponent("com.example.dangling.plist"),
+    withDestinationURL: pair.tools.root.appendingPathComponent("missing.plist"))
+  let capture = StartCapture()
+  #expect(await pair.start(capture: capture, progress: "plain") == 0, "\(capture.error)")
+  #expect(pair.launch.bootstrapped.count == 2)
+  #expect(!capture.error.contains("com.example"))
+  #expect(try Data(contentsOf: foreign) == bytes)
+}
+
+@Test func unverifiableUnrelatedLaunchAgentsAreReportedOnceAndSkipped() async throws {
+  let pair = try PairFixture()
+  defer { pair.remove() }
+  try FileManager.default.createDirectory(at: pair.agents, withIntermediateDirectories: true)
+  let malformed = pair.agents.appendingPathComponent("com.example.malformed.plist")
+  try Data("<plist><dict><key>Label</key>".utf8).write(to: malformed)
+  let unreadable = pair.agents.appendingPathComponent("com.example.unreadable.plist")
+  try agentPlist("com.example.unreadable").write(to: unreadable)
+  chmod(unreadable.path, 0)
+  // Opening a FIFO without a writer must not hang start.
+  let pipe = pair.agents.appendingPathComponent("com.example.pipe.plist")
+  #expect(mkfifo(pipe.path, 0o600) == 0)
+  let target = pair.tools.root.appendingPathComponent("target.plist")
+  try paddedPlist(try agentPlist("com.example.large"), to: 2 * SharedPlist.sizeLimit)
+    .write(to: target)
+  let large = pair.agents.appendingPathComponent("com.example.large.plist")
+  try FileManager.default.createSymbolicLink(at: large, withDestinationURL: target)
+  let capture = StartCapture()
+  #expect(await pair.start(capture: capture, progress: "plain") == 0, "\(capture.error)")
+  #expect(pair.launch.bootstrapped.count == 2)
+  for file in [malformed, unreadable, pipe, large] {
+    #expect(
+      capture.error.components(separatedBy: "skipped \(file.lastPathComponent)").count == 2,
+      "\(capture.error)")
+  }
+}
+
+@Test func launchAgentsOfOtherOwnersThatTargetTheStateAreConflicts() async throws {
+  enum Kind { case foreign, symlink, malformed, unreadable, large }
+  // A Macus label targeting this state would be accepted from the owner's own regular file.
+  let macus = "com.upmaru.macus.other"
+  let cases: [(Kind, String)] = [
+    (.foreign, "com.example.foreign"), (.foreign, "com.kritama.macus"), (.foreign, macus),
+    (.symlink, "com.example.linked"), (.symlink, macus),
+    (.malformed, "com.example.malformed"),
+    (.unreadable, "com.kritama.macus"), (.unreadable, macus),
+    (.large, "com.example.large"), (.large, macus),
+  ]
+  for (kind, label) in cases {
+    let pair = try PairFixture()
+    defer { pair.remove() }
+    try FileManager.default.createDirectory(at: pair.agents, withIntermediateDirectories: true)
+    let file = pair.agents.appendingPathComponent("\(label).plist")
+    var bytes = try agentPlist(label, targeting: pair.state)
+    switch kind {
+    case .foreign:
+      try bytes.write(to: file)
+      pair.launch.foreignFiles = [file.lastPathComponent]
+    case .symlink, .large:
+      let target = pair.tools.root.appendingPathComponent("target.plist")
+      if kind == .large { bytes = paddedPlist(bytes, to: 2 * SharedPlist.sizeLimit) }
+      try bytes.write(to: target)
+      try FileManager.default.createSymbolicLink(at: file, withDestinationURL: target)
+    case .malformed:
+      bytes = Data(bytes.dropLast(20))
+      try bytes.write(to: file)
+    case .unreadable:
+      try bytes.write(to: file)
+      chmod(file.path, 0)
+    }
+    let capture = StartCapture()
+    #expect(await pair.start(capture: capture) == 1, "\(kind) \(label)")
+    #expect(capture.error.contains("conflict"), "\(kind) \(label): \(capture.error)")
+    #expect(capture.error.contains(label), "\(kind) \(label): \(capture.error)")
+    #expect(pair.launch.bootstrapped.isEmpty)
+    if kind == .unreadable { chmod(file.path, 0o600) }
+    #expect(try Data(contentsOf: file) == bytes)
+  }
+}
+
+@Test func theStateDirectoryKeepsTheStrictOwnershipCheck() async throws {
+  let pair = try PairFixture()
+  defer { pair.remove() }
+  let own = pair.state.appendingPathComponent("launchd", isDirectory: true)
+  try FileManager.default.createDirectory(
+    at: own, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+  let target = pair.tools.root.appendingPathComponent("target.plist")
+  try agentPlist("com.example.linked").write(to: target)
+  try FileManager.default.createSymbolicLink(
+    at: own.appendingPathComponent("com.example.linked.plist"), withDestinationURL: target)
+  let capture = StartCapture()
+  #expect(await pair.start(capture: capture) == 1)
+  #expect(capture.error.contains("Expected an owned regular file"))
+  #expect(pair.launch.bootstrapped.isEmpty)
+}
+
 // Task 8.3: the startup preflight pairs the release with this executable, checks its bundled
 // opsmaru_incus and the selected TLS configuration, before any download, job or guest request.
 
@@ -747,8 +908,20 @@ final class PairLaunch: LaunchControl, @unchecked Sendable {
     }
   }
 
+  /// Files that stand in for another user's, which a test cannot create.
+  var foreignFiles: Set<String> {
+    get { lock.withLock { foreign } }
+    set { lock.withLock { foreign = newValue } }
+  }
+  private var foreign: Set<String> = []
+
+  /// Refuses what `ProcessLaunchControl` refuses.
   func plist(at url: URL) throws -> [String: Any]? {
     guard FileManager.default.fileExists(atPath: url.path) else { return nil }
+    guard !foreignFiles.contains(url.lastPathComponent) else {
+      throw RuntimeError(.invalidConfiguration, "Expected an owned regular file: \(url.path)")
+    }
+    try requireOwnedRegular(url)
     return try plistObject(url)
   }
 }
