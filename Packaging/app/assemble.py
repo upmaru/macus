@@ -14,10 +14,25 @@ import tempfile
 ROOT = Path(__file__).resolve().parents[2]
 PIN = Path(__file__).with_name("desktop.json")
 TARGET = "aarch64-apple-darwin"
-ICONS = {"icons/" + name + ".svg" for name in (
-    "check", "circle-check", "circle-x", "triangle-alert", "info",
-    "layout-dashboard", "globe", "file-text", "chevron-right", "refresh-cw", "square-terminal",
-)}
+# Everything the pinned desktop manifest lists. Change this list, the pin and the licenses together.
+RESOURCES = {
+    *("icons/" + name + ".svg" for name in (
+        "check", "circle-check", "circle-x", "clock-alert", "close", "globe", "info", "laptop",
+        "layout-dashboard", "loader", "monitor", "refresh-cw", "rotate-ccw-clock", "triangle-alert",
+    )),
+    *("fonts/" + name + ".ttf" for name in (
+        "HostGrotesk-Regular", "HostGrotesk-Medium", "HostGrotesk-SemiBold", "JetBrainsMono-Regular",
+    )),
+    "upmaru.json",
+    "mark.svg",
+}
+# The archive carries only the executable, so Macus ships the texts its fonts and icons require.
+LICENSE_DIR = Path(__file__).with_name("licenses")
+LICENSES = {
+    "HostGrotesk-OFL.txt": "386b93abff8765eeae26a8e4cf58421e724e15cd5317cec8101df84e4693687e",
+    "JetBrainsMono-OFL.txt": "30f0c136e3c88e422d0791acd97238870f9054a9729bc34cf2ff0d4ed8cac4ad",
+    "Lucide-LICENSE.txt": "b495047bd93a9b06913511076f504daba17d5bbeb3e0650f3bb53a4220329c57",
+}
 
 
 def require(condition, message):
@@ -57,14 +72,27 @@ def verify_desktop(archive, manifest, pin):
     require(binary[:8] == bytes.fromhex("cffaedfe 0c000001")
             and binary[12:16] == bytes.fromhex("02000000"), "not an arm64 Mach-O executable")
     resources = info["resources"]
-    require(isinstance(resources, dict) and set(resources) == ICONS, "missing or unexpected desktop assets")
+    require(isinstance(resources, dict), "invalid desktop resources")
+    differences = [label + " " + ", ".join(sorted(names)) for label, names in (
+        ("missing", RESOURCES - set(resources)), ("unexpected", set(resources) - RESOURCES)) if names]
+    require(not differences, "desktop resources do not match this Macus revision: " + "; ".join(differences))
     for name, resource in resources.items():
         start, size = resource["offset"], resource["size"]
         require(type(start) is int and type(size) is int
                 and 0 <= start < start + size <= len(binary) and name.encode() in binary
                 and digest(binary[start:start + size]) == resource["sha256"],
-                f"invalid embedded asset {name}")
+                f"invalid embedded resource {name}")
     return binary
+
+
+def read_licenses(directory):
+    texts = {}
+    for name, expected in LICENSES.items():
+        path = directory / name
+        require(path.is_file(), f"missing license {name}")
+        texts[name] = path.read_bytes()
+        require(digest(texts[name]) == expected, f"altered license {name}")
+    return texts
 
 
 def check_pair(release, pin, revision):
@@ -94,6 +122,7 @@ def assemble(desktop, destination, cassette=None):
     stem = f"opsmaru-desktop-{pin['version']}-{TARGET}"
     binary = verify_desktop((desktop / (stem + ".tar")).read_bytes(),
                             (desktop / (stem + ".json")).read_bytes(), pin)
+    licenses = read_licenses(LICENSE_DIR)
     # install-local.sh takes the helper and server version from this same field.
     version = re.search(r'^ *version: "([^"]+)",$', (ROOT / "server/mix.exs").read_text(), re.M)
     require(version and version[1] == pin["helper_version"], "incompatible helper version")
@@ -124,6 +153,9 @@ def assemble(desktop, destination, cassette=None):
         (prefix / "bin/macus").rename(contents / "Helpers/macus")
         # A release with versioned library directories cannot seal under Helpers.
         server.rename(contents / "Resources/macus-server")
+        (contents / "Resources/licenses").mkdir()
+        for name, text in licenses.items():
+            (contents / "Resources/licenses" / name).write_bytes(text)
         (contents / "Info.plist").write_bytes(plistlib.dumps({
             "CFBundleIdentifier": "com.upmaru.macus.app", "CFBundleName": "Macus",
             "CFBundleExecutable": "Macus", "CFBundlePackageType": "APPL",
