@@ -1,6 +1,6 @@
 # Development and appliance preparation
 
-Requires Apple Silicon, macOS 15+, Xcode/Swift 6.4 and the pinned Elixir/OTP
+Requires Apple Silicon, macOS 26+, Xcode/Swift 6.4 and the pinned Elixir/OTP
 toolchain for `server/`. SwiftPM and native `swift format` cover the VM service;
 Mix covers the headless Phoenix/Cowboy gateway. Hardware acceptance is opt-in
 and separate from unit tests.

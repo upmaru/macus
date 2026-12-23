@@ -54,6 +54,7 @@ def verify_desktop(archive, manifest, pin):
         require(info[field] == pin[field], f"desktop {field} mismatch")
     require(re.fullmatch("[0-9a-f]{40}", info["revision"]), "invalid desktop revision")
     require(info["target"] == TARGET, "expected an Apple Silicon desktop")
+    # What the pinned desktop declares, not the app minimum below. Change it with the pin.
     require(info["minimum_platform"] == "macOS 15.0", "unsupported desktop minimum OS")
     require(info["protocols"] == {"macus-live": {"min": 1, "max": 1}}
             and all(type(v) is int for v in info["protocols"]["macus-live"].values())
@@ -159,7 +160,7 @@ def assemble(desktop, destination, cassette=None):
             "CFBundleIdentifier": "com.upmaru.macus.app", "CFBundleName": "Macus",
             "CFBundleExecutable": "Macus", "CFBundlePackageType": "APPL",
             "CFBundleShortVersionString": release["version"], "CFBundleVersion": "1",
-            "LSMinimumSystemVersion": "15.0", "NSHighResolutionCapable": True,
+            "LSMinimumSystemVersion": "26.0", "NSHighResolutionCapable": True,
         }))
         receipt = {"desktop": pin, "macus": {"version": release["version"], "revision": revision}}
         (contents / "Resources/pair.json").write_text(json.dumps(receipt, indent=2) + "\n")

@@ -17,7 +17,7 @@ The exOS side is `add-routed-workload-providers` in upmaru/exos, building on upm
   - upgrade inventory read from the guest helper, with `RelayIncusQuery` kept until stage 3.
 
   Fixture-guest tests for stalled streams, half-close and an old appliance.
-- [ ] 1.3 Spike: is the root CA key in the login Keychain reachable from the headless server launchd job? Can the job bind `127.0.0.1:443` and `[::1]:443` unprivileged on macOS 15 and 26? Record the results in the design.
+- [ ] 1.3 Spike: is the root CA key in the login Keychain reachable from the headless server launchd job? Can the job bind `127.0.0.1:443` and `[::1]:443` unprivileged on macOS 26? Record the results in the design.
 - [ ] 1.4 Server:
   - the gateway signing key and signer conforming to `gateway-assertions`, tested against ExOS's shared vectors,
   - an `exos.sock` client on Mint (design decision 10) that never retries a sent request;

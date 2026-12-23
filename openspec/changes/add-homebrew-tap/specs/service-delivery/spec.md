@@ -4,7 +4,7 @@
 
 ### Requirement: Homebrew installation
 
-The tap SHALL provide one package carrying the entitled macus Swift executable and the paired self-contained Macus server release (bundled ERTS, pinned shared dependency and SHA-256-pinned opsmaru_incus cassette) for Apple Silicon and macOS 15+. The payload contract is owned by the add-elixir-server `service-delivery` delta; this requirement states what Homebrew delivery must carry and prove. Normal installation on each advertised bottle platform SHALL use a prebuilt bottle without invoking host Swift, Elixir or Erlang. Installation SHALL NOT start services, create runtime state, boot a guest or configure Incus. Unsupported platforms and missing bottle coverage SHALL have explicit diagnostics and documented source-build prerequisites.
+The tap SHALL provide one package carrying the entitled macus Swift executable and the paired self-contained Macus server release (bundled ERTS, pinned shared dependency and SHA-256-pinned opsmaru_incus cassette) for Apple Silicon and macOS 26+. The payload contract is owned by the add-elixir-server `service-delivery` delta; this requirement states what Homebrew delivery must carry and prove. Normal installation on each advertised bottle platform SHALL use a prebuilt bottle without invoking host Swift, Elixir or Erlang. Installation SHALL NOT start services, create runtime state, boot a guest or configure Incus. Unsupported platforms and missing bottle coverage SHALL have explicit diagnostics and documented source-build prerequisites.
 
 #### Scenario: Bottle installation
 
@@ -18,7 +18,7 @@ The tap SHALL provide one package carrying the entitled macus Swift executable a
 
 #### Scenario: Unsupported host
 
-- **WHEN** installation is attempted on Intel, Linux or macOS older than 15
+- **WHEN** installation is attempted on Intel, Linux or macOS older than 26
 - **THEN** the formula rejects the host before installing Macus or changing runtime state
 
 #### Scenario: Missing bottle coverage

@@ -1,6 +1,6 @@
 # Acceptance evidence
 
-Host validation: 2026-10-03 UTC (2026-10-04 Asia/Bangkok). Apple M4 Max, 64 GiB, macOS 27.0.1 and Apple Swift 6.4; minimum deployment target remains macOS 15.
+Host validation: 2026-10-03 UTC (2026-10-04 Asia/Bangkok). Apple M4 Max, 64 GiB, macOS 27.0.1 and Apple Swift 6.4, with a macOS 15 deployment target. The minimum has since been raised to macOS 26.
 
 ## Native checks and CI
 
