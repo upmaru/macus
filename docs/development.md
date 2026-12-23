@@ -5,6 +5,109 @@ toolchain for `server/`. SwiftPM and native `swift format` cover the VM service;
 Mix covers the headless Phoenix/Cowboy gateway. Hardware acceptance is opt-in
 and separate from unit tests.
 
+This guide is for people who work on Macus. To install and use it, start with
+[the README](../README.md).
+
+## Check a checkout
+
+From an existing source checkout, the canonical checks are:
+
+```sh
+Integration/scripts/check.sh
+mise trust
+mise install node npm:@fission-ai/openspec
+mise run spec:validate
+```
+
+`mise trust` and the tool installation are one-time setup. The sections below
+cover mise, native formatting, debug builds and the acceptance runners.
+
+## How the parts fit together
+
+Macus is a headless macOS compatibility layer. It boots a Linux Incus host
+using Apple's **Virtualization.framework directly**. Tama uses native Incus on
+Linux and this appliance on macOS. Incus remains the workload API and the
+portable artifact layer: instance, image, profile, project, network, storage and
+migration operations belong to it. Normal use needs no GUI or SSH.
+
+SwiftPM builds one library (`Macus`) and one `macus` command for foreground
+serving and local runtime and client setup. Noora 0.57.5 provides CLI
+presentation. SwiftPM downloads its locked dependencies during source builds. No
+separate client repository or host VM runtime is required.
+
+Macus runs two per-user services:
+
+- The Swift runtime service owns the VM. It serves two private Unix sockets in
+  the selected state directory (default `~/.tama/incus-mac`): `runtime.sock` for
+  the outer VM lifecycle and `incus.sock` for transparent Incus traffic over
+  vsock.
+- The Macus server, written in Elixir, publishes the one client endpoint: a
+  pinned TLS 1.3 HTTPS gateway on `127.0.0.1:8443` by default. It carries the
+  runtime API at `/runtime`, native Incus at `/1.0` and MCP at `/mcp`. It reaches
+  the private sockets only after authenticating the caller. The `macus` CLI and
+  the standard Incus client both use that endpoint.
+
+`macus start` runs both together, as the launchd jobs `com.upmaru.macus` and
+`com.upmaru.macus.server`. See [the service pair](cli-internals.md#service-pair),
+[the Macus server](server.md) and [the architecture](architecture.md).
+
+`Packaging/install-local.sh` installs both from source: the Swift executable at
+`<prefix>/bin/macus` and the paired server release at `<prefix>/libexec/macus`.
+The release build downloads the opsmaru_incus tama-dex cassette for the locked
+library version from its GitHub Release, and verifies its `.sha256` sidecar and
+attestation before building. That is why a source build needs a signed-in GitHub
+CLI. See [Macus command](#macus-command).
+
+Each time the server starts, it imports the bundled, SHA-256-pinned
+`opsmaru_incus` cassette and builds the `macus` cassette from the runtime
+document. [The MCP page](mcp.md#readiness) describes what clients see meanwhile.
+
+An installation without a paired release makes `macus start` stop with
+`invalid_configuration` and reinstall guidance before it downloads, activates or
+boots anything.
+
+Homebrew candidates package the same release as a checksummed resource. See the
+[candidate documentation](../Packaging/homebrew/README.md), including
+[artifact provenance](../Packaging/homebrew/README.md#artifact-provenance).
+Publication of the shared tap formula remains open in the
+[add-homebrew-tap change](../openspec/changes/add-homebrew-tap/tasks.md).
+
+### Debug the runtime
+
+[Test a fresh installation](../README.md#test-a-fresh-installation) provisions
+an isolated exOS appliance. It is opt-in hardware acceptance, because
+`macus start` boots a real Linux VM. Passing unit tests is not hardware
+acceptance. The [control API](api.md) describes the private runtime endpoints
+used by the paired services. To qualify another exOS build, use the
+[draft appliance runbook](../Integration/qualification/README.md#prebuilt-draft-appliances).
+
+### Names and compatibility
+
+`macus` replaces both `tama-incus-mac` and `tim`: use `macus serve`,
+`macus capabilities`, `macus runtime status`, `macus doctor` and
+`macus client setup`. The Swift module is `Macus`. New client registrations
+default to the remote name `macus`; pass `--remote tama-mac` to reuse an existing
+registration.
+
+The default state directory remains `~/.tama/incus-mac` to preserve existing
+appliances. Both serving and client commands accept `MACUS_STATE_DIR`, with
+legacy `TIM_STATE_DIR` as fallback; an explicit `--state-dir` takes precedence.
+Persistent guest, service and storage identifiers also remain compatible.
+Historical acceptance reports retain the names of the binaries they tested.
+
+### References
+
+- [How the macus command works](cli-internals.md)
+- [Macus server: HTTPS, trust and credentials](server.md)
+- [Runtime API and tama-machine contract](api.md)
+- [The shared Incus client](incus-client.md) and its [coverage](incus-coverage.md)
+- [Architecture and scope](architecture.md)
+- [Per-user launchd packaging](../Packaging/README.md)
+- [Acceptance evidence](acceptance.md)
+- [OpenSpec design and decisions](../openspec/changes/archive/2026-10-04-native-incus-runtime/design.md)
+- [Implementation and acceptance checklist](../openspec/changes/archive/2026-10-04-native-incus-runtime/tasks.md)
+- [Runtime upgrade design](../openspec/changes/add-runtime-upgrade/design.md)
+
 ## OpenSpec with mise
 
 Install [mise](https://mise.jdx.dev/getting-started.html), then run these commands from the repository root:
@@ -199,7 +302,7 @@ VZ requires `com.apple.security.virtualization` on the daemon executable. Develo
 
 ## Macus command
 
-`macus` is the single command built by this SwiftPM package. `serve` runs the foreground daemon; runtime commands control the outer VM and client setup configures the standard Incus CLI. Workload commands belong to `incus`. Invocation and transport limits are in [the CLI reference](cli.md).
+`macus` is the single command built by this SwiftPM package. `serve` runs the foreground daemon; runtime commands control the outer VM and client setup configures the standard Incus CLI. Workload commands belong to `incus`. Invocation and transport limits are in [how the macus command works](cli-internals.md).
 
 Local source installation requires Swift and the mise-pinned Elixir/Erlang and Go toolchains. It installs `<prefix>/bin/macus` and the paired server release at `<prefix>/libexec/macus`:
 
