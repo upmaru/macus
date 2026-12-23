@@ -4,6 +4,7 @@ import importlib.util
 import io
 import json
 from pathlib import Path
+import shutil
 import subprocess
 import tarfile
 import tempfile
@@ -17,22 +18,35 @@ spec = importlib.util.spec_from_file_location(
 checks = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(checks)
 
+# One of each kind the desktop embeds.
+KINDS = ("icons/monitor.svg", "fonts/HostGrotesk-SemiBold.ttf", "upmaru.json", "mark.svg")
+# The 11 icons listed by desktops before the Upmaru design.
+OLD_INVENTORY = ["icons/" + name + ".svg" for name in (
+    "check", "circle-check", "circle-x", "triangle-alert", "info", "layout-dashboard", "globe",
+    "file-text", "chevron-right", "refresh-cw", "square-terminal")]
+
 
 class DesktopAssembly(unittest.TestCase):
     def setUp(self):
         self.pin = json.loads(app.PIN.read_bytes())
-        self.binary = bytes.fromhex("cffaedfe 0c000001 00000000 02000000") + b"<svg/>"
-        self.binary += b" ".join(name.encode() for name in sorted(app.ICONS))
         self.info = {
             "schema": 1, "revision": self.pin["revision"], "version": self.pin["version"],
             "target": app.TARGET, "minimum_platform": "macOS 15.0",
             "protocols": {"macus-live": {"min": 1, "max": 1}},
-            "executable_size": len(self.binary),
-            "resources": {name: {"offset": 16, "size": 6, "sha256": app.digest(b"<svg/>")}
-                          for name in app.ICONS},
         }
+        self.embed(app.RESOURCES)
         self.release = {"version": "0.1.0", "revision": "b" * 40, "schema_version": 1,
                         "erts": {"target": app.TARGET}}
+
+    def embed(self, names):
+        self.binary = bytes.fromhex("cffaedfe 0c000001 00000000 02000000")
+        self.info["resources"] = {}
+        for name in sorted(names):
+            data = b"contents of " + name.encode()
+            self.info["resources"][name] = {
+                "offset": len(self.binary), "size": len(data), "sha256": app.digest(data)}
+            self.binary += data
+        self.info["executable_size"] = len(self.binary)
 
     def fixture(self, name="opsmaru-desktop"):
         buf = io.BytesIO()
@@ -63,14 +77,127 @@ class DesktopAssembly(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "revision"):
             app.check_pair(self.release, pin, "a" * 40)
 
-    def test_requires_overview_icons(self):
-        for name in ("chevron-right", "refresh-cw", "square-terminal"):
-            key = f"icons/{name}.svg"
-            with self.subTest(icon=name):
-                resource = self.info["resources"].pop(key)
-                with self.assertRaisesRegex(ValueError, "assets"):
+    def write_desktop(self, root):
+        """Save a fixture archive, its manifest and a matching pin."""
+        package, manifest, pin = self.fixture()
+        stem = f"opsmaru-desktop-{pin['version']}-{app.TARGET}"
+        (root / (stem + ".tar")).write_bytes(package)
+        (root / (stem + ".json")).write_bytes(manifest)
+        (root / "desktop.json").write_text(json.dumps(pin))
+        return root / "desktop.json"
+
+    def test_rejects_missing_damaged_or_unlisted_resources(self):
+        for name in KINDS:
+            with self.subTest(missing=name):
+                self.embed(app.RESOURCES - {name})
+                with self.assertRaisesRegex(ValueError, f"revision: missing {name}$"):
                     app.verify_desktop(*self.fixture())
-                self.info["resources"][key] = resource
+            with self.subTest(damaged=name):
+                self.embed(app.RESOURCES)
+                offset = self.info["resources"][name]["offset"]
+                self.binary = self.binary[:offset] + b"X" + self.binary[offset + 1:]
+                with self.assertRaisesRegex(ValueError, f"invalid embedded resource {name}$"):
+                    app.verify_desktop(*self.fixture())
+            extra = name.replace(".", "-other.")
+            with self.subTest(unlisted=extra):
+                self.embed(app.RESOURCES | {extra})
+                with self.assertRaisesRegex(ValueError, f"revision: unexpected {extra}$"):
+                    app.verify_desktop(*self.fixture())
+
+    def test_rejects_the_previous_inventory_and_names_each_difference(self):
+        self.embed(OLD_INVENTORY)
+        with self.assertRaises(ValueError) as refusal:
+            app.verify_desktop(*self.fixture())
+        self.assertEqual(
+            str(refusal.exception),
+            "desktop resources do not match this Macus revision: "
+            "missing fonts/HostGrotesk-Medium.ttf, fonts/HostGrotesk-Regular.ttf, "
+            "fonts/HostGrotesk-SemiBold.ttf, fonts/JetBrainsMono-Regular.ttf, icons/clock-alert.svg, "
+            "icons/close.svg, icons/laptop.svg, icons/loader.svg, icons/monitor.svg, "
+            "icons/rotate-ccw-clock.svg, mark.svg, upmaru.json; "
+            "unexpected icons/chevron-right.svg, icons/file-text.svg, icons/square-terminal.svg")
+
+    def test_licenses_must_be_present_and_intact(self):
+        self.assertEqual({path.name for path in app.LICENSE_DIR.glob("*.txt")}, set(app.LICENSES))
+        with tempfile.TemporaryDirectory() as temp:
+            contents = Path(temp)
+            copies = contents / "Resources/licenses"
+            shutil.copytree(app.LICENSE_DIR, copies)
+            self.assertEqual(set(app.read_licenses(copies)), set(app.LICENSES))
+            checks.check_licenses(contents)
+            for name in app.LICENSES:
+                original = (copies / name).read_bytes()
+                for reason in ("altered", "missing"):
+                    with self.subTest(name=name, reason=reason):
+                        if reason == "altered":
+                            (copies / name).write_bytes(original + b"\n")
+                        else:
+                            (copies / name).unlink()
+                        with self.assertRaisesRegex(ValueError, f"{reason} license {name}"):
+                            app.read_licenses(copies)
+                        with self.assertRaisesRegex(SystemExit, f"{reason} license {name} in the app"):
+                            checks.check_licenses(contents)
+                (copies / name).write_bytes(original)
+
+    @patch.object(app.subprocess, "run")
+    def test_refused_resources_or_licenses_keep_the_previous_app(self, run):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            old = root / "previous/Macus.app"
+            old.mkdir(parents=True)
+            (old / "pair").write_bytes(b"original")
+            other = root / "next/Macus.app"
+            other.parent.mkdir()
+            licenses = root / "licenses"
+            shutil.copytree(app.LICENSE_DIR, licenses)
+
+            def refused(reason):
+                with patch.object(app, "PIN", self.write_desktop(root)), \
+                        patch.object(app, "LICENSE_DIR", licenses), \
+                        self.assertRaisesRegex(ValueError, reason):
+                    app.assemble(root, other)
+                self.assertEqual(list(other.parent.iterdir()), [])
+                self.assertEqual((old / "pair").read_bytes(), b"original")
+                run.assert_not_called()
+
+            self.embed(OLD_INVENTORY)
+            refused("missing fonts/.*unexpected icons/chevron-right.svg")
+            self.embed(app.RESOURCES)
+            (licenses / "HostGrotesk-OFL.txt").write_bytes(b"altered")
+            refused("altered license HostGrotesk-OFL.txt")
+            (licenses / "HostGrotesk-OFL.txt").unlink()
+            refused("missing license HostGrotesk-OFL.txt")
+
+    @patch.object(app.subprocess, "run")
+    def test_licenses_are_in_the_bundle_before_it_is_signed(self, run):
+        signed = []
+
+        def tool(command, **_):
+            """Stand in for git, the installer and codesign."""
+            output = ""
+            if command[:2] == ["git", "rev-parse"]:
+                output = self.release["revision"] + "\n"
+            elif command[0] == "sh":
+                prefix = command[command.index("--prefix") + 1]
+                (prefix / "bin").mkdir(parents=True)
+                (prefix / "bin/macus").write_bytes(b"helper")
+                (prefix / "libexec/macus").mkdir(parents=True)
+                (prefix / "libexec/macus/macus-build.json").write_text(json.dumps(self.release))
+            elif command[:2] == ["codesign", "--force"]:
+                checks.check_licenses(command[-1] / "Contents")
+                signed.append(command[-1])
+            return subprocess.CompletedProcess(command, 0, output)
+
+        run.side_effect = tool
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            built = root / "Macus.app"
+            with patch.object(app, "PIN", self.write_desktop(root)):
+                app.assemble(root, built)
+            self.assertEqual(len(signed), 1)
+            for name in app.LICENSES:
+                self.assertEqual((built / "Contents/Resources/licenses" / name).read_bytes(),
+                                 (app.LICENSE_DIR / name).read_bytes())
 
     @patch.object(subprocess, "run")
     def test_requires_consistent_diagnostic_and_no_extra_output(self, run):
@@ -93,7 +220,8 @@ class DesktopAssembly(unittest.TestCase):
         for key, value, reason in [
             ("minimum_platform", "macOS 16.0", "minimum OS"),
             ("protocols", {"macus-live": {"min": 2, "max": 2}}, "gateway"),
-            ("resources", {}, "assets"),
+            ("resources", {}, "resources do not match"),
+            ("resources", [], "invalid desktop resources"),
         ]:
             previous = self.info[key]
             self.info[key] = value
@@ -102,9 +230,6 @@ class DesktopAssembly(unittest.TestCase):
             self.info[key] = previous
         with self.assertRaisesRegex(ValueError, "executable"):
             app.verify_desktop(*self.fixture("../other"))
-        self.binary = self.binary.replace(b"<svg/>", b"broken")
-        with self.assertRaisesRegex(ValueError, "asset"):
-            app.verify_desktop(*self.fixture())
         self.binary = b"X" + self.binary[1:]
         with self.assertRaisesRegex(ValueError, "arm64"):
             app.verify_desktop(*self.fixture())

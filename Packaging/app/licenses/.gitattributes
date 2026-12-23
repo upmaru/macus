@@ -1,0 +1,2 @@
+# Exact upstream copies. Git must not convert line endings or flag their whitespace.
+*.txt -text -whitespace
