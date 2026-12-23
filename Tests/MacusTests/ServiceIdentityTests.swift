@@ -347,6 +347,11 @@ private func agentPlist(_ label: String, targeting state: URL? = nil) throws -> 
     ], format: .xml, options: 0)
 }
 
+/// A valid property list of exactly `size` bytes.
+private func paddedPlist(_ plist: Data, to size: Int) -> Data {
+  plist + Data(repeating: UInt8(ascii: "\n"), count: size - plist.count)
+}
+
 @Test func theProductionReaderJudgesFilesOfOtherUsersByContent() throws {
   // macOS ships readable property lists owned by root.
   let system = URL(fileURLWithPath: "/System/Library/LaunchAgents")
@@ -363,6 +368,25 @@ private func agentPlist(_ label: String, targeting state: URL? = nil) throws -> 
     return
   }
   #expect(object["Label"] is String)
+}
+
+@Test func theSharedReaderBoundsWhatItLoads() throws {
+  let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+  try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+  defer { try? FileManager.default.removeItem(at: root) }
+  let file = root.appendingPathComponent("com.example.large.plist")
+  let limit = SharedPlist.sizeLimit
+  try paddedPlist(try agentPlist("com.example.large"), to: limit).write(to: file)
+  guard case .job = SharedPlist.read(file) else {
+    Issue.record("A property list at the limit was not read")
+    return
+  }
+  try paddedPlist(try agentPlist("com.example.large"), to: 4 * limit).write(to: file)
+  guard case .unverified(_, let data) = SharedPlist.read(file) else {
+    Issue.record("A property list over the limit was read")
+    return
+  }
+  #expect(data.count == limit + 1)
 }
 
 @Test func unrelatedLaunchAgentsOfOtherOwnersDoNotBlockStart() async throws {
@@ -399,10 +423,15 @@ private func agentPlist(_ label: String, targeting state: URL? = nil) throws -> 
   // Opening a FIFO without a writer must not hang start.
   let pipe = pair.agents.appendingPathComponent("com.example.pipe.plist")
   #expect(mkfifo(pipe.path, 0o600) == 0)
+  let target = pair.tools.root.appendingPathComponent("target.plist")
+  try paddedPlist(try agentPlist("com.example.large"), to: 2 * SharedPlist.sizeLimit)
+    .write(to: target)
+  let large = pair.agents.appendingPathComponent("com.example.large.plist")
+  try FileManager.default.createSymbolicLink(at: large, withDestinationURL: target)
   let capture = StartCapture()
   #expect(await pair.start(capture: capture, progress: "plain") == 0, "\(capture.error)")
   #expect(pair.launch.bootstrapped.count == 2)
-  for file in [malformed, unreadable, pipe] {
+  for file in [malformed, unreadable, pipe, large] {
     #expect(
       capture.error.components(separatedBy: "skipped \(file.lastPathComponent)").count == 2,
       "\(capture.error)")
@@ -410,7 +439,7 @@ private func agentPlist(_ label: String, targeting state: URL? = nil) throws -> 
 }
 
 @Test func launchAgentsOfOtherOwnersThatTargetTheStateAreConflicts() async throws {
-  enum Kind { case foreign, symlink, malformed, unreadable }
+  enum Kind { case foreign, symlink, malformed, unreadable, large }
   // A Macus label targeting this state would be accepted from the owner's own regular file.
   let macus = "com.upmaru.macus.other"
   let cases: [(Kind, String)] = [
@@ -418,6 +447,7 @@ private func agentPlist(_ label: String, targeting state: URL? = nil) throws -> 
     (.symlink, "com.example.linked"), (.symlink, macus),
     (.malformed, "com.example.malformed"),
     (.unreadable, "com.kritama.macus"), (.unreadable, macus),
+    (.large, "com.example.large"), (.large, macus),
   ]
   for (kind, label) in cases {
     let pair = try PairFixture()
@@ -429,8 +459,9 @@ private func agentPlist(_ label: String, targeting state: URL? = nil) throws -> 
     case .foreign:
       try bytes.write(to: file)
       pair.launch.foreignFiles = [file.lastPathComponent]
-    case .symlink:
+    case .symlink, .large:
       let target = pair.tools.root.appendingPathComponent("target.plist")
+      if kind == .large { bytes = paddedPlist(bytes, to: 2 * SharedPlist.sizeLimit) }
       try bytes.write(to: target)
       try FileManager.default.createSymbolicLink(at: file, withDestinationURL: target)
     case .malformed:

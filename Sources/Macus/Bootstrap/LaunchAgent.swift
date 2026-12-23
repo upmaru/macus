@@ -230,6 +230,9 @@ enum SharedPlist {
   /// Not usable as a property list; carries whatever bytes could be read.
   case unverified(reason: String, data: Data)
 
+  /// Far larger than any launchd job; a symlink here may point at a file of any size.
+  static let sizeLimit = 1 << 20
+
   static func read(_ url: URL) -> SharedPlist {
     // Follows symlinks, as launchd may; O_NONBLOCK keeps a FIFO from blocking start.
     let descriptor = open(url.path, O_RDONLY | O_NONBLOCK | O_CLOEXEC)
@@ -242,8 +245,12 @@ enum SharedPlist {
     guard fstat(descriptor, &info) == 0, info.st_mode & S_IFMT == S_IFREG else {
       return .unverified(reason: "it is not a regular file", data: Data())
     }
-    guard let data = try? file.readToEnd() ?? Data() else {
+    // Bounds the read itself, so a file that grows meanwhile is covered too.
+    guard let data = try? file.read(upToCount: sizeLimit + 1) ?? Data() else {
       return .unverified(reason: "it cannot be read", data: Data())
+    }
+    guard data.count <= sizeLimit else {
+      return .unverified(reason: "it is larger than 1 MiB", data: data)
     }
     guard
       let object = try? PropertyListSerialization.propertyList(from: data, format: nil)
