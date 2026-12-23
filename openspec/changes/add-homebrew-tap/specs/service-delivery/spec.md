@@ -18,7 +18,7 @@ The tap SHALL provide one package carrying the entitled macus Swift executable a
 
 #### Scenario: Unsupported host
 
-- **WHEN** installation is attempted on Intel, Linux or macOS older than 15
+- **WHEN** installation is attempted on Intel, Linux or macOS older than 26
 - **THEN** the formula rejects the host before installing Macus or changing runtime state
 
 #### Scenario: Missing bottle coverage
