@@ -174,6 +174,11 @@ certificate, and does not consume it, so seeing that command line enrolls no
 one. A bound token whose certificate is already trusted succeeds without adding
 a duplicate entry.
 
+`macus server trust token issue --client-fingerprint SHA256` issues such a bound
+token to a file, for a client that enrolls its own certificate. It takes the
+address and server fingerprint from `server/endpoint.json` instead of
+`--address` and `--server-certificate`.
+
 ### Certificate scopes
 
 Each enrolled certificate has one scope. An `incus` certificate is a native

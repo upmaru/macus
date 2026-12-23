@@ -185,6 +185,10 @@ public enum MacusCLI {
                          --output ABSOLUTE_PATH
         Issue a single-use enrollment token for `incus remote add` into a new 0600 file.
         It expires after 1 hour by default and at most 30 days. It is never printed.
+      server trust token issue --name NAME --client-fingerprint SHA256
+                         [--expires-in DURATION] --output ABSOLUTE_PATH
+        Issue the token for one client certificate only: 64 lowercase hex characters. The
+        address and server certificate come from this state's published endpoint.
       server trust token list         List enrollment tokens and their redemption.
       server trust token revoke ID    Refuse an unredeemed enrollment token.
       server logs [--lines N] [--follow] [--json]
@@ -306,7 +310,7 @@ private enum Command {
   case serverTokenList
   case serverTokenRevoke(id: String)
   case serverTrustTokenIssue(
-    name: String, addresses: [String], serverCertificate: String, expiresIn: Int, output: String)
+    name: String, client: TrustTokenClient, expiresIn: Int, output: String)
   case serverTrustTokenList
   case serverTrustTokenRevoke(id: String)
   case serverLogs(lines: Int, follow: Bool)
@@ -328,6 +332,7 @@ private func requestsJSON(_ arguments: [String]) -> Bool {
       || token == "--incus" || token == "--progress" || token == "--principal"
       || token == "--scope" || token == "--expires-in" || token == "--output"
       || token == "--name" || token == "--address" || token == "--server-certificate"
+      || token == "--client-fingerprint"
       || token == "--bind-address" || token == "--port" || token == "--advertised-url"
       || token == "--certificate-file" || token == "--key-file" || token == "--lines"
       || token == "--transport" || token == "--docker-cli" || token == "--docker-context"
@@ -396,6 +401,7 @@ private func parse(_ arguments: [String]) throws -> Invocation {
   var name: String?
   var addresses: [String] = []
   var serverCertificate: String?
+  var clientFingerprint: String?
   var gateway = GatewayConfigurationChange()
   var lines: Int?
   var follow = false
@@ -533,6 +539,18 @@ private func parse(_ arguments: [String]) throws -> Invocation {
         throw UsageError(message: "--server-certificate requires an absolute path")
       }
       serverCertificate = raw
+    case "--client-fingerprint":
+      guard clientFingerprint == nil else {
+        throw UsageError(message: "Duplicate --client-fingerprint")
+      }
+      let raw = try value(for: "--client-fingerprint")
+      guard GatewayDocument.isHex64(raw) else {
+        throw UsageError(
+          message:
+            "--client-fingerprint must be a certificate's SHA-256 as 64 lowercase hexadecimal characters"
+        )
+      }
+      clientFingerprint = raw
     case "--bind-address":
       guard gateway.bindAddress == nil else {
         throw UsageError(message: "Duplicate --bind-address")
@@ -692,21 +710,34 @@ private func parse(_ arguments: [String]) throws -> Invocation {
     guard let name else {
       throw UsageError(message: "server trust token issue requires --name")
     }
-    guard !addresses.isEmpty else {
-      throw UsageError(
-        message: "server trust token issue requires --address, a HOST:PORT the client can reach")
-    }
-    guard let serverCertificate else {
-      throw UsageError(
-        message: "server trust token issue requires --server-certificate, the gateway certificate")
+    let client: TrustTokenClient
+    if let clientFingerprint {
+      guard addresses.isEmpty, serverCertificate == nil else {
+        throw UsageError(
+          message:
+            "--client-fingerprint cannot be combined with --address or --server-certificate; the published endpoint supplies both"
+        )
+      }
+      client = .certificate(fingerprint: clientFingerprint)
+    } else {
+      guard !addresses.isEmpty else {
+        throw UsageError(
+          message: "server trust token issue requires --address, a HOST:PORT the client can reach")
+      }
+      guard let serverCertificate else {
+        throw UsageError(
+          message: "server trust token issue requires --server-certificate, the gateway certificate"
+        )
+      }
+      client = .any(addresses: addresses, serverCertificate: serverCertificate)
     }
     guard let output else {
       throw UsageError(
         message: "server trust token issue requires --output, a new private file for the token")
     }
     command = .serverTrustTokenIssue(
-      name: name, addresses: addresses, serverCertificate: serverCertificate,
-      expiresIn: expiresIn ?? TrustTokenStore.defaultLifetime, output: output)
+      name: name, client: client, expiresIn: expiresIn ?? TrustTokenStore.defaultLifetime,
+      output: output)
   } else if positionals == ["server", "trust", "token", "list"] {
     command = .serverTrustTokenList
   } else if positionals.count == 5, positionals.prefix(4) == ["server", "trust", "token", "revoke"]
@@ -794,12 +825,12 @@ private func parse(_ arguments: [String]) throws -> Invocation {
       throw UsageError(message: "--principal and --scope are only valid with server token issue")
     }
   }
-  if name != nil || !addresses.isEmpty || serverCertificate != nil {
+  if name != nil || !addresses.isEmpty || serverCertificate != nil || clientFingerprint != nil {
     if case .serverTrustTokenIssue = command {
     } else {
       throw UsageError(
         message:
-          "--name, --address and --server-certificate are only valid with server trust token issue"
+          "--name, --address, --server-certificate and --client-fingerprint are only valid with server trust token issue"
       )
     }
   }
@@ -1027,12 +1058,10 @@ private func execute(
   case .serverTokenRevoke(let id):
     try await ServerAdministration.revoke(
       id: id, directory: directory, json: json, streams: streams, presentation: presentation)
-  case .serverTrustTokenIssue(
-    let name, let addresses, let serverCertificate, let expiresIn, let output):
+  case .serverTrustTokenIssue(let name, let client, let expiresIn, let output):
     try await ServerAdministration.issueTrustToken(
-      name: name, addresses: addresses, serverCertificate: serverCertificate,
-      expiresIn: expiresIn, output: output, directory: directory, json: json, streams: streams,
-      presentation: presentation)
+      name: name, client: client, expiresIn: expiresIn, output: output, directory: directory,
+      json: json, streams: streams, presentation: presentation)
   case .serverTrustTokenList:
     try await ServerAdministration.listTrustTokens(
       directory: directory, json: json, streams: streams, presentation: presentation)

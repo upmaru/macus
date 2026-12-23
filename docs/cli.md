@@ -536,8 +536,9 @@ macus server trust token revoke ID
 | Option for `issue` | What it does |
 | --- | --- |
 | `--name NAME` | A name for the other computer. Required |
-| `--address HOST:PORT` | Where that computer reaches Macus. Required. Repeat it for up to 8 addresses |
-| `--server-certificate PATH` | The server's certificate. Required |
+| `--address HOST:PORT` | Where that computer reaches Macus. Required without `--client-fingerprint`. Repeat it for up to 8 addresses |
+| `--server-certificate PATH` | The server's certificate. Required without `--client-fingerprint` |
+| `--client-fingerprint SHA256` | The SHA-256 fingerprint of the only client certificate that may use the token, as 64 lowercase hex characters. See [below](#for-one-client-certificate) |
 | `--output PATH` | A new file for the token. Required. Only you can read it |
 | `--expires-in TIME` | From 1 minute to 30 days. The default is 1 hour |
 
@@ -552,6 +553,15 @@ The token works once. **It gives that computer full access to Incus on Macus.** 
 ```sh
 incus config trust list macus:
 incus config trust remove macus:FINGERPRINT
+```
+
+#### For one client certificate
+
+If you know the client's certificate, you can issue a token that no other certificate can use. Macus fills in its current address and server certificate, so don't pass `--address` or `--server-certificate`:
+
+```sh
+macus server trust token issue --name my-client --client-fingerprint SHA256 \
+  --expires-in 5m --output "$HOME/my-client.trust-token"
 ```
 
 ### macus server logs
