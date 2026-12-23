@@ -107,6 +107,24 @@ public struct TrustTokenStore: Sendable {
       clientFingerprint: clientFingerprint, expiresAt: expiresAt, scope: .incus, now: now)
   }
 
+  /// `issueBound` with the `incus` scope that writes the token, and only the token, to a new
+  /// 0600 file at `output` instead of returning it (`macus server trust token issue
+  /// --client-fingerprint`). If the file cannot be written the token is revoked again.
+  func issueBound(
+    name: String, addresses: [String], serverFingerprint: String, clientFingerprint: String,
+    expiresAt: Date, output: URL, now: Date = Date()
+  ) async throws -> TrustTokenSummary {
+    try GatewayDocument.validateOutput(output)
+    return try await GatewayDocument.withReservedOutput(output) {
+      let issued = try await issueBound(
+        name: name, addresses: addresses, serverFingerprint: serverFingerprint,
+        clientFingerprint: clientFingerprint, expiresAt: expiresAt, now: now)
+      return (issued.token, issued.summary)
+    } revoke: { summary in
+      _ = try? await revoke(id: summary.id)
+    }
+  }
+
   /// `issueBound` for an explicit `scope`. With `.docker` the certificate is enrolled for the
   /// Docker Engine API only; a Docker token is always bound. Only `macus docker setup` issues
   /// Docker tokens, so this stays internal.

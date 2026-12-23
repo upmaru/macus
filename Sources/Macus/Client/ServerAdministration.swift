@@ -1,5 +1,14 @@
 import Foundation
 
+/// Which client may redeem a token from `macus server trust token issue`.
+enum TrustTokenClient: Sendable, Equatable {
+  /// Whichever client presents the token first, reaching the server as the owner describes it.
+  case any(addresses: [String], serverCertificate: String)
+  /// Only the certificate with this SHA-256 (`--client-fingerprint`), reaching the server at the
+  /// endpoint the selected state published.
+  case certificate(fingerprint: String)
+}
+
 /// `macus server config ...`, `macus server token ...` and `macus server trust token ...`:
 /// owner-local endpoint configuration, and bearer and enrollment token administration through
 /// the server's control socket.
@@ -54,22 +63,46 @@ enum ServerAdministration {
   }
 
   static func issueTrustToken(
-    name: String, addresses: [String], serverCertificate: String, expiresIn: Int, output: String,
-    directory: URL, json: Bool, streams: MacusStreams, presentation: HumanPresentation,
-    now: Date = Date()
+    name: String, client: TrustTokenClient, expiresIn: Int, output: String, directory: URL,
+    json: Bool, streams: MacusStreams, presentation: HumanPresentation, now: Date = Date()
   ) async throws {
+    let store = TrustTokenStore(stateDirectory: directory)
     let outputURL = URL(fileURLWithPath: output)
-    let summary = try await TrustTokenStore(stateDirectory: directory).issue(
-      name: name, addresses: addresses,
-      serverCertificate: URL(fileURLWithPath: serverCertificate),
-      expiresAt: now.addingTimeInterval(TimeInterval(expiresIn)), output: outputURL, now: now)
+    let expiresAt = now.addingTimeInterval(TimeInterval(expiresIn))
+    let summary: TrustTokenSummary
+    let reachedAt: [String]
+    var clientFingerprint: String?
+    switch client {
+    case .any(let addresses, let serverCertificate):
+      reachedAt = addresses
+      summary = try await store.issue(
+        name: name, addresses: addresses,
+        serverCertificate: URL(fileURLWithPath: serverCertificate), expiresAt: expiresAt,
+        output: outputURL, now: now)
+    case .certificate(let fingerprint):
+      let endpoint = try GatewayEndpoint.discover(stateDirectory: directory)
+      guard let server = RemoteServer(endpoint.url) else {
+        throw RuntimeError(.invalidConfiguration, "The server endpoint is not an HTTPS address")
+      }
+      reachedAt = [server.authority]
+      clientFingerprint = fingerprint
+      summary = try await store.issueBound(
+        name: name, addresses: reachedAt, serverFingerprint: endpoint.fingerprint,
+        clientFingerprint: fingerprint, expiresAt: expiresAt, output: outputURL, now: now)
+    }
     if json {
       var object = summary.jsonObject
       object["output"] = outputURL.path
-      object["addresses"] = addresses
+      object["addresses"] = reachedAt
+      if let clientFingerprint {
+        object["client_fingerprint"] = clientFingerprint
+        object["state_directory"] = directory.path
+      }
       streams.writeOutput(try jsonText(["trust_token": object]))
     } else {
-      presentation.issuedTrustToken(summary, output: outputURL.path, directory: directory)
+      presentation.issuedTrustToken(
+        summary, clientFingerprint: clientFingerprint, output: outputURL.path,
+        directory: directory)
     }
   }
 
@@ -94,6 +127,7 @@ enum ServerAdministration {
       streams.writeOutput(
         try jsonText([
           "trust_token": result.record.jsonObject, "already_revoked": result.alreadyRevoked,
+          "state_directory": directory.path,
         ]))
     } else {
       presentation.revokedTrustToken(result.record, alreadyRevoked: result.alreadyRevoked)
@@ -250,12 +284,19 @@ extension HumanPresentation {
     return "Active until \(expires)"
   }
 
-  func issuedTrustToken(_ token: TrustTokenSummary, output: String, directory: URL) {
+  func issuedTrustToken(
+    _ token: TrustTokenSummary, clientFingerprint: String?, output: String, directory: URL
+  ) {
     heading("Trust token issued")
     trustTokenFields(token)
+    if let clientFingerprint { field("Client", clientFingerprint) }
     field("Token file", output)
     text("  The token was written only to the token file (mode 0600) and is not shown again.\n")
-    text("  It enrolls one client certificate once, as an unrestricted gateway client.\n")
+    if clientFingerprint == nil {
+      text("  It enrolls one client certificate once, as an unrestricted gateway client.\n")
+    } else {
+      text("  It enrolls only that client certificate, once, as an unrestricted gateway client.\n")
+    }
     text("  On the client, pass the token from the file to: incus remote add REMOTE TOKEN\n")
     next([
       shellCommand([

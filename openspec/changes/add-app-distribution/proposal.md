@@ -15,6 +15,7 @@ A DMG install is an application, so this change reverses two current rules: inst
 - **In-app updates.** The app checks a signed update feed (Sparkle 2, EdDSA signatures over HTTPS). Installing an update that replaces a registered runtime needs the owner's confirmation and follows the existing upgrade path: graceful stop, replacement, re-registration and start; an appliance upgrade, when required, stays the explicit `macus runtime upgrade`. Homebrew installs keep using `brew upgrade`.
 - **Command line tool.** An explicit app action links the bundled `macus` into a directory on the PATH, never replacing another `macus`.
 - **Coexistence.** The executable registered for a state decides which runtime serves it. An app whose state is served by another installation (for example the Homebrew formula) is a client of that runtime and offers no runtime action for it.
+- **App enrollment.** `macus server trust token issue` gains `--client-fingerprint`, which binds the token to one client certificate. The app uses it to enroll its own certificate when the owner connects it to workloads.
 - **Removal.** A new `macus services remove` stops the runtime and unregisters the jobs that name this executable, and only those, preserving state, data, trust and Incus remotes. The app's "Remove Macus services" action and the cask's uninstall step run it.
 
 ## Capabilities
@@ -27,14 +28,14 @@ A DMG install is an application, so this change reverses two current rules: inst
 
 - `service-delivery`: installation may be through the application as well as headless; signed and notarized distribution of the application is no longer future scope.
 - `startup-bootstrap`: `macus start` can finish without an Incus client when asked to.
-- `client-cli`: `macus services remove`.
+- `client-cli`: `macus services remove`, and `macus server trust token issue --client-fingerprint`.
 
 `native-app` (from `add-native-app`, not yet archived) says the application never runs `macus` or registers launchd jobs. `app-distribution` states the exception for the bundled runtime; task 1.2 turns it into `native-app` deltas once `add-native-app` is archived.
 
 ## Impact
 
 - **Rules:** `AGENTS.md` and `openspec/config.yaml` (installation through an application, the app running its bundled `macus`).
-- **Swift:** `ServerRelease` and `ServiceExecutable` (the bundle layout), `BuildIdentity` (identity of a nested executable), `StartupCoordinator` (start without a client), and a new `services remove` command.
+- **Swift:** `ServerRelease` and `ServiceExecutable` (the bundle layout), `BuildIdentity` (identity of a nested executable), `StartupCoordinator` (start without a client), a new `services remove` command, and a client-bound `server trust token issue`.
 - **Desktop integration.** The upstream macOS adapter presents setup, updates, command line installation, removal and recovery. Macus verifies these against its bundled helper and owns Sparkle packaging and release policy.
 - **Packaging:** `Packaging/app/` (bundle assembly with the runtime, DMG, signing, notarization, appcast), a release workflow, and a cask in `upmaru/homebrew-tap`. The formula is unchanged.
 - **Documentation:** installation choices, the DMG and cask, updates, removal, and how the two routes coexist.

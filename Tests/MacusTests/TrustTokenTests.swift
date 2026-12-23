@@ -364,6 +364,228 @@ private func hex256(_ text: String) -> String {
   }
 }
 
+private let appFingerprint = String(repeating: "c", count: 64)
+
+/// The arguments the Macus app's helper passes, and one global `--state-dir`.
+private func boundIssue(
+  _ fixture: TrustFixture, output: String, fingerprint: String = appFingerprint,
+  json: Bool = true
+) -> [String] {
+  [
+    "--state-dir", fixture.state.path, "server", "trust", "token", "issue", "--name", "Macus.app",
+    "--client-fingerprint", fingerprint, "--expires-in", "5m",
+    "--output", fixture.output(output).path,
+  ] + (json ? ["--json"] : [])
+}
+
+private func errorCode(_ result: CLIResult) throws -> String? {
+  (try jsonObject(Data(result.stderr.utf8))["error"] as? [String: Any])?["code"] as? String
+}
+
+@Test func clientFingerprintIssuesATokenBoundToThePublishedEndpoint() async throws {
+  let fixture = try TrustFixture()
+  defer { fixture.remove() }
+  try writeGatewayState(
+    directory: fixture.state, url: "https://127.0.0.1:9443", fingerprint: gatewayFingerprint)
+  let started = Date()
+
+  let result = try await runMacus(boundIssue(fixture, output: "app"))
+  #expect(result.status == 0, "\(result.stderr)")
+  #expect(result.stderr.isEmpty)
+
+  // The exact control request, and the only one.
+  let requests = fixture.server.requests()
+  #expect(requests.map(\.method) == ["POST"])
+  #expect(requests.map(\.path) == ["/control/trust-tokens"])
+  let body = try jsonObject(requests[0].body)
+  #expect(
+    Set(body.keys) == [
+      "name", "addresses", "server_fingerprint", "scope", "expires_at", "client_fingerprint",
+    ])
+  #expect(body["name"] as? String == "Macus.app")
+  #expect(body["addresses"] as? [String] == ["127.0.0.1:9443"])
+  #expect(body["server_fingerprint"] as? String == gatewayFingerprint)
+  #expect(body["scope"] as? String == "incus")
+  #expect(body["client_fingerprint"] as? String == appFingerprint)
+  let expires = try #require(GatewayDocument.date(body["expires_at"]))
+  #expect((298...330).contains(expires.timeIntervalSince(started)))
+
+  // The token is only in the new private file.
+  let output = fixture.output("app")
+  #expect(fileMode(output) == 0o600)
+  let token = try nativeToken(at: output)
+  #expect(token["fingerprint"] as? String == gatewayFingerprint)
+  #expect(token["addresses"] as? [String] == ["127.0.0.1:9443"])
+  let secret = try #require(token["secret"] as? String)
+  let raw = try String(contentsOf: output, encoding: .utf8).trimmingCharacters(in: .newlines)
+
+  // The whole reply: what the desktop pins as its fixture.
+  let reply = try jsonObject(Data(result.stdout.utf8))
+  #expect(Set(reply.keys) == ["trust_token"])
+  let issued = try #require(reply["trust_token"] as? [String: Any])
+  #expect(
+    Set(issued.keys) == [
+      "id", "name", "scope", "created_at", "expires_at", "revoked_at", "redeemed_at",
+      "redeemed_by", "output", "addresses", "client_fingerprint", "state_directory",
+    ])
+  let id = try #require(issued["id"] as? String)
+  #expect(id == fixture.records[0]["id"] as? String)
+  #expect(issued["name"] as? String == "Macus.app")
+  #expect(issued["scope"] as? String == "incus")
+  #expect(issued["expires_at"] as? String == body["expires_at"] as? String)
+  #expect(issued["output"] as? String == output.path)
+  #expect(issued["addresses"] as? [String] == ["127.0.0.1:9443"])
+  #expect(issued["client_fingerprint"] as? String == appFingerprint)
+  #expect(issued["state_directory"] as? String == fixture.state.path)
+  for key in ["revoked_at", "redeemed_at", "redeemed_by"] { #expect(issued[key] is NSNull) }
+
+  let revoke = try await runMacus([
+    "--state-dir", fixture.state.path, "server", "trust", "token", "revoke", id, "--json",
+  ])
+  #expect(revoke.status == 0, "\(revoke.stderr)")
+  let revoked = try jsonObject(Data(revoke.stdout.utf8))
+  #expect(Set(revoked.keys) == ["trust_token", "already_revoked", "state_directory"])
+  #expect(revoked["already_revoked"] as? Bool == false)
+  #expect(revoked["state_directory"] as? String == fixture.state.path)
+  let record = try #require(revoked["trust_token"] as? [String: Any])
+  #expect(
+    Set(record.keys) == [
+      "id", "name", "scope", "created_at", "expires_at", "revoked_at", "redeemed_at",
+      "redeemed_by",
+    ])
+  #expect(record["id"] as? String == id && record["revoked_at"] is String)
+
+  let human = try await runMacus(boundIssue(fixture, output: "human", json: false))
+  #expect(human.status == 0, "\(human.stderr)")
+  #expect(human.stdout.contains(appFingerprint))
+  #expect(human.stdout.contains("only that client certificate"))
+  let humanToken = try nativeToken(at: fixture.output("human"))
+  let humanRaw = try String(contentsOf: fixture.output("human"), encoding: .utf8)
+    .trimmingCharacters(in: .newlines)
+
+  for text in [result, revoke, human].flatMap({ [$0.stdout, $0.stderr] }) {
+    for hidden in [secret, raw, hex256(secret), humanToken["secret"] as! String, humanRaw] {
+      #expect(!text.contains(hidden))
+    }
+  }
+}
+
+@Test func clientFingerprintGrammarFailsBeforeAnyRequest() async throws {
+  let fixture = try TrustFixture()
+  defer { fixture.remove() }
+  try writeGatewayState(
+    directory: fixture.state, url: "https://127.0.0.1:9443", fingerprint: gatewayFingerprint)
+  let valid = boundIssue(fixture, output: "app")
+  var rejected = [
+    "", "laptop", String(repeating: "c", count: 63), String(repeating: "c", count: 65),
+    String(repeating: "C", count: 64), String(repeating: "g", count: 64),
+    String(repeating: "c", count: 63) + "\n", "sha256:" + String(repeating: "c", count: 57),
+  ].map { boundIssue(fixture, output: "app", fingerprint: $0) }
+  rejected += [
+    valid + ["--address", "127.0.0.1:9443"],
+    valid + ["--server-certificate", fixture.certificate.path],
+    valid + ["--client-fingerprint", appFingerprint],
+    valid + ["--scope", "docker"],
+    valid.filter { $0 != "--name" && $0 != "Macus.app" },
+    [
+      "--json", "server", "trust", "token", "issue", "--name", "Macus.app", "--client-fingerprint",
+      appFingerprint,
+    ],
+    ["--json", "server", "trust", "token", "list", "--client-fingerprint", appFingerprint],
+    ["--json", "client", "setup", "--client-fingerprint", appFingerprint],
+  ]
+  for arguments in rejected {
+    let result = try await runMacus(
+      arguments, environment: ["MACUS_STATE_DIR": fixture.state.path])
+    #expect(result.status == 2, "\(arguments)")
+    #expect(result.stdout.isEmpty)
+    #expect(try errorCode(result) == "invalid_request", "\(arguments)")
+  }
+  #expect(fixture.server.requests().isEmpty)
+  #expect(!FileManager.default.fileExists(atPath: fixture.output("app").path))
+  let help = try await runMacus(["--help"])
+  #expect(help.stdout.contains("--client-fingerprint SHA256"))
+}
+
+@Test func clientFingerprintNeedsAPublishedEndpointAndARunningServer() async throws {
+  let fixture = try TrustFixture()
+  defer { fixture.remove() }
+
+  let missing = try await runMacus(boundIssue(fixture, output: "app"))
+  #expect(missing.status == 1 && missing.stdout.isEmpty)
+  #expect(try errorCode(missing) == "unavailable")
+  #expect(missing.stderr.contains("not published its endpoint"))
+  #expect(fixture.server.requests().isEmpty)
+
+  try writeGatewayState(
+    directory: fixture.state, url: "https://127.0.0.1:9443", fingerprint: gatewayFingerprint)
+  fixture.server.stop()
+  let stopped = try await runMacus(boundIssue(fixture, output: "app"))
+  #expect(stopped.status == 1 && stopped.stdout.isEmpty)
+  #expect(try errorCode(stopped) == "unavailable")
+  #expect(stopped.stderr.contains("not running"))
+  #expect(fixture.records.isEmpty)
+  #expect(!FileManager.default.fileExists(atPath: fixture.output("app").path))
+}
+
+@Test func aBoundTokenWithoutItsOutputFileIsNotIssuedOrIsRevoked() async throws {
+  let fixture = try TrustFixture()
+  defer {
+    _ = chmod(fixture.outputs.path, 0o700)
+    fixture.remove()
+  }
+  try writeGatewayState(
+    directory: fixture.state, url: "https://127.0.0.1:9443", fingerprint: gatewayFingerprint)
+
+  // A file that cannot be reserved: nothing is issued and an existing file is kept.
+  try Data("mine".utf8).write(to: fixture.output("taken"))
+  let taken = try await runMacus(boundIssue(fixture, output: "taken"))
+  #expect(taken.status == 1 && taken.stdout.isEmpty)
+  #expect(try errorCode(taken) == "conflict")
+  #expect(try String(contentsOf: fixture.output("taken"), encoding: .utf8) == "mine")
+  let absent = try await runMacus(boundIssue(fixture, output: "absent/app"))
+  #expect(absent.status == 1 && absent.stdout.isEmpty)
+  #expect(fixture.server.requests().isEmpty)
+
+  // A directory that stops being writable once the server has issued the token.
+  let outputs = fixture.outputs.path
+  fixture.server.trustTokenIssued = { _ = chmod(outputs, 0o500) }
+  let unwritable = try await runMacus(boundIssue(fixture, output: "app"))
+  #expect(unwritable.status == 1 && unwritable.stdout.isEmpty)
+  let records = fixture.records
+  #expect(records.count == 1)
+  let id = try #require(records[0]["id"] as? String)
+  #expect(records[0]["revoked_at"] is String)
+  #expect(
+    fixture.server.requests().map(\.path) == [
+      "/control/trust-tokens", "/control/trust-tokens/\(id)/revoke",
+    ])
+  // The reserved file never received the token.
+  #expect(try Data(contentsOf: fixture.output("app")).isEmpty)
+}
+
+@Test func issuingWithoutAClientFingerprintIsUnchanged() async throws {
+  let fixture = try TrustFixture()
+  defer { fixture.remove() }
+  // No endpoint is published: the owner's address and certificate are enough.
+  let result = try await runMacus([
+    "--json", "--state-dir", fixture.state.path, "server", "trust", "token", "issue",
+    "--name", "laptop", "--address", "macus.example.net:8443",
+    "--server-certificate", fixture.certificate.path, "--output", fixture.output("laptop").path,
+  ])
+  #expect(result.status == 0, "\(result.stderr)")
+  let body = try jsonObject(try #require(fixture.server.requests().first).body)
+  #expect(
+    Set(body.keys) == ["name", "addresses", "server_fingerprint", "scope", "expires_at"])
+  let issued = try #require(
+    try jsonObject(Data(result.stdout.utf8))["trust_token"] as? [String: Any])
+  #expect(
+    Set(issued.keys) == [
+      "id", "name", "scope", "created_at", "expires_at", "revoked_at", "redeemed_at",
+      "redeemed_by", "output", "addresses",
+    ])
+}
+
 @Test func boundTokensCarryTheClientFingerprintAndAreNeverWritten() async throws {
   let fixture = try TrustFixture()
   defer { fixture.remove() }

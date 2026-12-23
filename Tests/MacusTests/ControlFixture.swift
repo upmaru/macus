@@ -19,6 +19,8 @@ final class ControlServerFixture: @unchecked Sendable {
   private var trust: [[String: Any]] = []
   private var engine: [String: Any]?
   private var socket: ScriptedSocket!
+  /// Runs once a trust token is recorded, before the response carries it to the client.
+  var trustTokenIssued: (@Sendable () -> Void)?
 
   init(state: URL) throws {
     self.state = state
@@ -241,6 +243,7 @@ final class ControlServerFixture: @unchecked Sendable {
       "revoked_at": NSNull(), "redeemed_at": NSNull(), "redeemed_by": NSNull(),
     ]
     trust.append(record)
+    trustTokenIssued?()
     let token: [String: Any] = [
       "addresses": addresses, "client_name": name, "expires_at": expires,
       "fingerprint": request["server_fingerprint"] as? String ?? "", "secret": secret,

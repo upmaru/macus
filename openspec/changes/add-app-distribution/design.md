@@ -79,10 +79,13 @@ Every runtime action in the app runs `Contents/Helpers/macus` as a child process
 - **Install the command line tool:** decision 7.
 - **Update:** decision 6.
 - **Remove Macus services:** `macus services remove` (decision 9).
+- **Enroll the app:** `macus server trust token issue --client-fingerprint`, and `macus server trust token revoke` for a token the app could not redeem, after the owner chooses to connect the app to workloads. This covers only the app's own `incus` token, bound to its own certificate, for the state it observes.
 
 The app process itself still never uses Virtualization.framework, never opens `runtime.sock` or `incus.sock`, and observes the runtime only through the gateway as `add-native-app` specifies. The bundled `macus` does everything else, under the same checks as from a terminal. This replaces `add-native-app`'s "never runs `macus`" for the bundled executable only; the app never runs another installation's `macus` or `incus`.
 
-The app offers these actions only from a stable location: `/Applications` or `~/Applications`, not translocated (`SecTranslocateIsTranslated`) and not on the read-only disk image. Elsewhere it explains that it must be moved first, because the jobs would name a path that disappears.
+Enrollment differs from the other actions in two ways. It acts on the state the app observes, which need not be the default one, because it only asks that state's running server for a token. It also does not need a stable app location, because it registers no job. The helper never prints the token: it writes it to a new 0600 file that the app names, reads and deletes. The address and server certificate come from the state's published endpoint, so the app cannot ask for a token that points elsewhere.
+
+The app offers the other actions only from a stable location: `/Applications` or `~/Applications`, not translocated (`SecTranslocateIsTranslated`) and not on the read-only disk image. Elsewhere it explains that it must be moved first, because the jobs would name a path that disappears.
 
 ### 5. Starting without the Incus client
 

@@ -65,12 +65,17 @@ A published `Macus.app` and its DMG SHALL be signed with Upmaru's Developer ID A
 
 ### Requirement: Runtime actions from the application
 
-The application SHALL perform runtime actions only by running its own bundled `macus`, after an explicit owner action, and SHALL offer them only for the default state and only from `/Applications` or `~/Applications`, not translocated and not on a disk image. The actions are setting up the runtime, installing an update, linking the command line tool and removing the services. The application process MUST NOT use Virtualization.framework or open the private runtime or Incus sockets, and MUST NOT run any other installation's `macus` or `incus`.
+The application SHALL perform runtime actions only by running its own bundled `macus`, after an explicit owner action. The actions are setting up the runtime, installing an update, linking the command line tool, removing the services and enrolling the application. The application SHALL offer all of them except enrollment only for the default state and only from `/Applications` or `~/Applications`, not translocated and not on a disk image. Enrollment SHALL be limited to issuing, and revoking when unredeemed, a token with the `incus` scope bound to the application's own certificate, for the state the application observes. It registers no job, so it SHALL NOT require a stable location. The application process MUST NOT use Virtualization.framework or open the private runtime or Incus sockets, and MUST NOT run any other installation's `macus` or `incus`.
 
 #### Scenario: Running from the disk image
 
 - **WHEN** the owner opens the application directly from the mounted DMG
-- **THEN** it offers no runtime action and explains that it must be moved to Applications first
+- **THEN** it offers no runtime action other than enrollment and explains that it must be moved to Applications first
+
+#### Scenario: Enrollment for the observed state
+
+- **WHEN** the owner connects the application to workloads while it observes a state other than the default one
+- **THEN** the bundled `macus` asks that state's server for one `incus` token bound to the application's certificate, and no service, job or other state changes
 
 #### Scenario: Setup
 
@@ -127,7 +132,7 @@ The application SHALL offer an explicit action that links its bundled `macus` in
 
 ### Requirement: Coexisting installations
 
-The executable registered for a state SHALL decide which installation serves it. An application whose default state is served by another installation SHALL act only as a client of that runtime, offer no runtime action for it and name the installation that serves it. Moving a state from one installation to another SHALL be explicit and SHALL preserve state, data, gateway trust and Incus remotes.
+The executable registered for a state SHALL decide which installation serves it. An application whose default state is served by another installation SHALL act only as a client of that runtime, offer no runtime action for it other than its own enrollment and name the installation that serves it. Moving a state from one installation to another SHALL be explicit and SHALL preserve state, data, gateway trust and Incus remotes.
 
 #### Scenario: Formula already serves the state
 
@@ -142,7 +147,7 @@ The executable registered for a state SHALL decide which installation serves it.
 #### Scenario: Another live copy
 
 - **WHEN** the registered jobs name a `macus` in another copy of `Macus.app` that still exists
-- **THEN** the application names that copy, offers no runtime action, and says to remove the services from it
+- **THEN** the application names that copy, offers no runtime action other than enrollment, and says to remove the services from it
 
 ### Requirement: Service removal from the application
 
