@@ -1,62 +1,130 @@
 # Macus
 
-A headless macOS compatibility layer that boots a Linux Incus host using Apple's **Virtualization.framework directly**. Tama uses native Incus on Linux and this appliance on macOS; Incus remains the workload API and portable artifact layer.
+Run Linux containers and virtual machines on your Mac, and let your agents use them.
 
-Requires Apple Silicon, macOS 26+ and Swift 6.4. SwiftPM builds one library (`Macus`) and one `macus` command for foreground serving and local runtime/client setup. Noora 0.57.5 provides CLI presentation; SwiftPM downloads its locked dependencies during source builds. No separate client repository or host VM runtime is required.
+Macus runs one Linux system in the background. [Incus](https://linuxcontainers.org/incus/) runs inside it and manages your containers and virtual machines. You use the standard `incus` command, the standard `docker` command, or an agent connected over MCP.
 
-**Development status:** Installation is currently from source. Local prebuilt Homebrew candidates are documented in [Homebrew packaging](Packaging/homebrew/README.md). For a new runtime, `macus start` downloads and verifies the pinned exOS LTS appliance. To replace the root of an existing ZFS appliance, use `macus runtime upgrade`. Hardware results and distribution status are recorded in [the acceptance record](docs/acceptance.md).
-
-**Transition:** `macus start` runs the Swift runtime service and the Elixir Macus server together. `Packaging/install-local.sh` installs both from source: the Swift executable at `<prefix>/bin/macus` and the paired server release at `<prefix>/libexec/macus`. A source build needs Swift, the mise-pinned Elixir/Erlang and Go toolchains, and a signed-in GitHub CLI: the release build downloads the opsmaru_incus tama-dex cassette for the locked library version from its GitHub Release and verifies its `.sha256` sidecar and attestation before building ([details](docs/development.md#macus-command)). Homebrew candidates package the same release as a checksummed resource ([candidate documentation](Packaging/homebrew/README.md), including [artifact provenance](Packaging/homebrew/README.md#artifact-provenance)); publication of the shared tap formula remains open in the [add-homebrew-tap change](openspec/changes/add-homebrew-tap/tasks.md). An installation without a paired release makes `macus start` stop with `invalid_configuration` and reinstall guidance before it downloads, activates or boots anything.
-
-Macus runs two per-user services. The Swift runtime service owns the VM and serves two private Unix sockets in the selected state directory (default `~/.tama/incus-mac`): `runtime.sock` for outer VM lifecycle and `incus.sock` for transparent Incus traffic over vsock. The Macus server publishes the one client endpoint, a pinned TLS 1.3 HTTPS gateway on `127.0.0.1:8443` by default. It carries the runtime API at `/runtime`, native Incus at `/1.0` and MCP at `/mcp`, and it reaches the private sockets only after authenticating the caller. The `macus` CLI and the standard Incus client both use that endpoint. Normal use needs no GUI or SSH. Instance/image/profile/project/network/storage/migration operations belong to Incus. See [the Macus server](docs/server.md).
-
-## Start Macus
-
-On a supported Apple Silicon Mac with macOS 26+, install the entitled `macus` executable, then run one command:
+After you [install Macus](#install-macus), one command starts everything:
 
 ```sh
 macus start
 ```
 
-Start checks virtualization support, the executable entitlement and the paired server release. For new state it downloads and verifies the pinned exOS LTS appliance and prepares its seed. It activates the two per-user launchd jobs (`com.upmaru.macus` for the runtime service, `com.upmaru.macus.server` for the server), creates the runtime when it is absent, and waits for Incus readiness. Finally it registers the standard Incus client as remote `macus` with the server's HTTPS endpoint and enrolls the client's certificate. Progress shows the active stage. Downloads report bytes and include a percentage when the length is known. Other waits show elapsed time.
+**Status:** Macus is in development. You install it by building it from source. There is no Homebrew package or signed app to download yet.
 
-To start the runtime and gateway without installing or configuring command-line clients, run `macus start --without-client`. It requires neither Homebrew nor the Incus CLI. Run `macus client setup` later to connect the standard Incus client.
+## What you need
 
-For the default `macus start`, Homebrew must already be installed if `incus` is missing from `PATH`. Start installs the official `incus` formula in that case and does not install Homebrew or use sudo. If the selected remote already points elsewhere, start fails without overwriting it; choose another `--remote`. Repeating start reuses an existing runtime, storage backend and client registration. It does not replace disks or change resource settings. If the client step fails after the runtime is ready, retry `macus start`; it will not reboot a ready guest to repeat client setup. A failure after both services are serving names what start left running. Start never stops or unloads either job.
+- A Mac with Apple Silicon.
+- macOS 26 or later.
+- [Homebrew](https://brew.sh), if you don't have the `incus` command yet. Macus uses it to install `incus`. It never installs Homebrew itself.
+- To build from source: Swift 6.4 (it comes with Xcode 27), [mise](https://mise.jdx.dev/getting-started.html), and the [GitHub CLI](https://cli.github.com) signed in with `gh auth login`.
 
-`--json --progress none` writes one result object to stdout, including both services and the server endpoint. Closing the terminal does not stop a launchd-owned service. If start reuses a foreground `macus serve`, it says so: closing that terminal still stops the daemon.
+Virtual machines also need a Mac that supports nested virtualization. After you install Macus, `macus capabilities` tells you whether yours does.
 
-`serve`, `runtime`, `doctor` and `client setup` remain explicit lower-level commands. They do not download an appliance or activate a service, except `runtime upgrade`.
+## Install Macus
+
+```sh
+git clone https://github.com/upmaru/macus.git
+cd macus
+mise trust
+mise install elixir erlang go
+Packaging/install-local.sh
+export PATH="$HOME/.local/bin:$PATH"
+```
+
+This installs Macus in `~/.local`. Pass `--prefix /absolute/path` to install it somewhere else. Add the `export` line to your shell profile to keep `macus` on your `PATH`.
+
+The installer doesn't start anything. It doesn't need `sudo`.
+
+## Start Macus
+
+```sh
+macus start
+```
+
+The first start downloads a Linux image of about 1 GB, checks it, and starts it. It then connects the `incus` command to it under the name `macus`. If `incus` is missing, Macus installs it with Homebrew.
+
+Try it:
+
+```sh
+incus launch images:alpine/3.24 macus:first
+incus exec macus:first -- uname -a
+incus list macus:
+```
+
+Good to know:
+
+- Macus keeps running after you close the terminal. To stop Linux, run `macus runtime stop`.
+- After you restart your Mac, run `macus start` again. Linux doesn't start by itself.
+- You can run `macus start` again at any time. It keeps your containers, disks and settings.
+- If you already use the name `macus` in Incus for another server, start stops and changes nothing. Pick another name with `--remote NAME`.
+- If something fails, run `macus doctor`, then `macus start` again.
+- To start Macus without `incus` or Homebrew, run `macus start --without-client`. Run `macus client setup` later to connect `incus`.
+
+Your containers and settings live in `~/.tama/incus-mac`. See [all commands and options](docs/cli.md).
+
+## Connect an agent
+
+Agents connect to Macus over MCP at `https://127.0.0.1:8443/mcp`. You give each agent a token that says what it may do. See [Connect an agent over MCP](docs/mcp.md).
 
 ## Use Docker
 
-Follow [Docker client setup](docs/cli.md#docker-client-setup) to import the
-pinned engine image and enroll the `macus` Docker context. Eligible standalone
-containers run directly on Incus. Compose, image operations, and builds use the
-nested engine. See [Docker on Macus](docs/docker.md) for routing and share support.
+Macus can also run your Docker containers and Compose projects. You import one engine image, then run `macus docker setup`. Follow [Docker client setup](docs/cli.md#docker-client-setup), then read [Docker on Macus](docs/docker.md).
+
+## Update Macus
+
+From the folder you cloned:
+
+```sh
+macus services remove
+git pull
+mise install elixir erlang go
+Packaging/install-local.sh
+macus start
+```
+
+`macus services remove` stops Linux and removes the background services. It keeps your containers, settings and tokens. Use the same `--prefix` as before if you chose one.
 
 ## Upgrade the appliance
 
-A new Macus package can ship an updated appliance with changes to the guest OS, kernel, ZFS, Incus or guest scripts. `start` uses the existing state's root disk. When the appliance is older than the installed one, `start` reports that an upgrade is available. When this Macus can no longer serve it, `start` refuses it before booting or stops it after the first probe and names the upgrade command. Either way the disks are kept.
+The *appliance* is the Linux system that Macus runs. A new Macus version can bring a newer one. `macus start` tells you when an upgrade is available, or when one is required. It never replaces your Linux system by itself.
+
+See what an upgrade would change, then run it:
 
 ```sh
 macus runtime upgrade --dry-run
 macus runtime upgrade
 ```
 
-The dry run prints the plan and changes nothing. The upgrade prints the same plan before it stops anything, then downloads the installed package's appliance, stops the guest gracefully, keeps the old root in a backup, boots the new root against the same ZFS data disk and, when the old guest was running and serving Incus, checks that every earlier instance, volume, network and profile is still listed. When it was stopped or its start was refused, that comparison is skipped and the result says so: run `macus start` before upgrading to get it, or check the inventory the upgrade returns. Every workload restarts with the guest, and instances come back according to their own Incus autostart settings. When the Incus package changes, the data disk is cloned first, because the new Incus may migrate its database. Any failure restores the previous state.
+The dry run changes nothing. The upgrade restarts Linux, which stops all your containers and virtual machines. Most of the ones that were running start again, but [some stay stopped](docs/cli.md#what-starts-again). Macus keeps the old system as a backup and restores it if the upgrade fails.
+
+Start Macus before you upgrade. Macus can then check that everything you had is still there afterward.
+
+To go back to the previous system:
 
 ```sh
-macus runtime backups
 macus runtime upgrade --rollback
-macus runtime backups prune ID --confirm
+macus start
 ```
 
-Rollback restores the latest (or a named) backup and leaves the runtime stopped. A root is only restored with a data disk at its own Incus package and pool. If restoring it needs the data disk copy, everything written since that copy was taken is lost, and rollback asks for `--discard-data-since-upgrade`. Nothing removes a backup except `runtime backups prune --confirm`. Only ZFS states can be upgraded. See [the CLI reference](docs/cli.md#appliance-upgrade) and [package upgrade with Homebrew](Packaging/homebrew/README.md#upgrade-rollback-and-removal).
+Some rollbacks also restore an older copy of your data. Macus then asks you to add `--discard-data-since-upgrade`, because you lose everything written since that copy.
+
+Macus never deletes a backup by itself. Only appliances that store data on ZFS can be upgraded, and every new installation does. See [Appliance upgrade](docs/cli.md#appliance-upgrade) for backups and limits.
+
+## Remove Macus
+
+```sh
+macus services remove
+rm -r "$HOME/.local/bin/macus" "$HOME/.local/libexec/macus"
+```
+
+This keeps your containers and settings in `~/.tama/incus-mac`. If you install Macus again, `macus start` uses them.
 
 ## Test a fresh installation
 
-Use a clean supported Mac or a new macOS account to exercise first-use prerequisites. The walkthrough also works alongside an existing installation when it uses a separate prefix, state directory and Incus client configuration. Each new test starts with a new short test root. This is opt-in hardware acceptance: `macus start` boots a real Linux VM. Keep the test root and its logs on failure. The installer needs the mise-pinned Elixir/Erlang and Go toolchains (from `mise install`) and a signed-in GitHub CLI for the cassette download and attestation; run `brew install gh` and `gh auth login` first if `gh` is missing.
+This tries Macus in a separate folder, next to any Macus you already use. It has its own containers, settings and `incus` configuration. It starts a real Linux system.
+
+You need the same tools as for [installing](#what-you-need).
 
 ```sh
 export MACUS_TEST_ROOT="$(mktemp -d /private/tmp/macus-fresh.XXXXXX)"
@@ -67,47 +135,37 @@ Packaging/install-local.sh --prefix "$MACUS_TEST_ROOT/install"
 export PATH="$MACUS_TEST_ROOT/install/bin:$PATH"
 export MACUS_STATE_DIR="$MACUS_TEST_ROOT/state"
 export INCUS_CONF="$MACUS_TEST_ROOT/client"
-mkdir -m 700 "$INCUS_CONF"
+mkdir -m 700 "$INCUS_CONF" "$MACUS_STATE_DIR"
+macus server config set --port 9443
 macus start --remote macus-fresh
 incus list macus-fresh:
 ```
 
-The installed binary does not need the checkout after installation. A nondefault `MACUS_STATE_DIR` uses session-only runtime and server jobs and does not replace the default LaunchAgents. Passing unit tests is not this hardware acceptance.
+- The test uses port 9443, because a Macus that is already running uses 8443. Choose another free port if 9443 is taken.
+- Use a new test folder each time, and keep its path short.
+- If the test fails, keep the folder and its logs.
+- The installed command doesn't need the source folder anymore.
+- This test Macus doesn't start again when you log in, and it doesn't replace your usual one.
 
-## Runtime debugging
+To test the very first use, including installing `incus`, use a clean Mac or a new macOS account.
 
-Use the isolated setup above to provision an exOS appliance. The [control API](docs/api.md) describes the private runtime endpoints used by the paired services. To qualify another exOS build, use the [draft appliance runbook](Integration/qualification/README.md#prebuilt-draft-appliances).
+## What doesn't work yet
 
-## Development checks and references
+- Installing with Homebrew. The [package is being prepared](Packaging/homebrew/README.md).
+- A signed and notarized release.
+- Automatic appliance upgrades. You run `macus runtime upgrade` yourself.
+- Forwarding network services to your Mac. Only some [published Docker ports](docs/docker.md#shares-and-published-ports) work today.
+- Custom DNS.
 
-From an existing source checkout, the canonical checks are:
+The [acceptance record](docs/acceptance.md) lists what has been tested on real hardware.
 
-```sh
-Integration/scripts/check.sh
-mise trust
-mise install node npm:@fission-ai/openspec
-mise run spec:validate
-```
+## Learn more
 
-`mise trust` and tool installation are one-time setup. See [development setup](docs/development.md) for selecting Xcode, native formatting and debug builds.
+- [Commands and options](docs/cli.md)
+- [Connect an agent over MCP](docs/mcp.md) and [every operation it can run](docs/mcp-operations.md)
+- [Docker on Macus](docs/docker.md)
+- [Use Macus from another computer, tokens and certificates](docs/server.md)
+- [Runtime API](docs/api.md)
+- [How Macus is built](docs/architecture.md)
 
-- [Prepare an appliance and run hardware acceptance](docs/development.md)
-- [Macus CLI](docs/cli.md)
-- [Macus server: HTTPS, trust and credentials](docs/server.md)
-- [Runtime API and tama-machine contract](docs/api.md)
-- [MCP: search and execute](docs/mcp.md) and the [operation manifest](docs/mcp-operations.md)
-- [The shared Incus client](docs/incus-client.md) and its [coverage](docs/incus-coverage.md)
-- [Architecture and scope](docs/architecture.md)
-- [Per-user launchd packaging](Packaging/README.md) and [artifact provenance](Packaging/homebrew/README.md#artifact-provenance)
-- [OpenSpec design and decisions](openspec/changes/archive/2026-10-04-native-incus-runtime/design.md)
-- [Implementation and acceptance checklist](openspec/changes/archive/2026-10-04-native-incus-runtime/tasks.md)
-- [Runtime upgrade design](openspec/changes/add-runtime-upgrade/design.md)
-- [Git Flow development workflow](docs/development.md#git-flow)
-
-`macus start` acquires the pinned appliance, and `macus runtime upgrade` replaces an existing root on request. Automatic root-image upgrades, production signed/notarized releases, service forwarding and custom DNS remain future work.
-
-## Macus naming and compatibility
-
-`macus` replaces both `tama-incus-mac` and `tim`: use `macus serve`, `macus capabilities`, `macus runtime status`, `macus doctor` and `macus client setup`. The Swift module is `Macus`. New client registrations default to remote name `macus`; pass `--remote tama-mac` to reuse an existing registration.
-
-The default state directory remains `~/.tama/incus-mac` to preserve existing appliances. Both serving and client commands accept `MACUS_STATE_DIR`, with legacy `TIM_STATE_DIR` as fallback; an explicit `--state-dir` takes precedence. Persistent guest/service/storage identifiers also remain compatible. Historical acceptance reports retain the names of the binaries they tested.
+To work on Macus itself, start with [the development guide](docs/development.md).
