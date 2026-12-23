@@ -31,7 +31,7 @@ class DesktopAssembly(unittest.TestCase):
         self.pin = json.loads(app.PIN.read_bytes())
         self.info = {
             "schema": 1, "revision": self.pin["revision"], "version": self.pin["version"],
-            "target": app.TARGET, "minimum_platform": "macOS 15.0",
+            "target": app.TARGET, "minimum_platform": "macOS 26.0",
             "protocols": {"macus-live": {"min": 1, "max": 1}},
         }
         self.embed(app.RESOURCES)
@@ -218,7 +218,7 @@ class DesktopAssembly(unittest.TestCase):
 
     def test_reject_even_with_matching_digests(self):
         for key, value, reason in [
-            ("minimum_platform", "macOS 16.0", "minimum OS"),
+            ("minimum_platform", "macOS 15.0", "minimum OS"),
             ("protocols", {"macus-live": {"min": 2, "max": 2}}, "gateway"),
             ("resources", {}, "resources do not match"),
             ("resources", [], "invalid desktop resources"),

@@ -55,7 +55,7 @@ def verify_desktop(archive, manifest, pin):
     require(re.fullmatch("[0-9a-f]{40}", info["revision"]), "invalid desktop revision")
     require(info["target"] == TARGET, "expected an Apple Silicon desktop")
     # What the pinned desktop declares, not the app minimum below. Change it with the pin.
-    require(info["minimum_platform"] == "macOS 15.0", "unsupported desktop minimum OS")
+    require(info["minimum_platform"] == "macOS 26.0", "unsupported desktop minimum OS")
     require(info["protocols"] == {"macus-live": {"min": 1, "max": 1}}
             and all(type(v) is int for v in info["protocols"]["macus-live"].values())
             and pin["protocol"] == "macus-live-v1", "incompatible gateway protocol")
