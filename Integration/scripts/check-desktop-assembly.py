@@ -11,6 +11,8 @@ import sys
 import tempfile
 
 ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT))
+from Packaging.app import assemble
 
 
 def check(condition, message):
@@ -52,6 +54,13 @@ def check_helper(contents, work, env):
     print("Desktop helper check", status, "with missing and redirected helpers refused")
 
 
+def check_licenses(contents):
+    try:
+        assemble.read_licenses(contents / "Resources/licenses")
+    except ValueError as error:
+        raise SystemExit(f"{error} in the app") from error
+
+
 def verify(app, work):
     contents = app / "Contents"
     helper = contents / "Helpers/macus"
@@ -64,6 +73,7 @@ def verify(app, work):
     # Require explicit support in the reviewed pin before launching the app.
     check(pin.get("helper_diagnostic") == "--check-macus-helper",
           "desktop pin does not declare the helper diagnostic")
+    check_licenses(contents)
     release = json.loads((server / "macus-build.json").read_bytes())
     identity = work / "embedded.plist"
     subprocess.run(["segedit", helper, "-extract", "__TEXT", "__info_plist", identity], check=True)
