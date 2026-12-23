@@ -82,6 +82,19 @@ The [adapter fixtures](https://github.com/upmaru/opsmaru-desktop/tree/72df25aebb
 
 The Swift fixtures check both setup modes, normal and stale removal, no-op removal and the CLI error envelopes. The [desktop decoder tests](https://github.com/upmaru/opsmaru-desktop/blob/72df25aebb7b5702970bbd9275d8c6b7006a9b0a/crates/macus-helper/src/protocol/tests.rs) verify the typed result for each code. Exit 1 covers `conflict`, `invalid_configuration`, `not_found`, `unavailable`, `timeout`, `io` and `invalid_request`. Usage errors return `invalid_request` with exit 2. Interrupted setup returns `interrupted` with exit 130. The packaged desktop exposes only the capability check. Setup and removal are tested with fixtures.
 
+### Results for the December 23 development pair
+
+On Apple Silicon macOS 27.2.1, Macus `b3987d8fec0750a198ac392a94610c20d14649c3` assembled the [pinned desktop](desktop.json) from the [merged macOS build](https://github.com/upmaru/opsmaru-desktop/actions/runs/51320986274/job/158543870019). The archive and manifest hashes matched the ones in that build's log, and the desktop's own verifier accepted the pair with this pin. The 20 resources and three license texts are the same as in the December 22 pair. The desktop, the helper and the app all declare macOS 26.0 as their minimum.
+
+- The bundle check passed: the receipt, helper identity and server manifest agreed on Macus 0.1.0 and the same source revision. The desktop returned `compatible` for the real pair and `refused` for a missing or redirected helper. A corrupt replacement left the app unchanged.
+- Deep strict signature checks passed before and after a ZIP round trip, and the extracted app was identical.
+- The isolated release smoke passed with one listener and a clean server-only shutdown.
+- All 25 adapter tests at the desktop revision, 23 selected Swift tests and 10 desktop assembly tests passed. The opt-in disk image test did not run.
+- For rollback, reverting `b3987d8` in a separate checkout gave the same files as its parent. It assembled the retained pair for desktop `cc7d07f`, and that app passed the bundle check.
+- Each revision refused the other's desktop with a digest mismatch and created no app.
+
+The app was not opened in a window or installed, and no launch agent or VM was used. This desktop was built with the macOS 26.5 SDK, so the look of its window and system controls still needs a check. Nothing was run on macOS 26 itself. The bundled startup fixture was not repeated. Hardware and distribution remain separate.
+
 ### Results for the December 22 development pair
 
 On Apple Silicon macOS 27.2.1, Macus `60bfe0bf047467ef2ab595e2189291856559dba8` assembled the [then pinned desktop](https://github.com/upmaru/macus/blob/60bfe0bf047467ef2ab595e2189291856559dba8/Packaging/app/desktop.json) from the [merged macOS build](https://github.com/upmaru/opsmaru-desktop/actions/runs/51057103908/job/157643652845). The archive and manifest hashes matched the ones in that build's log. This desktop has the Upmaru design, with 20 listed resources in place of 11 icons.
