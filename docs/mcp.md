@@ -138,7 +138,7 @@ Every error says whether the operation ran:
 | `invalid_input` | false | `input` is not an object, is larger than 1 MiB, or doesn't match the schema. `details` lists up to 16 JSON pointers that failed |
 | `confirmation_required` | false | The confirmation field is missing or empty |
 | `operation_error` (in place of `error`) | true | The operation returned its own error. Examples are a wrong confirmation value, a rule that refused it, or an Incus error with its code |
-| `dispatch_failed` | true | Something failed while the operation ran |
+| `dispatch_failed` | true | Something failed while the operation ran, or it gave no result within the [time limit](#connection-limits) |
 | `invalid_output` | true | The operation ran, but its result didn't match its schema. `details` has the identity fields Macus knows |
 
 Errors with `dispatched: true` are returned as MCP tool errors.
@@ -149,7 +149,7 @@ Each call waits for a limited time. There are no MCP tasks or task handles.
 
 - **Incus changes** return an `operation_id` with the `status` `completed`, `running`, `failed` or `uncertain`. Follow a `running` one with `incus_operation_get` or `incus_operation_wait`. Cancel it with `incus_operation_cancel`.
 - **Starting, stopping or restarting the Linux system** waits up to 25 seconds. If it takes longer, you get `status: "uncertain"` and the work goes on. Follow it with `macus_runtime_progress` or `macus_runtime_status`.
-- **`incus_instance_exec`** runs one command that needs no typing. It stops the command after 30 seconds, or after the timeout you set, at most 300 seconds. It takes up to 64 KiB of `stdin` as a string. It returns up to 64 KiB each of output and errors, and marks longer output as truncated.
+- **`incus_instance_exec`** runs one command that needs no typing. It stops the command after 30 seconds, or after the `timeout_seconds` you set, at most 300, and returns the output so far with `timed_out: true`. Your MCP client must wait that long too, and up to 30 seconds more. If it disconnects first, the command is stopped. It takes up to 64 KiB of `stdin` as a string. It returns up to 64 KiB each of output and errors, and marks longer output as truncated.
 
 ### Readiness
 
@@ -164,7 +164,7 @@ This is separate from the Linux system: an agent can search while Linux is stopp
 | Request | `POST` to `/mcp` only, MCP protocol `2026-07-28` (stateless). `GET` returns 405. Longer paths return 404 |
 | Token | Needed on every request. A missing, unknown, expired or revoked token returns 401 with `Bearer error="invalid_token"`, before any tool runs |
 | Body | At most 1 MiB. A larger one returns 413 |
-| Time | 30 seconds per request |
+| Time | 30 seconds per call. A call that runs a command gets the command's timeout plus 30 seconds |
 | Connections | At most 1024 at once, shared with the runtime API and Incus clients |
 | Ended access | Revoking a token, or letting it expire, ends its running requests within 5 seconds |
 

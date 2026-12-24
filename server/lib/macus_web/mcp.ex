@@ -12,6 +12,11 @@ defmodule MacusWeb.MCP do
   duration, so revoking or expiring its credential terminates it (and the
   tool call it is running) within the documented bound.
 
+  `Macus.MCP.CallLimit` ends a tool call that takes too long. The transport's
+  own limit is longer than any call, and `Macus.MCP.Tools.Execute` raises the
+  connection's idle limit once a call runs, so neither ends a command that is
+  still allowed to run.
+
   The transport runtime is built and validated once, on first use, rather
   than at router compile time.
   """
@@ -20,13 +25,18 @@ defmodule MacusWeb.MCP do
 
   import Plug.Conn
 
+  alias Macus.MCP.CallLimit
   alias TamaMCP.Transport.StreamableHTTP.Plug, as: Transport
+
+  # The call's own limit is to answer first.
+  @transport_ms CallLimit.longest() + 5_000
 
   @options [
     server: Macus.MCP.Server,
     authorization: Macus.MCP.Authorization,
     cache: Macus.MCP.Cache,
-    telemetry_prefix: [:macus, :mcp]
+    telemetry_prefix: [:macus, :mcp],
+    limits: %{request_timeout_ms: @transport_ms}
   ]
 
   @impl true
