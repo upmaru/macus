@@ -55,6 +55,11 @@ defmodule Macus.Gateway do
   Docker Engine API paths (`Macus.Docker`). The libraries open no listener
   of their own.
 
+  Cowboy's idle limit, 60 s without a byte in either direction, closes a
+  connection whose response goes quiet or whose request stops arriving. An
+  admitted Docker request has its own deadline instead
+  (`Macus.Gateway.DockerIdle`).
+
   ## Endpoint metadata
 
   Once listening, the gateway atomically replaces the owner-private
@@ -279,12 +284,15 @@ defmodule Macus.Gateway do
     # accepted, and turns half-close off for WebSockets.
     # `Macus.Gateway.TealsHttp` keeps half-close for raw tunnels only, so a
     # client's close_notify ends an ordinary HTTP connection at once.
-    protocol = %{
-      env: %{dispatch: dispatch(:teals)},
-      connection_type: :supervisor,
-      dynamic_buffer: false,
-      stream_handlers: [Teals.Cowboy.StreamHandler, Macus.Gateway.TealsHttp, :cowboy_stream_h]
-    }
+    # `Macus.Gateway.DockerIdle` lets a Docker request be silent for longer
+    # than the idle limit.
+    protocol =
+      Map.put(protocol(:teals), :stream_handlers, [
+        Teals.Cowboy.StreamHandler,
+        Macus.Gateway.TealsHttp,
+        Macus.Gateway.DockerIdle,
+        :cowboy_stream_h
+      ])
 
     @listener
     |> :ranch.child_spec(Teals.Ranch, transport, :cowboy_clear, protocol)
@@ -314,15 +322,21 @@ defmodule Macus.Gateway do
       ]
     }
 
-    protocol = %{
-      env: %{dispatch: dispatch(:ssl)},
-      connection_type: :supervisor,
-      dynamic_buffer: false
-    }
-
     @listener
-    |> :ranch.child_spec(:ranch_ssl, transport, :cowboy_tls, protocol)
+    |> :ranch.child_spec(:ranch_ssl, transport, :cowboy_tls, protocol(:ssl))
     |> Supervisor.child_spec(id: @listener)
+  end
+
+  # Cowboy's idle limit (60 s) counts received bytes only unless told
+  # otherwise, which would cut off any response that takes longer to send.
+  # With this it counts bytes in either direction.
+  defp protocol(transport) do
+    %{
+      env: %{dispatch: dispatch(transport)},
+      connection_type: :supervisor,
+      dynamic_buffer: false,
+      reset_idle_timeout_on_send: true
+    }
   end
 
   defp dispatch(transport),

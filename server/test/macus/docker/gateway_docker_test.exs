@@ -260,8 +260,24 @@ defmodule Macus.Docker.GatewayDockerTest do
   defp pinned(_certificate, {:extension, _}, pin), do: {:unknown, pin}
   defp pinned(_certificate, _event, pin), do: {:valid, pin}
 
+  # Only the idle limit differs from the gateway's own listener; it applies
+  # to connections accepted afterwards.
+  defp listener_idle!(ms) do
+    options = :ranch.get_protocol_options(Macus.Gateway.Listener)
+
+    :ok =
+      :ranch.set_protocol_options(Macus.Gateway.Listener, Map.put(options, :idle_timeout, ms))
+  end
+
   # One request on its own connection: `{status, body}`.
   defp request(served, method, path, opts \\ []) do
+    [head, rest] = String.split(raw_request(served, method, path, opts), "\r\n\r\n", parts: 2)
+    [_, status] = Regex.run(~r/\AHTTP\/1.1 (\d+)/, head)
+    {String.to_integer(status), decode(head, rest)}
+  end
+
+  # The same request's whole response as received.
+  defp raw_request(served, method, path, opts) do
     socket = connect(served, Keyword.get(opts, :as, served.docker))
     body = Keyword.get(opts, :body, "")
     body = if is_binary(body), do: body, else: Jason.encode!(body)
@@ -276,10 +292,7 @@ defmodule Macus.Docker.GatewayDockerTest do
           "content-type: application/json\r\ncontent-length: #{byte_size(body)}\r\n\r\n" <> body
       )
 
-    response = read_all(socket, "")
-    [head, rest] = String.split(response, "\r\n\r\n", parts: 2)
-    [_, status] = Regex.run(~r/\AHTTP\/1.1 (\d+)/, head)
-    {String.to_integer(status), decode(head, rest)}
+    read_all(socket, "")
   end
 
   defp decode(head, rest) do
@@ -434,6 +447,50 @@ defmodule Macus.Docker.GatewayDockerTest do
       reads = Macus.Proxy.AccessLog.docker_reads()
       assert reads.metadata -- Map.keys(metadata) == []
       assert reads.measurements -- Map.keys(measurements) == []
+    end
+
+    test "a stream that stays silent past the listener's idle limit is still answered",
+         context do
+      served = serve!(context)
+      listener_idle!(300)
+      archive = [body: :binary.copy(<<0, 1, 2, 255>>, 50_000)]
+
+      cut =
+        for {method, path, opts, last} <- [
+              {"POST", "/containers/quiet/wait", [], ~s("StatusCode":0)},
+              {"GET", "/containers/quiet/logs?follow=1&stdout=1", [], "last"},
+              {"GET", "/events", [], ~s("Type":"container")},
+              {"POST", "/images/create?fromImage=alpine&tag=3", [], ~s("status":"2")},
+              {"POST", "/images/load", archive, ~s("stream":"2")}
+            ],
+            path = "/v1.57" <> path,
+            plain = path |> String.split("?") |> hd(),
+            response = raw_request(served, method, path, opts) do
+          assert response =~ ~r/\AHTTP\/1.1 200/, "#{method} #{path}: #{response}"
+          assert_received {:engine, ^method, ^plain, _}
+          refute_received {:engine, ^method, ^plain, _}
+          if not (response =~ last and response =~ ~r/\r\n0\r\n\r\n\z/), do: path
+        end
+
+      assert Enum.reject(cut, &is_nil/1) == []
+    end
+
+    @tag :capture_log
+    test "a Docker caller that stalls its request body is closed at the idle limit", context do
+      served = serve!(context)
+      listener_idle!(300)
+      socket = connect(served, served.docker)
+
+      :ok =
+        :ssl.send(
+          socket,
+          "POST /v1.57/images/load HTTP/1.1\r\nhost: 127.0.0.1\r\ncontent-length: 64\r\n\r\npart"
+        )
+
+      started = System.monotonic_time(:millisecond)
+      assert {:error, reason} = :ssl.recv(socket, 0, 4_000)
+      assert reason != :timeout
+      assert System.monotonic_time(:millisecond) - started < 3_500
     end
 
     test "ordinary Docker routes reach the engine through the Plug path", context do

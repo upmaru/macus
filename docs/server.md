@@ -318,6 +318,10 @@ Native streams have fixed limits:
 | Body per stream | 1 GiB, read 64 KiB at a time | The request or response fails |
 | Revocation and expiry | 5 seconds | Open exchanges for a removed or expired certificate close |
 
+A download can take longer than the idle limit, because every byte sent or
+received restarts it. A request whose body stops arriving is closed at the
+same limit.
+
 A slow reader holds the guest back rather than making the gateway buffer.
 A transfer or interactive session that runs past an hour is closed at that
 limit.
@@ -343,6 +347,12 @@ absolute, normalized path inside a share, and it maps to the same path under
 the share's guest mount, `/mnt/tama-shares/<name>/...`; symbolic links are
 resolved on the Mac and must stay inside the share. Anything else is refused
 with a 400 and never reaches the engine.
+
+Once a Docker request has been sent in full, its answer may stay silent for
+longer than the 60-second idle limit, as `docker wait`, `docker logs -f`,
+`docker events` and slow image pulls do. These ordinary requests end 5
+minutes after they start, even if they are still sending. Attached commands
+and BuildKit builds use upgraded streams, which this limit does not cover.
 
 Docker requests are recorded in the gateway access log as `"protocol":
 "docker"`, with the route template as `operation`, including requests
