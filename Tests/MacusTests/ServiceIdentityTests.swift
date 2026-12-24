@@ -824,12 +824,33 @@ final class PairLaunch: LaunchControl, @unchecked Sendable {
   private var unloaded: [String] = []
   private var refused: String?
   func refuseBootout(_ label: String?) { lock.withLock { refused = label } }
+  /// How many reads of a job still report it stopping, as launchd does until the process exits.
+  var stoppingReads: Int {
+    get { lock.withLock { lingering } }
+    set { lock.withLock { lingering = newValue } }
+  }
+  private var lingering = 0
+  private var leaving: [String: Int] = [:]
+  /// Called with the label each time a read finds that a stopping job has gone.
+  var onExit: (@Sendable (String) -> Void)?
+  func beginStopping(_ label: String) {
+    lock.withLock {
+      jobs[label]?.stopping = true
+      leaving[label] = lingering
+    }
+  }
   var bootedOut: [String] { lock.withLock { unloaded } }
 
   func bootout(label: String, timeout: Int) async throws {
     try lock.withLock {
       guard label != refused else { throw RuntimeError(.io, "Bootout failed") }
-      guard jobs.removeValue(forKey: label) != nil else { throw RuntimeError(.io, "No such job") }
+      guard jobs[label] != nil else { throw RuntimeError(.io, "No such job") }
+      if lingering > 0 {
+        jobs[label]?.stopping = true
+        leaving[label] = lingering
+      } else {
+        jobs[label] = nil
+      }
       unloaded.append(label)
     }
   }
@@ -873,10 +894,19 @@ final class PairLaunch: LaunchControl, @unchecked Sendable {
   var runtimeOpened: Bool { lock.withLock { runtime != nil } }
 
   func printJob(label: String, timeout: Int) async throws -> LaunchJob? {
-    lock.withLock {
+    let (job, exited) = lock.withLock { () -> (LaunchJob?, Bool) in
       prints.append(label)
-      return jobs[label]
+      if let left = leaving[label] {
+        leaving[label] = left > 0 ? left - 1 : nil
+        if left == 0 {
+          jobs[label] = nil
+          return (nil, true)
+        }
+      }
+      return (jobs[label], false)
     }
+    if exited { onExit?(label) }
+    return job
   }
 
   func bootstrap(plist: URL, timeout: Int) async throws {

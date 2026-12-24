@@ -8,6 +8,8 @@ struct LaunchJob: Sendable, Equatable {
   var loaded: Bool
   /// KeepAlive can be waiting to retry a missing executable with no daemon to stop.
   var spawnScheduled = false
+  /// launchd has told the job to exit but it has not gone yet. It is still loaded.
+  var stopping = false
   var executable: String
   var programArguments: [String]
   /// The job's own `environment` block (its plist's EnvironmentVariables plus launchd's additions).
@@ -42,11 +44,16 @@ extension LaunchJob {
         throw ambiguous(label)
       }
       let loaded: Bool
+      var stopping = false
       switch state {
       case "not running":
         loaded = false
       case "running", "spawn scheduled", "starting", "xpcproxy":
         loaded = true
+      case "SIGTERMed", "SIGKILLed":
+        // Told to exit (bootout, or a restart). It stays registered until its process is gone.
+        loaded = true
+        stopping = true
       default:
         throw ambiguous(label)
       }
@@ -59,7 +66,7 @@ extension LaunchJob {
       else { throw ambiguous(label) }
       return LaunchJob(
         label: label, loaded: loaded, spawnScheduled: state == "spawn scheduled",
-        executable: executable, programArguments: arguments.values,
+        stopping: stopping, executable: executable, programArguments: arguments.values,
         environment: try environment(lines, indentation: arguments.indentation, label: label))
     }
 

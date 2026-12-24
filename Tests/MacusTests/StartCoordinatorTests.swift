@@ -759,6 +759,14 @@ private final class BudgetRunner: LocalCommandRunner, @unchecked Sendable {
   let starting = stopped.replacingOccurrences(
     of: "state = not running", with: "state = spawn scheduled")
   #expect(try LaunchJob.Parser.parse(text: starting, label: "com.upmaru.macus.abc").loaded)
+  // launchd's states for a job it has told to exit. It is still registered.
+  for state in ["SIGTERMed", "SIGKILLed"] {
+    let stopping = try LaunchJob.Parser.parse(
+      text: stopped.replacingOccurrences(of: "state = not running", with: "state = \(state)"),
+      label: "com.upmaru.macus.abc")
+    #expect(stopping.loaded && stopping.stopping)
+  }
+  #expect(!job.stopping)
   #expect(throws: RuntimeError.self) {
     try LaunchJob.Parser.parse(text: "state = running\n", label: "com.upmaru.macus.abc")
   }

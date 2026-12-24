@@ -47,7 +47,22 @@
 
 ### Requirement: Service removal
 
-`macus services remove` SHALL stop the selected state's runtime gracefully and unload and delete its two launchd jobs only when they name the executable running the command. Otherwise it SHALL refuse before changing anything and name the registered executable. With `--stale`, it SHALL instead accept jobs of the selected state's own labels whose registered executable is a `macus` inside an application bundle path where no file exists. It SHALL stop the runtime gracefully through the state's control socket before unloading them, and SHALL refuse when that executable exists. It MUST NOT delete the state directory, appliance data, gateway trust, credentials or Incus remotes, and it SHALL succeed without change when no job is registered.
+`macus services remove` SHALL stop the selected state's runtime gracefully and unload and delete its two launchd jobs only when they name the executable running the command. Otherwise it SHALL refuse before changing anything and name the registered executable. With `--stale`, it SHALL instead accept jobs of the selected state's own labels whose registered executable is a `macus` inside an application bundle path where no file exists. It SHALL stop the runtime gracefully through the state's control socket before unloading them, and SHALL refuse when that executable exists. It MUST NOT delete the state directory, appliance data, gateway trust, credentials or Incus remotes, and it SHALL succeed without change when no job is registered. A job that launchd reports as stopping SHALL count as registered: the command SHALL wait within its deadline for the job to go, and SHALL keep both property lists until neither job is registered.
+
+#### Scenario: Job still stopping after it is unloaded
+
+- **WHEN** launchd accepts the unloading of a job and still reports it as stopping
+- **THEN** the command waits until the job is gone, then continues and succeeds
+
+#### Scenario: Job already stopping
+
+- **WHEN** `macus services remove` runs while an earlier, interrupted removal's jobs are still stopping
+- **THEN** it waits for them, removes what remains and succeeds
+
+#### Scenario: Job that does not stop in time
+
+- **WHEN** a job is still stopping when the command's deadline passes
+- **THEN** the command fails, keeps both property lists and can be run again
 
 #### Scenario: Another installation's jobs
 

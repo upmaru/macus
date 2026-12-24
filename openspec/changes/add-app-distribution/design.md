@@ -127,6 +127,7 @@ The executable registered for a state decides who serves it, as `start` already 
 
 `macus services remove [--state-dir] [--stale]` stops the runtime gracefully, unloads both jobs and deletes their plists, but only when the registered jobs name this executable, or, with `--stale`, an application-bundle executable that no longer exists (decision 8). Otherwise it refuses and names the registered executable. It never deletes the state directory, appliance data, gateway trust or Incus remotes, and it does not remove the command line link (the app does that).
 
+- Unloading a job can return while launchd still reports it as `SIGTERMed`, or `SIGKILLed` once its exit timeout has passed. Such a job is still registered, so the command waits for it to go before it unloads the next job or deletes a property list. `macus start` refuses a job in that state instead of reusing an endpoint that is about to close.
 - The app's "Remove Macus services" runs it, then removes a command line link that points into this bundle.
 - The cask's `uninstall` stanza runs the bundled `macus services remove` before the app is deleted, instead of `launchctl` by label, because the label is the same for every installation and a label-based unload would stop a Homebrew runtime.
 - Dragging the app to the Trash cannot run anything. The jobs then name a missing executable and fail at the next login without touching data. The documentation gives the manual commands, and a later `macus start` from any installation reports the stale registration as it does today.
