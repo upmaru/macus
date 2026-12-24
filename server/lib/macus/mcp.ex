@@ -15,6 +15,8 @@ defmodule Macus.MCP do
   neither find nor run a native operation.
   """
 
+  alias Macus.MCP.CallLimit
+
   @doc """
   Executors by operation source: `opsmaru_incus` runs through
   `Macus.Dex.IncusExecutor`, `opsmaru_incus_native` through
@@ -36,25 +38,63 @@ defmodule Macus.MCP do
   @doc """
   Handles a `search` call for a verified TamaMCP context. Returns the
   tama-dex response map; `not_ready` when the operation index is not
-  running.
+  running or doesn't answer within `Macus.MCP.CallLimit.call_ms/0`.
   """
   @spec search(map(), TamaMCP.Context.t(), GenServer.server()) :: map()
   def search(arguments, %TamaMCP.Context{} = context, index \\ Macus.Dex.index()) do
-    TamaDEX.MCP.handle_search(index, arguments, caller(context))
-  catch
-    :exit, _reason -> unavailable()
+    result =
+      CallLimit.run(CallLimit.call_ms(), fn ->
+        available(fn -> TamaDEX.MCP.handle_search(index, arguments, caller(context)) end)
+      end)
+
+    case result do
+      {:ok, response} -> response
+      :timeout -> unavailable()
+    end
   end
 
   @doc """
   Handles an `execute` call for a verified TamaMCP context. Returns the
   tama-dex response map; `not_ready` with `"dispatched" => false` when the
   operation index is not running.
+
+  The call may take `Macus.MCP.CallLimit.execute/1`. One that reaches its
+  limit is ended and answered with `dispatch_failed` and `"dispatched" =>
+  true`, since the operation may have taken effect. It is never sent again.
   """
   @spec execute(map(), TamaMCP.Context.t(), GenServer.server()) :: map()
   def execute(arguments, %TamaMCP.Context{} = context, index \\ Macus.Dex.index()) do
-    TamaDEX.MCP.handle_execute(index, arguments, caller(context), executors())
+    limit = CallLimit.execute(arguments)
+
+    result =
+      CallLimit.run(limit, fn ->
+        available(fn ->
+          TamaDEX.MCP.handle_execute(index, arguments, caller(context), executors())
+        end)
+      end)
+
+    case result do
+      {:ok, response} -> response
+      :timeout -> timed_out(limit)
+    end
+  end
+
+  defp available(fun) do
+    fun.()
   catch
     :exit, _reason -> unavailable()
+  end
+
+  defp timed_out(limit) do
+    %{
+      "error" => %{
+        "kind" => "dispatch_failed",
+        "dispatched" => true,
+        "message" =>
+          "No result within #{div(limit, 1_000)} seconds. The operation may have taken effect. " <>
+            "Check its state before trying again."
+      }
+    }
   end
 
   defp unavailable do

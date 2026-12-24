@@ -19,13 +19,26 @@ defmodule MacusWeb.IdleTimeout do
   # The work's own deadline is to answer first.
   @margin 30_000
 
-  @doc "Lets the current request run for `timeout_ms`, and a margin to answer."
-  @spec cover(Plug.Conn.t(), pos_integer()) :: :ok
-  def cover(%Plug.Conn{adapter: {Plug.Cowboy.Conn, req}}, timeout_ms) do
-    idle = max(timeout_ms + @margin, @default)
-    :cowboy_req.cast({:set_options, %{idle_timeout: idle}}, req)
-  end
+  @typedoc "Names a request on its Cowboy connection, and holds none of its content."
+  @type connection :: %{pid: pid(), streamid: term()} | nil
 
-  # Not on a Cowboy connection (`Plug.Test`).
-  def cover(%Plug.Conn{}, _timeout_ms), do: :ok
+  @doc """
+  The request's connection, for a process that calls `cover/2` without the
+  `Plug.Conn`. It is nil when there is no Cowboy connection (`Plug.Test`).
+  """
+  @spec connection(Plug.Conn.t()) :: connection()
+  def connection(%Plug.Conn{adapter: {Plug.Cowboy.Conn, req}}),
+    do: Map.take(req, [:pid, :streamid])
+
+  def connection(%Plug.Conn{}), do: nil
+
+  @doc "Lets the current request run for `timeout_ms`, and a margin to answer."
+  @spec cover(Plug.Conn.t() | connection(), pos_integer()) :: :ok
+  def cover(%Plug.Conn{} = conn, timeout_ms), do: conn |> connection() |> cover(timeout_ms)
+  def cover(nil, _timeout_ms), do: :ok
+
+  def cover(%{pid: _, streamid: _} = request, timeout_ms) do
+    idle = max(timeout_ms + @margin, @default)
+    :cowboy_req.cast({:set_options, %{idle_timeout: idle}}, request)
+  end
 end

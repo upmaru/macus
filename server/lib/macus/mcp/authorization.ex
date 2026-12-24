@@ -21,7 +21,9 @@ defmodule Macus.MCP.Authorization do
   `Macus.Auth.Bearer` does), the request process registers with
   `Macus.Auth.Streams` before the request proceeds, so revocation or expiry
   closes it within the documented bound; a request that cannot be tracked
-  is refused. `MacusWeb.MCP` ends the registration when the request ends.
+  is refused. The decision's assigns give the tool the request's
+  `:connection`, so that a long call can keep it open
+  (`MacusWeb.IdleTimeout`). `MacusWeb.MCP` ends the registration when the request ends.
   """
 
   use TamaMCP.Authorization
@@ -36,7 +38,7 @@ defmodule Macus.MCP.Authorization do
          {:ok, verified} <- verify(token),
          {:ok, decision} <- decision(verified),
          :ok <- track(verified) do
-      {:ok, decision}
+      {:ok, %{decision | assigns: %{connection: MacusWeb.IdleTimeout.connection(conn)}}}
     else
       _ -> {:error, TamaMCP.Error.invalid_request("A valid Macus bearer credential is required")}
     end
