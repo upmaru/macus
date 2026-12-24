@@ -107,7 +107,17 @@ The gateway SHALL preserve workload paths, queries, bodies, status codes, operat
 
 ### Requirement: Bounded streaming and protocol upgrades
 
-The gateway SHALL support streaming request/response bodies, Incus WebSocket exec, console and events, and other native upgrade streams. It SHALL preserve binary data, protocol control messages, applicable half-close and disconnect behavior. Buffers and concurrent streams SHALL be bounded; idle streams MUST NOT starve runtime or health requests.
+The gateway SHALL support streaming request/response bodies, Incus WebSocket exec, console and events, and other native upgrade streams. It SHALL preserve binary data, protocol control messages, applicable half-close and disconnect behavior. Buffers and concurrent streams SHALL be bounded; idle streams MUST NOT starve runtime or health requests. The idle limit SHALL count bytes in either direction, so it MUST NOT end a response that is still being sent. A native response with no bytes in either direction, or a caller that stalls while sending its request, SHALL still end at that limit.
+
+#### Scenario: Download that outlasts the idle limit
+
+- **WHEN** a native download keeps sending for longer than the idle limit and the client only reads
+- **THEN** the client receives the whole body on that connection, and the guest received the request once
+
+#### Scenario: Response that goes quiet
+
+- **WHEN** a native response sends nothing for the idle limit
+- **THEN** the gateway closes the exchange
 
 #### Scenario: Interactive command
 

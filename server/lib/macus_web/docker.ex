@@ -7,7 +7,8 @@ defmodule MacusWeb.Docker do
   certificate the TLS handshake proved (`Macus.Docker.admit/2`), puts the
   resolved peer in `conn.private[:opsmaru_containers_peer]`, so the Plug
   and raw paths see identical identity and register under the same key,
-  and calls `Opsmaru.Containers.Docker.Plug`.
+  and calls `Opsmaru.Containers.Docker.Plug`. An admitted request may stay
+  silent until its own deadline (`Macus.Gateway.DockerIdle`).
 
   Other paths, and every path while Docker is not served (the gateway on
   `ssl`), pass through to the router untouched.
@@ -47,6 +48,8 @@ defmodule MacusWeb.Docker do
 
     case admission do
       {:ok, _peer} ->
+        :ok = Macus.Gateway.DockerIdle.cover(conn, options.stream)
+
         if Mutations.route?(conn.method, conn.request_path) do
           case Mutations.run(options.stream, fn remaining ->
                  # Read readiness and trust again after waiting for another

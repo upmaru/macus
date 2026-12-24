@@ -118,6 +118,30 @@ Runtime deletion, workload deletion, destructive restore and forced stop SHALL r
 - **WHEN** a command produces more output than an operation's declared capture limit
 - **THEN** the result identifies truncation or the bounded failure and the server remains responsive to other clients
 
+### Requirement: Tool call time limits
+
+A tool call SHALL be answered within 30 seconds, except that a command run with `incus_instance_exec` SHALL be allowed its own requested timeout, up to the operation's documented maximum, and 30 seconds to start and report. No shorter connection, idle or read limit SHALL end that command earlier, even when it prints nothing. An `execute` call that reaches its limit SHALL return an error that says it was dispatched, and MUST NOT be sent again.
+
+#### Scenario: Command that runs longer than other calls may
+
+- **WHEN** an authorized caller runs a silent command with a timeout longer than the limit of other tool calls and the listener's idle limit, and it finishes before its own timeout
+- **THEN** the caller receives its exit status and output, and Incus received the command once
+
+#### Scenario: Command that reaches its own timeout
+
+- **WHEN** a command is still running at its requested timeout
+- **THEN** it is killed and the result says it timed out, with the output captured so far
+
+#### Scenario: Other call that takes too long
+
+- **WHEN** another operation has not answered within 30 seconds
+- **THEN** the caller receives a tool error with `dispatched` true, and the operation is not sent again
+
+#### Scenario: Caller disconnects during a command
+
+- **WHEN** the caller closes its connection, or its token is revoked, while its command runs
+- **THEN** Macus closes the command's channels, including the control channel whose loss makes Incus kill it
+
 ### Requirement: Protocol and backend acceptance
 
 MCP acceptance SHALL exercise the dependency's applicable conformance fixtures, the two-tool surface, search result filtering, operation schemas, scope checks, explicit confirmations and truthful operation results. Mock protocol success SHALL remain distinct from actual runtime and guest workload acceptance.

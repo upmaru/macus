@@ -10,6 +10,11 @@ defmodule Macus.TestSupport.FakeEngine do
       which ends the connection without an answer;
     * `POST /v1.57/exec/<id>/start` without `Upgrade`: a detached start
       (`200`, empty body);
+    * quiet streams: `docker wait` and `docker logs -f` of the container
+      `quiet`, `GET /events`, `POST /images/create` and `POST /images/load` send
+      their head at once and then nothing for a second before the last line;
+    * a late answer: `POST /images/prune` sends nothing at all for a second,
+      then its whole response;
     * raw streams: `POST .../exec/<id>/start` or `.../attach` with
       `Upgrade: tcp`, and `POST /session` or `/grpc` with `Upgrade: h2c`.
       After the 101 every chunk read comes back as `"out:" <> chunk`; the
@@ -20,6 +25,8 @@ defmodule Macus.TestSupport.FakeEngine do
   body}`, and its headers as `{:engine_headers, path, headers}` (names
   lowercased, repeats kept in order).
   """
+
+  @quiet_ms 1_000
 
   def start!(observer, responses \\ %{}) do
     {:ok, listener} =
@@ -112,10 +119,38 @@ defmodule Macus.TestSupport.FakeEngine do
       # An engine that fails after the dial: the connection ends unanswered.
       {"GET", "/containers/boom/json", _} -> :ok
       {"POST", "/exec/" <> _, nil} -> reply(socket, 200, nil, "")
+      {"POST", "/containers/quiet/wait", _} -> quiet(socket, "", ~s({"StatusCode":0}\n))
+      {"GET", "/containers/quiet/logs", _} -> quiet(socket, "first\n", "last\n")
+      {"GET", "/events", _} -> quiet(socket, "", ~s({"Type":"container"}\n))
+      {"POST", "/images/create", _} -> quiet(socket, ~s({"status":"1"}\n), ~s({"status":"2"}\n))
+      {"POST", "/images/load", _} -> quiet(socket, ~s({"stream":"1"}\n), ~s({"stream":"2"}\n))
+      {"POST", "/images/prune", _} -> late(socket, %{"SpaceReclaimed" => 42})
       {"POST", _path, {_, protocol}} -> raw(socket, protocol)
       _ -> json(socket, 404, %{"message" => "page not found"})
     end
   end
+
+  # A stream that says nothing for `@quiet_ms` before it ends.
+  defp quiet(socket, first, last) do
+    :ok =
+      :gen_tcp.send(
+        socket,
+        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nApi-Version: 1.57\r\n" <>
+          "Transfer-Encoding: chunked\r\n\r\n" <> chunk(first)
+      )
+
+    Process.sleep(@quiet_ms)
+    :gen_tcp.send(socket, chunk(last) <> "0\r\n\r\n")
+  end
+
+  # An engine that works for `@quiet_ms` before the first byte of its answer.
+  defp late(socket, body) do
+    Process.sleep(@quiet_ms)
+    json(socket, 200, body)
+  end
+
+  defp chunk(""), do: ""
+  defp chunk(data), do: Integer.to_string(byte_size(data), 16) <> "\r\n" <> data <> "\r\n"
 
   defp unversioned(path) do
     case Regex.run(~r/\A\/v\d+\.\d+(\/.*)\z/, path) do

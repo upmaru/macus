@@ -47,7 +47,8 @@ defmodule Macus.MCP.IncusHost do
     reaches Incus's `default` project, so it is allowed only when
     `"default"` is listed.
   - `:timeout`: the per-request deadline in milliseconds, which also bounds
-    an operation's wait. Default 30 000.
+    an operation's wait. Default 30 000. An operation that runs a command
+    gets the longer limits of `Macus.MCP.CallLimit.connection/1` instead.
 
   Invalid or missing configuration denies every call.
   """
@@ -55,6 +56,7 @@ defmodule Macus.MCP.IncusHost do
   @behaviour Opsmaru.Incus.Operations.Host
 
   alias Macus.{Configuration, PrivatePath}
+  alias Macus.MCP.CallLimit
   alias Opsmaru.Incus.{Connection, Context}
   alias Opsmaru.Incus.Operations.{Composite, Native}
 
@@ -85,7 +87,7 @@ defmodule Macus.MCP.IncusHost do
     with {:ok, config} <- config(),
          {:ok, principal} <- verify(caller, config),
          {:ok, _scope} <- scope(operation) do
-      backend(config, principal)
+      backend(config, principal, CallLimit.connection(operation))
     end
   end
 
@@ -104,19 +106,23 @@ defmodule Macus.MCP.IncusHost do
   def client(caller, opts \\ []) do
     with {:ok, config} <- config(),
          {:ok, principal} <- verify(caller, config),
-         {:ok, connection, context} <- backend(config, principal, opts) do
+         {:ok, connection, context} <-
+           backend(config, principal, Keyword.take(opts, [:stream_timeout])) do
       Opsmaru.Incus.connect(connection, context)
     end
   end
 
-  defp backend(config, principal, opts \\ []) do
+  defp backend(config, principal, opts) do
     socket = Configuration.incus_socket(config.state)
     owner = {:macus, config.owner_key}
 
     connection =
       Connection.unix!(
         socket,
-        [owner: owner, timeout: config.timeout] ++ Keyword.take(opts, [:stream_timeout])
+        Keyword.merge(
+          [owner: owner, timeout: config.timeout],
+          Keyword.take(opts, [:timeout, :stream_timeout])
+        )
       )
 
     context =
