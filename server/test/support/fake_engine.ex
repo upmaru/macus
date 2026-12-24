@@ -13,6 +13,8 @@ defmodule Macus.TestSupport.FakeEngine do
     * quiet streams: `docker wait` and `docker logs -f` of the container
       `quiet`, `GET /events`, `POST /images/create` and `POST /images/load` send
       their head at once and then nothing for a second before the last line;
+    * a late answer: `POST /images/prune` sends nothing at all for a second,
+      then its whole response;
     * raw streams: `POST .../exec/<id>/start` or `.../attach` with
       `Upgrade: tcp`, and `POST /session` or `/grpc` with `Upgrade: h2c`.
       After the 101 every chunk read comes back as `"out:" <> chunk`; the
@@ -122,6 +124,7 @@ defmodule Macus.TestSupport.FakeEngine do
       {"GET", "/events", _} -> quiet(socket, "", ~s({"Type":"container"}\n))
       {"POST", "/images/create", _} -> quiet(socket, ~s({"status":"1"}\n), ~s({"status":"2"}\n))
       {"POST", "/images/load", _} -> quiet(socket, ~s({"stream":"1"}\n), ~s({"stream":"2"}\n))
+      {"POST", "/images/prune", _} -> late(socket, %{"SpaceReclaimed" => 42})
       {"POST", _path, {_, protocol}} -> raw(socket, protocol)
       _ -> json(socket, 404, %{"message" => "page not found"})
     end
@@ -138,6 +141,12 @@ defmodule Macus.TestSupport.FakeEngine do
 
     Process.sleep(@quiet_ms)
     :gen_tcp.send(socket, chunk(last) <> "0\r\n\r\n")
+  end
+
+  # An engine that works for `@quiet_ms` before the first byte of its answer.
+  defp late(socket, body) do
+    Process.sleep(@quiet_ms)
+    json(socket, 200, body)
   end
 
   defp chunk(""), do: ""

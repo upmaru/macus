@@ -348,11 +348,13 @@ the share's guest mount, `/mnt/tama-shares/<name>/...`; symbolic links are
 resolved on the Mac and must stay inside the share. Anything else is refused
 with a 400 and never reaches the engine.
 
-Once a Docker request has been sent in full, its answer may stay silent for
-longer than the 60-second idle limit, as `docker wait`, `docker logs -f`,
-`docker events` and slow image pulls do. These ordinary requests end 5
-minutes after they start, even if they are still sending. Attached commands
-and BuildKit builds use upgraded streams, which this limit does not cover.
+Once a Docker request has been sent in full, the idle limit no longer ends
+it, so its answer may stay silent, as `docker wait`, `docker logs -f`,
+`docker events` and slow image pulls do. For now, though, every stream to the
+Docker engine still ends 60 seconds after it starts, attached commands and
+BuildKit builds included, because of a limit on the gateway's connection to
+Incus. Once that is lifted, ordinary requests end 5 minutes after they start,
+even if they are still sending.
 
 Docker requests are recorded in the gateway access log as `"protocol":
 "docker"`, with the route template as `operation`, including requests

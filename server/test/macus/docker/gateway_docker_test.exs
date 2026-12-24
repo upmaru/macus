@@ -475,6 +475,20 @@ defmodule Macus.Docker.GatewayDockerTest do
       assert Enum.reject(cut, &is_nil/1) == []
     end
 
+    test "an engine silent before its first byte past the idle limit is still answered",
+         context do
+      served = serve!(context)
+      listener_idle!(300)
+
+      response = raw_request(served, "POST", "/v1.57/images/prune", [])
+
+      assert response =~ ~r/\AHTTP\/1.1 200/, "cut before the answer: #{inspect(response)}"
+      [head, rest] = String.split(response, "\r\n\r\n", parts: 2)
+      assert decode(head, rest) == %{"SpaceReclaimed" => 42}
+      assert_received {:engine, "POST", "/v1.57/images/prune", _}
+      refute_received {:engine, "POST", "/v1.57/images/prune", _}
+    end
+
     @tag :capture_log
     test "a Docker caller that stalls its request body is closed at the idle limit", context do
       served = serve!(context)
