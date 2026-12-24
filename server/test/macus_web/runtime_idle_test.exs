@@ -140,16 +140,31 @@ defmodule MacusWeb.RuntimeIdleTest do
 
   defp request(context, method, path, body, length \\ nil) do
     socket = connect(context.port)
+    send_request(socket, context, method, path, body, length, "close")
+    read(socket, "")
+  end
 
+  defp send_request(socket, context, method, path, body, length, connection) do
     :ok =
       :ssl.send(socket, [
-        "#{method} #{path} HTTP/1.1\r\nhost: 127.0.0.1\r\nconnection: close\r\n",
+        "#{method} #{path} HTTP/1.1\r\nhost: 127.0.0.1\r\nconnection: #{connection}\r\n",
         "authorization: Bearer #{context.token}\r\n",
         "content-length: #{length || byte_size(body)}\r\n\r\n",
         body
       ])
+  end
 
-    read(socket, "")
+  # One response on a connection that stays open.
+  defp read_response(socket, acc \\ "") do
+    with [head, body] <- String.split(acc, "\r\n\r\n", parts: 2),
+         [_, length] <- Regex.run(~r/content-length: (\d+)/i, head),
+         true <- byte_size(body) >= String.to_integer(length) do
+      acc
+    else
+      _ ->
+        {:ok, data} = :ssl.recv(socket, 0, 5_000)
+        read_response(socket, acc <> data)
+    end
   end
 
   defp read(socket, acc) do
@@ -185,6 +200,22 @@ defmodule MacusWeb.RuntimeIdleTest do
       start_supervised!({SlowEngine, @answer_ms})
       answer = request(context, "POST", "/docker/engine", ~s({"forward_ports":false}))
       assert answer =~ ~r/\AHTTP\/1.1 200 /, answer
+    end
+
+    @tag transport: transport
+    test "the next request on the connection has the listener's limit again (#{transport})",
+         context do
+      socket = connect(context.port)
+      upgrade = ~s({"staging_id":"#{@id}"})
+      send_request(socket, context, "POST", "/runtime/upgrade", upgrade, nil, "keep-alive")
+      assert read_response(socket) =~ ~r/\AHTTP\/1.1 200 .*"answered":true/s
+      assert_received {:swift, "POST", "/runtime/upgrade"}
+
+      send_request(socket, context, "POST", "/runtime/start", "{", 64, "keep-alive")
+      started = System.monotonic_time(:millisecond)
+      assert {:error, :closed} = :ssl.recv(socket, 0, 5_000)
+      assert System.monotonic_time(:millisecond) - started < 4_000
+      refute_received {:swift, _, _}
     end
 
     @tag transport: transport
