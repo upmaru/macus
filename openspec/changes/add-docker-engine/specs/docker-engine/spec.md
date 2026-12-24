@@ -220,6 +220,20 @@ Attach, attached exec, BuildKit `h2c` and WebSocket upgrades SHALL be relayed on
 - **WHEN** `docker buildx build` uses the Docker driver through the gateway
 - **THEN** `/grpc` and `/session` upgrade with `h2c`, each `X-Docker-Expose-Session-Grpc-Method` value reaches the engine as its own header, and the build completes
 
+### Requirement: Silent Docker responses
+
+An admitted ordinary Docker request whose body has arrived in full SHALL stay open while the engine sends nothing, until the engine answers or the request reaches its own deadline. The gateway's idle limit MUST NOT end it earlier. A caller that stalls while sending its request SHALL still be closed at the idle limit.
+
+#### Scenario: Waiting for a container
+
+- **WHEN** `docker wait` runs through the gateway and the container exits after the idle limit but before the request's deadline
+- **THEN** the client receives the exit status, and the engine received the request once
+
+#### Scenario: Stalled upload
+
+- **WHEN** a Docker client stops sending partway through a request body
+- **THEN** the gateway closes the connection at the idle limit
+
 ### Requirement: Docker failure isolation
 
 The Docker dispatch, engine lifecycle and readiness SHALL run under their own supervision. Their failures, a missing catalog entry, or invalid Docker state SHALL produce only Docker-shaped failures, and MUST NOT make the gateway's Incus, runtime or MCP routes unavailable.

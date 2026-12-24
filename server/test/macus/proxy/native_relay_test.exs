@@ -628,6 +628,86 @@ defmodule Macus.Proxy.NativeRelayTest do
     end
   end
 
+  describe "the listener's idle limit" do
+    for transport <- ["ssl", "teals"] do
+      @tag transport: transport
+      test "a download that keeps sending outlives it (#{transport})", context do
+        paced = Stream.map(1..30, fn i -> Process.sleep(50) && part(i) end)
+        paced!(context, paced)
+        listener_idle!(400)
+
+        {200, _, body} = http!(context, "GET", "/1.0/images/big/export")
+
+        assert body == Enum.map_join(1..30, &part/1)
+        assert_received {:incus, "GET", "/1.0/images/big/export", _, _}
+        refute_received {:incus, "GET", "/1.0/images/big/export", _, _}
+        wait_for_count(context.baseline)
+      end
+
+      @tag transport: transport
+      test "a reader that pauses for longer holds the guest back and gets it all (#{transport})",
+           context do
+        test = self()
+        chunk = :binary.copy(<<0, 255, 128, 13, 10, 0, 1, 2>>, 8_192)
+        count = 512
+
+        chunks =
+          Stream.map(1..count, fn i ->
+            if i == count, do: send(test, :last_chunk)
+            chunk
+          end)
+
+        paced!(context, chunks)
+        listener_idle!(400)
+        socket = tls!(context)
+        :ok = :ssl.send(socket, request("GET", "/1.0/images/big/export"))
+        {head, rest} = read_head(socket)
+        assert head =~ ~r/\AHTTP\/1.1 200/
+
+        # The reader takes nothing for three times the limit. The guest must
+        # not be able to push the rest into the gateway meanwhile.
+        refute_receive :last_chunk, 1_200
+
+        body = socket |> read(rest) |> dechunk([])
+        assert byte_size(body) == count * byte_size(chunk)
+        assert body == :binary.copy(chunk, count)
+        assert_received :last_chunk
+        wait_for_count(context.baseline)
+      end
+
+      @tag transport: transport
+      test "a response that goes quiet still ends at it (#{transport})", context do
+        IncusBackend.start!(context.sock, self(), context.guest.pem)
+        listener_idle!(400)
+        stream = tls!(context)
+        :ok = :ssl.send(stream, request("GET", "/1.0/instances/c1/logs/idle"))
+        assert_receive {:incus_idle, _}, 2_000
+        started = System.monotonic_time(:millisecond)
+        assert drain_until_closed(stream, started + 4_000) == :closed
+        wait_for_count(context.baseline)
+      end
+
+      @tag transport: transport
+      test "a caller that stalls its request body is still closed at it (#{transport})",
+           context do
+        IncusBackend.start!(context.sock, self(), context.guest.pem)
+        listener_idle!(400)
+        socket = tls!(context)
+
+        :ok =
+          :ssl.send(socket, [
+            "POST /1.0/images HTTP/1.1\r\nhost: 127.0.0.1\r\ncontent-length: 64\r\n\r\n",
+            "partial"
+          ])
+
+        started = System.monotonic_time(:millisecond)
+        assert drain_until_closed(socket, started + 4_000) == :closed
+        refute_received {:incus_upload, _}
+        wait_for_count(context.baseline)
+      end
+    end
+  end
+
   describe "raw upgrades on the production listener (5.4)" do
     for protocol <- ["sftp", "nbd"] do
       @tag protocol: protocol
@@ -888,6 +968,44 @@ defmodule Macus.Proxy.NativeRelayTest do
   end
 
   # -- helpers ---------------------------------------------------------------
+
+  # Only the idle limit differs from the gateway's own listener; it applies
+  # to connections accepted afterwards.
+  defp listener_idle!(ms) do
+    options = :ranch.get_protocol_options(Macus.Gateway.Listener)
+
+    :ok =
+      :ranch.set_protocol_options(Macus.Gateway.Listener, Map.put(options, :idle_timeout, ms))
+  end
+
+  # A guest whose image export streams `chunks` as they are produced.
+  defp paced!(context, chunks) do
+    IncusBackend.start!(context.sock, self(),
+      guest_pem: context.guest.pem,
+      script: fn
+        %{method: "GET", path: "/1.0/images/big/export"} ->
+          {:stream, %{"content-type" => "application/octet-stream"}, chunks}
+
+        _ ->
+          nil
+      end
+    )
+  end
+
+  defp part(i), do: String.pad_leading("#{i}", 64, "0") <> "\n"
+
+  defp dechunk(data, acc) do
+    [size, rest] = :binary.split(data, "\r\n")
+
+    case String.to_integer(size, 16) do
+      0 ->
+        acc |> Enum.reverse() |> IO.iodata_to_binary()
+
+      size ->
+        <<chunk::binary-size(size), "\r\n", rest::binary>> = rest
+        dechunk(rest, [chunk | acc])
+    end
+  end
 
   defp put_proxy(opts) do
     Application.put_env(
