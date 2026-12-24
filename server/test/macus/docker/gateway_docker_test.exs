@@ -156,23 +156,27 @@ defmodule Macus.Docker.GatewayDockerTest do
      }}
   end
 
-  # The bridge helper's exec, whose channels the test drives.
+  # The bridge helper's exec, whose channels the test drives. Each exec is an
+  # operation of its own, so one exec's channels are never taken for another's.
   defp guest(_status, _native_project, %{method: "POST", path: "/1.0/instances/engine/exec"}) do
     fds = %{"0" => "s0", "1" => "s1", "2" => "s2", "control" => "sc"}
-    {:async, bridge_operation("Running", 103, %{"fds" => fds})}
+    id = "bridge-#{System.unique_integer([:positive])}"
+    {:async, bridge_operation(id, %{"fds" => fds})}
   end
 
-  defp guest(_status, _native_project, %{method: "GET", path: "/1.0/operations/bridge" <> _}),
-    do: {:sync, bridge_operation("Running", 103, %{})}
+  defp guest(_status, _native_project, %{method: "GET", path: "/1.0/operations/bridge-" <> rest}) do
+    [number | _] = String.split(rest, "/")
+    {:sync, bridge_operation("bridge-" <> number, %{})}
+  end
 
   defp guest(_status, _native_project, _request), do: nil
 
-  defp bridge_operation(status, code, metadata) do
+  defp bridge_operation(id, metadata) do
     %{
-      "id" => "bridge",
+      "id" => id,
       "class" => "websocket",
-      "status" => status,
-      "status_code" => code,
+      "status" => "Running",
+      "status_code" => 103,
       "resources" => %{},
       "metadata" => metadata,
       "err" => ""
@@ -421,7 +425,8 @@ defmodule Macus.Docker.GatewayDockerTest do
   end
 
   # Starts a followed log (`:ordinary`) or an attached exec (`:raw`) over the
-  # bridge. Returns the client's socket and the helper's output channel.
+  # bridge. Returns the client's socket and the exec's four channels by secret:
+  # s0 (input), s1 (output), s2 (error) and sc (control).
   defp open_bridged(served, kind) do
     socket = connect(served, served.docker)
 
@@ -439,10 +444,31 @@ defmodule Macus.Docker.GatewayDockerTest do
       end
 
     :ok = :ssl.send(socket, request)
-    assert_receive {:incus_channel_pid, "bridge", "s1", output}, 5_000
+    assert_receive {:incus_channel_pid, "bridge-" <> _ = operation, "s1", output}, 5_000
+
+    channels =
+      for secret <- ~w(s0 s2 sc), into: %{"s1" => output} do
+        assert_receive {:incus_channel_pid, ^operation, ^secret, pid}, 5_000
+        {secret, pid}
+      end
+
     send(output, {:frame, {:binary, "OCB1"}})
     helper_output(output, answer)
-    {socket, output}
+    {socket, channels}
+  end
+
+  # The secrets of the monitored channels that have not closed by `deadline`,
+  # one deadline for all of them.
+  defp left_open(monitors, _deadline) when monitors == %{}, do: []
+
+  defp left_open(monitors, deadline) do
+    receive do
+      {:DOWN, ref, :process, _, _} when is_map_key(monitors, ref) ->
+        left_open(Map.delete(monitors, ref), deadline)
+    after
+      max(deadline - System.monotonic_time(:millisecond), 0) ->
+        monitors |> Map.values() |> Enum.sort()
+    end
   end
 
   defp helper_output(output, data),
@@ -571,7 +597,7 @@ defmodule Macus.Docker.GatewayDockerTest do
       test "a flowing #{kind} stream outlives the Incus connection's stream lifetime", context do
         served = serve!(context)
         bridge!(Macus.Docker.Dialer.dialer("/usr/libexec/bridge"), 500)
-        {socket, output} = open_bridged(served, unquote(kind))
+        {socket, %{"s1" => output}} = open_bridged(served, unquote(kind))
         lines(output, unquote(kind), 1..15)
         if unquote(kind) == :ordinary, do: helper_output(output, "0\r\n\r\n")
         # The helper's end of output.
@@ -580,7 +606,7 @@ defmodule Macus.Docker.GatewayDockerTest do
         response = read_all(socket, "")
         assert Regex.scan(~r/line \d+/, response) == for(n <- 1..15, do: ["line #{n}"])
         if unquote(kind) == :ordinary, do: assert(response =~ ~r/\r\n0\r\n\r\n\z/)
-        refute_received {:incus_channel_pid, "bridge", "s1", _}
+        refute_received {:incus_channel_pid, "bridge-" <> _, "s1", _}
       end
 
       @tag :capture_log
@@ -589,10 +615,11 @@ defmodule Macus.Docker.GatewayDockerTest do
         bridge!(Macus.Docker.Dialer.dialer("/usr/libexec/bridge"), 60_000)
 
         for leave <- [:disconnect, :revoke] do
-          {socket, output} = open_bridged(served, unquote(kind))
+          {socket, %{"s1" => output} = channels} = open_bridged(served, unquote(kind))
           lines(output, unquote(kind), 1..2)
           {:ok, _} = :ssl.recv(socket, 0, 5_000)
-          channel = Process.monitor(output)
+          monitors = Map.new(channels, fn {secret, pid} -> {Process.monitor(pid), secret} end)
+          assert Enum.all?(Map.values(channels), &Process.alive?/1)
 
           case leave do
             :disconnect ->
@@ -605,7 +632,8 @@ defmodule Macus.Docker.GatewayDockerTest do
               trust!(context.state, "docker", [])
           end
 
-          assert_receive {:DOWN, ^channel, :process, _, _}, 9_000, "#{leave}: channel left open"
+          open = left_open(monitors, System.monotonic_time(:millisecond) + 9_000)
+          assert open == [], "#{leave}: channels left open: #{Enum.join(open, ", ")}"
         end
       end
     end
@@ -615,7 +643,7 @@ defmodule Macus.Docker.GatewayDockerTest do
       served = serve!(context)
       dialer = Macus.Docker.Dialer.dialer("/usr/libexec/bridge")
       bridge!(Macus.Docker.Dialer.probe(dialer), 500)
-      {socket, output} = open_bridged(served, :ordinary)
+      {socket, %{"s1" => output}} = open_bridged(served, :ordinary)
       channel = Process.monitor(output)
       lines(output, :ordinary, 1..15)
 
