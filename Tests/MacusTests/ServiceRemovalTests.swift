@@ -403,6 +403,36 @@ private let inspectServices = ["services", "inspect", "--json"]
   #expect(files.allSatisfy { !FileManager.default.fileExists(atPath: $0.path) })
 }
 
+@Test func servicesRemoveRefusesChangesMadeWhileItWaitsForAStoppingJob() async throws {
+  for change in ["server plist", "runtime plist", "runtime job"] {
+    let owner = try PairFixture()
+    defer { owner.remove() }
+    let files = try owner.installPair(running: false)
+    owner.launch.stoppingReads = 3
+    owner.launch.beginStopping(owner.serverLabel)
+    let edited = files[change == "server plist" ? 1 : 0]
+    let launch = owner.launch
+    let replacement = owner.runtimeJob(loaded: true)
+    owner.launch.onExit = { _ in
+      if change == "runtime job" {
+        launch.register(replacement)
+        return
+      }
+      // Still names this installation, so only the comparison can notice it.
+      var plist = (try? launch.plist(at: edited)) ?? [:]
+      plist["ThrottleInterval"] = 60
+      let data = try? PropertyListSerialization.data(
+        fromPropertyList: plist, format: .xml, options: 0)
+      #expect((try? data?.write(to: edited)) != nil)
+    }
+    let capture = StartCapture()
+    #expect(await owner.run(removeServices, capture: capture) == 1, "\(change)")
+    #expect(capture.error.contains("changed during removal"), "\(change): \(capture.error)")
+    #expect(owner.launch.bootedOut.isEmpty)
+    #expect(files.allSatisfy { FileManager.default.fileExists(atPath: $0.path) })
+  }
+}
+
 @Test func servicesRemoveKeepsPlistsWhenAStoppingJobOutlivesTheTimeout() async throws {
   let owner = try PairFixture()
   defer { owner.remove() }

@@ -17,6 +17,13 @@ struct ServiceRemoval {
     var job: LaunchJob?
 
     var present: Bool { data != nil || job != nil }
+
+    /// The same registration later, when only a job that was already stopping may have changed.
+    func settled(as later: Registration) -> Bool {
+      var expected = self
+      if job?.stopping == true { expected.job = later.job }
+      return expected == later
+    }
   }
 
   private struct Pair: Equatable {
@@ -25,6 +32,10 @@ struct ServiceRemoval {
 
     var present: Bool { runtime.present || server.present }
     var stopping: Bool { [runtime.job, server.job].contains { $0?.stopping == true } }
+
+    func settled(as later: Pair) -> Bool {
+      runtime.settled(as: later.runtime) && server.settled(as: later.server)
+    }
   }
 
   /// Read both registrations without taking a lock, preparing state or contacting a service.
@@ -74,7 +85,7 @@ struct ServiceRemoval {
     defer { close(removal) }
     // A job that was already stopping, such as after an interrupted removal, is expected to go.
     var expected = try await settled()
-    guard found.stopping || expected == found else { throw changed }
+    guard found.settled(as: expected) else { throw changed }
     if let runtime = expected.runtime.job, runtime.loaded {
       try await stop(runtime)
     }
