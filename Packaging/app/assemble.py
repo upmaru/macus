@@ -17,8 +17,9 @@ TARGET = "aarch64-apple-darwin"
 # Everything the pinned desktop manifest lists. Change this list, the pin and the licenses together.
 RESOURCES = {
     *("icons/" + name + ".svg" for name in (
-        "check", "circle-check", "circle-x", "clock-alert", "close", "globe", "info", "laptop",
-        "layout-dashboard", "loader", "monitor", "refresh-cw", "rotate-ccw-clock", "triangle-alert",
+        "boxes", "check", "circle-check", "circle-x", "clock-alert", "close", "globe", "info",
+        "laptop", "layout-dashboard", "loader", "monitor", "refresh-cw", "rotate-ccw-clock",
+        "triangle-alert",
     )),
     *("fonts/" + name + ".ttf" for name in (
         "HostGrotesk-Regular", "HostGrotesk-Medium", "HostGrotesk-SemiBold", "JetBrainsMono-Regular",
