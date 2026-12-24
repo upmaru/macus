@@ -95,6 +95,10 @@ defmodule Macus.Docker.Engine do
   def ensure(server \\ __MODULE__, timeout \\ @ensure_timeout + 5_000),
     do: GenServer.call(server, :ensure, timeout)
 
+  @doc "The longest `ensure/2` waits by default, in ms."
+  @spec ensure_timeout() :: pos_integer()
+  def ensure_timeout, do: @ensure_timeout + 5_000
+
   @doc false
   def ensure_forwarding(enabled, authorization, server \\ __MODULE__) when is_boolean(enabled) do
     timeout = if enabled, do: @ensure_timeout, else: @observe_timeout
