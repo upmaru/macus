@@ -16,6 +16,11 @@ The server SHALL expose one Phoenix Channels WebSocket at `/live` on its authent
 - **WHEN** an instance is started with a standard Incus client while a client is joined to the instances topic
 - **THEN** the client is pushed that instance's new state
 
+#### Scenario: Instance create that fails
+
+- **WHEN** Incus reports an instance as created and then fails the operation that was creating it, without reporting the instance as deleted, while a client is joined to the instances topic
+- **THEN** the client is pushed the removal of that instance once the operation has failed, if Incus no longer has it
+
 #### Scenario: Join reply
 
 - **WHEN** a client joins the instances topic

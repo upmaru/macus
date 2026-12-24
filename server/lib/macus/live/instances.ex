@@ -11,14 +11,20 @@ defmodule Macus.Live.Instances do
       %{"project" => project, "name" => name, "type" => "container" |
         "virtual-machine", "status" => status, "image" => description | nil}
 
-  When Incus is open to clients the source subscribes to lifecycle events
-  across projects (`GET /1.0/events?all-projects=true&type=lifecycle`) and
-  then lists the instances of every project (`GetInstancesAllProjects`), so
-  no change between the two is missed. Each lifecycle event about an
-  instance then refetches that instance alone (`GetInstance` in its
-  project): found, it replaces its entry; not found, its entry is removed.
-  A rename also refetches the old name. At most 32 instances are refetched
-  at once; a larger burst lists everything again.
+  When Incus is open to clients the source subscribes to lifecycle and
+  operation events across projects
+  (`GET /1.0/events?all-projects=true&type=lifecycle,operation`) and then
+  lists the instances of every project (`GetInstancesAllProjects`), so no
+  change between the two is missed. Each lifecycle event about an instance
+  then refetches that instance alone (`GetInstance` in its project): found,
+  it replaces its entry; not found, its entry is removed. A rename also
+  refetches the old name. At most 32 instances are refetched at once; a
+  larger burst lists everything again.
+
+  An operation that fails or is cancelled refetches the instances it names.
+  A create that fails after `instance-created` removes the instance again
+  before its operation fails, and Incus sends no `instance-deleted` for it.
+  Other operation events change nothing.
 
   Everything runs as the server's own principal through `Macus.MCP.IncusHost`.
   The subscription and the list are held by a reader process and the
@@ -267,7 +273,8 @@ defmodule Macus.Live.Instances do
          # Measured from before the subscription opens, not after the list:
          # a slow list must not carry the renewal past the stream's lifetime.
          opened_at = now(),
-         {:ok, channel} <- Events.subscribe(client, all_projects: true, types: ["lifecycle"]),
+         {:ok, channel} <-
+           Events.subscribe(client, all_projects: true, types: ["lifecycle", "operation"]),
          {:ok, instances} <- list(client) do
       send(observer, {__MODULE__, tag, :listed, client, instances})
       events(channel, {observer, watch}, tag, Live.renew_at(opened_at, stream_ms))
@@ -312,30 +319,46 @@ defmodule Macus.Live.Instances do
     end
   end
 
-  # The instances a lifecycle event is about: its source, and the old name
-  # of a rename.
+  # The instances an event is about: a lifecycle event's source, with the
+  # old name of a rename, or those named by an operation that did not succeed
+  # (Incus status codes from 400: failure and cancelled).
   @doc false
   def keys(
         %{"type" => "lifecycle", "metadata" => %{"action" => "instance-" <> _} = metadata} = event
       ) do
-    with source when is_binary(source) <- metadata["source"],
-         %URI{path: "/1.0/instances/" <> rest, query: query} <- URI.parse(source),
-         [segment | _] <- String.split(rest, "/"),
-         name = URI.decode(segment),
-         true <- name?(name) do
-      query = URI.decode_query(query || "")
-      project = event["project"] || query["project"] || "default"
-      old = get_in(metadata, ["context", "old_name"])
+    old = get_in(metadata, ["context", "old_name"])
 
-      if is_binary(project) and name?(project),
-        do: [{project, name}] ++ if(name?(old), do: [{project, old}], else: []),
-        else: []
-    else
-      _ -> []
+    case key(metadata["source"], event) do
+      {project, _name} = key -> [key] ++ if(name?(old), do: [{project, old}], else: [])
+      nil -> []
     end
   end
 
+  def keys(
+        %{
+          "type" => "operation",
+          "metadata" => %{"status_code" => code, "resources" => %{"instances" => instances}}
+        } = event
+      )
+      when is_integer(code) and code >= 400 and is_list(instances) do
+    instances |> Enum.map(&key(&1, event)) |> Enum.reject(&is_nil/1)
+  end
+
   def keys(_event), do: []
+
+  defp key(source, event) do
+    with true <- is_binary(source),
+         %URI{path: "/1.0/instances/" <> rest, query: query} <- URI.parse(source),
+         [segment | _] <- String.split(rest, "/"),
+         name = URI.decode(segment),
+         true <- name?(name),
+         project = event["project"] || URI.decode_query(query || "")["project"] || "default",
+         true <- name?(project) do
+      {project, name}
+    else
+      _ -> nil
+    end
+  end
 
   defp name?(name), do: is_binary(name) and byte_size(name) in 1..255 and not (name =~ "/")
 
