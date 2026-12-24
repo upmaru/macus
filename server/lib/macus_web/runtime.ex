@@ -62,7 +62,9 @@ defmodule MacusWeb.Runtime do
   `server_ready` and `runtime_ready` are added. When the Swift service
   cannot be reached, status answers 503 with `server_ready: true` and
   `runtime_ready: false`, so the gateway's own availability stays
-  distinguishable from the runtime's. Transport failures never retry a
+  distinguishable from the runtime's. The caller's connection stays open for
+  the whole request deadline (`MacusWeb.IdleTimeout`), so a long start or
+  upgrade is answered on it. Transport failures never retry a
   request that may have been accepted; `outcome` says whether it was
   `not_dispatched`, `read_only` or `unknown`.
   """
@@ -576,6 +578,8 @@ defmodule MacusWeb.Runtime do
   # Dispatch: one private request, never retried.
 
   defp dispatch(conn, owner, method, path, body, timeout, endpoint) do
+    :ok = MacusWeb.IdleTimeout.cover(conn, timeout)
+
     response =
       with {:ok, client} <- Client.new(owner.state, owner.uid) do
         Client.request(client, method, path, body, timeout_ms: timeout)

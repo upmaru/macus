@@ -15,6 +15,8 @@ defmodule MacusWeb.DockerEngine do
   `runtime_not_ready`, or 502 for an engine failure. The owner-local CLI can
   set `forward_ports` explicitly and sees the forwarding status. Disabling
   forwarding only updates the owner preference and closes the local mirrors.
+  The caller's connection stays open while the engine is ensured
+  (`MacusWeb.IdleTimeout`).
   """
 
   @behaviour Plug
@@ -136,6 +138,8 @@ defmodule MacusWeb.DockerEngine do
   end
 
   defp ensure(conn, owner, preference) do
+    :ok = MacusWeb.IdleTimeout.cover(conn, Engine.ensure_timeout())
+
     if preference == false or Macus.Docker.serving?() do
       case ensure_engine(preference, owner) do
         {:ok, status} ->

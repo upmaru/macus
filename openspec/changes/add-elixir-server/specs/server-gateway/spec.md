@@ -121,7 +121,12 @@ The gateway SHALL support streaming request/response bodies, Incus WebSocket exe
 
 ### Requirement: Availability and failure isolation
 
-Server availability SHALL be distinguishable from VM and Incus readiness. The server SHALL remain usable for authorized runtime inspection while the guest is absent, stopped, booting or failed. Server restart MUST NOT stop the VM. Backend loss SHALL produce explicit bounded failures and SHALL NOT automatically replay potentially accepted mutations.
+Server availability SHALL be distinguishable from VM and Incus readiness. The server SHALL remain usable for authorized runtime inspection while the guest is absent, stopped, booting or failed. Server restart MUST NOT stop the VM. Backend loss SHALL produce explicit bounded failures and SHALL NOT automatically replay potentially accepted mutations. The gateway SHALL keep the caller's connection open until a dispatched runtime or Docker engine request is answered or reaches its own deadline, even when the caller sends nothing meanwhile. A caller that stalls while sending its request SHALL still be closed at the listener's idle limit.
+
+#### Scenario: Request that outlasts the idle limit
+
+- **WHEN** an authorized runtime upgrade takes longer than the listener's idle limit and the caller only waits
+- **THEN** the caller receives the upgrade's result on the same connection, and the runtime service received the request once
 
 #### Scenario: Guest stopped
 
