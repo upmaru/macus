@@ -10,18 +10,27 @@ After you [install Macus](#install-macus), one command starts everything:
 macus start
 ```
 
-**Status:** Macus is in development. You install it by building it from source. There is no Homebrew package or signed app to download yet.
+**Status:** Macus is in development. The download is coming soon. Until then, you can [install from source](#install-from-source).
 
 ## What you need
 
 - A Mac with Apple Silicon.
 - macOS 26 or later.
 - [Homebrew](https://brew.sh), if you don't have the `incus` command yet. Macus uses it to install `incus`. It never installs Homebrew itself.
-- To build from source: Swift 6.4 (it comes with Xcode 27), [mise](https://mise.jdx.dev/getting-started.html), and the [GitHub CLI](https://cli.github.com) signed in with `gh auth login`.
 
 Virtual machines also need a Mac that supports nested virtualization. After you install Macus, `macus capabilities` tells you whether yours does.
 
 ## Install Macus
+
+The Macus download is coming soon. You'll download the app, drag it to your Applications folder, and open it to set up Macus.
+
+### Install from source
+
+You can build Macus yourself today. You also need:
+
+- Swift 6.4. It comes with Xcode 27.
+- [mise](https://mise.jdx.dev/getting-started.html).
+- The [GitHub CLI](https://cli.github.com), signed in with `gh auth login`.
 
 ```sh
 git clone https://github.com/upmaru/macus.git
@@ -73,7 +82,7 @@ Macus can also run your Docker containers and Compose projects. You import one e
 
 ## Update Macus
 
-From the folder you cloned:
+If you installed from source, run this from the folder you cloned:
 
 ```sh
 macus services remove
@@ -113,6 +122,8 @@ Macus never deletes a backup by itself. Only appliances that store data on ZFS c
 
 ## Remove Macus
 
+If you installed from source:
+
 ```sh
 macus services remove
 rm -r "$HOME/.local/bin/macus" "$HOME/.local/libexec/macus"
@@ -124,7 +135,7 @@ This keeps your containers and settings in `~/.tama/incus-mac`. If you install M
 
 This tries Macus in a separate folder, next to any Macus you already use. It has its own containers, settings and `incus` configuration. It starts a real Linux system.
 
-You need the same tools as for [installing](#what-you-need).
+You need the same tools as to [install from source](#install-from-source).
 
 ```sh
 export MACUS_TEST_ROOT="$(mktemp -d /private/tmp/macus-fresh.XXXXXX)"
@@ -151,8 +162,8 @@ To test the very first use, including installing `incus`, use a clean Mac or a n
 
 ## What doesn't work yet
 
+- Downloading Macus as an app. You [install from source](#install-from-source) for now.
 - Installing with Homebrew. The [package is being prepared](Packaging/homebrew/README.md).
-- A signed and notarized release.
 - Automatic appliance upgrades. You run `macus runtime upgrade` yourself.
 - Forwarding network services to your Mac. Only some [published Docker ports](docs/docker.md#shares-and-published-ports) work today.
 - Custom DNS.
