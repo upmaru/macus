@@ -156,7 +156,28 @@ defmodule Macus.Docker.GatewayDockerTest do
      }}
   end
 
+  # The bridge helper's exec, whose channels the test drives.
+  defp guest(_status, _native_project, %{method: "POST", path: "/1.0/instances/engine/exec"}) do
+    fds = %{"0" => "s0", "1" => "s1", "2" => "s2", "control" => "sc"}
+    {:async, bridge_operation("Running", 103, %{"fds" => fds})}
+  end
+
+  defp guest(_status, _native_project, %{method: "GET", path: "/1.0/operations/bridge" <> _}),
+    do: {:sync, bridge_operation("Running", 103, %{})}
+
   defp guest(_status, _native_project, _request), do: nil
+
+  defp bridge_operation(status, code, metadata) do
+    %{
+      "id" => "bridge",
+      "class" => "websocket",
+      "status" => status,
+      "status_code" => code,
+      "resources" => %{},
+      "metadata" => metadata,
+      "err" => ""
+    }
+  end
 
   defp instance(status) do
     %{
@@ -381,6 +402,62 @@ defmodule Macus.Docker.GatewayDockerTest do
         do: :sys.get_state(pid).half_close
   end
 
+  # Serves the engine through the packaged exec bridge instead of a direct
+  # socket, on an Incus connection whose streams live for `lifetime` ms.
+  defp bridge!(dialer, lifetime) do
+    {:ok, %{target: target} = snapshot} = Readiness.check()
+    connection = %{target.client.connection | stream_timeout: lifetime}
+    target = %{target | client: %{target.client | connection: connection}}
+    expires_at = System.monotonic_time(:millisecond) + 60_000
+    capabilities = %{snapshot.capabilities | target: target, expires_at: expires_at}
+
+    :ok =
+      Readiness.put(Readiness, %{
+        snapshot
+        | target: target,
+          dialer: dialer,
+          capabilities: capabilities
+      })
+  end
+
+  # Starts a followed log (`:ordinary`) or an attached exec (`:raw`) over the
+  # bridge. Returns the client's socket and the helper's output channel.
+  defp open_bridged(served, kind) do
+    socket = connect(served, served.docker)
+
+    {request, answer} =
+      case kind do
+        :ordinary ->
+          {"GET /v1.57/containers/c1/logs?follow=1&stdout=1 HTTP/1.1\r\nhost: 127.0.0.1\r\n" <>
+             "connection: close\r\n\r\n",
+           "HTTP/1.1 200 OK\r\nApi-Version: 1.57\r\nTransfer-Encoding: chunked\r\n\r\n"}
+
+        :raw ->
+          {"POST /v1.57/exec/e1/start HTTP/1.1\r\nhost: 127.0.0.1\r\nconnection: Upgrade\r\n" <>
+             "upgrade: tcp\r\ncontent-type: application/json\r\ncontent-length: 2\r\n\r\n{}",
+           "HTTP/1.1 101 UPGRADED\r\nConnection: Upgrade\r\nUpgrade: tcp\r\n\r\n"}
+      end
+
+    :ok = :ssl.send(socket, request)
+    assert_receive {:incus_channel_pid, "bridge", "s1", output}, 5_000
+    send(output, {:frame, {:binary, "OCB1"}})
+    helper_output(output, answer)
+    {socket, output}
+  end
+
+  defp helper_output(output, data),
+    do: send(output, {:frame, {:binary, <<0, byte_size(data)::32, data::binary>>}})
+
+  # One line of the engine's response every 100 ms, `count` times.
+  defp lines(output, kind, range) do
+    for n <- range do
+      Process.sleep(100)
+      line = "line #{n}\n"
+      size = Integer.to_string(byte_size(line), 16)
+      helper_output(output, if(kind == :raw, do: line, else: "#{size}\r\n#{line}\r\n"))
+    end
+  end
+
   defp docker_lines(context) do
     :ok = :logger_std_h.filesync(Macus.Proxy.AccessLog.handler_id())
 
@@ -487,6 +564,63 @@ defmodule Macus.Docker.GatewayDockerTest do
       assert decode(head, rest) == %{"SpaceReclaimed" => 42}
       assert_received {:engine, "POST", "/v1.57/images/prune", _}
       refute_received {:engine, "POST", "/v1.57/images/prune", _}
+    end
+
+    for kind <- [:ordinary, :raw] do
+      @tag :capture_log
+      test "a flowing #{kind} stream outlives the Incus connection's stream lifetime", context do
+        served = serve!(context)
+        bridge!(Macus.Docker.Dialer.dialer("/usr/libexec/bridge"), 500)
+        {socket, output} = open_bridged(served, unquote(kind))
+        lines(output, unquote(kind), 1..15)
+        if unquote(kind) == :ordinary, do: helper_output(output, "0\r\n\r\n")
+        # The helper's end of output.
+        send(output, {:frame, {:binary, <<1, 0::32>>}})
+
+        response = read_all(socket, "")
+        assert Regex.scan(~r/line \d+/, response) == for(n <- 1..15, do: ["line #{n}"])
+        if unquote(kind) == :ordinary, do: assert(response =~ ~r/\r\n0\r\n\r\n\z/)
+        refute_received {:incus_channel_pid, "bridge", "s1", _}
+      end
+
+      @tag :capture_log
+      test "a #{kind} stream's channels close when its client leaves or is revoked", context do
+        served = serve!(context)
+        bridge!(Macus.Docker.Dialer.dialer("/usr/libexec/bridge"), 60_000)
+
+        for leave <- [:disconnect, :revoke] do
+          {socket, output} = open_bridged(served, unquote(kind))
+          lines(output, unquote(kind), 1..2)
+          {:ok, _} = :ssl.recv(socket, 0, 5_000)
+          channel = Process.monitor(output)
+
+          case leave do
+            :disconnect ->
+              :ssl.close(socket)
+              # A raw client's close reads as the end of its input only, so
+              # the engine's next output finds it gone.
+              if unquote(kind) == :raw, do: lines(output, :raw, 3..6)
+
+            :revoke ->
+              trust!(context.state, "docker", [])
+          end
+
+          assert_receive {:DOWN, ^channel, :process, _, _}, 9_000, "#{leave}: channel left open"
+        end
+      end
+    end
+
+    @tag :capture_log
+    test "a readiness probe's stream keeps the Incus connection's lifetime", context do
+      served = serve!(context)
+      dialer = Macus.Docker.Dialer.dialer("/usr/libexec/bridge")
+      bridge!(Macus.Docker.Dialer.probe(dialer), 500)
+      {socket, output} = open_bridged(served, :ordinary)
+      channel = Process.monitor(output)
+      lines(output, :ordinary, 1..15)
+
+      assert_receive {:DOWN, ^channel, :process, _, _}, 5_000
+      refute read_all(socket, "") =~ "line 15"
     end
 
     @tag :capture_log

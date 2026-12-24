@@ -234,6 +234,20 @@ An admitted ordinary Docker request whose body has arrived in full SHALL stay op
 - **WHEN** a Docker client stops sending partway through a request body
 - **THEN** the gateway closes the connection at the idle limit
 
+### Requirement: Docker engine stream lifetime
+
+The transport between the gateway and the nested Docker engine MUST NOT end an ordinary or upgraded stream before the limit of its request. A readiness probe SHALL keep the shorter limit of the Incus connection. Ending a stream, revoking its certificate, or finding its client gone SHALL close the transport's channels.
+
+#### Scenario: Attached command longer than a minute
+
+- **WHEN** an attached command in the nested engine keeps writing for more than 60 seconds
+- **THEN** its stream stays open until the command ends or the stream reaches its own limit
+
+#### Scenario: Revoked during a stream
+
+- **WHEN** a client's certificate is revoked while the engine is sending to it
+- **THEN** the stream and its channels to the engine close
+
 ### Requirement: Docker failure isolation
 
 The Docker dispatch, engine lifecycle and readiness SHALL run under their own supervision. Their failures, a missing catalog entry, or invalid Docker state SHALL produce only Docker-shaped failures, and MUST NOT make the gateway's Incus, runtime or MCP routes unavailable.
