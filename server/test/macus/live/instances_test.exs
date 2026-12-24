@@ -192,6 +192,27 @@ defmodule Macus.Live.InstancesTest do
     }
   end
 
+  defp operation(status, instances, extra \\ %{}) do
+    code = %{"Running" => 103, "Success" => 200, "Failure" => 400, "Cancelled" => 401}[status]
+
+    %{
+      "type" => "operation",
+      "timestamp" => "2026-12-07T00:00:00Z",
+      "metadata" => %{
+        "id" => "39d824fa-e639-47fb-8e06-50626009161d",
+        "class" => "task",
+        "description" => "Creating instance",
+        "status" => status,
+        "status_code" => code,
+        "resources" => %{"instances" => instances},
+        "err" => if(code >= 400, do: "Failed creating instance from image", else: "")
+      },
+      "project" => "default",
+      "location" => "none"
+    }
+    |> Map.merge(extra)
+  end
+
   defp update(backend, fun), do: Agent.update(backend, &%{&1 | instances: fun.(&1.instances)})
 
   # Opens Incus and returns the subscription after the first list.
@@ -205,7 +226,7 @@ defmodule Macus.Live.InstancesTest do
     {subscription, ws, instances}
   end
 
-  test "lists every project after subscribing to lifecycle events across them", context do
+  test "lists every project after subscribing to instance changes across them", context do
     {_subscription, _ws, instances} = open(context)
 
     assert instances == %{
@@ -236,7 +257,7 @@ defmodule Macus.Live.InstancesTest do
     assert_received {:incus, "GET", "/1.0/events", events_qs, _}
     query = URI.decode_query(events_qs)
     assert query["all-projects"] == "true"
-    assert query["type"] == "lifecycle"
+    assert query["type"] == "lifecycle,operation"
     assert_received {:incus, "GET", "/1.0/instances", list_qs, _}
     assert URI.decode_query(list_qs)["all-projects"] == "true"
   end
@@ -288,6 +309,37 @@ defmodule Macus.Live.InstancesTest do
     # Events about something else change nothing.
     send(ws, {:event, lifecycle("network-created", "/1.0/networks/n1")})
     quiet(subscription)
+  end
+
+  test "an instance whose create failed is removed, though Incus never says it was deleted",
+       context do
+    {subscription, ws, before} = open(context)
+    flush_incus()
+
+    # The events of a create that fails: Incus records the instance, then
+    # removes it and fails the operation, with no `instance-deleted`.
+    ghost = %{"name" => "ghost", "type" => "virtual-machine", "status" => "Stopped"}
+    send(ws, {:event, operation("Running", ["/1.0/instances/ghost"])})
+    update(context.backend, &Map.put(&1, {"default", "ghost"}, ghost))
+    send(ws, {:event, lifecycle("instance-created", "/1.0/instances/ghost")})
+    {subscription, {:value, instances}} = next(subscription)
+    assert instances[{"default", "ghost"}]["status"] == "Stopped"
+
+    update(context.backend, &Map.delete(&1, {"default", "ghost"}))
+    send(ws, {:event, operation("Failure", ["/1.0/instances/ghost"])})
+    {subscription, {:value, instances}} = next(subscription)
+    assert instances == before
+
+    # Only that instance was read, once for each event that changed it.
+    assert_receive {:incus, "GET", "/1.0/instances/ghost", _, _}
+    assert_receive {:incus, "GET", "/1.0/instances/ghost", _, _}
+    refute_received {:incus, "GET", _, _, _}
+
+    # Operations that go on or succeed read nothing.
+    send(ws, {:event, operation("Running", ["/1.0/instances/c1"])})
+    send(ws, {:event, operation("Success", ["/1.0/instances/c1"])})
+    quiet(subscription)
+    refute_received {:incus, "GET", _, _, _}
   end
 
   test "an upgrade that closes Incus while the runtime is ready makes the topic unavailable and reads nothing",
@@ -486,6 +538,23 @@ defmodule Macus.Live.InstancesTest do
                  "context" => %{"old_name" => "old"}
                })
              ) == [{"default", "new"}, {"default", "old"}]
+    end
+
+    test "names the instances of an operation that failed or was cancelled" do
+      assert Source.keys(operation("Failure", ["/1.0/instances/ghost"])) ==
+               [{"default", "ghost"}]
+
+      assert Source.keys(
+               operation("Cancelled", ["/1.0/instances/a?project=p", "/1.0/instances/b"], %{
+                 "project" => "p"
+               })
+             ) == [{"p", "a"}, {"p", "b"}]
+
+      assert Source.keys(operation("Running", ["/1.0/instances/ghost"])) == []
+      assert Source.keys(operation("Success", ["/1.0/instances/ghost"])) == []
+      assert Source.keys(operation("Failure", ["/1.0/images/x", 7])) == []
+      assert Source.keys(operation("Failure", nil)) == []
+      assert Source.keys(%{"type" => "operation", "metadata" => %{"status_code" => 400}}) == []
     end
 
     test "ignores other events and malformed sources" do
