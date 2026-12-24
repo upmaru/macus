@@ -8,7 +8,7 @@ The lowest of three limits ends a Docker response:
 | --- | --- | --- |
 | Exec channel lifetime | 60 seconds | default `stream_timeout` of `Macus.Docker.Engine.connection/1` |
 | Request limit | 5 minutes ordinary, 24 hours upgraded | `Macus.Docker.http_stream_timeout/0`; the library's raw handler |
-| Listener idle limit, silent responses only | 60 seconds; with macus#121, the request limit plus 30 seconds | `Macus.Gateway.DockerIdle` |
+| Listener idle limit, silent responses only | 60 seconds; since macus#121, the request limit plus 30 seconds | `Macus.Gateway.DockerIdle` |
 
 ## Decisions
 
@@ -45,6 +45,6 @@ Removing or expiring a certificate cancels its Docker streams through `Docker.Re
 
 ## Risks
 
-- **Longer-held resources.** Each follow holds one Incus exec and one client connection for up to 24 hours. Enrolled clients can already hold upgraded streams that long, and a disconnect or revocation frees them.
+- **Longer-held resources.** Each follow holds one Incus exec and one client connection for up to 24 hours. Enrolled clients can already hold upgraded streams that long, and revocation frees them. A disconnect frees an ordinary response at once, but a quiet upgraded stream only at the engine's next output, so an abandoned one can hold its exec until the limit. Before the change the 60 second cut hid this. A better signal has to come from `teals` or the library.
 - **Raised in only one place.** If one of the three limits is missed, the lowest still wins. Task 2.3 tests the whole path with the real bridge.
 - **Fixture evidence.** A real engine behind a real Incus has not been tested. Task 3.2 covers it and stays open until the owner opts in.

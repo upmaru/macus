@@ -11,7 +11,7 @@ The client cannot tell. The ordinary response ends with a normal terminating chu
 
 ## What Changes
 
-- **Channel lifetime (works with the current library):** the exec channels behind a Docker stream may live for 24 hours, the limit upgraded streams already have. The request's own limit then ends it.
+- **Channel lifetime (works with the current library, implemented in [upmaru/macus#124](https://github.com/upmaru/macus/pull/124)):** the exec channels behind a Docker stream may live for 24 hours, the limit upgraded streams already have. The request's own limit then ends it.
 - **Limits by purpose (needs an `opsmaru_containers` release):** the library's change `bound-responses-by-purpose` ([upmaru/opsmaru-containers#75](https://github.com/upmaru/opsmaru-containers/pull/75)) lets a host set separate limits. Macus sets:
   - 24 hours for followed logs, events, streaming stats and wait;
   - 1 hour for image pull, push, load and save, a classic build, and container export and archive;
@@ -24,6 +24,7 @@ Not in this change:
 - A visible error for a response cut at its limit.
 - The 1 GiB cap on one stream.
 - Native attach and attached exec, whose limits come from the library's raw handler.
+- An upgraded stream whose client left while the engine is quiet. `teals` reports the close as the end of input, so the stream is found abandoned only at the engine's next output or at its limit.
 
 ## Capabilities
 
@@ -38,5 +39,5 @@ None.
 ## Impact
 
 - **Code:** `Macus.Docker`, `Macus.Docker.Dialer`, `MacusWeb.Docker`, the `opsmaru_containers` pin, `docs/server.md`.
-- **Depends on:** [upmaru/macus#121](https://github.com/upmaru/macus/pull/121), which adds `Macus.Gateway.DockerIdle`, and, for the second part, an `opsmaru_containers` release. The owner publishes that release.
+- **Depends on:** [upmaru/macus#121](https://github.com/upmaru/macus/pull/121), merged, which added `Macus.Gateway.DockerIdle`, and, for the second part, an `opsmaru_containers` release. The owner publishes that release.
 - **Clients:** no change except that long responses continue.
