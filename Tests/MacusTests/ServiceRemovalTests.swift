@@ -1,6 +1,7 @@
 import Darwin
 import Foundation
 import Testing
+import os
 
 @testable import Macus
 
@@ -366,6 +367,66 @@ private let inspectServices = ["services", "inspect", "--json"]
   #expect(owner.launch.bootedOut.isEmpty)
   #expect(await owner.run(args) == 0)
   #expect(owner.launch.bootedOut == [owner.serverLabel, owner.runtimeLabel])
+}
+
+@Test func servicesRemoveWaitsForStoppingJobsToGo() async throws {
+  // Each bootout returns while launchd still reports the job stopping.
+  let owner = try PairFixture()
+  defer { owner.remove() }
+  let files = try owner.installPair(running: true)
+  owner.launch.responder = { _, _, _ in mustJSON(200, ["api_version": 1, "state": "stopped"]) }
+  _ = try owner.openRuntime()
+  owner.launch.stoppingReads = 3
+  let gone = OSAllocatedUnfairLock(initialState: [String]())
+  owner.launch.onExit = { label in
+    gone.withLock { $0.append(label) }
+    #expect(files.allSatisfy { FileManager.default.fileExists(atPath: $0.path) })
+  }
+  let capture = StartCapture()
+  #expect(await owner.run(removeServices, capture: capture) == 0, "\(capture.error)")
+  #expect(owner.launch.bootedOut == [owner.serverLabel, owner.runtimeLabel])
+  #expect(gone.withLock { $0 } == [owner.serverLabel, owner.runtimeLabel])
+  #expect(files.allSatisfy { !FileManager.default.fileExists(atPath: $0.path) })
+}
+
+@Test func servicesRemoveFinishesAfterJobsAnEarlierRunLeftStopping() async throws {
+  let owner = try PairFixture()
+  defer { owner.remove() }
+  let files = try owner.installPair(running: true)
+  owner.launch.stoppingReads = 3
+  owner.launch.beginStopping(owner.serverLabel)
+  owner.launch.beginStopping(owner.runtimeLabel)
+  // No runtime socket is open: a job that is already leaving is not asked to stop or unloaded.
+  let capture = StartCapture()
+  #expect(await owner.run(removeServices, capture: capture) == 0, "\(capture.error)")
+  #expect(owner.launch.bootedOut.isEmpty)
+  #expect(files.allSatisfy { !FileManager.default.fileExists(atPath: $0.path) })
+}
+
+@Test func servicesRemoveKeepsPlistsWhenAStoppingJobOutlivesTheTimeout() async throws {
+  let owner = try PairFixture()
+  defer { owner.remove() }
+  let files = try owner.installPair(running: false)
+  owner.launch.stoppingReads = .max
+  let capture = StartCapture()
+  #expect(await owner.run(removeServices + ["--timeout", "3"], capture: capture) == 1)
+  #expect(owner.launch.bootedOut == [owner.serverLabel])
+  #expect(files.allSatisfy { FileManager.default.fileExists(atPath: $0.path) })
+}
+
+@Test func startRefusesAJobThatIsStopping() async throws {
+  for role in [ServiceRole.runtime, .server] {
+    let owner = try PairFixture()
+    defer { owner.remove() }
+    _ = try owner.installPair(running: true)
+    owner.launch.stoppingReads = .max
+    owner.launch.beginStopping(role == .runtime ? owner.runtimeLabel : owner.serverLabel)
+    let capture = StartCapture()
+    #expect(
+      await owner.run(["start", "--without-client", "--timeout", "3"], capture: capture) == 1)
+    #expect(capture.error.contains("still stopping"), "\(capture.error)")
+    #expect(owner.launch.bootstrapped.isEmpty && owner.launch.kickstarted.isEmpty)
+  }
 }
 
 @Test func servicesRemoveRetriesAnInterruptedBootoutOfAMovedApp() async throws {

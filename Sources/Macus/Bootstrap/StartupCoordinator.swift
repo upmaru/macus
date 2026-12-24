@@ -635,6 +635,11 @@ private final class StartContext: @unchecked Sendable {
         "Service \(label) already points at a different executable or state. Stop its runtime, unload the owned job and explicitly remove its old plist before retrying macus start. macus start will not replace that plist."
       )
     }
+    // Its endpoint may still answer, but it is about to go.
+    guard !job.stopping else {
+      throw RuntimeError(
+        .conflict, "Service \(label) is still stopping. Wait a moment, then run macus start again.")
+    }
   }
 
   private func rejectLegacy(_ paths: RuntimePaths) async throws {

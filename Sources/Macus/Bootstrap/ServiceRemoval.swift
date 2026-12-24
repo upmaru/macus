@@ -22,6 +22,9 @@ struct ServiceRemoval {
   private struct Pair: Equatable {
     var runtime: Registration
     var server: Registration
+
+    var present: Bool { runtime.present || server.present }
+    var stopping: Bool { [runtime.job, server.job].contains { $0?.stopping == true } }
   }
 
   /// Read both registrations without taking a lock, preparing state or contacting a service.
@@ -61,15 +64,17 @@ struct ServiceRemoval {
 
   func run() async throws -> Bool {
     try BootstrapStore.validateState(directory)
-    var expected = try await inspect()
-    guard expected.runtime.present || expected.server.present else { return false }
+    let found = try await inspect()
+    guard found.present else { return false }
 
     // Never prepare a new state or create a lock for an empty or foreign installation.
     let lock = try BootstrapLock(directory: directory)
     defer { lock.release() }
     let removal = try ServiceRemovalLock.acquire(directory: directory, exclusive: true)
     defer { close(removal) }
-    try await verify(expected)
+    // A job that was already stopping, such as after an interrupted removal, is expected to go.
+    var expected = try await settled()
+    guard found.stopping || expected == found else { throw changed }
     if let runtime = expected.runtime.job, runtime.loaded {
       try await stop(runtime)
     }
@@ -114,7 +119,18 @@ struct ServiceRemoval {
   }
 
   private func verify(_ expected: Pair) async throws {
-    guard try await inspect() == expected else { throw changed }
+    guard try await settled() == expected else { throw changed }
+  }
+
+  /// Reads both registrations once neither job is stopping. bootout can return while launchd
+  /// still has the job, and only its absence shows that it is gone.
+  private func settled() async throws -> Pair {
+    while true {
+      let pair = try await inspect()
+      guard pair.stopping else { return pair }
+      _ = try remaining()
+      try await Task.sleep(for: .milliseconds(50))
+    }
   }
 
   private func stop(_ runtime: LaunchJob) async throws {

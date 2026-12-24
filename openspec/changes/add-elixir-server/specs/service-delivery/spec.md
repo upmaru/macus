@@ -58,6 +58,11 @@ New startup-managed registrations SHALL use the com.upmaru.macus namespace and b
 - **WHEN** the selected label is registered but not running and launchctl reports the same executable and arguments
 - **THEN** start kickstarts only that job without forcing, bootstrapping again, or replacing its plist, then waits for the endpoint within the original deadline
 
+#### Scenario: Stopping matching job
+
+- **WHEN** launchctl reports that a matching job has been told to exit and is still stopping
+- **THEN** start fails with a conflict that says so, and does not reuse, kickstart, bootstrap or replace it
+
 #### Scenario: Significant argument whitespace
 
 - **WHEN** a registered service targets a state-directory path ending in a space
