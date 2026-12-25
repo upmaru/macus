@@ -11,14 +11,13 @@ defmodule Macus.TestSupport.IncusBackend do
   certificate PEM, or a keyword list of `:guest_pem`, `:extensions` (the
   discovery record's API extensions) and `:script`, a function of
   `%{method, path, qs, headers, body}` answering scripted routes (see
-  `Handler`) or `nil` for the built-in ones, and `events: :quiet`, which
+  `Handler`) or `nil` for the built-in ones, `:sftp`, the
+  `{protocol_module, state}` that takes over an SFTP upgrade, and `events: :quiet`, which
   opens `/1.0/events` without its initial event. An events WebSocket
   reports `{:incus_ws, pid, "/1.0/events"}`; send that pid `{:event, map}`
   to write an event, or `:close` to close it. `:exec_output_delay` delays
   the successful exec fixture's output frames. `:exec_outputs` overrides
   individual `{operation, channel}` fixtures with `{delay_ms, frames}`.
-  `:sftp` is the `{protocol_module, state}` that takes over the connection of
-  an SFTP upgrade.
   Returns `%{ref, connections}`;
   `open_connections/1` counts backend connections still open. Outside a test
   process (the standalone fixture of task 10.2), pass `on_exit: false`; the
@@ -34,10 +33,10 @@ defmodule Macus.TestSupport.IncusBackend do
       guest_pem: Keyword.get(opts, :guest_pem, ""),
       extensions: Keyword.get(opts, :extensions, ["certificate_update", "instances"]),
       script: Keyword.get(opts, :script),
+      sftp: Keyword.get(opts, :sftp),
       events: Keyword.get(opts, :events, :initial),
       exec_output_delay: Keyword.get(opts, :exec_output_delay, 0),
       exec_outputs: Keyword.get(opts, :exec_outputs, %{}),
-      sftp: Keyword.get(opts, :sftp),
       channels: :ets.new(__MODULE__, [:set, :public])
     }
 
