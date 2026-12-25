@@ -350,11 +350,21 @@ with a 400 and never reaches the engine.
 
 Once a Docker request has been sent in full, the idle limit no longer ends
 it, so its answer may stay silent, as `docker wait`, `docker logs -f`,
-`docker events` and slow image pulls do. For now, though, every stream to the
-Docker engine still ends 60 seconds after it starts, attached commands and
-BuildKit builds included, because of a limit on the gateway's connection to
-Incus. Once that is lifted, ordinary requests end 5 minutes after they start,
-even if they are still sending.
+`docker events` and slow image pulls do. A stream to the Docker engine ends at
+its own limit instead, even if it is still sending:
+
+| Stream | Limit |
+| --- | --- |
+| Ordinary requests, including followed logs, events and image transfers | 5 minutes |
+| Upgraded streams: attached commands, `docker attach` and BuildKit builds | 24 hours |
+
+Revoking a certificate ends its streams within 5 seconds. A client that leaves
+a quiet attached command is noticed when the command next writes, or at the
+limit.
+
+Containers in `macus-containers` do not go through the engine, so the 24 hour
+limit does not cover them. Their followed logs still end 60 seconds after they
+start.
 
 Docker requests are recorded in the gateway access log as `"protocol":
 "docker"`, with the route template as `operation`, including requests
