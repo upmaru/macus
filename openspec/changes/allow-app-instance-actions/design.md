@@ -56,6 +56,10 @@ To apply after approval, in the pull request that implements this change. New wo
 
 The present text names `macus-containers`, which holds native containers. The [engine](../../../server/lib/macus/docker/engine.ex) is in `macus-docker`.
 
+**`add-native-app` task 5.2**, which makes the same mistake:
+
+> …multiple projects including the Docker engine instance in **`macus-docker` and a native Docker container in `macus-containers`**, an empty list, and an unavailable topic.
+
 **`add-native-app` proposal, "Read-only in this change":** add "**`allow-app-instance-actions` later allows a confirmed start, stop and restart.**"
 
 ## Risks

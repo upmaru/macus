@@ -4,7 +4,7 @@ This plan changes no rule by itself. Start after the owner approves it. The desk
 
 ## 1. Rules
 
-- [ ] 1.1 Apply the exact wording of the design to `AGENTS.md` and to the proposal and design of `add-native-app`. Verify that nothing else in those files changes and that strict OpenSpec validation passes.
+- [ ] 1.1 Apply the exact wording of the design to `AGENTS.md` and to the proposal, design and task 5.2 of `add-native-app`. Verify that nothing else in those files changes, that no text there still places the Docker engine in `macus-containers`, and that strict OpenSpec validation passes.
 - [ ] 1.2 Add a note to `add-app-distribution` task 1.2 that its modified "Read-only boundary" must keep the three actions. Do the same for any other open change that modifies this requirement by then.
 - [ ] 1.3 Add to `route-workloads-through-exos` stage 3: a start, stop and restart from the app after the move, the same with exOS stopped and no second request, and the use of `/1.0` for these actions beside decision 10. Add to stage 2 that the desktop must be told if the Docker project names change.
 

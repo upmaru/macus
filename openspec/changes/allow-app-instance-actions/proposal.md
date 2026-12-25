@@ -28,7 +28,7 @@ None.
 
 ## Impact
 
-- **Rules, after approval:** one sentence in `AGENTS.md` and three passages in `add-native-app`. The [design](design.md#exact-wording) has the exact text. `openspec/config.yaml` does not mention the rule and stays as it is.
+- **Rules, after approval:** one sentence in `AGENTS.md` and four passages in `add-native-app`, two of which also correct the project of the Docker engine. The [design](design.md#exact-wording) has the exact text. `openspec/config.yaml` does not mention the rule and stays as it is.
 - **Not changed:** server, gateway, trust, access log format, `/live`, the Swift code and the guest.
 - **Order:** the owner approves this change and its new wording is merged before the desktop starts to build. Archive it after `add-native-app`.
 - **Later:** stage 3 of `route-workloads-through-exos` adds the three actions to its checks.
