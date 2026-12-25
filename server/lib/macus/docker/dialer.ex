@@ -16,8 +16,9 @@ defmodule Macus.Docker.Dialer do
       connection's `stream_timeout`, 60 seconds by default, in the middle
       of a stream. The library's relay still ends each stream at its own
       limit, and when its peer is revoked. Only this dial's copy of the
-      connection changes: the same client also serves lifecycle calls and
-      native containers, which keep their short limit.
+      connection changes: the same client also serves lifecycle calls, which
+      keep their short limit, and native containers, whose streams take their
+      lifetime from the request.
   """
 
   @behaviour Opsmaru.Containers.Transport

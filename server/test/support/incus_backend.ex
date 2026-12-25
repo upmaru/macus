@@ -11,7 +11,8 @@ defmodule Macus.TestSupport.IncusBackend do
   certificate PEM, or a keyword list of `:guest_pem`, `:extensions` (the
   discovery record's API extensions) and `:script`, a function of
   `%{method, path, qs, headers, body}` answering scripted routes (see
-  `Handler`) or `nil` for the built-in ones, and `events: :quiet`, which
+  `Handler`) or `nil` for the built-in ones, `:sftp`, the
+  `{protocol_module, state}` that takes over an SFTP upgrade, and `events: :quiet`, which
   opens `/1.0/events` without its initial event. An events WebSocket
   reports `{:incus_ws, pid, "/1.0/events"}`; send that pid `{:event, map}`
   to write an event, or `:close` to close it. `:exec_output_delay` delays
@@ -36,6 +37,7 @@ defmodule Macus.TestSupport.IncusBackend do
       guest_pem: Keyword.get(opts, :guest_pem, ""),
       extensions: Keyword.get(opts, :extensions, ["certificate_update", "instances"]),
       script: Keyword.get(opts, :script),
+      sftp: Keyword.get(opts, :sftp),
       events: Keyword.get(opts, :events, :initial),
       exec_output_delay: Keyword.get(opts, :exec_output_delay, 0),
       exec_outputs: Keyword.get(opts, :exec_outputs, %{}),
@@ -156,7 +158,20 @@ defmodule Macus.TestSupport.IncusBackend do
     def init(req, state) do
       send(state.observer, {:incus, req.method, req.path, req.qs, req.headers})
 
-      if :cowboy_req.header("upgrade", req, "") |> String.downcase() == "websocket" do
+      upgrade = :cowboy_req.header("upgrade", req, "") |> String.downcase()
+
+      if upgrade == "sftp" and state.sftp != nil do
+        {module, sftp} = state.sftp
+        headers = %{"connection" => "Upgrade", "upgrade" => "sftp"}
+        :cowboy_req.cast({:switch_protocol, headers, module, sftp}, req)
+        {:ok, req, state}
+      else
+        accept(upgrade, req, state)
+      end
+    end
+
+    defp accept(upgrade, req, state) do
+      if upgrade == "websocket" do
         secret = :cowboy_req.parse_qs(req) |> List.keyfind("secret", 0)
 
         state =

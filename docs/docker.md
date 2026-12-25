@@ -162,7 +162,7 @@ This version of Macus is tested with:
 | Compose | 5.8.0 |
 | Buildx | 0.39.1 |
 | Linux image | `exos-26.05-lts-2` |
-| Libraries | `opsmaru_containers` 0.5.3, `opsmaru_incus` 0.2.11, `teals` 0.3.0 |
+| Libraries | `opsmaru_containers` 0.5.4, `opsmaru_incus` 0.2.11, `teals` 0.3.0 |
 
 `macus docker status` shows the versions you have and marks any that differ.
 
