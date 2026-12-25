@@ -21,8 +21,10 @@ private final class Agent: @unchecked Sendable {
   private var ended = false
   private var bridge: Task<Void, Never>?
 
-  init(state: URL, token: String = agentToken) throws {
-    tokenFile = URL(fileURLWithPath: "/private/tmp/macust\(UUID().uuidString.prefix(8))")
+  init(state: URL, token: String = agentToken, tokenFile: URL? = nil) throws {
+    self.tokenFile =
+      tokenFile ?? URL(fileURLWithPath: "/private/tmp/macust\(UUID().uuidString.prefix(8))")
+    let tokenFile = self.tokenFile
     try writePrivate(Data((token + "\n").utf8), to: tokenFile)
     let bridge = try MCPBridge(
       stateDirectory: state, tokenFile: MCPTokenFile(path: tokenFile.path),
@@ -546,6 +548,32 @@ private final class Held: @unchecked Sendable {
   #expect(!agent.stderr.joined().contains(String(repeating: "B", count: 43)))
 }
 
+@Test func anAgentClientIsToldToAddItselfAgain() async throws {
+  let gateway = try ScriptedGateway { _, _, _ in
+    httpMessage(status: "HTTP/1.1 401 Unauthorized", headers: ["Content-Length: 0"], body: Data())
+  }
+  defer { gateway.stop() }
+  let clients = gateway.directory.appendingPathComponent("clients")
+  try FileManager.default.createDirectory(at: clients, withIntermediateDirectories: false)
+  let agent = try Agent(
+    state: gateway.directory, tokenFile: clients.appendingPathComponent("claude.token"))
+  defer { agent.close() }
+  let command = "macus --state-dir \(gateway.directory.path) mcp client add claude"
+  func expectRepair(_ id: Int) async throws {
+    try agent.send(call("\(id)", "tools/list"))
+    let answer = try await agent.object()
+    #expect(errorData(answer)?["code"] as? String == "token_invalid")
+    #expect(errorData(answer)?["command"] as? String == command)
+    let message = (answer["error"] as? [String: Any])?["message"] as? String ?? ""
+    #expect(message.contains(command) && message.contains("--allow-changes"))
+    #expect(!message.contains("server token issue"))
+  }
+  // Refused by the gateway, and after the client was removed with its file.
+  try await expectRepair(1)
+  try FileManager.default.removeItem(at: agent.tokenFile)
+  try await expectRepair(2)
+}
+
 @Test func theTokenFileMustBePrivate() throws {
   let directory = URL(fileURLWithPath: "/private/tmp/macusf\(UUID().uuidString.prefix(8))")
   try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
@@ -852,7 +880,7 @@ private final class BridgeProcess {
 
   for arguments in [
     ["mcp"], ["mcp", "--token-file"], ["mcp", "--token-file", "relative"],
-    ["mcp", "--token-file", token.path, "--json"], ["mcp", "client", "--token-file", token.path],
+    ["mcp", "--token-file", token.path, "--json"], ["mcp", "other", "--token-file", token.path],
     ["mcp", "--token-file", token.path, "--timeout", "5"],
     ["mcp", "--token-file", token.path, "--token-file", token.path],
   ] {

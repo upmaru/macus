@@ -1,0 +1,354 @@
+import Darwin
+import Foundation
+import Synchronization
+import Testing
+
+@testable import Macus
+
+// Task 3.2 of add-first-run-onboarding: `macus mcp client` keeps an agent's token file and the
+// server's records in step, whatever fails.
+
+private let lookOnly = ["runtime.read", "incus.read"]
+private let changes = ["runtime.read", "incus.read", "incus.write", "incus.exec"]
+
+private struct ClientFixture {
+  let state: URL
+  let server: ControlServerFixture
+
+  init() throws {
+    state = URL(fileURLWithPath: "/tmp/macusc\(UUID().uuidString.prefix(8))")
+    server = try ControlServerFixture(state: state)
+    guard chmod(state.path, 0o700) == 0 else { throw RuntimeError(.io, "chmod failed") }
+  }
+
+  func remove() {
+    server.stop()
+    _ = chmod(directory.path, 0o700)
+    try? FileManager.default.removeItem(at: state)
+  }
+
+  var directory: URL { state.appendingPathComponent("clients") }
+  func file(_ name: String) -> URL { directory.appendingPathComponent("\(name).token") }
+  func token(_ name: String) throws -> String {
+    try String(contentsOf: file(name), encoding: .utf8).trimmingCharacters(in: .newlines)
+  }
+
+  func cli(_ arguments: String...) async -> (status: Int32, output: String, error: String) {
+    let capture = StartCapture()
+    let status = await MacusCLI.run(
+      arguments: ["--state-dir", state.path, "mcp", "client"] + arguments, environment: [:],
+      streams: capture.streams)
+    return (status, capture.output, capture.error)
+  }
+
+  /// Runs `add NAME --json` and returns the client it reports.
+  func add(_ name: String, _ arguments: String...) async throws -> [String: Any] {
+    let capture = StartCapture()
+    let status = await MacusCLI.run(
+      arguments: ["mcp", "client", "add", name, "--json", "--state-dir", state.path] + arguments,
+      environment: [:], streams: capture.streams)
+    #expect(status == 0, "\(capture.error)")
+    let object = try jsonObject(Data(capture.output.utf8))
+    return try #require(object["client"] as? [String: Any])
+  }
+
+  /// The IDs of the client's tokens that still work.
+  func valid(_ name: String) -> [String] {
+    server.bearerTokens.filter {
+      $0["principal"] as? String == "agent:\(name)" && $0["state"] as? String == "active"
+    }.compactMap { $0["id"] as? String }
+  }
+
+  /// No token works without an active record, which is what `add` and `remove` revoke by.
+  func expectRevocable() {
+    let recorded = server.agentClients.filter { $0["state"] as? String == "active" }
+      .compactMap { $0["token_id"] as? String }
+    for token in server.bearerTokens where token["state"] as? String == "active" {
+      #expect(recorded.contains(token["id"] as? String ?? ""))
+    }
+  }
+
+  func names() throws -> [String] {
+    try FileManager.default.contentsOfDirectory(atPath: directory.path).sorted()
+  }
+}
+
+private func mode(_ url: URL) -> mode_t {
+  var info = stat()
+  _ = lstat(url.path, &info)
+  return info.st_mode & 0o7777
+}
+
+private func id(_ token: String) -> String { String(token.split(separator: ".")[1]) }
+
+@Test func addingAClientWritesItsTokenAndPrintsHowToConnectIt() async throws {
+  let fixture = try ClientFixture()
+  defer { fixture.remove() }
+  let path = fixture.file("claude").path
+  let bridge = "macus mcp --state-dir \(fixture.state.path) --token-file"
+
+  let (status, output, error) = await fixture.cli("add", "claude")
+  #expect(status == 0 && error.isEmpty)
+  #expect(output.contains("claude mcp add macus -- \(bridge) \(path)\n"))
+  #expect(output.contains("Access: Look only"))
+  #expect(mode(fixture.file("claude")) == 0o600 && mode(fixture.directory) == 0o700)
+  #expect(try fixture.names() == [".lock", "claude.token"])
+
+  let token = try fixture.token("claude")
+  let secret = String(token.split(separator: ".")[2])
+  #expect(fixture.valid("claude") == [id(token)])
+  #expect(fixture.server.bearerTokens.first?["scopes"] as? [String] == lookOnly)
+  // The request names no scope, and the secret is only in the file.
+  let requests = fixture.server.requests()
+  #expect(
+    requests.map(\.path) == [
+      "/control/agent-clients", "/control/agent-clients/claude/complete",
+    ])
+  let body = try jsonObject(requests[0].body)
+  #expect(Set(body.keys) == ["name", "allow_changes"])
+  #expect(!output.contains(secret))
+  #expect(!requests.contains { String(decoding: $0.body, as: UTF8.self).contains(secret) })
+
+  let codex = try await fixture.add("codex")
+  #expect(
+    codex["command"] as? String
+      == "codex mcp add macus -- \(bridge) \(fixture.file("codex").path)")
+  let other = try await fixture.add("my-editor_2", "--expires-in", "1h")
+  #expect(other["command"] as? String == "\(bridge) \(fixture.file("my-editor_2").path)")
+  #expect(
+    other["bridge"] as? [String] == [
+      "macus", "mcp", "--state-dir", fixture.state.path, "--token-file",
+      fixture.file("my-editor_2").path,
+    ])
+  let expiry = try #require(GatewayDocument.date(other["expires_at"]))
+  #expect(abs(expiry.timeIntervalSinceNow - 3_600) < 30)
+}
+
+@Test func theDefaultStateIsNotNamedInTheCommand() throws {
+  let standard = try MacusCLI.stateDirectory(flag: nil, environment: [:])
+  let clients = MCPClients(stateDirectory: standard)
+  #expect(
+    clients.setupCommand("claude")
+      == "claude mcp add macus -- macus mcp --token-file \(shellQuote(standard.path + "/clients/claude.token"))"
+  )
+}
+
+@Test func eachAddStatesTheAccessOfItsToken() async throws {
+  let fixture = try ClientFixture()
+  defer { fixture.remove() }
+  var earlier: [String] = []
+  for (arguments, allowed, scopes) in [
+    (["--allow-changes"], true, changes), ([], false, lookOnly),
+    (["--allow-changes"], true, changes),
+  ] {
+    let client =
+      arguments.isEmpty
+      ? try await fixture.add("claude") : try await fixture.add("claude", arguments[0])
+    #expect(client["allow_changes"] as? Bool == allowed)
+    #expect(client["scopes"] as? [String] == scopes)
+    let token = id(try fixture.token("claude"))
+    // The file holds the only token that works, and it is a new one.
+    #expect(client["token_id"] as? String == token)
+    #expect(fixture.valid("claude") == [token] && !earlier.contains(token))
+    earlier.append(token)
+  }
+  let (_, output, _) = await fixture.cli("add", "claude", "--allow-changes")
+  #expect(output.contains("Access: Changes allowed"))
+  #expect(output.contains("does not ask you before each step"))
+  #expect(output.contains("The earlier token is revoked"))
+  #expect(
+    !fixture.server.bearerTokens.contains {
+      ($0["scopes"] as? [String] ?? []).contains {
+        ["runtime.write", "runtime.delete", "incus.delete"].contains($0)
+          || $0.hasPrefix("incus.native.")
+      }
+    })
+}
+
+@Test func theNewFileIsInPlaceBeforeTheOldTokenIsRevoked() async throws {
+  let fixture = try ClientFixture()
+  defer { fixture.remove() }
+  _ = try await fixture.add("claude")
+  let old = try fixture.token("claude")
+  let seen = Mutex<[String]>([])
+  fixture.server.intercept = { _, path in
+    guard path.hasSuffix("/complete") else { return nil }
+    let token = (try? fixture.token("claude")) ?? ""
+    seen.withLock { $0 = [token] + fixture.valid("claude") }
+    return nil
+  }
+  _ = try await fixture.add("claude")
+  let new = try fixture.token("claude")
+  #expect(new != old)
+  #expect(seen.withLock { $0 } == [new, id(old), id(new)])
+  #expect(fixture.valid("claude") == [id(new)])
+}
+
+@Test func aFailureBeforeTheOldTokenIsRevokedLeavesBothRecorded() async throws {
+  let fixture = try ClientFixture()
+  defer { fixture.remove() }
+  _ = try await fixture.add("claude", "--allow-changes")
+  let old = id(try fixture.token("claude"))
+
+  // The server goes away with the new file in place.
+  fixture.server.intercept = { _, path in path.hasSuffix("/complete") ? Data() : nil }
+  let (status, output, error) = await fixture.cli("add", "claude")
+  #expect(status == 1 && output.isEmpty)
+  #expect(error.contains("an earlier token of claude may still be valid"))
+  let new = id(try fixture.token("claude"))
+  #expect(fixture.valid("claude") == [old, new])
+  fixture.expectRevocable()
+
+  // Both are shown, with the access that each still gives.
+  fixture.server.intercept = nil
+  let listed = await fixture.cli("list", "--json")
+  let clients = try #require(
+    try jsonObject(Data(listed.output.utf8))["clients"] as? [[String: Any]])
+  #expect(clients.map { $0["token_id"] as? String } == [old, new])
+  #expect(clients.map { $0["allow_changes"] as? Bool } == [true, false])
+  #expect(clients.map { $0["in_token_file"] as? Bool } == [false, true])
+  #expect(await fixture.cli("list").output.contains("does not hold this token"))
+
+  // The next add revokes both.
+  _ = try await fixture.add("claude")
+  #expect(fixture.valid("claude") == [id(try fixture.token("claude"))])
+}
+
+@Test func aFileThatCannotBeReplacedKeepsTheOldTokenAndRevokesTheNew() async throws {
+  let fixture = try ClientFixture()
+  defer { fixture.remove() }
+  _ = try await fixture.add("codex")
+  // A directory in the file's place: the token is issued, but cannot be put there.
+  let blocked = fixture.file("claude")
+  try FileManager.default.createDirectory(at: blocked, withIntermediateDirectories: false)
+  let (status, _, error) = await fixture.cli("add", "claude")
+  #expect(status == 1 && error.contains("Cannot replace"))
+  #expect(fixture.valid("claude").isEmpty)
+  #expect(try fixture.names() == [".lock", "claude.token", "codex.token"])
+
+  // If the server cannot revoke it either, its record still can.
+  fixture.server.intercept = { _, path in path.hasSuffix("/remove") ? Data() : nil }
+  let failed = await fixture.cli("add", "claude")
+  #expect(failed.status == 1 && failed.error.contains("could not be revoked"))
+  #expect(failed.error.contains("mcp client remove claude"))
+  #expect(fixture.valid("claude").count == 1)
+  fixture.expectRevocable()
+  fixture.server.intercept = nil
+
+  // Nothing is issued when no file can be written at all.
+  let before = fixture.server.bearerTokens.count
+  #expect(chmod(fixture.directory.path, 0o500) == 0)
+  #expect(await fixture.cli("add", "codex").status == 1)
+  #expect(fixture.server.bearerTokens.count == before)
+  #expect(fixture.valid("codex") == [id(try fixture.token("codex"))])
+}
+
+@Test func aLostAnswerLeavesATokenThatTheNextAddRevokes() async throws {
+  let fixture = try ClientFixture()
+  defer { fixture.remove() }
+  _ = try await fixture.add("claude")
+  let old = try fixture.token("claude")
+  // Issued by the server, but the command never learned of it.
+  _ = try await ControlClient(stateDirectory: fixture.state).request(
+    "POST", "/control/agent-clients", body: ["name": "claude", "allow_changes": true])
+  #expect(fixture.valid("claude").count == 2)
+  #expect(try fixture.token("claude") == old)
+  fixture.expectRevocable()
+  _ = try await fixture.add("claude")
+  #expect(fixture.valid("claude") == [id(try fixture.token("claude"))])
+}
+
+@Test func addsOfOneClientDoNotRevokeEachOther() async throws {
+  let fixture = try ClientFixture()
+  defer { fixture.remove() }
+  try await withThrowingTaskGroup(of: Void.self) { group in
+    for _ in 0..<5 { group.addTask { _ = try await fixture.add("claude") } }
+    try await group.waitForAll()
+  }
+  #expect(fixture.server.bearerTokens.count == 5)
+  #expect(fixture.valid("claude") == [id(try fixture.token("claude"))])
+}
+
+@Test func removingAClientRevokesItsTokenAndDeletesItsFile() async throws {
+  let fixture = try ClientFixture()
+  defer { fixture.remove() }
+  _ = try await fixture.add("claude")
+  _ = try await fixture.add("codex")
+
+  // Without the server nothing is revoked, so the file stays.
+  fixture.server.intercept = { _, _ in Data() }
+  let refused = await fixture.cli("remove", "codex")
+  #expect(refused.status == 1 && refused.error.contains("not running"))
+  #expect(FileManager.default.fileExists(atPath: fixture.file("codex").path))
+  fixture.server.intercept = nil
+
+  let removed = await fixture.cli("remove", "codex", "--json")
+  #expect(removed.status == 0)
+  #expect(try jsonObject(Data(removed.output.utf8))["removed"] as? String == "codex")
+  #expect(fixture.valid("codex").isEmpty && fixture.valid("claude").count == 1)
+  #expect(try fixture.names() == [".lock", "claude.token"])
+  #expect(!(await fixture.cli("list").output.contains("codex")))
+
+  let again = await fixture.cli("remove", "codex")
+  #expect(again.status == 1 && again.error.contains("No agent client is named codex"))
+  // A removal that stopped after the revocation is finished by the next.
+  try writePrivate(Data("macus.x".utf8), to: fixture.file("codex"))
+  #expect(await fixture.cli("remove", "codex").status == 0)
+  #expect(!FileManager.default.fileExists(atPath: fixture.file("codex").path))
+}
+
+@Test func aLinkInPlaceOfATokenFileIsReplacedNotFollowed() async throws {
+  let fixture = try ClientFixture()
+  defer { fixture.remove() }
+  _ = try await fixture.add("codex")
+  let target = fixture.state.appendingPathComponent("elsewhere")
+  try writePrivate(Data("mine".utf8), to: target)
+  try FileManager.default.createSymbolicLink(at: fixture.file("claude"), withDestinationURL: target)
+  _ = try await fixture.add("claude")
+  #expect(try String(contentsOf: target, encoding: .utf8) == "mine")
+  #expect(fixture.valid("claude") == [id(try fixture.token("claude"))])
+
+  #expect(chmod(fixture.directory.path, 0o755) == 0)
+  let loose = await fixture.cli("add", "claude")
+  #expect(loose.status == 1 && loose.error.contains("must be a 0700 directory"))
+}
+
+@Test func clientCommandsRefuseOtherArguments() async throws {
+  let fixture = try ClientFixture()
+  defer { fixture.remove() }
+  for arguments in [
+    ["add"], ["add", "Claude"], ["add", "../x"], ["add", "a.b"], ["add", "agent:x"],
+    ["add", "claude", "codex"], ["add", String(repeating: "a", count: 64)], ["remove"], [],
+    ["show", "claude"], ["list", "claude"], ["list", "--allow-changes"],
+    ["remove", "claude", "--allow-changes"], ["remove", "claude", "--expires-in", "1h"],
+    ["add", "claude", "--scope", "incus.delete"], ["add", "claude", "--output", "/tmp/x"],
+    ["add", "claude", "--timeout", "5"], ["add", "claude", "--expires-in", "never"],
+    ["add", "claude", "--allow-changes", "--allow-changes"],
+    ["add", "claude", "--token-file", "/x"],
+  ] {
+    let capture = StartCapture()
+    let status = await MacusCLI.run(
+      arguments: ["mcp", "client"] + arguments + ["--state-dir", fixture.state.path],
+      environment: [:], streams: capture.streams)
+    #expect(status == 2, "\(arguments)")
+    #expect(capture.output.isEmpty && !capture.error.isEmpty)
+  }
+  #expect(fixture.server.requests().isEmpty)
+  #expect(!FileManager.default.fileExists(atPath: fixture.directory.path))
+}
+
+@Test func onlyAClientsOwnTokenFileNamesTheClient() throws {
+  let state = URL(fileURLWithPath: "/private/tmp/macusn\(UUID().uuidString.prefix(8))")
+  let clients = state.appendingPathComponent("clients")
+  try FileManager.default.createDirectory(at: clients, withIntermediateDirectories: true)
+  defer { try? FileManager.default.removeItem(at: state) }
+  func name(_ path: String) -> String? { MCPClients.name(ofTokenFile: path, stateDirectory: state) }
+  #expect(name(clients.path + "/claude.token") == "claude")
+  // The same directory by another path.
+  #expect(name("/tmp/\(state.lastPathComponent)/clients/claude.token") == "claude")
+  #expect(name(state.path + "/clients/../clients/claude.token") == "claude")
+  for other in [
+    state.path + "/claude.token", clients.path + "/claude.txt", clients.path + "/Claude.token",
+    clients.path + "/a/claude.token", "/private/tmp/clients/claude.token",
+  ] { #expect(name(other) == nil, "\(other)") }
+}

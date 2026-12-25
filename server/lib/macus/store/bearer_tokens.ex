@@ -41,6 +41,16 @@ defmodule Macus.Store.BearerTokens do
       else: issue_token(uid, principal, scopes, opts)
   end
 
+  @doc """
+  Issues the token of the agent client `name` (`Macus.Store.AgentClients`),
+  with principal `agent:NAME`. `issue/4` accepts no such principal, so every
+  agent token has a client record.
+  """
+  @spec issue_agent(non_neg_integer(), String.t(), [String.t()], keyword()) ::
+          {:ok, String.t(), BearerToken.t()} | {:error, term()}
+  def issue_agent(uid, name, scopes, opts),
+    do: issue_token(uid, "agent:" <> name, scopes, Keyword.put(opts, :agent, true))
+
   defp issue_token(uid, principal, scopes, opts) do
     now = Keyword.get(opts, :now, DateTime.utc_now())
 

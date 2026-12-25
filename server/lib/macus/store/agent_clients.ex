@@ -1,0 +1,210 @@
+defmodule Macus.Store.AgentClients do
+  @moduledoc """
+  The owner's agent clients (`Macus.Store.AgentClient`) and their tokens.
+
+  A client's token carries one of two fixed sets of scopes, chosen here and
+  never by the caller: look only, or, when the owner allows changes, those
+  plus `incus.write` and `incus.exec`. No client gets a scope that deletes,
+  changes the runtime or reaches the native API.
+
+  A new token replaces the old one in two steps, because the owner's `macus`
+  writes the token file in between:
+
+    1. `add/4` issues the token together with its record, in one
+       transaction. The client's earlier token stays valid.
+    2. `complete/3`, once the file is in place, revokes every other token of
+       the client and moves its record to `rotated`.
+
+  If something fails in between, both tokens are valid and both have an
+  `active` record, so the next `complete/3` or `remove/3` revokes them. At
+  no point is a client's token valid without a record that can revoke it.
+
+  Every function runs against the repo the caller selected with
+  `Macus.Store.run/2` and acts as the owner actor of `uid`.
+  """
+
+  import Ecto.Query
+
+  alias Macus.Repo
+  alias Macus.Store.{Actor, AgentClient, BearerTokens, Governed}
+
+  @look_only ~w(runtime.read incus.read)
+  @changes @look_only ++ ~w(incus.write incus.exec)
+  @lifetime 90 * 86_400
+  # A name is also a file name, and the Mac's file system ignores case.
+  @name ~r/\A[a-z0-9][a-z0-9_-]{0,62}\z/
+
+  @doc "The scopes of a client that may make changes, or of one that may only look."
+  @spec scopes(boolean()) :: [String.t()]
+  def scopes(true), do: @changes
+  def scopes(false), do: @look_only
+
+  @doc """
+  Issues a token with principal `agent:NAME` and its client record.
+  `allow_changes` states the access of this token, whatever the client had
+  before. Options: `:expires_at` (default 90 days from now), `:now`. Returns
+  the token, once, and the record.
+  """
+  @spec add(non_neg_integer(), term(), term(), keyword()) ::
+          {:ok, String.t(), AgentClient.t()} | {:error, term()}
+  def add(uid, name, allow_changes, opts \\ []) do
+    now = Keyword.get(opts, :now, DateTime.utc_now())
+    expires_at = Keyword.get(opts, :expires_at) || DateTime.add(now, @lifetime)
+
+    with :ok <- valid_name(name),
+         true <- is_boolean(allow_changes) || {:error, :invalid_access},
+         {:ok, owner} <- owner(uid) do
+      Repo.transaction(fn ->
+        with {:ok, token, record} <-
+               BearerTokens.issue_agent(uid, name, scopes(allow_changes),
+                 expires_at: expires_at,
+                 now: now
+               ),
+             {:ok, client} <-
+               %{name: name, allow_changes: allow_changes, bearer_token_id: record.id}
+               |> AgentClient.changeset()
+               |> Repo.insert(),
+             {:ok, _event} <-
+               Governed.created(AgentClient.Event, client, owner, "add",
+                 parameters: %{
+                   "name" => name,
+                   "allow_changes" => allow_changes,
+                   "token_id" => record.token_id
+                 }
+               ) do
+          {token, %{client | bearer_token: record}}
+        else
+          {:error, reason} -> Repo.rollback(reason)
+        end
+      end)
+      |> case do
+        {:ok, {token, client}} -> {:ok, token, client}
+        {:error, reason} -> {:error, reason}
+      end
+    end
+  end
+
+  @doc """
+  Makes the token `token_id` the client's only one: every other active record
+  of `name` becomes `rotated` and its token is revoked, in one transaction.
+  `{:error, :not_found}` when `token_id` is not the token of an active
+  record of `name`; then nothing changes. Returns the record and those it
+  replaced.
+  """
+  @spec complete(non_neg_integer(), term(), term()) ::
+          {:ok, AgentClient.t(), [AgentClient.t()]} | {:error, term()}
+  def complete(uid, name, token_id) do
+    finish(uid, name, "rotate", fn active ->
+      case Enum.split_with(active, &(&1.bearer_token.token_id == token_id)) do
+        {[%{bearer_token: %{current_state: "active"}} = current], others} -> {current, others}
+        _ -> Repo.rollback(:not_found)
+      end
+    end)
+  end
+
+  @doc """
+  Revokes the client's tokens and moves its records to `removed`, in one
+  transaction. With `token_id`, only the record of that token.
+  `{:error, :not_found}` when there is none.
+  """
+  @spec remove(non_neg_integer(), term(), term()) :: {:ok, [AgentClient.t()]} | {:error, term()}
+  def remove(uid, name, token_id \\ nil) do
+    with {:ok, nil, removed} <-
+           finish(uid, name, "remove", fn active ->
+             case Enum.filter(active, &(token_id in [nil, &1.bearer_token.token_id])) do
+               [] -> Repo.rollback(:not_found)
+               clients -> {nil, clients}
+             end
+           end) do
+      {:ok, removed}
+    end
+  end
+
+  defp finish(uid, name, event, select) do
+    with :ok <- valid_name(name),
+         {:ok, owner} <- owner(uid) do
+      Repo.transaction(fn ->
+        {kept, ended} = select.(active(name))
+        {kept, Enum.map(ended, &finish_one(&1, uid, owner, event))}
+      end)
+      |> tap(fn _ -> Macus.Auth.Bearer.invalidate() end)
+      |> case do
+        {:ok, {kept, ended}} -> {:ok, kept, ended}
+        {:error, reason} -> {:error, reason}
+      end
+    end
+  end
+
+  defp finish_one(client, uid, owner, event) do
+    with {:ok, ended} <- Governed.transition(client, owner, event),
+         {:ok, token} <- revoke(client.bearer_token, uid, client.name) do
+      %{ended | bearer_token: token}
+    else
+      {:error, reason} -> Repo.rollback(reason)
+    end
+  end
+
+  # A token that expired, or that the owner revoked by its ID, is dead already.
+  defp revoke(%{current_state: "active"} = token, uid, name) do
+    with {:ok, revoked, _already} <-
+           BearerTokens.revoke(uid, token.token_id, comment: "agent client #{name}") do
+      {:ok, revoked}
+    end
+  end
+
+  defp revoke(token, _uid, _name), do: {:ok, token}
+
+  @doc """
+  The active records, by name and then oldest first. A client has more than
+  one only while a new token is not completed.
+  """
+  @spec list() :: [AgentClient.t()]
+  def list do
+    Repo.all(
+      from c in AgentClient,
+        where: c.current_state == "active",
+        order_by: [asc: c.name, asc: c.id],
+        preload: :bearer_token
+    )
+  end
+
+  defp active(name) do
+    Repo.all(
+      from c in AgentClient,
+        where: c.name == ^name and c.current_state == "active",
+        order_by: c.id,
+        preload: :bearer_token
+    )
+  end
+
+  @doc "The record as the control socket shows it, with its token's scopes, times and state."
+  @spec to_map(AgentClient.t()) :: map()
+  def to_map(%AgentClient{bearer_token: token} = client) do
+    token = BearerTokens.to_map(token)
+
+    %{
+      "name" => client.name,
+      "state" => client.current_state,
+      "allow_changes" => client.allow_changes,
+      "token_id" => token["id"],
+      "token_state" => token["state"],
+      "scopes" => token["scopes"],
+      "created_at" => token["created_at"],
+      "expires_at" => token["expires_at"],
+      "last_used_at" => token["last_used_at"]
+    }
+  end
+
+  defp valid_name(name) do
+    if is_binary(name) and Regex.match?(@name, name),
+      do: :ok,
+      else: {:error, :invalid_client_name}
+  end
+
+  defp owner(uid) do
+    case Actor.owner(uid) do
+      %Actor{} = actor -> {:ok, actor}
+      nil -> {:error, :no_owner_actor}
+    end
+  end
+end

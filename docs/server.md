@@ -35,13 +35,14 @@ token. Later starts keep a valid credential unchanged.
 ## Server store
 
 The server keeps its own records in `server/macus.db` (SQLite, owner-only):
-bearer tokens, trust tokens, the Docker engine's state and finished setup
-runs, each with an append-only history of who changed it. Policy, drafts,
-approvals and journals stay in exOS, and Incus objects stay in Incus. The
-`macus server token` and `macus server trust token` commands change it
-through the owner-only `server/control.sock`, which the server serves only
-to its owner and never through the gateway. With the server stopped they
-change nothing and say so; start it with `macus start`.
+bearer tokens, agent clients, trust tokens, the Docker engine's state and
+finished setup runs, each with an append-only history of who changed it.
+Policy, drafts, approvals and journals stay in exOS, and Incus objects stay
+in Incus. The `macus server token`, `macus server trust token` and
+`macus mcp client` commands change it through the owner-only
+`server/control.sock`, which the server serves only to its owner and never
+through the gateway. With the server stopped they change nothing and say so;
+start it with `macus start`.
 
 The first start with the store imports the earlier `server/bearer-tokens.json`,
 `server/trust-tokens.json` (with `trust-token-redemptions.json`) and
@@ -429,11 +430,20 @@ Tokens are
 `macus.<id>.<secret>`; the store keeps the secret's SHA-256 verifier only, and
 `macus server token list` shows neither.
 
+`macus mcp client add NAME` issues the token of an agent client, with the
+principal `agent:NAME` and one of two fixed sets of scopes (see
+[the MCP guide](mcp.md#with-the-bridge)). `macus server token issue` refuses
+that principal. The server issues the token and its client record in one
+transaction, the command replaces `clients/NAME.token`, and only then does the
+server revoke the client's earlier tokens. If a step fails, every token that
+still works has a client record, so the next `add` or `remove` revokes it.
+
 ## Rotation and revocation
 
 | Credential | Rotate | Revoke | Takes effect |
 | --- | --- | --- | --- |
 | Bearer token | Issue a new token, move clients to it, revoke the old one | `macus server token revoke ID` | Next request; open `/mcp` streams close within 5 seconds |
+| Agent client token | `macus mcp client add NAME` | `macus mcp client remove NAME` | As above |
 | Local CLI token | Revoke its `macus-local-cli` record; the next `macus start` issues a new one | `macus server token revoke ID` | As above |
 | Client certificate | Enroll the new certificate, then remove the old one | `incus config trust remove` | Next request; active native exchanges end within 5 seconds |
 | Enrollment token | Issue another | `macus server trust token revoke ID` | Next enrollment |

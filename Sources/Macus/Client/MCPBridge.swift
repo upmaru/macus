@@ -333,6 +333,14 @@ final class MCPBridge: @unchecked Sendable {
   }
 
   private func tokenFailure(_ reason: String) -> MCPFailure {
+    if let client = MCPClients.name(ofTokenFile: tokenFile.path, stateDirectory: stateDirectory) {
+      let command = MCPClients.renewal(client, stateDirectory: stateDirectory)
+      return MCPFailure(
+        kind: .tokenInvalid,
+        message:
+          "\(reason) Issue a new token with: \(command). Add --allow-changes if this agent may make changes. The next request uses it.",
+        dispatched: false, command: command)
+    }
     let command = shellCommand([
       "macus", "--state-dir", stateDirectory.path, "server", "token", "issue",
       "--principal", "NAME", "--scope", "SCOPE", "--output", tokenFile.path,
@@ -465,7 +473,10 @@ enum MCPBridgeCommand {
       default: positionals.append(argument)
       }
       // Another command: its own parser has the say.
-      if let first = positionals.first, first != "mcp" { return nil }
+      if let first = positionals.first, first != "mcp" || positionals.dropFirst().first == "client"
+      {
+        return nil
+      }
     }
     guard !positionals.isEmpty else { return nil }
 

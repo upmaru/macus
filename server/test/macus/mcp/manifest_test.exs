@@ -33,6 +33,27 @@ defmodule Macus.MCP.ManifestTest do
              "run `mix macus.mcp.manifest` to regenerate docs/mcp-operations.md"
     end
 
+    test "an agent client reaches no operation that deletes, changes Linux or is native" do
+      reachable = fn allow ->
+        scopes = Macus.Store.AgentClients.scopes(allow)
+        Enum.filter(Manifest.operations(), &(&1.scopes -- scopes == []))
+      end
+
+      ids = fn allow -> allow |> reachable.() |> MapSet.new(& &1.operation_id) end
+      assert MapSet.subset?(ids.(false), ids.(true))
+
+      for op <- reachable.(true) do
+        refute op.source == "opsmaru_incus_native", op.operation_id
+        refute op.operation_id =~ "delete", op.operation_id
+        refute "runtime.write" in op.scopes or "runtime.delete" in op.scopes, op.operation_id
+      end
+
+      refute "macus_runtime_config_update" in ids.(true)
+      assert "incus_instance_exec" in ids.(true)
+      refute "incus_instance_exec" in ids.(false)
+      assert "macus_runtime_status" in ids.(false)
+    end
+
     test "documents every loaded operation and nothing else", ctx do
       operations = Manifest.operations()
 
