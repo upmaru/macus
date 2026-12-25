@@ -18,6 +18,10 @@ defmodule Macus.TestSupport.IncusBackend do
   to write an event, or `:close` to close it. `:exec_output_delay` delays
   the successful exec fixture's output frames. `:exec_outputs` overrides
   individual `{operation, channel}` fixtures with `{delay_ms, frames}`.
+  `:channel_pings` pings every operation channel at that interval in ms, as
+  incusd does for an exec (every 10 s, never for a console), and each pong is
+  reported as `{:incus_pong, data}`; send a channel's pid `:stop_pings` to
+  end it.
   Returns `%{ref, connections}`;
   `open_connections/1` counts backend connections still open. Outside a test
   process (the standalone fixture of task 10.2), pass `on_exit: false`; the
@@ -37,6 +41,7 @@ defmodule Macus.TestSupport.IncusBackend do
       events: Keyword.get(opts, :events, :initial),
       exec_output_delay: Keyword.get(opts, :exec_output_delay, 0),
       exec_outputs: Keyword.get(opts, :exec_outputs, %{}),
+      channel_pings: Keyword.get(opts, :channel_pings),
       channels: :ets.new(__MODULE__, [:set, :public])
     }
 
@@ -396,6 +401,7 @@ defmodule Macus.TestSupport.IncusBackend do
       send(state.observer, {:incus_channel, operation, state.secret})
       send(state.observer, {:incus_channel_pid, operation, state.secret, self()})
       state = Map.merge(state, %{operation: operation, stdin: ""})
+      if state.channel_pings, do: Process.send_after(self(), :channel_ping, state.channel_pings)
 
       frames =
         case {operation, state.secret} do
@@ -469,6 +475,15 @@ defmodule Macus.TestSupport.IncusBackend do
       Process.send_after(self(), :keepalive, 100)
       {[{:ping, "keepalive"}], state}
     end
+
+    def websocket_info(:channel_ping, %{channel_pings: nil} = state), do: {[], state}
+
+    def websocket_info(:channel_ping, state) do
+      Process.send_after(self(), :channel_ping, state.channel_pings)
+      {[{:ping, state.secret}], state}
+    end
+
+    def websocket_info(:stop_pings, state), do: {[], %{state | channel_pings: nil}}
 
     def websocket_info({:burst, i, count}, state) when i > count do
       send(state.observer, {:incus_burst_sent, System.monotonic_time(:millisecond)})

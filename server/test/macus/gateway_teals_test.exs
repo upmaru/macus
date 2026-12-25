@@ -232,6 +232,33 @@ defmodule Macus.GatewayTealsTest do
     end
   end
 
+  describe "TCP keepalive" do
+    for transport <- ["ssl", "teals"] do
+      test "an accepted connection takes over the listener's (#{transport})", context do
+        gateway = serve!(context, %{"transport" => unquote(transport)})
+        {:ok, client} = tls(gateway.config.port, gateway.certificate.der)
+        {:ok, address} = :ssl.sockname(client)
+
+        # The gateway's end of the connection, among this VM's sockets.
+        [accepted] = Enum.filter(Port.list(), &(:inet.peername(&1) == {:ok, address}))
+        assert :inet.sockname(accepted) == {:ok, {{127, 0, 0, 1}, gateway.config.port}}
+
+        assert :inet.getopts(accepted, [:keepalive]) == {:ok, [keepalive: true]}
+        # TCP_KEEPINTVL and TCP_KEEPCNT.
+        assert tcp_option(accepted, 0x101) == 30
+        assert tcp_option(accepted, 0x102) == 6
+        :ssl.close(client)
+      end
+    end
+  end
+
+  defp tcp_option(socket, option) do
+    {:ok, [{:raw, 6, ^option, <<value::native-32>>}]} =
+      :inet.getopts(socket, [{:raw, 6, option, 4}])
+
+    value
+  end
+
   describe "serving on teals" do
     test "serves TLS 1.3 with the same identity and gateway trust", context do
       gateway = serve!(context, %{"transport" => "teals"})
