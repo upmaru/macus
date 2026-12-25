@@ -889,15 +889,40 @@ private final class BridgeProcess {
   let token = gateway.directory.appendingPathComponent("agent.token")
   try writePrivate(Data(agentToken.utf8), to: token)
   #expect(chmod(token.path, 0o644) == 0)
-  let loose = try await runMacus(state + ["mcp", "--token-file", token.path])
-  #expect(loose.status == 1)
-  #expect(loose.stderr.contains(token.path) && loose.stderr.contains("0644"))
-  #expect(chmod(token.path, 0o600) == 0)
   let link = gateway.directory.appendingPathComponent("link.token")
   #expect(symlink(token.path, link.path) == 0)
-  let linked = try await runMacus(state + ["mcp", "--token-file", link.path])
-  #expect(linked.status == 1)
-  #expect(linked.stderr.contains("is a link"))
+  let missing = gateway.directory.appendingPathComponent("missing.token")
+  for (file, problem) in [(token, "0644"), (link, "is a link"), (missing, "does not exist")] {
+    // It keeps running, so that the agent is told what is wrong, and sends nothing.
+    let agent = try BridgeProcess(state + ["mcp", "--token-file", file.path])
+    defer { agent.close() }
+    try agent.send(call("1", "server/discover"))
+    try agent.send(call("2", "tools/list"))
+    let handle = agent.output.fileHandleForReading
+    let answers = try await SocketIO.run {
+      var data = Data()
+      while data.filter({ $0 == 10 }).count < 2 {
+        let chunk = handle.availableData
+        if chunk.isEmpty { break }
+        data.append(chunk)
+      }
+      return data.split(separator: 10)
+    }
+    #expect(answers.count == 2)
+    for answer in answers {
+      let object = try jsonObject(Data(answer))
+      #expect(errorData(object)?["code"] as? String == "token_invalid")
+      let message = (object["error"] as? [String: Any])?["message"] as? String ?? ""
+      #expect(message.contains(file.path) && message.contains(problem))
+    }
+    #expect(agent.process.isRunning)
+    try agent.input.fileHandleForWriting.close()
+    let errors = try await agent.rest(agent.errors)
+    #expect(errors.contains(file.path) && errors.contains(problem))
+    #expect(await eventually { !agent.process.isRunning })
+    #expect(agent.process.terminationStatus == 0)
+  }
+  #expect(chmod(token.path, 0o600) == 0)
 
   for arguments in [
     ["mcp"], ["mcp", "--token-file"], ["mcp", "--token-file", "relative"],

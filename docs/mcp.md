@@ -67,7 +67,7 @@ macus mcp --token-file "$HOME/agent.token"
 
 The token is in the new file `agent.token`. Macus never shows it again. If you use another state directory, add `--state-dir` and its full path.
 
-- Only you may be able to read the token file. `macus server token issue` makes it that way (mode `0600`). The bridge refuses any other file, and links.
+- Only you may be able to read the token file. `macus server token issue` makes it that way (mode `0600`). The bridge uses no other file, and no links. It then answers every request with `token_invalid` and says what is wrong.
 - To replace the token, remove the file and issue a new token with the same `--output`. Then revoke the old one.
 
 ### With the address
@@ -235,6 +235,7 @@ See [Bearer tokens](server.md#bearer-tokens) for more about tokens.
 
 - **Replies.** A JSON reply is one line. An event stream is one line for each message, written as it arrives. A notification writes nothing. The gateway's early refusals have no `id`, so the bridge adds the request's.
 - **Parallel requests.** Up to 8 requests run at once. Up to 64 more wait in the bridge, and it refuses the next one with `too_many_requests`.
+- **Checking the version.** The bridge always answers `server/discover` within a few seconds, also when Macus is stopped or doesn't answer. Agents may treat a server that gives no answer as one with an earlier MCP version.
 - **Cancelling.** `notifications/cancelled` closes the connection of that request, which is how MCP cancels over HTTP. The gateway then stops the work. The notification itself isn't sent.
 - **Ending.** When the agent closes stdin or ends the process, the running requests are closed.
 - **Privacy.** Stdout holds only MCP messages. Stderr holds only connection problems, never a message or a token. The bridge writes no files.

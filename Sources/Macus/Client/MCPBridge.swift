@@ -493,7 +493,14 @@ enum MCPBridgeCommand {
     do {
       let directory = try MacusCLI.stateDirectory(
         flag: values["--state-dir"], environment: environment)
-      _ = try file.read()
+      // A file that can't be used is no reason to end: the agent then learns only that the server
+      // stopped, and may take it for one with an earlier MCP version. Each request is refused
+      // with `token_invalid` instead, until the file is right.
+      do {
+        _ = try file.read()
+      } catch {
+        streams.writeError("macus mcp: \(terminalSafe(error.message))\n")
+      }
       try await MCPBridge(
         stateDirectory: directory, tokenFile: file,
         diagnose: { streams.writeError("macus mcp: \(terminalSafe($0))\n") }
