@@ -197,8 +197,14 @@ struct MCPClients: Sendable {
 
   /// What the owner runs to connect the agent: its own command for a known one, else the bridge.
   func setupCommand(_ name: String) -> String {
-    let isKnown = ["claude", "codex"].contains(name)
-    return shellCommand((isKnown ? [name, "mcp", "add", "macus", "--"] : []) + bridge(name))
+    let add: [String] =
+      switch name {
+      // Without a scope, Claude Code adds a server only for the current project folder.
+      case "claude": ["claude", "mcp", "add", "--scope", "user", "macus", "--"]
+      case "codex": ["codex", "mcp", "add", "macus", "--"]
+      default: []
+      }
+    return shellCommand(add + bridge(name))
   }
 
   private func command(_ verb: String, _ name: String) -> String {

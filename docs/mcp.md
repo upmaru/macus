@@ -20,11 +20,11 @@ There are two ways to connect. Use the bridge if your agent starts MCP servers a
 
 | Name | It prints |
 | --- | --- |
-| `claude` | `claude mcp add macus -- macus mcp --token-file PATH` |
+| `claude` | `claude mcp add --scope user macus -- macus mcp --token-file PATH` |
 | `codex` | `codex mcp add macus -- macus mcp --token-file PATH` |
 | Any other name | `macus mcp --token-file PATH`, the command to give to your agent |
 
-Macus doesn't change your agent's settings itself. Claude Code adds the server for the project folder you are in. To add it for all your projects, put `--scope user` before the `--`.
+Macus doesn't change your agent's settings itself. Both agents then use Macus in all your projects. To use it only in the project folder you are in, leave out `--scope user` for Claude Code.
 
 You choose what the agent may do each time you add it:
 

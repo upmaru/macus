@@ -89,7 +89,7 @@ private func id(_ token: String) -> String { String(token.split(separator: ".")[
 
   let (status, output, error) = await fixture.cli("add", "claude")
   #expect(status == 0 && error.isEmpty)
-  #expect(output.contains("claude mcp add macus -- \(bridge) \(path)\n"))
+  #expect(output.contains("claude mcp add --scope user macus -- \(bridge) \(path)\n"))
   #expect(output.contains("Access: Look only"))
   #expect(mode(fixture.file("claude")) == 0o600 && mode(fixture.directory) == 0o700)
   #expect(try fixture.names() == [".lock", "claude.token"])
@@ -129,7 +129,7 @@ private func id(_ token: String) -> String { String(token.split(separator: ".")[
   let clients = MCPClients(stateDirectory: standard)
   #expect(
     clients.setupCommand("claude")
-      == "claude mcp add macus -- macus mcp --token-file \(shellQuote(standard.path + "/clients/claude.token"))"
+      == "claude mcp add --scope user macus -- macus mcp --token-file \(shellQuote(standard.path + "/clients/claude.token"))"
   )
 }
 
