@@ -78,7 +78,8 @@ The MCP surface is only `search` and `execute`, so an outside agent has to disco
 
 ### 9. First release
 
-- **In:** `add-server-store`; `add-model-providers`; `add-batch-execute`; `add-first-run-onboarding`; tasks 1.1 (pi only), 1.4, 1.5, 2.1 (plan sheet) and 2.2 here; acceptance 3.2 (direct) and 3.3 (delegated).
+- **In:** `add-server-store`; `add-model-providers`; `add-batch-execute`; the later version of `add-first-run-onboarding` (its decision 11), which still needs its own tasks; tasks 1.1 (pi only), 1.4, 1.5, 2.1 (plan sheet) and 2.2 here; acceptance 3.2 (direct) and 3.3 (delegated).
+- **Before:** the first version of `add-first-run-onboarding`: setup from the app and the owner's own agent connected, without delegation.
 - **After:** Codex and Claude Code provisioning, sign-in requests and slots (tasks 1.2, 1.3, the sign-in and slot parts of 2.1, and acceptance 3.1). The Models page shows no slot section until slots land.
 
 ## Risks

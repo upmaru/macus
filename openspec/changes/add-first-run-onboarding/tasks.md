@@ -1,33 +1,34 @@
 # Tasks
 
-Start after `add-server-store` provides the store and control socket, `add-app-distribution` provides the bundled `macus`, Set Up and the command line tool, `add-model-providers` provides `macus models add`, and `add-agent-provisioning` provides the delegation skill. Unit, CLI and app tests do not establish guest behavior; hardware acceptance uses isolated state directories.
+These tasks are the **first version**: set up Macus from the app and connect the owner's own agent. The later version (design decision 11) has no tasks here.
 
-This change is in the first release (`add-agent-provisioning`, design decision 9).
+The [proposal](proposal.md#prerequisites) lists what is met and missing. Sections 2 and 3 need only the merged server store and can start now. Section 4 also needs `add-app-distribution` 4.2 to 4.5. Unit, CLI and app tests do not establish guest behavior; hardware acceptance uses isolated state directories.
 
-## 1. Rules
+## 1. Rules and decisions
 
-- [ ] 1.1 Update `AGENTS.md` and `openspec/config.yaml` with the app's bundled-`macus` actions in design decision 10. Verification: strict OpenSpec validation passes.
+- [x] 1.1 Update `AGENTS.md` and `openspec/config.yaml` with the rule in design decision 10, limited to the first version. Verification: strict OpenSpec validation passes.
+- [ ] 1.2 **Owner decision:** choose what a connected agent may do (design decision 8). Record the choice there and write the exact scopes into the `mcp-bridge` spec. Verification: strict OpenSpec validation passes and the owner has approved the text.
 
-## 2. Startup
+## 2. Startup, in this repository
 
-- [ ] 2.1 Add `macus start --progress json` and `--progress-file` with the header and result lines. Verification: tests for each stage state, bytes, a failed stage, Control-C, owner-only mode, distinct run IDs and preservation before replacement under the lock.
+- [ ] 2.1 Add `macus start --progress json` and `--progress-file` with the header and result lines. Verification: tests for each stage state, bytes and their rate limit, a failed stage, a failed host check, a Docker failure, Control-C, owner-only mode, distinct run IDs, a held lock, preservation before replacement under the lock, a refused replacement, no secret in the file, and unchanged output without the new options.
 - [ ] 2.2 Add `macus start --plan [--json]`. Verification: tests that it writes nothing and takes no lock, for empty, cached and ready states.
 
-## 3. Bridge and tokens
+## 3. Bridge and tokens, in this repository
 
 - [ ] 3.1 Add `macus mcp` with pinned TLS, per-request token reads, eight requests in flight, event-stream replies and `macus_unavailable`. Verification: tests against a gateway fixture for search, execute, a notification, a restart on a new port, a revoked token and that no body reaches stderr or logs.
-- [ ] 3.2 Add `macus mcp client add|remove|list` and the `delegation` profile, and confirm the printed commands against pinned Claude Code and Codex versions. Verification: CLI tests for modes, no secret in the stored client, revocation of the previous token, exact scopes on initial issuance and rotation for all four combinations of policy drafts and previews, unchanged existing credentials, no skill or toolchain scopes, and a `delegation` token refused `incus_instance_exec` and native routes.
+- [ ] 3.2 **After 1.2.** Add the agent client record with its state graph and `/control` routes to the server store, and `macus mcp client add|remove|list`. Confirm the printed commands against pinned Claude Code and Codex versions. Verification: server tests for the full graph and one event per change, and CLI tests for file modes, no secret in the stored client, revocation of the previous token, the exact scopes on first issuance and rotation, none of the scopes that design decision 8 rules out, and a token refused an operation outside its scopes.
 
-## 4. App
+## 4. App, in `upmaru/opsmaru-desktop`
 
-Exercise the Macus adapter in `upmaru/opsmaru-desktop` with Macus fixtures. Qualify the assembled product separately.
+Built under that repository's own OpenSpec change, with the plan and progress examples recorded by section 2. Record the pinned revision and the packaged result here.
 
-- [ ] 4.1 Add the first-run flow with installation detection and the plan on Welcome. Verification: app tests that nothing is written before Set Up and that another installation skips to Connect.
-- [ ] 4.2 Run setup detached, follow the progress file and resume on launch. Verification: app tests with recorded progress files for running, ready, failed and interrupted runs, and a test that the app never opens the private sockets.
+- [ ] 4.1 Add the first-run flow: Welcome from files alone, then installation detection and the plan after Get Started. Verification: app tests that opening the app runs no helper, that nothing is written before Set Up and that another installation skips to Connect.
+- [ ] 4.2 Run setup detached, follow the progress file and resume on launch, replacing the attached `start` request. Verification: app tests with recorded progress files for running, ready, failed, interrupted and cached runs, a reused process ID, and a test that the app never opens the private sockets.
 - [ ] 4.3 Add the progress view: overall bar, steps with explanations, download and phase detail, failure, Try Again and Copy Diagnostics. Verification: app snapshot tests in light and dark appearance.
-- [ ] 4.4 Add Connect and Ready. Verification: app tests that Continue needs enrollment, a failed check registers nothing, Copy issues a token only once per client, the clipboard never holds a secret and no file outside the state directory is written.
+- [ ] 4.4 **After 1.2 and 3.2.** Add Connect and Ready with the chosen access. Verification: app tests that Continue needs enrollment, Copy issues a token only once per client, the access shown is the access issued, the clipboard never holds a secret and no file outside the state directory is written.
 - [ ] 4.5 With central access disabled, verify local setup and agent pairing require no Opsmaru identity and create no machine registration. Test an unsupported helper version with no mutation.
 
 ## 5. Acceptance
 
-- [ ] 5.1 Record the pinned desktop and runtime revisions. On a Mac with isolated state, install `Macus.app`, click Set Up, quit the app during the download, reopen it, finish setup, connect the app, add a model server on the local network, copy the Claude Code command and run it, install the skill, then run `add-agent-provisioning` acceptance 3.3 from that session. Verify Check and Add passes `--base-url` and the default credential needs no direct command grant. Record the time from Set Up to Ready. Verification: hardware acceptance record.
+- [ ] 5.1 Record the pinned desktop and runtime revisions. On a Mac with isolated state, install `Macus.app`, click Get Started and Set Up, quit the app during the download, reopen it, finish setup, connect the app, copy the Claude Code command and run it. From that session, list the instances, and check that an operation outside the token's scopes is refused. If the owner allowed changes, run one command in a test container. Repeat the connection with Codex. Record the time from Set Up to Ready. Verification: hardware acceptance record.

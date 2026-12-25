@@ -17,6 +17,9 @@ context: |
   application; an optional native macOS client application (add-native-app)
   may exist as a gateway client only, never using Virtualization.framework,
   owning the VM or launchd jobs, or being a dependency of Macus or macus.
+  It may run only the macus inside its own bundle, each run after an explicit
+  owner action listed in add-first-run-onboarding decision 10; it never runs
+  incus or another installation's macus, or opens the private sockets.
   Macus depends on the pure :opsmaru_incus library (upmaru/opsmaru-incus)
   (Hex) for the Incus client, native gateway mechanics and shared Incus
   operation descriptors;

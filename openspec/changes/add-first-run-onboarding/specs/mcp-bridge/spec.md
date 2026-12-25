@@ -32,7 +32,7 @@ The bridge SHALL refuse to start unless the token file is a regular file owned b
 
 ### Requirement: Agent client tokens
 
-`macus mcp client add NAME [--expires-in DURATION] [--json]` SHALL issue a token with principal `agent:NAME`, the `delegation` profile and a default expiry of 90 days, SHALL write the secret owner-only to `STATE/clients/NAME.token` and record the client without the secret in the server store, SHALL revoke the client's previous token after the new file is in place, and SHALL print the command for that agent: for `claude`, `claude mcp add macus -- macus mcp --token-file <path>`; for `codex`, `codex mcp add macus -- macus mcp --token-file <path>`; for other names, the bridge command. `macus mcp client remove NAME` SHALL revoke the token, mark the client removed and delete the token file, and `macus mcp client list` SHALL show names, scopes and expiry.
+`macus mcp client add NAME [--expires-in DURATION] [--json]` SHALL issue a token with principal `agent:NAME` and a default expiry of 90 days, SHALL write the secret owner-only to `STATE/clients/NAME.token` and record the client without the secret in the server store, SHALL revoke the client's previous token after the new file is in place, and SHALL print the command for that agent: for `claude`, `claude mcp add macus -- macus mcp --token-file <path>`; for `codex`, `codex mcp add macus -- macus mcp --token-file <path>`; for other names, the bridge command. `macus mcp client remove NAME` SHALL revoke the token, mark the client removed and delete the token file, and `macus mcp client list` SHALL show names, scopes and expiry.
 
 #### Scenario: Add Codex
 
@@ -44,25 +44,16 @@ The bridge SHALL refuse to start unless the token file is a regular file owned b
 - **WHEN** the owner runs `macus mcp client remove codex`
 - **THEN** Codex's bridge gets `token_invalid` on its next request, the client is `removed` and the token file is gone.
 
-### Requirement: Delegation scope profile
+### Requirement: Limits on agent client scopes
 
-The base `delegation` profile SHALL contain exactly `runtime.read`, `incus.read`, `models.read`, `instance.mounts`, `agents.provision` and `agents.tasks`, and SHALL NOT contain `runtime.write`, `runtime.delete`, `incus.write`, `incus.exec`, `incus.delete` or any `incus.native.*` scope.
+An agent client token SHALL carry only the scopes of the access that the owner approved for onboarding (design decision 8), and Macus SHALL show which access a client has. Whatever that access is, `macus mcp client` and onboarding SHALL NOT issue `runtime.write`, `runtime.delete`, `incus.delete` or any `incus.native.*` scope, on first issuance or rotation. Only `macus server token issue --scope` SHALL issue those. Changing the access offered SHALL NOT alter existing tokens.
 
-At issuance or rotation, Macus SHALL extend the base only with `policy.read` and `policy.propose` when `add-policy-drafts` is enabled and independently with `sites.preview` when previews in `add-network-map` are enabled. Changing either setting SHALL NOT alter existing credentials. No combination SHALL include skill scopes, toolchain scopes or owner decisions.
+#### Scenario: Delete refused
 
-#### Scenario: Preview scope follows issuance
-
-- **WHEN** a client receives a delegation token with previews disabled and the owner later enables previews
-- **THEN** the existing token still lacks `sites.preview` and a newly issued or rotated token includes it
-- **AND** tokens issued after previews are disabled omit that scope, regardless of the policy drafts setting.
-
-#### Scenario: Optional skill scopes stay explicit
-
-- **WHEN** onboarding issues or rotates a `delegation` credential, including on a host supporting upmaru/macus#93
-- **THEN** the token carries neither `skills.read` nor `skills.install`
-- **AND** only explicit owner issuance can add these scopes to a separate credential, subject to ExOS grants, without authorizing source mutations.
-
-#### Scenario: No exec
-
-- **WHEN** an agent with a `delegation` token executes `incus_instance_exec`
+- **WHEN** an agent connected through onboarding executes `incus_instance_delete`
 - **THEN** `execute` answers `not_found` and `search` never listed it.
+
+#### Scenario: Mac folders out of reach
+
+- **WHEN** that agent executes `macus_runtime_config_update` to share a folder of the Mac
+- **THEN** `execute` answers `not_found` and the runtime's configuration is unchanged.

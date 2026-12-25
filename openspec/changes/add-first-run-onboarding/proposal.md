@@ -2,41 +2,67 @@
 
 ## Why
 
-An external MCP client on the Mac can drive governed work in plain containers under owner-authorized grants. Onboarding connects the client with the narrower delegation profile for the optional workflow of handing a task to pi. Connecting a client today takes several terminal steps, starting with `macus start`, which can run for minutes while it downloads and boots the appliance, then a bearer token, an MCP client configured with the token as a header, and the gateway's self-signed certificate trusted by that client. Each step is documented, but together they lose developers before the first delegation. Claude Code and Codex reject the certificate unless the developer adds it as a trusted authority by hand, so a copied URL is not enough.
+A person who opens `Macus.app` on a Mac without Macus has to leave it, open a terminal and run `macus start`, which can take minutes while it downloads and boots the appliance. To connect their own agent they then need a bearer token, an MCP client configured with that token as a header, and the gateway's self-signed certificate trusted by that client. Each step is documented, but together they lose people before anything works. Claude Code and Codex reject the certificate unless it is added as a trusted authority by hand, so a copied URL is not enough.
 
-`add-app-distribution` already lets `Macus.app` run its bundled `macus start` for an explicit owner action and show its progress. This change turns that into a first-run flow that ends with the agent connected.
+This change turns that into a guided first run that ends with the owner's own agent (Claude Code, Codex or another MCP client) connected to Macus.
 
-## What Changes
+## Versions
 
-- Use the Macus build of `upmaru/opsmaru-desktop` for the local first-run flow. Macus owns the helper, progress format and installed acceptance. Connecting the app and pairing an agent work without signing in to Opsmaru or registering the Mac.
+- **First version (this change's tasks).** Set up Macus from the app and connect the owner's own agent. It needs no exOS operation, no delegated agent and no model server.
+- **Later version (design decision 11).** The model server step, `macus models add`, the delegation skill, the `delegation` profile and `add-agent-provisioning` acceptance 3.3. These wait for `add-model-providers`, `add-agent-provisioning` and exOS. Nothing in the first version depends on them, and no task here covers them.
 
-- **First-run onboarding in the app.** When the default state has no installation, the app shows four steps: Welcome, Set up, Connect and Ready. Nothing happens before the owner clicks Set Up.
-- **Setup with a progress bar.** The app runs its bundled `macus start` and shows an overall progress bar with the time left, and every stage with a plain explanation of what it does: its state, how long it took, the download's bytes and speed, and the guest phase during first boot. A failure names the stage, keeps all data and offers Try Again, which resumes at that stage.
+## What Changes in the first version
+
+- **First-run onboarding in the app.** When the default state has never been set up, the app shows four steps: Welcome, Set up, Connect and Ready. It runs nothing and writes nothing until the owner clicks.
+- **Setup with a progress bar.** The app runs its bundled `macus start` and shows an overall bar with the time left, and every stage with a plain explanation, its state, how long it took, the download's bytes and speed, and the guest phase during first boot. A failure names the stage, keeps all data and offers Try Again.
 - **Setup survives the app.** `macus start` gains `--progress json` and `--progress-file PATH`. The app starts it detached with progress written to a file in the state directory, so quitting the app neither stops setup nor loses its progress, and the app picks it up again when reopened. The app still never opens `runtime.sock`.
-- **Connect.** The app's own enrollment (`add-native-app`), the command line tool link (`add-app-distribution`), and an optional model server on the Mac or the owner's network, added through the bundled `macus models add` after a reachability check.
-- **An MCP bridge for agents.** `macus mcp --token-file PATH` is a stdio MCP server that forwards each message to the gateway's `/mcp` with pinned TLS and the bearer token from the file. Agents connect with one command, need no certificate setup, and the token never passes through the clipboard.
-- **Agent client tokens.** `macus mcp client add claude|codex|<name>` issues a token with the `delegation` scope profile, writes it owner-only to `STATE/clients/<name>.token`, revokes the client's previous token, and prints the command for that agent. `macus mcp client remove <name>` revokes it.
-- **Ready.** Tabs for Claude Code, Codex and other MCP clients. Each agent tab shows the command to add Macus and `macus skill install` for the delegation skill. Copy issues the client's token first if it has none. The app never edits another program's configuration.
-- **Rules.** `AGENTS.md` lists the bundled-`macus` actions the app may run for the owner, adding model-server registration and agent client tokens to those in `add-app-distribution`.
+- **A plan before anything happens.** `macus start --plan [--json]` reports the download, the resources, the state directory and the stages without changing anything.
+- **Connect.** The app's own enrollment (`add-native-app`) and the command line tool link (`add-app-distribution`).
+- **An MCP bridge for agents.** `macus mcp --token-file PATH` is a stdio MCP server that forwards each message to the gateway's `/mcp` with pinned TLS and the bearer token from the file. Agents connect with one command and need no certificate setup, and the token never passes through the clipboard.
+- **Agent client tokens.** `macus mcp client add claude|codex|<name>` issues a token, writes it owner-only to `STATE/clients/<name>.token`, revokes the client's previous token, and prints the command for that agent. `macus mcp client remove <name>` revokes it. **Which scopes the token carries is the owner's decision** (design decision 8), and the tasks that need it wait for it.
+- **Ready.** Tabs for Claude Code, Codex and other MCP clients, each with the command to add Macus and a first request to try. The app never edits another program's configuration.
+- **Rules.** `AGENTS.md` and `openspec/config.yaml` allow the app to run its own bundled `macus`, each time after an explicit owner action, for the first version's actions only.
+
+## Where it is built
+
+| Part | Repository |
+| --- | --- |
+| `macus start --plan`, `--progress json`, `--progress-file`, recorded plan and progress examples | `upmaru/macus` |
+| `macus mcp`, `macus mcp client`, the agent client record in the server store | `upmaru/macus` |
+| Rules, the assembled app and hardware acceptance | `upmaru/macus` |
+| Welcome, Set up, Connect and Ready, and the adapter that runs the bundled `macus` | `upmaru/opsmaru-desktop`, under its own OpenSpec change |
+
+## Prerequisites
+
+Checked against the source on 2026-12-26, with Macus at `31c535a` and the desktop revision it pins, `298f0f6`.
+
+| Prerequisite | State | What is missing for the first version |
+| --- | --- | --- |
+| `add-server-store`: store, bearer tokens, control socket | Met (tasks 1 to 4 and 5.2) | The **agent client** record. The change describes its state graph, but there is no table, schema or `/control` route for it. Task 3.2 here adds them. |
+| `add-server-store` 5.1: collecting setup history | Open, not blocking | The server still reads an older provisional line format and skips the new lines. Until 5.1 is done, earlier runs stay in `STATE/setup/pending/`. |
+| `add-app-distribution` 2 and 3: bundle layout, `--without-client`, `services inspect` and `remove`, `--client-fingerprint` | Met | Nothing. |
+| `add-app-distribution` 4.2: location check | Built and shown in opsmaru-desktop | Checks of every refused location in the packaged app. |
+| `add-app-distribution` 4.3: installation detection | Built and shown in opsmaru-desktop, on a click | Checks of every result in the packaged app. |
+| `add-app-distribution` 4.4: Set Up | Not built | opsmaru-desktop has a typed `start` request that no screen offers. It runs `start` as a child that is cancelled with its window, with plain progress. The detached run in decision 3 replaces it. |
+| `add-app-distribution` 4.5: command line tool | Not built | All of it. Without it, the commands on Ready name the bundled executable's full path. |
+| `add-native-app` 4.4 and 4.5: the app's identity and enrollment | Built in opsmaru-desktop, pinned in Macus, and checked on isolated hardware | Recording that evidence in `add-native-app`, whose boxes are still open. |
+
+`add-model-providers` and `add-agent-provisioning` are **not** prerequisites of the first version. Signing, notarization and the DMG (`add-app-distribution` 1.3 and 6) are needed to give the app to other people, not to build or test this flow.
 
 ## Capabilities
 
 ### New Capabilities
 
-- `app-onboarding`: the first-run flow, setup progress and recovery, Connect and Ready.
-- `mcp-bridge`: the stdio bridge, agent client tokens and the `delegation` scope profile.
+- `app-onboarding`: the first-run flow, setup progress and recovery, Connect, Ready and the app's use of its bundled `macus`.
+- `mcp-bridge`: the stdio bridge, agent client tokens and the limits on their scopes.
 
 ### Modified Capabilities
 
-- `startup-bootstrap`: machine-readable progress events, optionally written to a file.
-
-## First release
-
-This change is part of the first release (`add-agent-provisioning`, design decision 9).
+- `startup-bootstrap`: the start plan and machine-readable progress events, optionally written to a file.
 
 ## Impact
 
-- **Prerequisites:** `add-app-distribution` (bundled `macus`, Set Up, the command line tool), `add-native-app` (enrollment, the app's boundary), `add-model-providers` (`macus models add`) and `add-agent-provisioning` (the delegation skill).
-- **CLI:** `macus start --progress json --progress-file`, `macus start --plan`, `macus mcp`, `macus mcp client add|remove|list`.
-- **App:** the onboarding screens. No new access to private sockets, Virtualization.framework or other programs' files.
+- **CLI:** `macus start --plan`, `macus start --progress json --progress-file`, `macus mcp`, `macus mcp client add|remove|list`. `macus start` without the new options is unchanged.
+- **Server:** the agent client record and its `/control` routes.
+- **App:** the onboarding screens. No new access to private sockets, Virtualization.framework or other programs' files. Connecting the app and pairing an agent need no Opsmaru sign-in and no registration of the Mac.
 - **Rules:** `AGENTS.md` and `openspec/config.yaml`.
