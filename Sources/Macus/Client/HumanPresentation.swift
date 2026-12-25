@@ -215,6 +215,26 @@ struct HumanPresentation {
     field("Default remote", result.isDefault ? "Selected" : "Existing selection preserved")
     next([shellCommand([result.onPath ? "incus" : result.executable, "list", result.remote + ":"])])
   }
+  func plan(_ plan: StartupPlan) {
+    heading("macus start would")
+    field("State directory", plan.stateDirectory)
+    field(
+      "Appliance",
+      plan.runtime == .existing
+        ? "Keep the existing runtime"
+        : plan.cached
+          ? "Use the downloaded \(plan.applianceID ?? "appliance")"
+          : "Download \(plan.applianceID ?? "appliance"), \(humanBytes(plan.downloadBytes))")
+    field("CPUs", String(plan.cpuCount))
+    field("Memory", "\(plan.memoryMib) MiB")
+    field("Data disk", "\(plan.dataDiskGib) GiB")
+    heading("\nStages")
+    for stage in plan.stages {
+      text("  \(stage.skip ? stage.stage.skippedLabel : stage.stage.label)\n")
+    }
+    text("\nNothing was changed.\n")
+  }
+
   func startup(_ result: StartupResult) {
     heading(result.ready ? "Macus is ready" : "Macus needs attention")
     heading("\nRuntime")

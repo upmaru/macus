@@ -25,12 +25,14 @@ struct ApplianceAcquisition {
   func materialize(
     entry: ApplianceCatalogEntry, directory: URL, budget: StartupBudget,
     now: @escaping @Sendable () -> ContinuousClock.Instant,
+    onDownload: () -> Void = {},
     onVerifying: @escaping @Sendable () -> Void = {},
     onBytes: @escaping @Sendable (Int64, Int64?) -> Void
   ) async throws -> URL {
     let cache = directory.appendingPathComponent("appliance-cache", isDirectory: true)
       .appendingPathComponent(entry.id, isDirectory: true)
     if try cacheIsValid(cache, entry: entry) { return cache }
+    onDownload()
     if FileManager.default.fileExists(atPath: cache.path) {
       let rejected = directory.appendingPathComponent(
         "appliance-cache-rejected-\(UUID().uuidString)")

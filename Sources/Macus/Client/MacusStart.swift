@@ -59,7 +59,7 @@ func startupDependencies(
 func runStart(
   directory: URL, remote: String, setDefault: Bool, incusOverride: String?,
   withoutClient: Bool, docker: Bool = false, dockerOptions: DockerOptions = DockerOptions(),
-  progress: ProgressSelection,
+  progress: ProgressSelection, progressFile: URL? = nil,
   timeout: Int, json: Bool, environment: [String: String], transport: any LocalHTTPTransport,
   gateway: any GatewayTransport = HTTPSGatewayClient(), runner: any LocalCommandRunner,
   streams: MacusStreams, overrides: StartupOverrides
@@ -78,12 +78,42 @@ func runStart(
   let terminal = MacusTerminal(
     descriptor: STDERR_FILENO, isTTY: rendering == .animated,
     environment: progressEnvironment, width: overrides.terminalWidth, write: streams.writeError)
-  let sink = TerminalProgressSink(
+  let display = TerminalProgressSink(
     rendering: rendering, environment: progressEnvironment,
     stderrIsTTY: overrides.stderrIsTTY ?? streams.stderrIsTTY,
     width: { terminal.size()?.columns }, write: streams.writeError)
-  sink.startRefreshing()
-  defer { sink.cleanup() }
+  display.startRefreshing()
+  defer { display.cleanup() }
+  let writeError = streams.writeError
+  let diagnose: @Sendable (String) -> Void = { text in
+    for line in text.split(separator: "\n") {
+      let line = terminalSafe(String(line))
+      writeError(progressFile == nil ? ProgressRecord.line(["diagnostic": line]) : "  \(line)\n")
+    }
+  }
+  // With a progress file the lock is held from before its header until after its result, so the
+  // host check, Docker setup and every failure of either reach the file.
+  var held: BootstrapLock?
+  defer { held?.release() }
+  var record: ProgressFile?
+  if let progressFile {
+    try BootstrapStore.validateState(directory)
+    let paths = RuntimePaths(directory: directory)
+    try paths.prepare()
+    held = try BootstrapLock(directory: paths.directory)
+    record = try ProgressFile(
+      progressFile, paths: paths, build: overrides.build ?? .current, warn: diagnose)
+  }
+  let events =
+    progress == .json
+    ? JSONProgressSink(
+      now: overrides.now ?? { .now },
+      write: { [record] line in
+        if let record { record.append(line) } else { writeError(line) }
+      },
+      diagnose: diagnose)
+    : nil
+  let sink: any StartupProgressSink = events ?? display
   let dependencies = startupDependencies(
     environment: environment, transport: transport, gateway: gateway, runner: runner,
     overrides: overrides, launchctl: fixtureLaunchctl,
@@ -92,8 +122,9 @@ func runStart(
     stateDirectory: directory, remote: remote, setDefault: setDefault, incusOverride: incusOverride,
     timeout: timeout, environment: environment, withoutClient: withoutClient)
   let budget = StartupBudget(seconds: timeout, now: dependencies.now())
-  let task = Task {
-    var result = try await StartupCoordinator(dependencies: dependencies).run(request)
+  let task = Task { [held] in
+    var result = try await StartupCoordinator(dependencies: dependencies).run(
+      request, holding: held)
     // A saved Docker preference can also run Homebrew during local client setup.
     if withoutClient { return result }
     do {
@@ -115,10 +146,9 @@ func runStart(
           "Docker setup was interrupted. The runtime and Incus remote \(remote) remain ready.")
     } catch {
       let failure = error as? RuntimeError ?? RuntimeError(.io, error.localizedDescription)
-      throw RuntimeError(
-        failure.code,
-        "Docker setup failed. \(failure.message) The runtime and Incus remote \(remote) remain ready."
-      )
+      throw failure.reworded {
+        "Docker setup failed. \($0) The runtime and Incus remote \(remote) remain ready."
+      }
     }
     return result
   }
@@ -132,16 +162,47 @@ func runStart(
       task.cancel()
     }
   } catch {
-    await sink.finish()
+    await display.finish()
+    events?.finish()
+    record?.finish(error)
     throw error
   }
-  await sink.finish(ready: result.ready, connected: result.connected)
+  await display.finish(ready: result.ready, connected: result.connected)
+  events?.finish()
+  record?.finish(nil)
   if json {
     streams.writeOutput(try jsonText(resultObject(result)))
   } else {
     let presentation = HumanPresentation(streams: streams, environment: environment)
     presentation.startup(result)
     if let docker = result.docker { presentation.docker(docker) }
+  }
+}
+
+/// `macus start --plan`: what start would do, without doing any of it.
+func planStart(
+  directory: URL, incusOverride: String?, withoutClient: Bool, json: Bool,
+  environment: [String: String], runner: any LocalCommandRunner, streams: MacusStreams,
+  overrides: StartupOverrides
+) async throws {
+  let draft = try DraftQualification.load(environment: environment, state: directory)
+  try await StartupPreflight.host(
+    stateDirectory: directory,
+    capabilities: overrides.capabilities ?? { await MainActor.run { CapabilityDetector.detect() } },
+    hasEntitlement: overrides.hasEntitlement ?? { currentProcessHasVirtualizationEntitlement() })
+  if !withoutClient {
+    _ = try StartupPreflight.client(
+      IncusClientService(
+        runner: overrides.runner ?? runner, streams: streams, environment: environment),
+      override: incusOverride)
+  }
+  let plan = try StartupPlan.make(
+    stateDirectory: directory, catalog: overrides.catalog ?? draft?.catalog ?? .current,
+    withoutClient: withoutClient)
+  if json {
+    streams.writeOutput(try jsonText(plan.object))
+  } else {
+    HumanPresentation(streams: streams, environment: environment).plan(plan)
   }
 }
 
