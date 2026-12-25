@@ -86,6 +86,33 @@ defmodule Macus.Runtime.EventsTest do
     assert {:error, _, []} = read(stream, 1)
   end
 
+  # Hands the client a response header one byte per socket message, ignoring what the fixture
+  # sends, and counts reductions: neither the kernel's grouping of bytes nor load matters.
+  test "the work of reading a slow response header grows with its size", context do
+    fixture(context)
+
+    work = fn size ->
+      {:ok, stream} = Client.open_events(context.client)
+      socket = Mint.HTTP.get_socket(stream.conn)
+      head = "HTTP/1.1 200 OK\r\nx-long: " <> :binary.copy("x", size)
+      {:reductions, before} = Process.info(self(), :reductions)
+
+      stream =
+        for <<byte::binary-size(1) <- head>>, reduce: stream do
+          stream ->
+            {:ok, stream, []} = Client.event_message(stream, {:tcp, socket, byte})
+            stream
+        end
+
+      {:reductions, later} = Process.info(self(), :reductions)
+      Client.close_events(stream)
+      later - before
+    end
+
+    {small, large} = {work.(2_000), work.(16_000)}
+    assert large < small * 12
+  end
+
   test "a refused reader and a missing socket are unavailable", context do
     assert {:error, %Error{code: :unavailable, outcome: :not_dispatched}} =
              Client.open_events(context.client)

@@ -677,6 +677,16 @@ defmodule Macus.GatewayTest do
       refute response =~ "Gateway identity is unavailable"
     end
 
+    # The endpoint decodes a query only once Cowboy has read the whole request line, so this
+    # limit (8,000 bytes and the read that crosses it) bounds that work for every client.
+    test "an unfinished request line over the limit is refused", context do
+      gateway = serve!(context)
+      {:ok, socket} = tls(gateway.config.port, gateway.certificate.der)
+
+      :ok = :ssl.send(socket, "GET /no-such-route?a=" <> String.duplicate("a", 8_000))
+      assert read(socket, "") =~ ~r/\AHTTP\/1.1 414/
+    end
+
     test "the gateway never routes /control", context do
       gateway = serve!(context)
 
