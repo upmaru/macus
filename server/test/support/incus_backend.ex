@@ -17,6 +17,8 @@ defmodule Macus.TestSupport.IncusBackend do
   to write an event, or `:close` to close it. `:exec_output_delay` delays
   the successful exec fixture's output frames. `:exec_outputs` overrides
   individual `{operation, channel}` fixtures with `{delay_ms, frames}`.
+  `:sftp` is the `{protocol_module, state}` that takes over the connection of
+  an SFTP upgrade.
   Returns `%{ref, connections}`;
   `open_connections/1` counts backend connections still open. Outside a test
   process (the standalone fixture of task 10.2), pass `on_exit: false`; the
@@ -35,6 +37,7 @@ defmodule Macus.TestSupport.IncusBackend do
       events: Keyword.get(opts, :events, :initial),
       exec_output_delay: Keyword.get(opts, :exec_output_delay, 0),
       exec_outputs: Keyword.get(opts, :exec_outputs, %{}),
+      sftp: Keyword.get(opts, :sftp),
       channels: :ets.new(__MODULE__, [:set, :public])
     }
 
@@ -151,7 +154,20 @@ defmodule Macus.TestSupport.IncusBackend do
     def init(req, state) do
       send(state.observer, {:incus, req.method, req.path, req.qs, req.headers})
 
-      if :cowboy_req.header("upgrade", req, "") |> String.downcase() == "websocket" do
+      upgrade = :cowboy_req.header("upgrade", req, "") |> String.downcase()
+
+      if upgrade == "sftp" and state.sftp != nil do
+        {module, sftp} = state.sftp
+        headers = %{"connection" => "Upgrade", "upgrade" => "sftp"}
+        :cowboy_req.cast({:switch_protocol, headers, module, sftp}, req)
+        {:ok, req, state}
+      else
+        accept(upgrade, req, state)
+      end
+    end
+
+    defp accept(upgrade, req, state) do
+      if upgrade == "websocket" do
         secret = :cowboy_req.parse_qs(req) |> List.keyfind("secret", 0)
 
         state =

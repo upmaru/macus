@@ -5,7 +5,16 @@ defmodule Macus.Docker.GatewayDockerTest do
   alias Macus.{Build, Configuration, Gateway}
   alias Macus.Docker.{Readiness, State}
   alias Macus.Proxy.Trust
-  alias Macus.TestSupport.{AuthFixtures, ComposeGuest, FakeEngine, IncusBackend, TLSIdentity}
+
+  alias Macus.TestSupport.{
+    AuthFixtures,
+    ComposeGuest,
+    FakeEngine,
+    IncusBackend,
+    NativeGuest,
+    TLSIdentity
+  }
+
   alias Opsmaru.Containers.Context, as: DockerContext
   alias Opsmaru.Containers.Docker.Admission
   alias Opsmaru.Containers.Native.Incus, as: NativeBackend
@@ -51,7 +60,10 @@ defmodule Macus.Docker.GatewayDockerTest do
         }
       end
 
+    native = if test[:native], do: guest_state(&NativeGuest.state/0)
+
     IncusBackend.start!(socket, self(),
+      sftp: native && {NativeGuest, native},
       exec_output_delay: test[:exec_output_delay] || 0,
       exec_outputs:
         if(handoff_delay, do: ComposeGuest.handoff_exec_outputs(handoff_delay), else: %{}),
@@ -62,6 +74,7 @@ defmodule Macus.Docker.GatewayDockerTest do
         ),
       script: fn request ->
         (compose && ComposeGuest.request(compose.guest, request)) ||
+          (native && NativeGuest.request(native, request)) ||
           forwarding_guest(test[:forwarding_owner], request) ||
           guest(guest, test[:native_project], request)
       end
@@ -109,7 +122,8 @@ defmodule Macus.Docker.GatewayDockerTest do
       server: server,
       share: share,
       guest: guest,
-      compose: compose
+      compose: compose,
+      native: native
     }
   end
 
@@ -457,6 +471,53 @@ defmodule Macus.Docker.GatewayDockerTest do
     {socket, channels}
   end
 
+  # Serves native containers on an Incus connection whose streams live for
+  # 500 ms, and lets the open phase of a raw stream take a second at most.
+  defp native!(context) do
+    {:ok, %{target: target} = snapshot} = Readiness.check()
+    client = Incus.project(target.client, NativeGuest.project())
+    client = %{client | connection: %{client.connection | stream_timeout: 500}}
+    {:ok, native} = Target.new(client, %{"aarch64" => ComposeGuest.shim!(context.root)})
+    target = %{target | native: native}
+    expires_at = System.monotonic_time(:millisecond) + 60_000
+    capabilities = %{snapshot.capabilities | target: target, expires_at: expires_at}
+
+    :ok = Readiness.put(Readiness, %{snapshot | target: target, capabilities: capabilities})
+
+    handler = Gateway.handler(:teals)
+    {module, options} = handler.fallback
+    handler = %{handler | fallback: {module, %{options | docker: __MODULE__.ShortOpen}}}
+    dispatch = :cowboy_router.compile([{:_, [{:_, Incus.Gateway.CowboyHandler, handler}]}])
+    options = :ranch.get_protocol_options(Macus.Gateway.Listener)
+
+    :ok =
+      :ranch.set_protocol_options(
+        Macus.Gateway.Listener,
+        put_in(options, [:env, :dispatch], dispatch)
+      )
+  end
+
+  # Creates an exec in the native container and attaches to it. Returns the
+  # client's socket and the exec's channels by secret.
+  defp attach_native!(served) do
+    assert {201, %{"Id" => exec}} =
+             request(served, "POST", "/v1.57/containers/#{NativeGuest.id()}/exec",
+               body: %{"Cmd" => ["cat"], "AttachStdout" => true, "AttachStderr" => true}
+             )
+
+    {socket, head, ""} = upgrade(served, "/v1.57/exec/#{exec}/start", "tcp")
+    assert head =~ ~r/\AHTTP\/1.1 101/
+    operation = NativeGuest.operation()
+
+    channels =
+      for secret <- ~w(s0 s1 s2 sc), into: %{} do
+        assert_receive {:incus_channel_pid, ^operation, ^secret, pid}, 5_000
+        {secret, pid}
+      end
+
+    {socket, channels}
+  end
+
   # The secrets of the monitored channels that have not closed by `deadline`,
   # one deadline for all of them.
   defp left_open(monitors, _deadline) when monitors == %{}, do: []
@@ -528,6 +589,31 @@ defmodule Macus.Docker.GatewayDockerTest do
         Process.sleep(50)
         await_docker_records(context, count, deadline)
     end
+  end
+
+  # Reads a flowing response until `last` arrives or the stream ends.
+  defp followed(socket, acc, last) do
+    if String.contains?(acc, last) do
+      acc
+    else
+      case :ssl.recv(socket, 0, 3_000) do
+        {:ok, data} -> followed(socket, acc <> data, last)
+        {:error, reason} -> flunk("ended (#{inspect(reason)}) after: #{inspect(acc)}")
+      end
+    end
+  end
+
+  defmodule ShortOpen do
+    @moduledoc false
+    # The library's raw handler with a second, not 31, to open a stream.
+    alias Opsmaru.Containers.Docker.CowboyHandler
+
+    def init(req, opts),
+      do: CowboyHandler.init(req, Map.merge(opts, %{admission_timeout: 500, dial_timeout: 500}))
+
+    defdelegate upgrade(req, env, handler, state), to: CowboyHandler
+    defdelegate upgrade(req, env, handler, state, opts), to: CowboyHandler
+    defdelegate terminate(reason, req, state), to: CowboyHandler
   end
 
   @doc false
@@ -636,6 +722,73 @@ defmodule Macus.Docker.GatewayDockerTest do
           assert open == [], "#{leave}: channels left open: #{Enum.join(open, ", ")}"
         end
       end
+    end
+
+    # The library ended both of these early up to 0.5.3: an attached command
+    # with the open phase, and every native stream with the Incus connection.
+    @tag :capture_log
+    @tag native: true
+    test "a native container's attached command outlives the open limit and the Incus connection's",
+         context do
+      served = serve!(context)
+      native!(context)
+      {socket, %{"s1" => output, "s2" => errors}} = attach_native!(served)
+
+      for n <- 1..20 do
+        Process.sleep(100)
+        send(output, {:frame, {:binary, "line #{n}\n"}})
+      end
+
+      received = followed(socket, "", "line 20")
+      assert Regex.scan(~r/line \d+/, received) == for(n <- 1..20, do: ["line #{n}"])
+
+      # The stream ends with the command, not before.
+      assert {:error, :timeout} = :ssl.recv(socket, 0, 200)
+      send(output, :eof)
+      send(errors, :eof)
+    end
+
+    @tag :capture_log
+    @tag native: true
+    test "revoking the certificate ends a native container's attached command within 5 s",
+         context do
+      served = serve!(context)
+      native!(context)
+      {_socket, channels} = attach_native!(served)
+      # Past every limit that used to end it.
+      Process.sleep(1_500)
+      assert Enum.all?(Map.values(channels), &Process.alive?/1)
+      monitors = Map.new(channels, fn {secret, pid} -> {Process.monitor(pid), secret} end)
+      trust!(context.state, "docker", [])
+      assert left_open(monitors, System.monotonic_time(:millisecond) + 5_000) == []
+    end
+
+    @tag :capture_log
+    @tag native: true
+    test "a native container's followed log outlives the Incus connection's stream lifetime",
+         context do
+      served = serve!(context)
+      native!(context)
+      socket = connect(served, served.docker)
+
+      :ok =
+        :ssl.send(
+          socket,
+          "GET /v1.57/containers/#{NativeGuest.id()}/logs?follow=1&stdout=1 HTTP/1.1\r\n" <>
+            "host: 127.0.0.1\r\n\r\n"
+        )
+
+      {head, received} = read_head(socket, "")
+      assert head =~ ~r/\AHTTP\/1.1 200/
+
+      for n <- 1..15 do
+        Process.sleep(100)
+        NativeGuest.log(context.native, "line #{n}")
+      end
+
+      assert followed(socket, received, "line 15") =~ "line 15"
+      refute_received {:engine, _, "/v1.57/containers/" <> _, _}
+      :ssl.close(socket)
     end
 
     @tag :capture_log

@@ -248,6 +248,15 @@ The transport between the gateway and the nested Docker engine MUST NOT end an o
 - **WHEN** a client's certificate is revoked while the engine is sending to it
 - **THEN** the stream and its channels to the engine close
 
+### Requirement: Native container stream lifetime
+
+An attached command and a followed log of a native container SHALL have the limit that the same request has on the nested engine. Neither the time allowed for opening the stream nor the default lifetime of the Incus connection MUST end it earlier. Revoking the certificate SHALL close its channels.
+
+#### Scenario: Attached command in a native container
+
+- **WHEN** an attached command in a native container keeps writing for more than 60 seconds
+- **THEN** its stream stays open until the command ends or the stream reaches its own limit
+
 ### Requirement: Docker failure isolation
 
 The Docker dispatch, engine lifecycle and readiness SHALL run under their own supervision. Their failures, a missing catalog entry, or invalid Docker state SHALL produce only Docker-shaped failures, and MUST NOT make the gateway's Incus, runtime or MCP routes unavailable.

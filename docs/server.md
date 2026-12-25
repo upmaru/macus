@@ -370,9 +370,8 @@ Revoking a certificate ends its streams within 5 seconds. A client that leaves
 a quiet attached command is noticed when the command next writes, or at the
 limit.
 
-Containers in `macus-containers` do not go through the engine, so the 24 hour
-limit does not cover them. Their followed logs still end 60 seconds after they
-start.
+Containers in `macus-containers` do not go through the engine, but the same
+limits apply to them.
 
 Docker requests are recorded in the gateway access log as `"protocol":
 "docker"`, with the route template as `operation`, including requests
