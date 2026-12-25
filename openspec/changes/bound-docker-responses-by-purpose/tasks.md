@@ -4,12 +4,14 @@
 
 ## 1. Channel lifetime, with the current library
 
-Implemented separately in [upmaru/macus#124](https://github.com/upmaru/macus/pull/124). Tick these when it merges.
+Implemented separately in [upmaru/macus#124](https://github.com/upmaru/macus/pull/124), which has merged.
 
-- [ ] 1.1 Give the bridge channels 24 hours in `Macus.Docker.Dialer` (design decision 1), and keep the default for probes. Verify in `gateway_docker_test.exs`, with the packaged bridge and a lowered connection limit, that a flowing followed log and a flowing upgraded stream both outlive the connection's limit, and that both stop at it without the change.
-- [ ] 1.2 Correct `docs/server.md`: until section 2 lands, ordinary requests end 5 minutes after they start even while sending, upgraded engine streams end after 24 hours, and followed logs of native containers end after 60 seconds.
+- [x] 1.1 Give the bridge channels 24 hours in `Macus.Docker.Dialer` (design decision 1), and keep the default for probes. Verify in `gateway_docker_test.exs`, with the packaged bridge and a lowered connection limit, that a flowing followed log and a flowing upgraded stream both outlive the connection's limit, and that both stop at it without the change.
+- [x] 1.2 Correct `docs/server.md`: until section 2 lands, ordinary requests end 5 minutes after they start even while sending, upgraded engine streams end after 24 hours, and followed logs of native containers end after 60 seconds.
 
 ## 2. Limits by purpose, after the library release
+
+The release is `opsmaru_containers` 0.5.4. [upmaru/macus#130](https://github.com/upmaru/macus/pull/130) moves the pin separately and sets none of the limits below. It also covers followed logs of native containers past the connection's limit (part of 2.4).
 
 - [ ] 2.1 Pin the `opsmaru_containers` release that contains `bound-responses-by-purpose`, and replace the dialer's copied connection with the bridge's `:stream_timeout`.
 - [ ] 2.2 Set `:follow_timeout` to 24 hours and `:transfer_timeout` to 1 hour, and pass `Docker.Plug.response_timeout/2` to `DockerIdle.cover/2` (design decisions 2 and 5).

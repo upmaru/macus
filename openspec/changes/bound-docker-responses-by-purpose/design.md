@@ -26,7 +26,7 @@ The value is not set in `Engine.connection/1`. That client also serves readiness
 | Requests | Limit | Reason |
 | --- | --- | --- |
 | Followed logs, events, streaming stats, wait | 24 hours | They have no end of their own. The limit matches upgraded streams. |
-| Image pull, push, load and save, classic build, container export and archive | 1 hour | They end with their data. The limit matches native transfers through the gateway. |
+| Image pull, push, load and save, classic build, container export and archive | 1 hour | They end with their data, so they need less than a follow. An hour is a choice, not a match with native transfers, which get 24 hours in [upmaru/macus#127](https://github.com/upmaru/macus/pull/127). |
 | Everything else | 5 minutes | Unchanged. |
 
 The library classifies the request, so Macus keeps no route list. A single longer limit was rejected: it would also lengthen creates, and the library caps it at 1 hour.
