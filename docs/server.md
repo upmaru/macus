@@ -335,9 +335,11 @@ downloads, uploads and event streams that keep moving. Each one holds a slot
 until it ends.
 
 If a client vanishes without closing its connection, for example because it
-lost its network, the gateway doesn't notice while Incus keeps pinging. A shell
-left that way holds its two slots until the 24 hours are over. Removing the
-client's certificate closes it within 5 seconds.
+lost its network, its shell keeps two slots until macOS notices. TCP keepalive
+should end it after a little over two hours: macOS first waits two hours, then
+sends 6 probes 30 seconds apart. That time is calculated, not tested. To end it
+sooner, remove the client's certificate, which closes its connections within 5
+seconds.
 
 ## Docker Engine API
 

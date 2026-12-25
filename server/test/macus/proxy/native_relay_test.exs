@@ -584,6 +584,26 @@ defmodule Macus.Proxy.NativeRelayTest do
         assert {_, :closed} = until_closed(control, idle + 2_000)
         wait_for_count(context.baseline)
       end
+
+      # What keepalive leads to for a client that vanished: the connection
+      # fails without a TLS close. Here the client resets it; an unanswered
+      # probe can't be shown on loopback.
+      @tag transport: transport
+      test "a shell whose client connection fails returns its slot despite pings (#{transport})",
+           context do
+        IncusBackend.start!(context.sock, self(), channel_pings: 100)
+        terminal = ws!(context, "/1.0/operations/shell/websocket?secret=c0")
+        assert_receive {:incus_pong, "c0"}, 2_000
+        assert Admission.count(@admission) == context.baseline + 1
+
+        {:ok, address} = :ssl.sockname(terminal.conn.socket)
+        [tcp] = Enum.filter(Port.list(), &(:inet.sockname(&1) == {:ok, address}))
+        :ok = :inet.setopts(tcp, linger: {true, 0})
+        Port.close(tcp)
+
+        assert_receive {:incus_channel_closed, "shell", "c0"}, 2_000
+        wait_for_count(context.baseline)
+      end
     end
   end
 
