@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 import Security
 import Testing
@@ -6,9 +7,24 @@ import Testing
 
 struct DockerContextTests {
   @Test func enrollmentPresentsGeneratedClientCertificateWithoutBearer() async throws {
+    try await expectEnrollment(with: P384.Signing.PrivateKey())
+  }
+
+  /// One P-384 key in 256 starts with a zero byte. macOS's openssl writes such a key one byte
+  /// short, which SecPKCS12Import accepts while returning no identity.
+  @Test func enrollmentPresentsCertificateForKeyWithLeadingZeroByte() async throws {
+    let scalar = Data([0]) + Data(repeating: 0x5a, count: 47)
+    try await expectEnrollment(with: P384.Signing.PrivateKey(rawRepresentation: scalar))
+  }
+
+  private func expectEnrollment(with key: P384.Signing.PrivateKey) async throws {
     let stage = try DockerCredentialStage()
     defer { stage.cleanup() }
-    let credential = try await stage.generate(runner: ProcessCommandRunner()) { 5 }
+    let credential = try await stage.generate(key: key, runner: ProcessCommandRunner()) { 5 }
+    let savedKey = try #require(try GatewayEndpoint.readPrivate(stage.key))
+    #expect(
+      try P384.Signing.PrivateKey(pemRepresentation: String(decoding: savedKey, as: UTF8.self))
+        .rawRepresentation == key.rawRepresentation)
     let gateway = try ScriptedGateway(clientFingerprint: credential.fingerprint) { _, _, _ in
       mustJSON(200, [:])
     }
@@ -25,22 +41,31 @@ struct DockerContextTests {
     #expect(try jsonObject(request.body)["trust_token"] as? String == "fixture-bound-token")
   }
 
-  @Test func certificateGenerationChecksTimeAgainBeforeExport() async throws {
+  @Test func certificateGenerationChecksTimeBeforeSigning() async throws {
     let stage = try DockerCredentialStage()
     defer { stage.cleanup() }
-    var calls = 0
     do {
       _ = try await stage.generate(runner: ProcessCommandRunner()) {
-        calls += 1
-        guard calls == 1 else { throw RuntimeError(.timeout, "Fixture deadline") }
-        return 5
+        throw RuntimeError(.timeout, "Fixture deadline")
       }
-      Issue.record("Expected expired deadline before exporting the identity")
+      Issue.record("Expected expired deadline before signing the certificate")
     } catch let error as RuntimeError {
       #expect(error.code == .timeout)
     }
-    #expect(calls == 2)
-    #expect(try GatewayEndpoint.readPrivate(stage.certificate) != nil)
+    #expect(try GatewayEndpoint.readPrivate(stage.certificate) == nil)
+  }
+
+  @Test func certificateGenerationReportsTheSigningStatus() async throws {
+    let stage = try DockerCredentialStage()
+    defer { stage.cleanup() }
+    do {
+      _ = try await stage.generate(runner: FailingSigner()) { 5 }
+      Issue.record("Expected a signing failure")
+    } catch let error as RuntimeError {
+      #expect(error.code == .io)
+      #expect(error.message.hasSuffix("openssl exited with status 7"))
+      #expect(!error.message.contains("private detail"))
+    }
   }
 
   @Test func cliSetsUpDockerThenReportsStatusAndDoctor() async throws {
@@ -556,5 +581,13 @@ private actor FixtureDockerEnrollment: DockerEnrollmentTransport {
       payload,
       to: directory.appendingPathComponent("server/trusted-docker-certificates.json"))
     enrollments += 1
+  }
+}
+
+private struct FailingSigner: LocalCommandRunner {
+  func run(
+    executable: String, arguments: [String], environment: [String: String], timeout: Int
+  ) async throws -> LocalCommandResult {
+    LocalCommandResult(status: 7, stdout: Data(), stderr: Data("private detail".utf8))
   }
 }
