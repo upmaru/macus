@@ -11,13 +11,15 @@ Implemented separately in [upmaru/macus#124](https://github.com/upmaru/macus/pul
 
 ## 2. Limits by purpose, after the library release
 
-The release is `opsmaru_containers` 0.5.4. [upmaru/macus#130](https://github.com/upmaru/macus/pull/130) moves the pin separately and sets none of the limits below. It also covers followed logs of native containers past the connection's limit (part of 2.4).
+The release is `opsmaru_containers` 0.5.4. [upmaru/macus#130](https://github.com/upmaru/macus/pull/130) moved the pin separately and set none of the limits below. It also covered followed logs of native containers past the connection's limit (part of 2.4).
 
-- [ ] 2.1 Pin the `opsmaru_containers` release that contains `bound-responses-by-purpose`, and replace the dialer's copied connection with the bridge's `:stream_timeout`.
-- [ ] 2.2 Set `:follow_timeout` to 24 hours and `:transfer_timeout` to 1 hour, and pass `Docker.Plug.response_timeout/2` to `DockerIdle.cover/2` (design decisions 2 and 5).
-- [ ] 2.3 Verify through the gateway, with lowered limits and the packaged bridge: a flowing followed log outlives the ordinary limit and ends at its own; a silent wait does the same; a pull ends at the transfer limit; a finite log ends at the ordinary limit.
-- [ ] 2.4 Verify that a create without an answer ends at the ordinary limit, reaches the engine once and releases the lock for the next create, and that revoking a certificate ends its followed log within 5 seconds. Verify that a followed log of a native container outlives 60 seconds.
-- [ ] 2.5 State all limits in `docs/server.md`.
+The tests are in `gateway_docker_test.exs` and use lowered limits. The limits of 5 minutes, 1 hour and 24 hours were not run in full, and no real engine or Incus was used.
+
+- [x] 2.1 Pin the `opsmaru_containers` release that contains `bound-responses-by-purpose`, and replace the dialer's copied connection with the bridge's `:stream_timeout`.
+- [x] 2.2 Set `:follow_timeout` to 24 hours and `:transfer_timeout` to 1 hour, and pass `Docker.Plug.response_timeout/2` to `DockerIdle.cover/2` (design decisions 2 and 5).
+- [x] 2.3 Verify through the gateway, with lowered limits and the packaged bridge: a flowing followed log outlives the ordinary limit and ends at its own; a silent wait does the same; a pull ends at the transfer limit; a finite log ends at the ordinary limit.
+- [x] 2.4 Verify that a create without an answer ends at the ordinary limit, reaches the engine once and releases the lock for the next create, and that revoking a certificate ends its followed log within 5 seconds. Verify that a followed log of a native container outlives 60 seconds.
+- [x] 2.5 State all limits in `docs/server.md`.
 
 ## 3. Checks and acceptance
 
