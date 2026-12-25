@@ -55,7 +55,7 @@ Macus SHALL let the owner set per-agent daily and total budgets and an overall d
 
 ### Requirement: Read-only model view
 
-`GET /runtime/models` with `runtime.read` and the `models` topic on `/live` SHALL provide providers, fingerprints, enabled models, prices, budgets, spend per agent and sign-in slots with their holder, state and expiry. The app SHALL show them read-only and point to `macus models` for changes.
+`GET /runtime/models` with `runtime.read` and the `models` topic on `/live` SHALL provide providers, fingerprints, enabled models, prices, budgets, spend per agent and sign-in slots with their holder, state, `last_checked_at` (cached when unattached) and optional `expires_at`. The app SHALL show them read-only and point to `macus models` for changes.
 
 #### Scenario: Live spend
 

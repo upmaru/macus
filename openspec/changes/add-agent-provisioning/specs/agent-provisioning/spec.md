@@ -4,7 +4,7 @@
 
 ### Requirement: Provisioning through MCP
 
-Macus SHALL expose ExOS `agents.provision`, `agents.access.enable`, `agents.access.disable`, `agents.sign_in.start`, `agents.slots.create`, `agents.slots.delete` and `agents.revoke` through its MCP `search` and `execute`, subject to ExOS policy. A request naming a relayed provider that is not registered and provisioned in Macus SHALL be refused with `provider_not_configured` before it reaches ExOS.
+Macus SHALL expose ExOS `agents.provision`, `agents.access.enable`, `agents.access.disable`, `agents.sign_in.start`, `agents.sign_in.verify`, `agents.slots.create`, `agents.slots.delete` and `agents.revoke` through its MCP `search` and `execute`, subject to ExOS policy, and SHALL include the caller's verified owning person principal binding in assertions so ExOS can enforce person-scoped slot ownership. A request naming a relayed provider that is not registered and provisioned in Macus SHALL be refused with `provider_not_configured` before it reaches ExOS.
 
 Macus SHALL forward the optional `toolchain` unchanged through the same checks as the rest of the plan and SHALL refuse unsupported inputs before dispatch. Explicit toolchains SHALL require an owner-issued `toolchains.attach` scope and matching ExOS grant. Builds requiring `toolchains.build` SHALL require that scope and grant too. Neither scope SHALL be added to onboarding or delegation tokens. The implicit agent-only view SHALL confer no standalone attach authority.
 
@@ -25,7 +25,7 @@ Macus SHALL forward the optional `toolchain` unchanged through the same checks a
 
 ### Requirement: Provisioning approval
 
-The approval for an `agents.provision` plan SHALL show the program, the model and provider or subscription account, the instance, the budgets, any mount (Mac path, destination and access mode), the optional task and working directory, and the requesting agent.
+The approval for an `agents.provision` plan SHALL show the program, the model and provider or subscription account (including required provider egress host grants when governed egress is active), the instance, the budgets (or `not enforced (subscription)` for subscription mode), any mount (Mac path, destination and access mode), the optional task and working directory, and the requesting agent. When a borrowed slot is signed out, Macus SHALL surface the durable `waiting_for_sign_in` execution state until sign-in is verified.
 
 For every plan Macus SHALL display the base or adopted instance identity and ExOS #24’s resolved `toolchain` including profile name and digest when present, nixpkgs revision, architecture, resolved attributes, closure path, attach method (`view_mount`), required builds and grants. Its `agent` record SHALL show catalogue version, program and exact version, executable path and SHA-256, user, home and skill root. Macus SHALL disable approval for a missing or incomplete resolution, preserve the original preview across refresh and require fresh approval on `resolution_changed`. It SHALL report completed steps and `not_run` for an initial task blocked before dispatch without retrying.
 
@@ -62,27 +62,27 @@ For a plan with instance skills (upmaru/macus#93 and upmaru/exos#23), Macus SHAL
 
 ### Requirement: Sign-in requests
 
-Macus SHALL show each `agents.sign_in_required` event in Waiting for you with the slot, program, account label, holder and reason, with one action, Open terminal, which SHALL execute `agents.sign_in.start` and attach the instance terminal to the session it opens. Macus SHALL NOT parse, extract links from, display outside the terminal, or keep that session's content, and SHALL NOT read, store, forward or copy subscription credentials, sign-in links or codes. Macus SHALL NOT copy the Mac's own Codex or Claude credentials into an instance and SHALL NOT offer a Claude or ChatGPT sign-in of its own. The request SHALL clear when ExOS reports the account linked.
+Macus SHALL show each `agents.sign_in_required` event in Waiting for you with the slot, program, account label, holder and reason (`never_signed_in`, `signed_out`, `auth_failed`, or `expiring_soon`), with one action, Open terminal, AND SHALL provide the headless CLI command `macus agents sign-in <instance|slot>` over `STATE/server/control.sock` as the owner. Both Open terminal and `macus agents sign-in` SHALL execute `agents.sign_in.start` and attach to the returned ExOS-owned sensitive PTY WebSocket (`GET /agents/sign-in/{session_id}/pty`) running only the official program's interactive login (never a general shell and never `claude setup-token`). Macus SHALL NOT parse, extract links from, display outside the terminal, log, record in the access log, broadcast on `/live`, or keep that session's content, and SHALL NOT read, store, forward or copy subscription credentials, sign-in links or codes. Macus SHALL NOT copy the Mac's own Codex or Claude credentials into an instance and SHALL NOT offer a Claude or ChatGPT sign-in of its own. The request SHALL clear when ExOS reports `agent_account_linked`.
 
-#### Scenario: Owner signs in a slot
+#### Scenario: Owner signs in a slot from app or CLI
 
-- **WHEN** the owner chooses Open terminal on "Sign in Codex · slot 1 (in codex-1)"
-- **THEN** the instance terminal shows Codex's own device-code login
-- **AND** the request clears when ExOS journals `agent_account_linked`.
+- **WHEN** the owner chooses Open terminal on "Sign in Codex · slot 1 (in codex-1)" or runs `macus agents sign-in codex-1` headlessly
+- **THEN** the terminal attaches to ExOS's sensitive PTY WebSocket showing Codex's own device-code login
+- **AND** the request clears when ExOS verifies status and journals `agent_account_linked`.
 
 #### Scenario: Nothing kept
 
-- **WHEN** the owner runs `claude setup-token` in a sign-in session
+- **WHEN** the owner completes `claude auth login` in a sign-in session over the sensitive PTY WebSocket
 - **THEN** Macus's logs, access log and `/live` topics contain no part of its output.
 
 #### Scenario: Reused slot
 
 - **WHEN** an external agent provisions a second Codex agent after the first was revoked
-- **THEN** no sign-in request appears, because the new agent borrows the signed-in slot.
+- **THEN** no sign-in request appears, because the new agent borrows the signed-in slot (with prior holder skills, hooks and transcripts scrubbed by ExOS).
 
 ### Requirement: Slots
 
-`macus agents slot create <program> [--label]` and `macus agents slot delete <slot>` SHALL execute `agents.slots.create` and `agents.slots.delete` as the owner, and the Models page SHALL list slots with program, label, holder, state and expiry.
+`macus agents slot create <program> [--label]`, `macus agents slot delete <slot>` and `macus agents sign-in <instance|slot>` SHALL execute the corresponding ExOS operations as the owner over `STATE/server/control.sock`, and the Models page SHALL list slots with program, label, holder, state, `last_checked_at` (labelled as cached when unattached) and optional `expires_at`.
 
 #### Scenario: Delete a held slot
 
@@ -105,7 +105,7 @@ Macus SHALL expose governed container create, mount, command and file operations
 
 ### Requirement: Delegation through MCP
 
-Macus SHALL expose ExOS `instance.mounts.add`, `instance.mounts.remove`, `agents.tasks.start`, `agents.tasks.send`, `agents.tasks.interrupt` and `agents.tasks.get` through its MCP `search` and `execute`. For standalone `instance.mounts.add` and the optional `mount` of a pi `agents.provision` request, Macus SHALL accept a Mac path, map it to a share-relative source with the rules it applies to Docker bind mounts, and refuse a path outside every share, one reached through a symbolic link that leaves its share, or a relative or non-normalized path, before anything reaches ExOS.
+Macus SHALL expose ExOS `instance.mounts.add`, `instance.mounts.remove`, `agents.tasks.start`, `agents.tasks.send`, `agents.tasks.interrupt` and `agents.tasks.get` through its MCP `search` and `execute`. For standalone `instance.mounts.add` and the optional `mount` of an `agents.provision` request, Macus SHALL accept a Mac path, map it to a share-relative source with the rules it applies to Docker bind mounts, and refuse a path outside every share, one reached through a symbolic link that leaves its share, or a relative or non-normalized path, before anything reaches ExOS.
 
 #### Scenario: Delegate from a shared worktree
 
