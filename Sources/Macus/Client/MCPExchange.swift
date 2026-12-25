@@ -9,6 +9,9 @@ final class MCPExchange: NSObject, URLSessionDataDelegate, @unchecked Sendable {
   /// The gateway answers or ends every call sooner than this. Its longest is a command's 300
   /// seconds and a little more.
   static let idleTimeout: TimeInterval = 400
+  /// The same for `server/discover`, which the gateway answers at once. An agent that gets no
+  /// answer to it may take the server for one with an earlier MCP version, and remember that.
+  static let discoverTimeout: TimeInterval = 3
   static let maximumReply = HTTPSGatewayClient.maximumResponseBody
 
   private let request: MCPRequestID?
@@ -48,13 +51,14 @@ final class MCPExchange: NSObject, URLSessionDataDelegate, @unchecked Sendable {
     var post = URLRequest(url: url)
     post.httpMethod = "POST"
     post.httpBody = message.body
-    post.timeoutInterval = Self.idleTimeout
+    let timeout = message.method == "server/discover" ? Self.discoverTimeout : Self.idleTimeout
+    post.timeoutInterval = timeout
     for (name, value) in message.headers { post.setValue(value, forHTTPHeaderField: name) }
     post.setValue("application/json", forHTTPHeaderField: "Content-Type")
     post.setValue("application/json, text/event-stream", forHTTPHeaderField: "Accept")
     post.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
 
-    let configuration = HTTPSGatewayClient.sessionConfiguration(timeout: Self.idleTimeout)
+    let configuration = HTTPSGatewayClient.sessionConfiguration(timeout: timeout)
     // A stream may last as long as the agent does. Only silence ends it.
     configuration.timeoutIntervalForResource = 365 * 86_400
     let started = lock.withLock {

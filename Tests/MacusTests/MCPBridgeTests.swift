@@ -548,6 +548,26 @@ private final class Held: @unchecked Sendable {
   #expect(!agent.stderr.joined().contains(String(repeating: "B", count: 43)))
 }
 
+@Test func aSilentGatewayStillGetsTheVersionCheckAnswered() async throws {
+  let gateway = try ScriptedGateway { _, _, body in json(result(body)) }
+  defer { gateway.stop() }
+  // Takes each request and answers only what is no version check.
+  gateway.takeover = { _, request in
+    String(decoding: request.body, as: UTF8.self).contains("server/discover")
+  }
+  let agent = try Agent(state: gateway.directory)
+  defer { agent.close() }
+  let start = ContinuousClock.now
+  try agent.send(call("1", "server/discover"))
+  let answer = try await agent.object()
+  #expect(ContinuousClock.now - start < .seconds(8))
+  #expect(answer["id"] as? Int == 1)
+  #expect(errorData(answer)?["code"] as? String == "macus_unavailable")
+  try agent.send(call("2", "tools/list"))
+  #expect(try await agent.object()["result"] != nil)
+  #expect(gateway.requests().count == 2)
+}
+
 @Test func anAgentClientIsToldToAddItselfAgain() async throws {
   let gateway = try ScriptedGateway { _, _, _ in
     httpMessage(status: "HTTP/1.1 401 Unauthorized", headers: ["Content-Length: 0"], body: Data())
