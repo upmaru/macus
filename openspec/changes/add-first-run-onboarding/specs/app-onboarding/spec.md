@@ -117,12 +117,17 @@ The Connect step SHALL require the app's own enrollment before Continue and SHAL
 
 ### Requirement: Ready step
 
-The Ready step SHALL offer Claude Code, Codex and another MCP client. For an agent, it SHALL show the command that adds Macus through `macus mcp` with that agent's token file and what the agent may do with it, and Copy SHALL issue the agent's client token first if it has none. The app SHALL NOT write any other program's configuration and SHALL NOT put a token secret on the clipboard. For another client it SHALL show the bridge command, the endpoint, a token issued only on request and shown once, and the certificate path.
+The Ready step SHALL offer Claude Code, Codex and another MCP client. For an agent, it SHALL show the command that adds Macus through `macus mcp` with that agent's token file, and a switch that allows that agent to make changes. The switch SHALL be off by default, SHALL show the access of the agent's current token, and SHALL say what the agent can then do and that Macus does not ask before each step. Copy SHALL issue the agent's client token with the access shown if it has none, and changing the switch of an agent that has a token SHALL issue a new one with the access chosen. The app SHALL NOT write any other program's configuration and SHALL NOT put a token secret on the clipboard. For another client it SHALL show the bridge command, the endpoint, a token issued only on request, look only unless the owner turns on the same switch, and shown once, and the certificate path.
 
 #### Scenario: Connect Claude Code
 
 - **WHEN** the owner clicks Copy on the Claude Code tab for the first time
 - **THEN** the bundled `macus mcp client add claude` creates `STATE/clients/claude.token`, and the clipboard holds `claude mcp add macus -- macus mcp --token-file <path>`, without the secret.
+
+#### Scenario: Allow changes
+
+- **WHEN** the owner turns on the switch for Claude Code after copying its command
+- **THEN** the bundled `macus mcp client add claude --allow-changes` replaces the token in the same file, the command stays the same, and the switch for Codex stays off.
 
 #### Scenario: Other programs untouched
 
