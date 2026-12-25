@@ -24,7 +24,7 @@ defmodule Macus.Proxy do
         max_exchanges: 64,
         recheck_interval: 5_000,
         idle_timeout: 60_000,
-        max_lifetime: 3_600_000
+        max_lifetime: 86_400_000
 
   plus `config :macus, :state_dir`. When serving, the running gateway's
   (`Macus.Gateway`) state directory is used, and `owner_uid`, `owner_key`
@@ -48,10 +48,14 @@ defmodule Macus.Proxy do
   for `/runtime`, `/mcp` and new authentication; one beyond it is refused
   with 503 before backend access, and a finished, failed or disconnected
   exchange returns its slot. `idle_timeout` (default 60 s, the longest
-  silence in either direction) and `max_lifetime` (default 1 hour, the
-  absolute budget of one exchange) end streams that stop moving or run too
-  long; both are passed to the shared gateway, which also bounds bodies to
-  1 GiB per stream and reads at most 64 KiB at a time.
+  silence in either direction) and `max_lifetime` (default 24 hours, the
+  absolute budget of one exchange and the most the shared gateway accepts)
+  end streams that stop moving or run too long; both are passed to the
+  shared gateway, which also bounds bodies to 1 GiB per stream and reads at
+  most 64 KiB at a time. The guest pings every exec and events WebSocket,
+  which counts as movement, so a quiet shell stays open until its lifetime
+  ends. It doesn't ping consoles. Another Incus server admitted by a copy's
+  secret alone may take part for 1 hour, whatever `max_lifetime` is.
   Without valid configuration `gateway/0` returns `:error` and every native
   request is refused with 503 before backend access.
   """
@@ -64,7 +68,10 @@ defmodule Macus.Proxy do
   @recheck_interval 5_000
   @max_exchanges 64
   @idle_timeout 60_000
-  @max_lifetime 3_600_000
+  @max_lifetime 86_400_000
+  # How long a server peer's grant (`Macus.Proxy.Host`) holds. It has only a
+  # copy's secret and no trusted certificate to revoke.
+  @peer_grant_ttl 3_600_000
 
   @doc """
   The native stream limits in effect: concurrent exchanges, idle and
@@ -145,7 +152,7 @@ defmodule Macus.Proxy do
           identity: identity,
           connection: connection,
           clock: Keyword.get(env, :clock),
-          peer_grant_ttl: limits.max_lifetime
+          peer_grant_ttl: @peer_grant_ttl
         },
         admission: @admission,
         recheck_interval: limits.recheck_interval,

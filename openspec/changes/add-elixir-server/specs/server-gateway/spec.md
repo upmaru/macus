@@ -107,7 +107,7 @@ The gateway SHALL preserve workload paths, queries, bodies, status codes, operat
 
 ### Requirement: Bounded streaming and protocol upgrades
 
-The gateway SHALL support streaming request/response bodies, Incus WebSocket exec, console and events, and other native upgrade streams. It SHALL preserve binary data, protocol control messages, applicable half-close and disconnect behavior. Buffers and concurrent streams SHALL be bounded; idle streams MUST NOT starve runtime or health requests. The idle limit SHALL count bytes in either direction, so it MUST NOT end a response that is still being sent. A native response with no bytes in either direction, or a caller that stalls while sending its request, SHALL still end at that limit.
+The gateway SHALL support streaming request/response bodies, Incus WebSocket exec, console and events, and other native upgrade streams. It SHALL preserve binary data, protocol control messages, applicable half-close and disconnect behavior. Buffers and concurrent streams SHALL be bounded; idle streams MUST NOT starve runtime or health requests. The idle limit SHALL count bytes in either direction, so it MUST NOT end a response that is still being sent. A native response with no bytes in either direction, or a caller that stalls while sending its request, SHALL still end at that limit. The guest's WebSocket pings SHALL count as bytes. Every native exchange SHALL end 24 hours after it starts, even if it is still active. A server admitted only by the secret of a copy SHALL lose access after 1 hour. TCP keepalive SHALL be on for every accepted connection, so that a client that vanished does not hold its slots for the whole lifetime.
 
 #### Scenario: Download that outlasts the idle limit
 
@@ -118,6 +118,11 @@ The gateway SHALL support streaming request/response bodies, Incus WebSocket exe
 
 - **WHEN** a native response sends nothing for the idle limit
 - **THEN** the gateway closes the exchange
+
+#### Scenario: Shell left at its prompt
+
+- **WHEN** an interactive command produces no output for longer than the idle limit while the guest pings both of its connections
+- **THEN** both connections stay open and still carry input and terminal control
 
 #### Scenario: Interactive command
 

@@ -269,6 +269,19 @@ defmodule Macus.Gateway do
 
   defp exists?(path), do: match?({:ok, _}, File.lstat(path))
 
+  # TCP keepalive ends the connection of a client that vanished without
+  # closing it. A quiet shell needs that: Incus's pings keep it active and
+  # nothing is sent to the client. Accepted sockets take over these options:
+  # a probe every 30 s, and the end after 6 without an answer. They don't
+  # take over an idle time (`TCP_KEEPALIVE`), so the first probe follows
+  # after the system's default of 2 hours. OTP 27 has no names for the
+  # macOS options `TCP_KEEPINTVL` and `TCP_KEEPCNT`.
+  @keepalive [
+    {:keepalive, true},
+    {:raw, 6, 0x101, <<30::native-32>>},
+    {:raw, 6, 0x102, <<6::native-32>>}
+  ]
+
   @doc "The Ranch listener child for a prepared gateway."
   @spec listener(t()) :: Supervisor.child_spec()
   def listener(%__MODULE__{config: %Config{transport: :teals} = config, teals: %{} = teals}) do
@@ -276,7 +289,7 @@ defmodule Macus.Gateway do
       num_acceptors: 8,
       max_connections: 1024,
       connection_type: :supervisor,
-      socket_opts: [ip: config.bind_ip, port: config.port, config: teals]
+      socket_opts: [ip: config.bind_ip, port: config.port, config: teals] ++ @keepalive
     }
 
     # Cowboy reads the client certificate only from `:ssl` sockets; the
@@ -304,22 +317,23 @@ defmodule Macus.Gateway do
       num_acceptors: 8,
       max_connections: 1024,
       connection_type: :supervisor,
-      socket_opts: [
-        ip: config.bind_ip,
-        port: config.port,
-        certfile: String.to_charlist(config.certfile),
-        keyfile: String.to_charlist(config.keyfile),
-        # OTP needs a CA list to request a client certificate; the
-        # verify_fun accepts any certificate and none of these names is
-        # advertised, so the list only satisfies that requirement.
-        cacerts: [certificate.der],
-        certificate_authorities: false,
-        verify: :verify_peer,
-        fail_if_no_peer_cert: false,
-        verify_fun: {&__MODULE__.collect_peer/3, nil},
-        versions: [:"tlsv1.3"],
-        alpn_preferred_protocols: ["http/1.1"]
-      ]
+      socket_opts:
+        [
+          ip: config.bind_ip,
+          port: config.port,
+          certfile: String.to_charlist(config.certfile),
+          keyfile: String.to_charlist(config.keyfile),
+          # OTP needs a CA list to request a client certificate; the
+          # verify_fun accepts any certificate and none of these names is
+          # advertised, so the list only satisfies that requirement.
+          cacerts: [certificate.der],
+          certificate_authorities: false,
+          verify: :verify_peer,
+          fail_if_no_peer_cert: false,
+          verify_fun: {&__MODULE__.collect_peer/3, nil},
+          versions: [:"tlsv1.3"],
+          alpn_preferred_protocols: ["http/1.1"]
+        ] ++ @keepalive
     }
 
     @listener

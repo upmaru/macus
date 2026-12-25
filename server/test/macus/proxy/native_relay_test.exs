@@ -541,6 +541,70 @@ defmodule Macus.Proxy.NativeRelayTest do
       # forwarded ping and no gateway ping of its own.
       assert received == []
     end
+
+    # A shell is an exec operation with two WebSockets: the fixture's `c0`
+    # echoes like a terminal and `cc` takes control messages. incusd pings both
+    # every 10 s, and a shell at its prompt has no other traffic.
+    for transport <- ["ssl", "teals"] do
+      @tag transport: transport
+      test "a shell that carries only backend pings outlives the idle limit (#{transport})",
+           context do
+        idle = 600
+        IncusBackend.start!(context.sock, self(), channel_pings: 100)
+        put_proxy(idle_timeout: idle)
+        listener_idle!(idle)
+
+        terminal = ws!(context, "/1.0/operations/shell/websocket?secret=c0")
+        assert_receive {:incus_channel_pid, "shell", "c0", terminal_backend}, 2_000
+        control = ws!(context, "/1.0/operations/shell/websocket?secret=cc")
+        assert_receive {:incus_channel_pid, "shell", "cc", control_backend}, 2_000
+
+        # Four times the limit. Neither side sends anything but the backend's
+        # pings, which the gateway answers itself.
+        {terminal, received} = frames_for(terminal, 4 * idle)
+        assert received == []
+        {control, received} = frames_for(control, 50)
+        assert received == []
+        assert_received {:incus_pong, "c0"}
+        assert_received {:incus_pong, "cc"}
+        refute_received {:incus_channel_closed, "shell", _}
+
+        # Both still carry data.
+        terminal = send_frame(terminal, {:binary, "ls\r"})
+        {terminal, [{:binary, "ls\r"}]} = frames(terminal, 1)
+        resize = ~s({"command":"window-resize","args":{"width":"120","height":"40"}})
+        control = send_frame(control, {:text, resize})
+        assert_receive {:incus_control, "shell", %{"command" => "window-resize"}}, 2_000
+
+        # The pings were what kept them open: without them both end at the
+        # limit and return their slots.
+        send(terminal_backend, :stop_pings)
+        send(control_backend, :stop_pings)
+        assert {_, :closed} = until_closed(terminal, idle + 2_000)
+        assert {_, :closed} = until_closed(control, idle + 2_000)
+        wait_for_count(context.baseline)
+      end
+
+      # What keepalive leads to for a client that vanished: the connection
+      # fails without a TLS close. Here the client resets it; an unanswered
+      # probe can't be shown on loopback.
+      @tag transport: transport
+      test "a shell whose client connection fails returns its slot despite pings (#{transport})",
+           context do
+        IncusBackend.start!(context.sock, self(), channel_pings: 100)
+        terminal = ws!(context, "/1.0/operations/shell/websocket?secret=c0")
+        assert_receive {:incus_pong, "c0"}, 2_000
+        assert Admission.count(@admission) == context.baseline + 1
+
+        {:ok, address} = :ssl.sockname(terminal.conn.socket)
+        [tcp] = Enum.filter(Port.list(), &(:inet.sockname(&1) == {:ok, address}))
+        :ok = :inet.setopts(tcp, linger: {true, 0})
+        Port.close(tcp)
+
+        assert_receive {:incus_channel_closed, "shell", "c0"}, 2_000
+        wait_for_count(context.baseline)
+      end
+    end
   end
 
   describe "admission and stream budgets (5.3)" do

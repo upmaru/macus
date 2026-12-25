@@ -335,6 +335,18 @@ defmodule Macus.Proxy.IdentityTrustTest do
       refute Host.valid?(request, grant, config)
       assert Host.authorize(request, config) == {:error, :unauthenticated}
     end
+
+    test "a server peer's grant keeps its hour, whatever an exchange's lifetime is" do
+      gateway = Macus.Proxy.gateway()
+      assert gateway.max_lifetime == 86_400_000
+      assert gateway.host_config.peer_grant_ttl == 3_600_000
+
+      env = Application.get_env(:macus, Macus.Proxy)
+      Application.put_env(:macus, Macus.Proxy, Keyword.put(env, :max_lifetime, 7_200_000))
+      gateway = Macus.Proxy.gateway()
+      assert gateway.max_lifetime == 7_200_000
+      assert gateway.host_config.peer_grant_ttl == 3_600_000
+    end
   end
 
   describe "native certificate trust API" do
