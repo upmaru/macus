@@ -15,7 +15,7 @@ This change is in the first release (`add-agent-provisioning`, design decision 9
 
 ## 3. Bridge and tokens
 
-- [ ] 3.1 Add `macus mcp` with pinned TLS, per-request token reads, eight requests in flight, event-stream replies and `macus_unavailable`. Verification: tests against a gateway fixture for search, execute, a notification, a restart on a new port, a revoked token and that no body reaches stderr or logs.
+- [x] 3.1 Add `macus mcp` with pinned TLS, per-request token reads, eight requests in flight, event-stream replies and `macus_unavailable`. Verification: tests against a gateway fixture for search, execute, a notification, a restart on a new port, a revoked token and that no body reaches stderr or logs.
 - [ ] 3.2 Add `macus mcp client add|remove|list` and the `delegation` profile, and confirm the printed commands against pinned Claude Code and Codex versions. Verification: CLI tests for modes, no secret in the stored client, revocation of the previous token, exact scopes on initial issuance and rotation for all four combinations of policy drafts and previews, unchanged existing credentials, no skill or toolchain scopes, and a `delegation` token refused `incus_instance_exec` and native routes.
 
 ## 4. App
