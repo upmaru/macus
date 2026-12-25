@@ -8,7 +8,7 @@ First [start Macus](../README.md#start-macus). Then add your agent:
 macus mcp client add claude
 ```
 
-This makes a token for the agent and prints one more command. Run that command, and the agent is connected. The agent can look at everything and change nothing.
+This makes a token for the agent and prints one more command. Run that command, and the agent is connected. The agent can look at everything and change nothing. That includes the settings of your instances, so it can see a password you stored there.
 
 ## Connecting
 
@@ -44,7 +44,14 @@ The agent starts the bridge itself and talks to it over stdio. You don't copy th
 
 Your agent must use MCP version `2026-07-28` over stdio. If it uses only an earlier version, it reports an "unsupported protocol version" and doesn't connect. Start Macus before the agent, because an agent chooses the version when it connects.
 
-Codex asks a local server for its version by default from version 0.173.0. In earlier versions the feature `mcp_connection_sharing` is off, so they don't connect with their default settings. This comes from Codex's source code. We haven't tested the connection with Codex or Claude Code yet.
+These versions should connect with their default settings:
+
+| Agent | From version | If it's older |
+| --- | --- | --- |
+| Claude Code | 2.1.292 | It may not connect. Update it |
+| Codex | 0.173.0 | It doesn't connect, because the feature `mcp_connection_sharing` is off |
+
+The versions come from Claude Code's changelog and Codex's source code. We haven't tested the connection with either agent yet. If Claude Code doesn't connect, check that `MCP_PROTOCOL_NEGOTIATION` isn't set to `legacy`.
 
 [How the bridge works](#the-bridge) has the details.
 

@@ -365,6 +365,7 @@ defmodule MacusWeb.MCPTest do
         for {operation, allowed} <- [
               {"incus_instance_list", true},
               {"incus_instance_exec", exec},
+              {"incus_instance_state_update", exec},
               {"incus_instance_delete", false}
             ] do
           %{body: body} = call_tool("search", %{"query" => operation, "limit" => 20}, token)

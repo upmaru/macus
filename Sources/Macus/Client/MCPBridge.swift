@@ -338,7 +338,7 @@ final class MCPBridge: @unchecked Sendable {
       return MCPFailure(
         kind: .tokenInvalid,
         message:
-          "\(reason) Issue a new token with: \(command). Add --allow-changes if this agent may make changes. The next request uses it.",
+          "\(reason) Issue a new token with: \(command). It allows looking only, unless you add --allow-changes. The next request uses it.",
         dispatched: false, command: command)
     }
     let command = shellCommand([

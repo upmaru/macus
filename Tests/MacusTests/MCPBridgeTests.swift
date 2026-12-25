@@ -565,7 +565,8 @@ private final class Held: @unchecked Sendable {
     #expect(errorData(answer)?["code"] as? String == "token_invalid")
     #expect(errorData(answer)?["command"] as? String == command)
     let message = (answer["error"] as? [String: Any])?["message"] as? String ?? ""
-    #expect(message.contains(command) && message.contains("--allow-changes"))
+    #expect(
+      message.contains(command) && message.contains("looking only, unless you add --allow-changes"))
     #expect(!message.contains("server token issue"))
   }
   // Refused by the gateway, and after the client was removed with its file.

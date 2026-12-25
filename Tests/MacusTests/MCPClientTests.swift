@@ -165,6 +165,27 @@ private func id(_ token: String) -> String { String(token.split(separator: ".")[
     })
 }
 
+@Test func allowingChangesForOneClientLeavesAnotherLookOnly() async throws {
+  let fixture = try ClientFixture()
+  defer { fixture.remove() }
+  _ = try await fixture.add("claude")
+  _ = try await fixture.add("codex")
+  let codex = try fixture.token("codex")
+  #expect(try await fixture.add("claude", "--allow-changes")["scopes"] as? [String] == changes)
+  #expect(try fixture.token("codex") == codex)
+  #expect(fixture.valid("codex") == [id(codex)])
+
+  let listed = await fixture.cli("list", "--json")
+  let clients = try #require(
+    try jsonObject(Data(listed.output.utf8))["clients"] as? [[String: Any]])
+  #expect(
+    Dictionary(
+      uniqueKeysWithValues: clients.map { ($0["name"] as? String, $0["scopes"] as? [String]) })
+      == ["claude": changes, "codex": lookOnly])
+  let text = await fixture.cli("list").output
+  #expect(text.contains("Access: Changes allowed") && text.contains("Access: Look only"))
+}
+
 @Test func theNewFileIsInPlaceBeforeTheOldTokenIsRevoked() async throws {
   let fixture = try ClientFixture()
   defer { fixture.remove() }
