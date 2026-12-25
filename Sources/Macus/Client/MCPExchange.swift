@@ -11,7 +11,8 @@ final class MCPExchange: NSObject, URLSessionDataDelegate, @unchecked Sendable {
   static let idleTimeout: TimeInterval = 400
   /// The same for `server/discover`, which the gateway answers at once. An agent that gets no
   /// answer to it may take the server for one with an earlier MCP version, and remember that.
-  static let discoverTimeout: TimeInterval = 3
+  /// Claude Code waits at most 3 seconds.
+  static let discoverTimeout: TimeInterval = 2
   static let maximumReply = HTTPSGatewayClient.maximumResponseBody
 
   private let request: MCPRequestID?

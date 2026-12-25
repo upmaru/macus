@@ -509,7 +509,7 @@ macus mcp --token-file "$HOME/agent.token"
 
 | Option | What it does |
 | --- | --- |
-| `--token-file PATH` | The file with the agent's token. Required, with its full path. Only you may be able to read it |
+| `--token-file PATH` | The file with the agent's token. Required, with its full path. Only you may be able to read it. If the file can't be used, the command keeps running and tells the agent what is wrong |
 
 It ends with exit code 0 when the agent closes its input.
 

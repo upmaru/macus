@@ -235,7 +235,7 @@ See [Bearer tokens](server.md#bearer-tokens) for more about tokens.
 
 - **Replies.** A JSON reply is one line. An event stream is one line for each message, written as it arrives. A notification writes nothing. The gateway's early refusals have no `id`, so the bridge adds the request's.
 - **Parallel requests.** Up to 8 requests run at once. Up to 64 more wait in the bridge, and it refuses the next one with `too_many_requests`.
-- **Checking the version.** The bridge always answers `server/discover` within a few seconds, also when Macus is stopped or doesn't answer. Agents may treat a server that gives no answer as one with an earlier MCP version.
+- **Checking the version.** If Macus doesn't answer `server/discover` within 2 seconds, the bridge answers with `macus_unavailable` and keeps running. No other request has this limit. Agents may treat a server that gives no answer as one with an earlier MCP version.
 - **Cancelling.** `notifications/cancelled` closes the connection of that request, which is how MCP cancels over HTTP. The gateway then stops the work. The notification itself isn't sent.
 - **Ending.** When the agent closes stdin or ends the process, the running requests are closed.
 - **Privacy.** Stdout holds only MCP messages. Stderr holds only connection problems, never a message or a token. The bridge writes no files.
