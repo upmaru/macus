@@ -23,5 +23,5 @@ The tests are in `gateway_docker_test.exs` and use lowered limits. The limits of
 
 ## 3. Checks and acceptance
 
-- [ ] 3.1 Pass `Integration/scripts/check.sh`, the server checks and `openspec validate --all --strict --no-interactive`.
+- [x] 3.1 Pass `Integration/scripts/check.sh`, the server checks and `openspec validate --all --strict --no-interactive`.
 - [ ] 3.2 With explicit opt-in and an isolated state directory, follow a container's logs for more than 5 minutes through a real engine, run an attached command for more than 60 seconds, and record the result separately from fixture tests.
