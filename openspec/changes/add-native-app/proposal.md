@@ -21,7 +21,7 @@ The existing project rules allow an optional Swift client. Update the client pac
 - **It has its own gateway identity.** The app generates its own key and certificate and enrolls it through the existing single-use bound enrollment token, after the owner confirms once. The owner can revoke it without affecting the `incus` CLI.
 - **Inside an instance.** A live process list with known agent programs grouped first, with their working directory, age and resource use; and an interactive terminal over the native exec WebSocket.
 - **Access log.** A live, filterable table. Live rows come from the `access` topic; history, and everything while the server is stopped, comes from the log files. Each record gains an `id` so the two are merged without duplicates.
-- **Read-only in this change.** The app does not start, stop, create, delete or configure instances, and does not start, stop, reset or upgrade the runtime. The terminal is the one place the owner can act, and what they do there is their own Incus exec session.
+- **Read-only in this change.** The app does not start, stop, create, delete or configure instances, and does not start, stop, reset or upgrade the runtime. The terminal is the one place the owner can act, and what they do there is their own Incus exec session. `allow-app-instance-actions` later allows a confirmed start, stop and restart.
 - **Project rules.** Keep the application outside the headless package and retain the public gateway boundary. Update the Swift reference checks when the shared client is ready.
 
 ## Capabilities

@@ -166,7 +166,7 @@ Checked Swift package and client tasks record the reference implementation. Keep
 ## 5. Overview and instances
 
 - [ ] 5.1 Add the runtime model on the `runtime` topic and the Overview view. Verify server unreachable, runtime absent, stopped, starting (with its phase), stopping, failed (with `last_error`), an upgrade in progress with Incus still open (staging checks), an upgrade with Incus closed while `state` is `ready` (`reading_inventory`, shown as the upgrade, not as ready, with Incus figures marked not current), a rollback in progress, and ready are each presented distinctly and that state held while disconnected is marked as not current.
-- [ ] 5.2 Add the instance list model reducing the join reply, `upsert` and `remove`, and the Instances and instance Summary views. Verify containers and VMs, multiple projects including the Docker engine instance in `macus-containers`, an empty list, and an unavailable topic.
+- [ ] 5.2 Add the instance list model reducing the join reply, `upsert` and `remove`, and the Instances and instance Summary views. Verify containers and VMs, multiple projects including the Docker engine instance in `macus-docker` and a native Docker container in `macus-containers`, an empty list, and an unavailable topic.
 
 ## 6. Inside an instance
 

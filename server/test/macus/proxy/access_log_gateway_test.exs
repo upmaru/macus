@@ -185,6 +185,82 @@ defmodule Macus.Proxy.AccessLogGatewayTest do
       wait_for_count(context.baseline)
     end
 
+    test "a state change is forwarded once and recorded without its body, a docker certificate's is refused",
+         context do
+      operation = %{"id" => "0b4c", "class" => "task", "status" => "Running"}
+
+      IncusBackend.start!(context.sock, self(),
+        script: fn
+          %{method: "PUT", path: "/1.0/instances/c1/state"} -> {:async, operation}
+          _request -> nil
+        end
+      )
+
+      docker = TLSIdentity.self_signed(Path.join(context.root, "certs"), "docker")
+      trust!(context.state, [docker], "docker")
+      {:ok, %File.Stat{uid: uid}} = File.stat(Trust.path(context.state, "docker"))
+      store = %{state: context.state, uid: uid}
+      # Trusted, but for Docker alone.
+      assert {:ok, _} = Trust.lookup(store, docker.der, DateTime.utc_now(), "docker")
+      path = "/1.0/instances/c1/state"
+      json = [{"content-type", "application/json"}]
+
+      bodies =
+        for action <- ["start", "stop", "restart"],
+            do: Jason.encode!(%{"action" => action, "timeout" => 60, "force" => false})
+
+      # One PUT reaches the guest for each request, with the body as sent.
+      for body <- bodies do
+        assert {202, answer} = http(context, "PUT", path <> "?project=web", json, body)
+        assert %{"operation" => "/1.0/operations/0b4c"} = Jason.decode!(answer)
+        assert_receive {:incus, "PUT", ^path, "project=web", _}
+        assert_receive {:incus_request_body, "PUT", ^path, ^body}
+      end
+
+      assert {403, _} =
+               http(context, "PUT", path <> "?project=web", json, hd(bodies), docker)
+
+      records = await_records(context, 4)
+      refute_received {:incus, "PUT", _, _, _}
+
+      {changes, [refused]} = Enum.split(records, 3)
+      admin = fingerprint(context.admin)
+
+      for {record, body} <- Enum.zip(changes, bodies) do
+        assert %{
+                 "protocol" => "http",
+                 "method" => "PUT",
+                 "path" => ^path,
+                 "project" => "web",
+                 "certificate" => ^admin,
+                 "admitted_as" => "caller",
+                 "status" => 202,
+                 "outcome" => "ok"
+               } = record
+
+        assert record["request_bytes"] == byte_size(body)
+      end
+
+      assert %{
+               "method" => "PUT",
+               "path" => ^path,
+               "status" => 403,
+               "outcome" => "not_sent",
+               "reason" => "unauthorized",
+               "admitted_as" => nil
+             } = refused
+
+      assert refused["certificate"] == fingerprint(docker)
+
+      # Nothing in the log says which action was asked for.
+      assert AccessLogAudit.violations(
+               File.read!(context.log_file),
+               bodies ++ ["restart", "force", "timeout"]
+             ) == []
+
+      wait_for_count(context.baseline)
+    end
+
     @tag protocol: "sftp"
     test "a raw upgrade is one record with its tunnelled bytes", context do
       initial = <<0, 255, 128, 13, 10>>
@@ -418,10 +494,10 @@ defmodule Macus.Proxy.AccessLogGatewayTest do
   # A stretch of the certificate's base64 body, long enough to be unique.
   defp pem_body(%{der: der}), do: der |> Base.encode64() |> binary_part(40, 32)
 
-  defp trust!(state, identities) do
+  defp trust!(state, identities, scope \\ "incus") do
     now = DateTime.utc_now()
-    entries = for %{der: der} <- identities, do: Trust.entry(der, "fixture", "", now)
-    path = Trust.path(state)
+    entries = for %{der: der} <- identities, do: Trust.entry(der, "fixture", "", now, scope)
+    path = Trust.path(state, scope)
     tmp = path <> ".tmp"
     File.write!(tmp, Jason.encode!(%{"schema_version" => 1, "certificates" => entries}))
     File.chmod!(tmp, 0o600)

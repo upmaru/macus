@@ -18,7 +18,7 @@ The runtime status (`RuntimeProgress`) carries a `state` (`absent`, `stopped`, `
 
 **Non-Goals:**
 
-- Managing workloads (create, start, stop, delete, configure, snapshot, file transfer). These stay with standard Incus clients.
+- Managing workloads (create, delete, configure, snapshot, file transfer). These stay with standard Incus clients. `allow-app-instance-actions` allows start, stop and restart.
 - Runtime lifecycle from the app (`start`, stop, restart, reset, upgrade, gateway configuration, token administration).
 - Client-to-server commands on the live channel. It is a feed.
 - Remote Macus hosts for the app. The channel is reachable wherever the gateway is; the app serves the state directories of the logged-in user on this Mac.
@@ -156,7 +156,7 @@ If the certificate is later removed from trust, the socket closes. The app retur
 Use the GPUI workspace sidebar for Overview, Instances and Access Log. Keep selection and keyboard focus stable through live updates.
 
 - **Overview.** The `runtime` topic. Three distinct conditions: server not reachable; server up with the runtime not ready, showing which of `absent`, `stopped`, `starting`, `stopping` or `failed` it is, the running `operation` (`start`, `upgrade`, `rollback`) and its `phase` while one runs, and `last_error` (the failure reason, or the operation a daemon restart undid); runtime ready (state, uptime and endpoint URL from the runtime status; Incus version from `GET /1.0` and CPUs, memory and disk from `GET /1.0/resources`). An upgrade that has closed Incus while `state` is still `ready` is shown as the upgrade with its phase, and the Incus figures are marked as not current; the Overview presents the runtime as ready only while `incus_access` is `"open"`. The runtime status carries no Incus or resource figures, so the `runtime` observer reads those two Incus routes once each time `incus_access` becomes `"open"` and adds them to the status it pushes; a figure whose read failed is pushed as `unavailable` with the reason and shown that way, never left blank or stale. No controls.
-- **Instances.** The `instances` topic. Columns: name, project, type (container/VM), status, image. Addresses and resource use change without a lifecycle event, so they are shown in the instance detail, from its live snapshot, not in the list. The list includes every project, so it shows the Docker engine instance in `macus-containers` once `macus docker setup` has created it; it is listed like any other instance and is not hidden or given controls.
+- **Instances.** The `instances` topic. Columns: name, project, type (container/VM), status, image. Addresses and resource use change without a lifecycle event, so they are shown in the instance detail, from its live snapshot, not in the list. The list includes every project, so it shows the Docker engine instance in `macus-docker` once `macus docker setup` has created it; it is listed like any other instance and is not hidden or given controls.
 - **Instance detail.** *Summary*, *Processes* (joins `instance:PROJECT:NAME` while visible, leaves when hidden), *Terminal*.
 - **Access log.** Decision 9.
 

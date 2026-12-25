@@ -80,10 +80,11 @@ The exOS side is `add-routed-workload-providers` in upmaru/exos, building on upm
   - a bind mount from a share, on both the Unix socket and `docker.macus.internal`;
   - stop exOS and repeat the stage 1 outage checks. Verify Docker 503 with `exos_unavailable` on the gateway port, Unix socket and named endpoint. Restart exOS. Check workload continuity, renewed admission, the journal gap and no replay of interrupted writes.
 - [ ] 3.7 After 3.6 passes, remove `Macus.Docker` except forwarding and the context, `Macus.Gateway.DockerHandler`'s engine use, and the `opsmaru_containers` dependency.
+- [ ] 3.8 Before switching Docker to exOS, check whether its instances stay in the Incus projects `macus-docker` and `macus-containers`. Macus.app withholds start, stop and restart by these names (`allow-app-instance-actions`). If a name changes, tell `upmaru/opsmaru-desktop` first, so the app never offers these actions for Docker's instances.
 
 ## 4. Stage 3: native /1.0 through exos-incus-gateway and removal
 
-- [ ] 4.1 Relay `/1.0` and discovery from the gateway port and `incus.macus.internal` through `exos.sock` to `exos-incus-gateway`, with `incus.native` assertions and certificate fingerprints. Upgrades are byte-copied.
+- [ ] 4.1 Relay `/1.0` and discovery from the gateway port and `incus.macus.internal` through `exos.sock` to `exos-incus-gateway`, with `incus.native` assertions and certificate fingerprints. Upgrades are byte-copied. Macus.app keeps using `/1.0` for its instance terminal and for a confirmed start, stop or restart (`allow-app-instance-actions`). Design decision 10 still holds for what the app watches: that comes only through `/live`.
 - [ ] 4.2 Relay trust token issue and certificate revocation to exOS as the owner. Export existing gateway-trusted certificates to exOS once before removal.
 - [ ] 4.3 `macus client setup` registers `https://incus.macus.internal` when names are available. Doctor reports pins that no longer match.
 - [ ] 4.4 Fixture tests:
@@ -95,6 +96,7 @@ The exOS side is `add-routed-workload-providers` in upmaru/exos, building on upm
   - `incus list`, exec, console, file push and pull, image import and export, snapshot, and migration to another host, by name and on the gateway port;
   - correlate one owner read on `incus.macus.internal` with a routed journal request and outcome and zero governed executions. Refuse an agent credential before Incus access.
   - stop exOS and repeat the MCP and Docker checks. Verify Incus 503 with `exos_unavailable` by name and on the gateway port. Check that workloads continue and no request uses a direct path.
+  - start, stop and restart a test instance from Macus.app, each after its confirmation. Verify one state request for each and the change in `/live`. Repeat with exOS stopped. Verify 503 with `exos_unavailable`, an unchanged instance and no second request from the app, also after exOS returns.
   - recover a broken exOS release by root rollback through `/runtime`. Verify admission on all three surfaces, journal continuity with the outage gap recorded, no replay and preserved Incus data.
   - the upgrade inventory check with exOS down.
 - [ ] 4.6 After 4.5 passes:

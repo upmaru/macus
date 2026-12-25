@@ -242,6 +242,14 @@ Half-close on SFTP and NBD tunnels depends on the gateway's `transport`:
   open direction stays up while data moves and closes once it has been quiet
   for 5 seconds; later bytes don't reach the guest.
 
+A start, stop or restart of an instance is recorded in the
+[gateway access log](cli.md#gateway-access-log) as `PUT
+/1.0/instances/NAME/state`, whichever client sent it. The record has the
+project, the status and the fingerprint of the client's certificate. It holds
+no request body, so it doesn't show which of the three was asked for, or
+whether a stop was forced. Status `202` means that Incus accepted the request,
+not that the action has finished.
+
 The gateway's identity differs from the guest's in four places:
 
 - Anonymous `GET /` and `GET /1.0` are answered by the gateway itself and
