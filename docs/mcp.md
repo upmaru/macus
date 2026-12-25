@@ -197,7 +197,7 @@ See [Bearer tokens](server.md#bearer-tokens) for more about tokens.
 `macus mcp` reads one JSON-RPC message per line from stdin and writes one per line to stdout. Each message becomes one `POST /mcp`, unchanged. The headers that Streamable HTTP needs come from the message. The bridge adds no tools, and the scopes and limits on this page apply to it too.
 
 - **Replies.** A JSON reply is one line. An event stream is one line for each message, written as it arrives. A notification writes nothing. The gateway's early refusals have no `id`, so the bridge adds the request's.
-- **Parallel requests.** Up to 8 requests run at once. Up to 64 more wait in the bridge.
+- **Parallel requests.** Up to 8 requests run at once. Up to 64 more wait in the bridge, and it refuses the next one with `too_many_requests`.
 - **Cancelling.** `notifications/cancelled` closes the connection of that request, which is how MCP cancels over HTTP. The gateway then stops the work. The notification itself isn't sent.
 - **Ending.** When the agent closes stdin or ends the process, the running requests are closed.
 - **Privacy.** Stdout holds only MCP messages. Stderr holds only connection problems, never a message or a token. The bridge writes no files.
@@ -208,6 +208,7 @@ The bridge never sends a message twice. When it answers a request itself, it use
 | --- | --- |
 | `macus_unavailable` | The bridge can't reach the server, the certificate is wrong, or the connection ended without an answer. Later requests try again |
 | `token_invalid` | The token is expired, revoked or unknown, or its file can't be used. `command` shows how to issue a new one |
+| `too_many_requests` | 8 requests are running and 64 are waiting. Try again when one is done |
 | `message_too_large` | The message is larger than 1 MiB |
 | `parse_error`, `invalid_message` | The line isn't JSON, or isn't one JSON object |
 

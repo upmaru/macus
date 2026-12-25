@@ -72,10 +72,15 @@ struct MCPTokenFile: Sendable {
 final class MCPBridge: @unchecked Sendable {
   /// How many messages the gateway works on at once.
   static let maximumRequests = 8
-  /// How many more are kept until one of those is done. After that the agent has to wait.
+  /// How many more are kept until one of those is done. The next is refused: a reader that waited
+  /// for room could not see the agent cancel a request.
   static let maximumWaiting = 64
   /// How much of a line is kept to find the ID of a message that is too large to send.
   static let maximumLine = 16 * 1024 * 1024
+  /// How much output waits for the agent before the gateway's replies have to wait too.
+  static let maximumOutput = 16 * 1024 * 1024
+  /// How long the answers already made have to reach an agent that closed its end.
+  static let drainTime: TimeInterval = 1
 
   private let stateDirectory: URL
   private let tokenFile: MCPTokenFile
@@ -90,9 +95,9 @@ final class MCPBridge: @unchecked Sendable {
   private var next = 0
   private var stopped = false
   private var lastDiagnostic = ""
-  private var completion: CheckedContinuation<Void, Never>?
+  private var outgoing: [Data] = []
+  private var outgoingSize = 0
 
-  private let writing = NSLock()
   private let wakeRead: Int32
   private let wakeWrite: Int32
 
@@ -116,44 +121,46 @@ final class MCPBridge: @unchecked Sendable {
   }
 
   /// Serves until the agent closes either end. Requests still running are closed then, which
-  /// makes the gateway stop them.
+  /// makes the gateway stop them. Returns at most `drainTime` later.
   func run() async {
     // An agent that has gone must end the bridge, not kill it in the middle of its own cleanup.
     _ = fcntl(output, F_SETNOSIGPIPE, 1)
     await withTaskCancellationHandler {
       await withCheckedContinuation { continuation in
-        let alreadyStopped = condition.withLock {
-          if !stopped { completion = continuation }
-          return stopped
-        }
-        if alreadyStopped { continuation.resume() }
-        let thread = Thread { [self] in
+        // Two threads, so that an agent that reads nothing cannot keep its own messages, or the
+        // end of its input, from being seen.
+        start("macus.mcp.input") { [self] in
           readLines()
           stop()
         }
-        thread.name = "macus.mcp.input"
-        thread.start()
+        start("macus.mcp.output") { [self] in
+          writeLines()
+          stop()
+          continuation.resume()
+        }
       }
     } onCancel: {
       stop()
     }
   }
 
+  private func start(_ name: String, _ body: @escaping @Sendable () -> Void) {
+    let thread = Thread(block: body)
+    thread.name = name
+    thread.start()
+  }
+
   private func stop() {
-    let (exchanges, completion) = condition.withLock {
+    let exchanges = condition.withLock {
       stopped = true
       waiting = []
-      defer {
-        running = [:]
-        self.completion = nil
-      }
+      defer { running = [:] }
       condition.broadcast()
-      return (running.values.map(\.exchange), self.completion)
+      return running.values.map(\.exchange)
     }
     for exchange in exchanges { exchange.cancel() }
     var byte: UInt8 = 0
     _ = Darwin.write(wakeWrite, &byte, 1)
-    completion?.resume()
   }
 
   private var isStopped: Bool { condition.withLock { stopped } }
@@ -228,32 +235,21 @@ final class MCPBridge: @unchecked Sendable {
       report("Ignored an answer from the agent: the Macus server asks it nothing.")
       return
     }
-    guard waitForRoom() else {
-      stop()
-      return
+    let isKept = condition.withLock {
+      guard waiting.count < Self.maximumWaiting else { return false }
+      if !stopped { waiting.append(message) }
+      return true
     }
-    condition.withLock { if !stopped { waiting.append(message) } }
-    sendWaiting()
-  }
-
-  /// Waits until another message can be kept. False when the agent closed its end meanwhile,
-  /// which nothing would notice while no line is read.
-  private func waitForRoom() -> Bool {
-    while true {
-      let hasRoom = condition.withLock {
-        if waiting.count >= Self.maximumWaiting, !stopped {
-          _ = condition.wait(until: Date(timeIntervalSinceNow: 0.5))
-        }
-        return stopped || waiting.count < Self.maximumWaiting
-      }
-      if hasRoom { return true }
-      var ready = pollfd(fd: input, events: Int16(POLLIN), revents: 0)
-      if poll(&ready, 1, 0) > 0, ready.revents & Int16(POLLHUP) != 0 { return false }
-    }
+    if isKept { sendWaiting() } else { finish(message.id, Self.tooMany) }
   }
 
   private static let tooLarge = MCPFailure(
     kind: .messageTooLarge, message: "A message can be at most 1 MiB. Nothing was sent.",
+    dispatched: false)
+  private static let tooMany = MCPFailure(
+    kind: .tooManyRequests,
+    message:
+      "\(maximumRequests) requests are running and \(maximumWaiting) are waiting. Try again when one is done. Nothing was sent.",
     dispatched: false)
 
   // MARK: Requests
@@ -272,7 +268,6 @@ final class MCPBridge: @unchecked Sendable {
         return nil
       }
       let message = waiting.removeFirst()
-      condition.broadcast()
       let endpoint: (url: URL, fingerprint: String, credential: URL)
       let token: String
       do {
@@ -285,7 +280,7 @@ final class MCPBridge: @unchecked Sendable {
       next += 1
       let exchange = MCPExchange(
         request: message.id, server: endpoint.url, fingerprint: endpoint.fingerprint,
-        reply: { [weak self] in self?.write($0) },
+        reply: { [weak self] in self?.pass($0) },
         finished: { [weak self] in self?.finished(key, message.id, $0) })
       running[key] = (message.id, exchange)
       condition.unlock()
@@ -332,7 +327,6 @@ final class MCPBridge: @unchecked Sendable {
   private func cancel(_ id: MCPRequestID) {
     let exchanges = condition.withLock {
       waiting.removeAll { $0.id == id }
-      condition.broadcast()
       return running.values.filter { $0.id == id }.map(\.exchange)
     }
     for exchange in exchanges { exchange.cancel() }
@@ -368,28 +362,74 @@ final class MCPBridge: @unchecked Sendable {
     if isNew { diagnose(text) }
   }
 
+  /// A message from the gateway. Waits while the agent is behind with reading, which holds back
+  /// only the connection that the message came on.
+  private func pass(_ message: Data) {
+    condition.withLock {
+      while !stopped, outgoingSize > Self.maximumOutput { condition.wait() }
+      enqueue(message)
+    }
+  }
+
+  /// An answer of the bridge itself. Never waits, because the input thread also answers.
   private func write(_ message: Data) {
-    let line = message + Data([10])
-    let written = writing.withLock {
-      line.withUnsafeBytes { bytes in
-        var sent = 0
-        while sent < bytes.count {
-          if isStopped { return true }
-          let count = Darwin.write(output, bytes.baseAddress! + sent, bytes.count - sent)
-          if count >= 0 {
-            sent += count
-          } else if errno == EAGAIN {
-            var ready = pollfd(fd: output, events: Int16(POLLOUT), revents: 0)
-            _ = poll(&ready, 1, 1_000)
-          } else if errno != EINTR {
-            return false
-          }
-        }
-        return true
+    let isBehind = condition.withLock {
+      enqueue(message)
+      return outgoingSize > 4 * Self.maximumOutput
+    }
+    // Only an agent that goes on sending and never reads gets here.
+    if isBehind {
+      report("The agent sends messages but reads no answers.")
+      stop()
+    }
+  }
+
+  /// The caller holds `condition`.
+  private func enqueue(_ message: Data) {
+    guard !stopped else { return }
+    outgoing.append(message + Data([10]))
+    outgoingSize += message.count + 1
+    condition.broadcast()
+  }
+
+  /// Writes the lines in order until the bridge stops, and then those that are left while there
+  /// is time.
+  private func writeLines() {
+    var deadline: Date?
+    while true {
+      let line = condition.withLock {
+        while outgoing.isEmpty, !stopped { condition.wait() }
+        return outgoing.isEmpty ? nil : outgoing.removeFirst()
+      }
+      guard let line, write(line, deadline: &deadline) else { return }
+      condition.withLock {
+        outgoingSize -= line.count
+        condition.broadcast()
       }
     }
-    // The agent no longer reads.
-    if !written { stop() }
+  }
+
+  /// False when the agent no longer reads, or the time to finish is over.
+  private func write(_ line: Data, deadline: inout Date?) -> Bool {
+    line.withUnsafeBytes { bytes in
+      var sent = 0
+      while sent < bytes.count {
+        if deadline == nil, isStopped { deadline = Date(timeIntervalSinceNow: Self.drainTime) }
+        if let deadline, deadline.timeIntervalSinceNow <= 0 { return false }
+        var ready = pollfd(fd: output, events: Int16(POLLOUT), revents: 0)
+        guard poll(&ready, 1, 100) > 0 else { continue }
+        // A pipe that is ready takes this much without blocking. Making it nonblocking instead
+        // would also change it for whoever shares it.
+        let count = Darwin.write(
+          output, bytes.baseAddress! + sent, min(bytes.count - sent, Int(PIPE_BUF)))
+        if count >= 0 {
+          sent += count
+        } else if errno != EINTR, errno != EAGAIN {
+          return false
+        }
+      }
+      return true
+    }
   }
 }
 

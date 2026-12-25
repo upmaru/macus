@@ -154,6 +154,7 @@ struct MCPFailure: Error, Sendable, Equatable {
     case macusUnavailable = "macus_unavailable"
     /// The gateway refused the token, or its file cannot be used.
     case tokenInvalid = "token_invalid"
+    case tooManyRequests = "too_many_requests"
     case messageTooLarge = "message_too_large"
     case parseError = "parse_error"
     case invalidMessage = "invalid_message"
@@ -163,6 +164,7 @@ struct MCPFailure: Error, Sendable, Equatable {
       switch self {
       case .macusUnavailable: -31_000
       case .tokenInvalid: -31_001
+      case .tooManyRequests: -31_002
       case .messageTooLarge, .invalidMessage: -32_600
       case .parseError: -32_700
       }

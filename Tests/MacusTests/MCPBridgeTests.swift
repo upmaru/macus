@@ -610,6 +610,77 @@ private final class Held: @unchecked Sendable {
   #expect(agent.stderr.isEmpty)
 }
 
+@Test func aFullQueueRefusesMoreAndStillCancels() async throws {
+  let held = Held()
+  let gateway = try ScriptedGateway { _, _, _ in Data() }
+  gateway.takeover = { connection, request in
+    held.hold(connection, request)
+    return true
+  }
+  defer { gateway.stop() }
+  let agent = try Agent(state: gateway.directory)
+  defer { agent.close() }
+  let full = MCPBridge.maximumRequests + MCPBridge.maximumWaiting
+  for id in 1...full { try agent.send(call("\(id)", "tools/list")) }
+  #expect(await eventually { held.count == 8 })
+  try agent.send(call("\(full + 1)", "tools/list"))
+  let refused = try await agent.object()
+  #expect(refused["id"] as? Int == full + 1)
+  #expect(errorData(refused)?["code"] as? String == "too_many_requests")
+  #expect(errorData(refused)?["dispatched"] as? Bool == false)
+
+  // Request 9 is the next in the queue. Cancelled first, it is not sent when 1 makes room.
+  for id in [9, 1] {
+    try agent.send(
+      #"{"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":\#(id)}}"#)
+  }
+  #expect(await eventually { held.closedCount == 1 && held.count == 9 })
+  let sent = gateway.requests().map { String(decoding: $0.body, as: UTF8.self) }
+  #expect(!sent.contains { $0.contains(#""id":9,"#) || $0.contains(#""id":\#(full + 1),"#) })
+}
+
+@Test func anAgentThatReadsNothingIsStillHeard() async throws {
+  let held = Held()
+  let big = String(repeating: "x", count: 1_000_000)
+  let gateway = try ScriptedGateway { _, _, _ in Data() }
+  gateway.takeover = { connection, request in
+    if String(decoding: request.body, as: UTF8.self).contains(#""id":1,"#) {
+      held.hold(connection, request)
+    } else {
+      connection.send(
+        content: json(#"{"jsonrpc":"2.0","id":2,"result":{"text":"\#(big)"}}"#),
+        contentContext: .finalMessage, isComplete: true, completion: .contentProcessed { _ in })
+    }
+    return true
+  }
+  defer { gateway.stop() }
+  // Read afterwards, every line is whole and in order.
+  let slow = try Agent(state: gateway.directory)
+  defer { slow.close() }
+  try slow.send(call("2", "tools/list"))
+  try await Task.sleep(for: .milliseconds(300))
+  for _ in 0..<3 { try slow.send("not JSON") }
+  #expect(((try await slow.object())["result"] as? [String: Any])?["text"] as? String == big)
+  for _ in 0..<3 {
+    #expect(errorData(try await slow.object())?["code"] as? String == "parse_error")
+  }
+
+  // With its output full, the bridge still sees a cancellation and the end of its input.
+  let agent = try Agent(state: gateway.directory)
+  defer { agent.close() }
+  try agent.send(call("1", "tools/list"))
+  try agent.send(call("2", "tools/list"))
+  #expect(await eventually { held.count == 1 })
+  try await Task.sleep(for: .milliseconds(300))
+  for _ in 0..<3 { try agent.send("not JSON") }
+  try agent.send(
+    #"{"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":1}}"#)
+  #expect(await eventually { held.closedCount == 1 })
+  #expect(!agent.hasEnded)
+  try agent.closeInput()
+  #expect(await eventually(MCPBridge.drainTime + 2) { agent.hasEnded })
+}
+
 @Test func closingStdinEndsTheBridgeAndItsRequests() async throws {
   let held = Held()
   let gateway = try ScriptedGateway { _, _, _ in Data() }
@@ -618,8 +689,7 @@ private final class Held: @unchecked Sendable {
     return true
   }
   defer { gateway.stop() }
-  // The second agent has more waiting than the bridge keeps, so it isn't reading then.
-  for (count, running) in [(1, 1), (MCPBridge.maximumRequests + MCPBridge.maximumWaiting + 20, 8)] {
+  for (count, running) in [(1, 1), (MCPBridge.maximumRequests + MCPBridge.maximumWaiting, 8)] {
     let before = (held.count, held.closedCount)
     let agent = try Agent(state: gateway.directory)
     defer { agent.close() }
