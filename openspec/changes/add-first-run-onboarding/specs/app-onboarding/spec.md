@@ -4,7 +4,7 @@
 
 ### Requirement: First-run flow
 
-`Macus.app` SHALL show a first-run flow of Welcome, Set up, Connect and Ready when the default state has no published endpoint, and SHALL skip Set up when installation detection finds that another installation serves that state. The app SHALL decide whether to show Welcome from the state directory's files alone. It SHALL NOT run a helper before the owner clicks Get Started, and SHALL NOT register services, create state or start anything before the owner clicks Set Up. Set up SHALL show the download size, resources and state directory from `macus start --plan --json` before that click.
+`Macus.app` SHALL show a first-run flow of Welcome, Set up, Connect and Ready when the default state has no published endpoint. While the state's progress file holds a run that is still going, failed or was interrupted, the app SHALL show Set up with that run even when an endpoint is published, unless the app has enrolled and the gateway reports the runtime ready. For a failed or interrupted run with a published endpoint it SHALL also offer to continue to Connect. The app SHALL skip Set up when installation detection finds that another installation serves that state. The app SHALL decide which of these to show without running a helper, and whether to show Welcome from the state directory's files alone. It SHALL NOT run a helper before the owner clicks Get Started, and SHALL NOT register services, create state or start anything before the owner clicks Set Up. Set up SHALL show the download size, resources and state directory from `macus start --plan --json` before that click.
 
 The flow SHALL complete local setup and pairing without central sign-in, host registration, a model server or a delegated agent. It MUST NOT invoke an incompatible bundled helper.
 
@@ -19,6 +19,16 @@ The flow SHALL complete local setup and pairing without central sign-in, host re
 - **THEN** the app shows Welcome and has run no helper
 - **AND** after Get Started it shows the appliance size, CPUs, memory, disk and state directory reported by the plan
 - **AND** no job is registered and no file is written in the state directory until Set Up is clicked.
+
+#### Scenario: Reopened during first boot
+
+- **WHEN** the owner reopens the app after the server published its endpoint and while the runtime is still booting
+- **THEN** the app shows Set up at First boot with its progress.
+
+#### Scenario: First boot failed after the endpoint was published
+
+- **WHEN** the progress file ends with a result of `failed` and the endpoint is published
+- **THEN** the app shows Set up with the failure and Try Again, and offers to continue to Connect.
 
 #### Scenario: Homebrew installation
 

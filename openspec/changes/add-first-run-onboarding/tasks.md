@@ -23,7 +23,7 @@ The [proposal](proposal.md#prerequisites) lists what is met and missing. Section
 
 Built under that repository's own OpenSpec change, with the plan and progress examples recorded by section 2. Record the pinned revision and the packaged result here.
 
-- [ ] 4.1 Add the first-run flow: Welcome from files alone, then installation detection and the plan after Get Started. Verification: app tests that opening the app runs no helper, that nothing is written before Set Up and that another installation skips to Connect.
+- [ ] 4.1 Add the first-run flow: Welcome from files alone, then installation detection and the plan after Get Started. Verification: app tests that opening the app runs no helper, that nothing is written before Set Up, that an unfinished or failed run is shown even with a published endpoint, and that another installation skips to Connect.
 - [ ] 4.2 Run setup detached, follow the progress file and resume on launch, replacing the attached `start` request. Verification: app tests with recorded progress files for running, ready, failed, interrupted and cached runs, a reused process ID, and a test that the app never opens the private sockets.
 - [ ] 4.3 Add the progress view: overall bar, steps with explanations, download and phase detail, failure, Try Again and Copy Diagnostics. Verification: app snapshot tests in light and dark appearance.
 - [ ] 4.4 **After 1.2 and 3.2.** Add Connect and Ready with the chosen access. Verification: app tests that Continue needs enrollment, Copy issues a token only once per client, the access shown is the access issued, the clipboard never holds a secret and no file outside the state directory is written.

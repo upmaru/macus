@@ -47,11 +47,13 @@ Label the local machine and state directory on review. Connect enrolls the app f
 
 ### 1. When onboarding appears
 
-The app decides from files alone whether to show Welcome, so opening it runs no helper:
+The app decides from files alone what to show, so opening it runs no helper. It checks in this order:
 
-- **The default state has no published endpoint and no unfinished setup:** Welcome.
-- **It has a progress file whose run is unfinished, failed or interrupted, and no published endpoint:** Set up, showing that run.
-- **It has a published endpoint:** no onboarding. If the app has not enrolled, Overview offers Connect as today.
+1. **The progress file's run is still going, failed or was interrupted:** Set up, showing that run, whether or not an endpoint is published. A published endpoint does not mean that setup finished: `start` activates the server before it creates and boots the runtime, and leaves it running when a later stage fails.
+2. **The default state has a published endpoint:** no onboarding. If the app has not enrolled, Overview offers Connect as today.
+3. **Neither:** Welcome.
+
+A failed run stays in the file when the owner later finishes setup in a terminal, because a `start` without `--progress-file` does not write there. So in the first case, a failed or interrupted run with a published endpoint also offers **Continue to Connect**, and an app that has already enrolled goes to Overview when the gateway reports the runtime ready.
 
 **Get Started** on Welcome is the first owner action. It runs `add-app-distribution`'s installation detection (`macus services inspect`) and, when nothing is registered, the plan (decision 2). When another installation (Homebrew or another copy) serves the default state, the flow goes to Connect, because setup belongs to that installation.
 
