@@ -18,7 +18,7 @@ Macus.app                                   macus (bundled)                    r
   Setting up ◀── tails progress.jsonl ◀──── events, result line   (detached)
   Connect  ── enrollment (add-native-app), CLI link
   Ready    ── macus mcp client add claude ─▶ STATE/clients/claude.token
-             shows: claude mcp add macus -- macus mcp --token-file …
+             shows: claude mcp add --scope user macus -- macus mcp --token-file …
 
 Claude Code ── stdio ──▶ macus mcp ── pinned TLS + bearer ──▶ gateway /mcp
 ```
@@ -120,16 +120,20 @@ Finished steps collapse to their titles. **Try Again** runs the same command aga
 
 | Agent | Over stdio | Expected |
 | --- | --- | --- |
-| Claude Code 2.1.296 | Tries the new version first. A remotely controlled flag can turn that off, and `MCP_PROTOCOL_NEGOTIATION=auto` turns it on again | Connects |
-| Codex 0.180.0 | Tries the new version first, because `mcp_connection_sharing` is on by default | Connects |
-| Codex 0.167.0 and other older versions where that feature is off by default | Sends `initialize` | **Does not connect** with its default settings |
+| Claude Code from 2.1.292 | Tries the new version first, unless `MCP_PROTOCOL_NEGOTIATION=legacy` is set | Connects |
+| Claude Code before 2.1.292 | Not stated in its changelog | May not connect |
+| Codex from 0.173.0 | Tries the new version first, because `mcp_connection_sharing` is on by default | Connects |
+| Codex before 0.173.0 | Sends `initialize`, because that feature is off by default | **Does not connect** with its default settings |
 
-This was read from the installed programs and public source on 2026-12-26. Neither agent was run against Macus. The first Codex version with the new default is not known, so task 3.2 settles it. An agent that starts while Macus is down falls back to `initialize` too, and has to reconnect once Macus runs. A later outage needs no reconnect.
+This was read from Claude Code's changelog and Codex's source on 2026-12-26. Neither agent was run against Macus, which task 3.2 still asks for. An agent that starts while Macus is down falls back to `initialize` too, and has to reconnect once Macus runs. A later outage needs no reconnect.
 
 ### 8. Agent client tokens and their scopes
 
 - `macus mcp client add NAME [--allow-changes] [--expires-in DURATION]` issues a token through the same owner-local issuance as `macus server token issue`, with principal `agent:NAME` and a default expiry of 90 days. It writes the secret atomically to `STATE/clients/NAME.token` (`0600`, directory `0700`) and records the client (token ID, scopes, expiry, never the secret) as a governed agent client in the server store. The store has no such record yet, so task 3.2 adds its table, state graph and `/control` routes as `add-server-store` describes them. If the client already had a token, that token is revoked after the new file is in place.
-- It prints the command for that agent. Known names: `claude` prints `claude mcp add macus -- macus mcp --token-file …`; `codex` prints `codex mcp add macus -- macus mcp --token-file …`. Any other name prints the bridge command alone. It also says which access the client now has. `--json` prints the same fields.
+- It prints the command for that agent. Known names: `claude` prints `claude mcp add --scope user macus -- macus mcp --token-file …`; `codex` prints `codex mcp add macus -- macus mcp --token-file …`. Any other name prints the bridge command alone. It also says which access the client now has. `--json` prints the same facts as fields that the app reads (`mcp-bridge` spec).
+- **For Claude Code the command has `--scope user`.** Without it, `claude mcp add` adds Macus only for the project folder the owner is in, so the agent would seem not connected in every other folder. Codex always adds a server for all projects.
+- **Replacing a token** takes two steps in the server, because `macus` writes the file in between: the server issues the new token with its record, and once the file is in place it revokes the client's other tokens. If the second step fails, `add` ends with an error, both tokens work and `list` shows both. The next `add` or `remove` of that client revokes them. No token of a client is ever valid without a record.
+- **Names** have 1 to 63 lowercase letters, digits, `_` or `-` and start with a letter or digit, because a name is also a file name and the Mac's file system ignores case. The principal `agent:NAME` is only for these tokens: `macus server token issue` refuses it.
 - `macus mcp client remove NAME` revokes the token, moves the client to `removed` and deletes the token file. `macus mcp client list` shows names, access, scopes and expiry.
 
 #### Owner decision: what a connected agent may do
@@ -163,7 +167,7 @@ What was considered is kept below. Without exOS nobody approves an agent's steps
 
 Tabs for Claude Code, Codex and Other MCP client.
 
-- **Agent tabs:** "Add Macus to …" with the command from decision 8 and Copy, the switch from decision 8, and a first request to try, such as "List my Macus instances". Copy runs `macus mcp client add` first when that client has no token file, so a token exists only once the owner chose that agent. The secret never reaches the clipboard: the command names the file.
+- **Agent tabs:** "Add Macus to …" with the command from decision 8 and Copy, the switch from decision 8, and a first request to try, such as "List my Macus instances". Copy runs `macus mcp client add` first when that client has no token file, so a token exists only once the owner chose that agent. The secret never reaches the clipboard: the command names the file. When the owner opens Ready, the app reads the access of the current tokens with `macus mcp client list --json`, so the switch shows what is true.
 - **Other MCP client:** the same bridge command for clients that can start a program. For clients that speak HTTP directly: the endpoint, **Issue Token…** (bundled `macus server token issue` with the look-only scopes, or those that allow changes after the same switch, shown once in a sheet), and the certificate path with Reveal.
 - **Open Macus** ends the flow at Overview.
 
@@ -194,7 +198,8 @@ Set aside until exOS delegation and model providers exist. **No task in this cha
 - **An agent that may make changes acts without asking.** Macus has no approval step before exOS. Mitigation: look only by default and again at every renewal, a separate switch for each agent with a plain explanation, no delete, native or runtime-changing scope, 90-day expiry and revocation that takes effect within 5 seconds.
 - **A token file on disk.** Any process of the owner can read `STATE/clients/*.token`, as with any agent's own credential file. Mitigation: owner-only files, limited scopes, expiry and revocation.
 - **A detached child.** If setup hangs, nothing the app does stops it. Mitigation: `start`'s own time limit and interruption rules apply unchanged; the app offers Copy Diagnostics and names `macus runtime status`.
-- **An agent with an older MCP version cannot connect.** Codex 0.167.0 is one, with its default settings. Mitigation: task 3.2 finds the oldest versions that connect, the documentation names them, and the gateway's refusal names the version it supports.
+- **An agent with an older MCP version cannot connect.** Codex before 0.173.0 is one, with its default settings. Mitigation: `docs/mcp.md` names the oldest versions that should connect, and the gateway's refusal names the version it supports.
+- **Claude Code may remember a slow start.** Its changelog says that from 2.1.292 a local server that ignores the version check, after one slow connection, is connected the older way for 7 days. The bridge answers the check at once when Macus is down, but it has to wait for a gateway that hangs, and Claude Code might then not connect for days. This is not tested. Mitigation: the run in task 3.2 also starts Claude Code while the gateway does not answer, and the documentation says how to recover if it happens.
 - **Agent CLIs change.** `claude mcp add` and `codex mcp add` syntax may change. Mitigation: task 3.2 checks the printed commands against pinned versions, and the bridge command alone always works.
 - **Estimates.** Typical durations vary by Mac and network. Mitigation: measured download speed, an "about" label, and weights tuned from acceptance records.
 

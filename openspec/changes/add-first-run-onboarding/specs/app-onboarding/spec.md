@@ -122,7 +122,7 @@ The Ready step SHALL offer Claude Code, Codex and another MCP client. For an age
 #### Scenario: Connect Claude Code
 
 - **WHEN** the owner clicks Copy on the Claude Code tab for the first time
-- **THEN** the bundled `macus mcp client add claude` creates `STATE/clients/claude.token`, and the clipboard holds `claude mcp add macus -- macus mcp --token-file <path>`, without the secret.
+- **THEN** the bundled `macus mcp client add claude` creates `STATE/clients/claude.token`, and the clipboard holds `claude mcp add --scope user macus -- macus mcp --token-file <path>`, without the secret.
 
 #### Scenario: Allow changes
 

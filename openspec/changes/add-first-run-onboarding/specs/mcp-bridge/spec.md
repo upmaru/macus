@@ -58,7 +58,9 @@ The bridge SHALL refuse to start unless the token file is a regular file owned b
 
 ### Requirement: Agent client tokens
 
-`macus mcp client add NAME [--allow-changes] [--expires-in DURATION] [--json]` SHALL issue a token with principal `agent:NAME` and a default expiry of 90 days, SHALL write the secret owner-only to `STATE/clients/NAME.token` and record the client without the secret in the server store, SHALL revoke the client's previous token after the new file is in place, and SHALL print which access the client now has and the command for that agent: for `claude`, `claude mcp add macus -- macus mcp --token-file <path>`; for `codex`, `codex mcp add macus -- macus mcp --token-file <path>`; for other names, the bridge command. `macus mcp client remove NAME` SHALL revoke the token, mark the client removed and delete the token file, and `macus mcp client list` SHALL show names, access, scopes and expiry.
+`macus mcp client add NAME [--allow-changes] [--expires-in DURATION] [--json]` SHALL issue a token with principal `agent:NAME` and a default expiry of 90 days, SHALL write the secret owner-only to `STATE/clients/NAME.token` and record the client without the secret in the server store, SHALL revoke the client's previous token after the new file is in place, and SHALL print which access the client now has and the command for that agent: for `claude`, `claude mcp add --scope user macus -- macus mcp --token-file <path>`; for `codex`, `codex mcp add macus -- macus mcp --token-file <path>`; for other names, the bridge command. The printed command SHALL name the state directory when it is not the default. A name SHALL have 1 to 63 lowercase letters, digits, `_` or `-` and start with a letter or digit. `macus mcp client remove NAME` SHALL revoke the token, mark the client removed and delete the token file, and `macus mcp client list` SHALL show names, access, scopes and expiry.
+
+When the previous token cannot be revoked, `add` SHALL fail and say so, both tokens SHALL stay listed, and the next `add` or `remove` of that client SHALL revoke them. Only `macus mcp client add` SHALL issue a token with a principal `agent:NAME`.
 
 #### Scenario: Add Codex
 
@@ -69,6 +71,31 @@ The bridge SHALL refuse to start unless the token file is a regular file owned b
 
 - **WHEN** the owner runs `macus mcp client remove codex`
 - **THEN** Codex's bridge gets `token_invalid` on its next request, the client is `removed` and the token file is gone.
+
+#### Scenario: Earlier token not revoked
+
+- **WHEN** the server stops after the new token is in the file and before the previous one is revoked
+- **THEN** `macus mcp client add` ends with an error, `macus mcp client list` shows both tokens, and the next `macus mcp client add` of that client leaves only its newest token valid.
+
+### Requirement: Agent client output for programs
+
+With `--json`, the commands SHALL print these objects and never a token's secret:
+
+- `add`: `{"client": {…}, "replaced": BOOL}`. `client` has `name`, `allow_changes`, `scopes`, `token_id`, `token_state`, `created_at`, `expires_at`, `last_used_at`, `token_file`, `command` (the text for the owner to run) and `bridge` (the bridge command as a list of arguments, starting with `macus`). `replaced` says whether the client had a token.
+- `list`: `{"clients": […]}` with the same fields except `command` and `bridge`, and with `in_token_file`, which says whether the client's file holds this token.
+- `remove`: `{"removed": NAME}`.
+
+`allow_changes` SHALL be `true` exactly when the token allows changes. Without `--json`, the access SHALL be shown as `Look only` or `Changes allowed`.
+
+#### Scenario: App adds an agent
+
+- **WHEN** the app runs `macus mcp client add codex --allow-changes --json`
+- **THEN** `client.allow_changes` is `true`, `client.scopes` has the four scopes of that access, and the output holds no secret.
+
+#### Scenario: File without the listed token
+
+- **WHEN** the owner deleted `STATE/clients/codex.token` and runs `macus mcp client list --json`
+- **THEN** the entry for `codex` has `in_token_file` `false`.
 
 ### Requirement: Access of agent clients
 
