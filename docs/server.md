@@ -314,7 +314,8 @@ Native streams have fixed limits:
 | --- | --- | --- |
 | Concurrent native exchanges | 64 | The next native request is a `503 Gateway is at capacity`. `/runtime` and `/mcp` are not counted. A finished, failed or disconnected exchange frees its slot |
 | Idle stream | 60 seconds without bytes in either direction | The exchange is closed |
-| Exchange lifetime | 1 hour | The exchange is closed, even if still active |
+| Exchange lifetime | 24 hours | The exchange is closed, even if still active |
+| Another Incus server taking part in a copy | 1 hour | Its exchanges close |
 | Body per stream | 1 GiB, read 64 KiB at a time | The request or response fails |
 | Revocation and expiry | 5 seconds | Open exchanges for a removed or expired certificate close |
 
@@ -322,9 +323,21 @@ A download can take longer than the idle limit, because every byte sent or
 received restarts it. A request whose body stops arriving is closed at the
 same limit.
 
+The idle limit doesn't end a quiet shell or event stream, because Incus pings
+the connections of every `incus exec` and event stream, and each ping restarts
+it. Incus doesn't ping consoles, so a quiet `incus console` still closes after
+60 seconds.
+
 A slow reader holds the guest back rather than making the gateway buffer.
-A transfer or interactive session that runs past an hour is closed at that
-limit.
+
+The 24 hours apply to every native exchange: shells and consoles, and also
+downloads, uploads and event streams that keep moving. Each one holds a slot
+until it ends.
+
+If a client vanishes without closing its connection, for example because it
+lost its network, the gateway doesn't notice while Incus keeps pinging. A shell
+left that way holds its two slots until the 24 hours are over. Removing the
+client's certificate closes it within 5 seconds.
 
 ## Docker Engine API
 

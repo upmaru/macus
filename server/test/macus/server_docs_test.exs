@@ -220,7 +220,7 @@ defmodule Macus.ServerDocsTest do
 
     assert row.("Concurrent native exchanges") == Integer.to_string(limits.max_exchanges)
     assert row.("Idle stream") =~ "#{div(limits.idle_timeout, 1000)} seconds"
-    assert limits.max_lifetime == 3_600_000 and row.("Exchange lifetime") == "1 hour"
+    assert limits.max_lifetime == 86_400_000 and row.("Exchange lifetime") == "24 hours"
     assert connection.max_stream_bytes == 1_073_741_824 and connection.max_chunk_bytes == 65_536
     assert row.("Body per stream") == "1 GiB, read 64 KiB at a time"
     assert row.("Revocation and expiry") == "#{div(limits.recheck_interval, 1000)} seconds"
