@@ -160,7 +160,7 @@ mise exec -- mix compile --warnings-as-errors
 mise exec -- mix test
 ```
 
-`server/mix.lock` records released dependencies, including Phoenix 1.8.17,
+`server/mix.lock` records released dependencies, including Phoenix 1.8.18,
 Plug.Cowboy 2.9.0, Cowboy 2.21.0, Mint 1.12.0, TamaMCP 0.2.1,
 `opsmaru_incus` 0.2.11, `opsmaru_containers` 0.5.4, `teals` 0.3.0 (a rustls
 NIF, fetched precompiled through `rustler_precompiled` and checked against the

@@ -498,7 +498,7 @@ defmodule Macus.Docker.GatewayDockerTest do
   end
 
   # Creates an exec in the native container and attaches to it. Returns the
-  # client's socket and the exec's channels by secret.
+  # client's socket, the exec's ID and its channels by secret.
   defp attach_native!(served) do
     assert {201, %{"Id" => exec}} =
              request(served, "POST", "/v1.57/containers/#{NativeGuest.id()}/exec",
@@ -515,7 +515,7 @@ defmodule Macus.Docker.GatewayDockerTest do
         {secret, pid}
       end
 
-    {socket, channels}
+    {socket, exec, channels}
   end
 
   # The secrets of the monitored channels that have not closed by `deadline`,
@@ -732,7 +732,9 @@ defmodule Macus.Docker.GatewayDockerTest do
          context do
       served = serve!(context)
       native!(context)
-      {socket, %{"s1" => output, "s2" => errors}} = attach_native!(served)
+      {socket, exec, channels} = attach_native!(served)
+      %{"s1" => output, "s2" => errors} = channels
+      monitors = Map.new(channels, fn {secret, pid} -> {Process.monitor(pid), secret} end)
 
       for n <- 1..20 do
         Process.sleep(100)
@@ -742,10 +744,16 @@ defmodule Macus.Docker.GatewayDockerTest do
       received = followed(socket, "", "line 20")
       assert Regex.scan(~r/line \d+/, received) == for(n <- 1..20, do: ["line #{n}"])
 
-      # The stream ends with the command, not before.
+      # The stream ends with the command, not before, and leaves nothing open.
       assert {:error, :timeout} = :ssl.recv(socket, 0, 200)
+      NativeGuest.exit(context.native, 3)
       send(output, :eof)
       send(errors, :eof)
+      assert {:error, :closed} = :ssl.recv(socket, 0, 2_000)
+      assert left_open(monitors, System.monotonic_time(:millisecond) + 2_000) == []
+
+      assert {200, %{"Running" => false, "ExitCode" => 3}} =
+               request(served, "GET", "/v1.57/exec/#{exec}/json")
     end
 
     @tag :capture_log
@@ -754,7 +762,7 @@ defmodule Macus.Docker.GatewayDockerTest do
          context do
       served = serve!(context)
       native!(context)
-      {_socket, channels} = attach_native!(served)
+      {_socket, _exec, channels} = attach_native!(served)
       # Past every limit that used to end it.
       Process.sleep(1_500)
       assert Enum.all?(Map.values(channels), &Process.alive?/1)

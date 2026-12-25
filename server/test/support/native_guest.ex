@@ -32,7 +32,7 @@ defmodule Macus.TestSupport.NativeGuest do
         autoremove: false
       })
 
-    %{config: keys, log: LogRecord.magic()}
+    %{config: keys, log: LogRecord.magic(), exit: nil}
   end
 
   @doc "Writes one line to the container's log."
@@ -48,6 +48,12 @@ defmodule Macus.TestSupport.NativeGuest do
     Agent.update(guest, &%{&1 | log: &1.log <> bytes})
   end
 
+  @doc """
+  Ends the exec's operation as Incus does when its command exits with `code`.
+  The test ends the output channels.
+  """
+  def exit(guest, code), do: Agent.update(guest, &%{&1 | exit: code})
+
   @doc "The answer to an Incus request, or `nil` for one this guest doesn't take."
   def request(guest, %{method: method, path: path, qs: qs, body: body}) do
     if URI.decode_query(qs)["project"] == @project,
@@ -56,8 +62,15 @@ defmodule Macus.TestSupport.NativeGuest do
 
   defp respond("GET", "/1.0/instances", _, guest), do: {:sync, [instance(guest)]}
 
-  defp respond("GET", "/1.0/operations/" <> @operation, _, _guest),
-    do: {:sync, exec(%{})}
+  defp respond("GET", "/1.0/operations/" <> @operation, _, guest) do
+    case Agent.get(guest, & &1.exit) do
+      nil ->
+        {:sync, exec(%{})}
+
+      code ->
+        {:sync, %{exec(%{"return" => code}) | "status" => "Success", "status_code" => 200}}
+    end
+  end
 
   defp respond(method, "/1.0/instances/oc-" <> rest, body, guest) do
     case {method, String.split(rest, "/", parts: 2)} do
