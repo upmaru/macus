@@ -32,6 +32,8 @@ When the gateway cannot be reached the bridge SHALL answer that request with a J
 
 The bridge SHALL run at most eight requests at once and keep at most 64 more waiting. It SHALL refuse a further request at once with `too_many_requests`, and a message over 1 MiB with `message_too_large`, sending nothing in either case. When the agent sends `notifications/cancelled`, the bridge SHALL close the connection of that request, or drop it if it is still waiting, SHALL NOT forward the notification and SHALL NOT answer the request.
 
+When the gateway has not answered `server/discover` within 2 seconds, the bridge SHALL close that connection and answer `macus_unavailable`. No other request SHALL have this limit.
+
 #### Scenario: Cancelled request
 
 - **WHEN** the agent cancels a request that is running
@@ -42,14 +44,24 @@ The bridge SHALL run at most eight requests at once and keep at most 64 more wai
 - **WHEN** eight requests run, 64 wait and the agent sends another
 - **THEN** that one gets `too_many_requests` at once, and a cancellation sent after it still takes effect.
 
+#### Scenario: Gateway hangs during the version check
+
+- **WHEN** an agent sends `server/discover` and the gateway accepts the connection but does not answer
+- **THEN** the agent gets `macus_unavailable` after 2 seconds, and the bridge keeps running.
+
 ### Requirement: Token file
 
-The bridge SHALL refuse to start unless the token file is a regular file owned by the user with mode `0600`, and SHALL read the token for every request, so that a replaced token is used without restarting. An expired, revoked or unknown token SHALL yield `token_invalid` with the command that issues a new one: `macus mcp client add NAME` for the file of an agent client, with a note that this gives look only unless `--allow-changes` is added, and `macus server token issue` for any other file.
+The bridge SHALL NOT use a token file unless it is a regular file owned by the user with mode `0600`. Until it is, the bridge SHALL keep running, send nothing to the gateway and answer each request with `token_invalid`, naming the problem. It SHALL read the token for every request, so that a new or replaced token is used without restarting. An expired, revoked or unknown token SHALL yield `token_invalid` with the command that issues a new one: `macus mcp client add NAME` for the file of an agent client, with a note that this gives look only unless `--allow-changes` is added, and `macus server token issue` for any other file.
 
 #### Scenario: Readable by others
 
 - **WHEN** the token file has mode `0644`
-- **THEN** `macus mcp` exits with an error naming the file and its mode, and sends nothing.
+- **THEN** each request gets `token_invalid` naming the file and its mode, and nothing is sent to the gateway.
+
+#### Scenario: Agent started before its token exists
+
+- **WHEN** Claude Code starts the bridge while `STATE/clients/claude.token` does not exist, and the owner then runs `macus mcp client add claude`
+- **THEN** the first requests get `token_invalid` with that command, and the next request after it uses the new token without a new bridge.
 
 #### Scenario: Token replaced
 
