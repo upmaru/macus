@@ -4,7 +4,7 @@
 
 ### Requirement: Provisioning through MCP
 
-Macus SHALL expose ExOS `agents.provision`, `agents.access.enable`, `agents.access.disable`, `agents.sign_in.start`, `agents.sign_in.verify`, `agents.slots.create`, `agents.slots.delete` and `agents.revoke` through its MCP `search` and `execute`, subject to ExOS policy, and SHALL include the caller's verified owning person principal binding in assertions so ExOS can enforce person-scoped slot ownership. A request naming a relayed provider that is not registered and provisioned in Macus SHALL be refused with `provider_not_configured` before it reaches ExOS.
+Macus SHALL expose ExOS `agents.provision`, `agents.access.enable`, `agents.access.disable`, `agents.sign_in.start`, `agents.sign_in.verify`, `agents.slots.create`, `agents.slots.delete` and `agents.revoke` through its MCP `search` and `execute`, subject to ExOS policy, preserving standard `exos-assertion/1` assertions with the authenticated caller's `principal` unchanged (ExOS resolves any owning `person:` principal from trusted ExOS policy bindings without conferring owner authority). A request naming a relayed provider that is not registered and provisioned in Macus SHALL be refused with `provider_not_configured` before it reaches ExOS.
 
 Macus SHALL forward the optional `toolchain` unchanged through the same checks as the rest of the plan and SHALL refuse unsupported inputs before dispatch. Explicit toolchains SHALL require an owner-issued `toolchains.attach` scope and matching ExOS grant. Builds requiring `toolchains.build` SHALL require that scope and grant too. Neither scope SHALL be added to onboarding or delegation tokens. The implicit agent-only view SHALL confer no standalone attach authority.
 
@@ -25,7 +25,12 @@ Macus SHALL forward the optional `toolchain` unchanged through the same checks a
 
 ### Requirement: Provisioning approval
 
-The approval for an `agents.provision` plan SHALL show the program, the model and provider or subscription account (including required provider egress host grants when governed egress is active), the instance, the budgets (or `not enforced (subscription)` for subscription mode), any mount (Mac path, destination and access mode), the optional task and working directory, and the requesting agent. When a borrowed slot is signed out, Macus SHALL surface the durable `waiting_for_sign_in` execution state until sign-in is verified.
+The approval for an `agents.provision` plan SHALL show the program, the model and provider or subscription account (including required provider egress host grants when governed egress is active, and an explicit warning when adopting an existing container in subscription mode that pre-existing container code can read the borrowed slot credential), the instance, the budgets (or `not enforced (subscription)` for subscription mode), any mount (Mac path, destination and access mode), the optional task and working directory, and the requesting agent. When a borrowed slot is signed out, Macus SHALL surface `waiting_for_sign_in` (with its deadline) and SHALL clearly display `unknown` status, `sign_in_timeout`, cancellation, revocation and `reauthorization_failed` outcomes. After `/live` reconnect, Macus SHALL recover execution state by `execution_id` and SHALL match sign-in events strictly against `{slot_id, holder_uuid, slot_lease_id}` so a late event from a prior holder or lease never clears a current request or presents a `not_run` task as started.
+
+#### Scenario: Late sign-in event after revocation or timeout does not clear new request
+
+- **WHEN** `codex-1` times out or is revoked during `waiting_for_sign_in`, a new `codex-2` borrows slot 1 under a new `slot_lease_id`, and a delayed `agent_account_linked` for `codex-1`'s lease arrives across reconnect
+- **THEN** Macus recovers by `execution_id`, keeps `codex-1`'s task shown as `not_run` and does not clear `codex-2`'s sign-in request.
 
 For every plan Macus SHALL display the base or adopted instance identity and ExOS #24’s resolved `toolchain` including profile name and digest when present, nixpkgs revision, architecture, resolved attributes, closure path, attach method (`view_mount`), required builds and grants. Its `agent` record SHALL show catalogue version, program and exact version, executable path and SHA-256, user, home and skill root. Macus SHALL disable approval for a missing or incomplete resolution, preserve the original preview across refresh and require fresh approval on `resolution_changed`. It SHALL report completed steps and `not_run` for an initial task blocked before dispatch without retrying.
 
@@ -62,27 +67,35 @@ For a plan with instance skills (upmaru/macus#93 and upmaru/exos#23), Macus SHAL
 
 ### Requirement: Sign-in requests
 
-Macus SHALL show each `agents.sign_in_required` event in Waiting for you with the slot, program, account label, holder and reason (`never_signed_in`, `signed_out`, `auth_failed`, or `expiring_soon`), with one action, Open terminal, AND SHALL provide the headless CLI command `macus agents sign-in <instance|slot>` over `STATE/server/control.sock` as the owner. Both Open terminal and `macus agents sign-in` SHALL execute `agents.sign_in.start` and attach to the returned ExOS-owned sensitive PTY WebSocket (`GET /agents/sign-in/{session_id}/pty`) running only the official program's interactive login (never a general shell and never `claude setup-token`). Macus SHALL NOT parse, extract links from, display outside the terminal, log, record in the access log, broadcast on `/live`, or keep that session's content, and SHALL NOT read, store, forward or copy subscription credentials, sign-in links or codes. Macus SHALL NOT copy the Mac's own Codex or Claude credentials into an instance and SHALL NOT offer a Claude or ChatGPT sign-in of its own. The request SHALL clear when ExOS reports `agent_account_linked`.
+Macus SHALL show each `agents.sign_in_required` event in Waiting for you with the slot, program, account label, holder, `slot_lease_id` and reason (`never_signed_in`, `signed_out`, `auth_failed`, or `expiring_soon`), with one action, Open terminal, AND SHALL provide the headless CLI command `macus agents sign-in <instance|slot>` over private `STATE/server/control.sock` as the owner. Open terminal SHALL require explicit owner confirmation (LocalAuthentication) and SHALL reach the published HTTPS gateway (never `control.sock` and without requiring native Incus `/1.0` access) via dedicated owner-verified app routes (`POST /runtime/agents/sign-in/start`, WebSocket `GET /runtime/agents/sign-in/{session_id}/pty` carrying a single-use `x-macus-sign-in-token` header, and `POST /runtime/agents/sign-in/{session_id}/verify`), while the CLI attaches through `control.sock` with local raw-mode TTY restoration on exit, disconnect or signal. Macus SHALL map both paths upstream to ExOS's admitted `GET /agents/sign-in/{session_id}/pty` (owner assertion with `agents.sign_in` scope and `x-exos-sign-in-token` header, keeping ExOS's attach token memory-only on the server). Macus SHALL refuse every ordinary MCP or agent bearer token on `/runtime/agents/sign-in/*` with `403`, never issuing an attach token or opening the stream.
 
-#### Scenario: Owner signs in a slot from app or CLI
+Macus MAY transiently transport opaque raw PTY I/O and resize frames solely for live rendering inside the owner's terminal (CLI TTY or app terminal pane). Macus SHALL NOT parse, inspect, extract links or codes from, display outside the terminal pane, persist, log, record in the gateway access log, or broadcast on `/live` any PTY bytes. Attach tokens SHALL travel in request headers only (never URLs or query strings) and SHALL NOT appear in durable results, recovery payloads, logs, access logs or events. Macus SHALL NOT copy the Mac's own Codex or Claude credentials into an instance and SHALL NOT offer a Claude or ChatGPT sign-in of its own. The request SHALL clear only when ExOS reports `agent_account_linked` for the matching `{slot_id, holder_uuid, slot_lease_id}`.
 
-- **WHEN** the owner chooses Open terminal on "Sign in Codex · slot 1 (in codex-1)" or runs `macus agents sign-in codex-1` headlessly
-- **THEN** the terminal attaches to ExOS's sensitive PTY WebSocket showing Codex's own device-code login
-- **AND** the request clears when ExOS verifies status and journals `agent_account_linked`.
+#### Scenario: Owner signs in a slot from app or CLI without native Incus access
 
-#### Scenario: Nothing kept
+- **WHEN** the owner chooses Open terminal on "Sign in Codex · slot 1 (in codex-1)" (confirming with LocalAuthentication on the published gateway) or runs `macus agents sign-in codex-1` headlessly over `control.sock`, even with native Incus `/1.0` access absent
+- **THEN** the terminal attaches to ExOS's sensitive PTY WebSocket showing Codex's own device-code login (never a general shell)
+- **AND** the request clears only when ExOS verifies status and journals `agent_account_linked` for that exact `slot_lease_id`.
+
+#### Scenario: Agent bearer refused on sign-in routes
+
+- **WHEN** an ordinary MCP or agent bearer token calls `POST /runtime/agents/sign-in/start` or attempts to upgrade `GET /runtime/agents/sign-in/{session_id}/pty`
+- **THEN** Macus refuses with `403` without issuing an attach token or contacting ExOS.
+
+#### Scenario: Nothing kept and attach token excluded from URLs and logs
 
 - **WHEN** the owner completes `claude auth login` in a sign-in session over the sensitive PTY WebSocket
-- **THEN** Macus's logs, access log and `/live` topics contain no part of its output.
+- **THEN** raw PTY frames render live in the owner's terminal only, and Macus's logs, access log, durable store and `/live` topics contain no PTY bytes and no attach token
+- **AND** disconnecting, expiring, replaying a token, or revoking the holder while attached terminates cleanly and restores CLI terminal settings.
 
 #### Scenario: Reused slot
 
 - **WHEN** an external agent provisions a second Codex agent after the first was revoked
-- **THEN** no sign-in request appears, because the new agent borrows the signed-in slot (with prior holder skills, hooks and transcripts scrubbed by ExOS).
+- **THEN** no sign-in request appears, because the new agent borrows the signed-in slot (with prior holder skills, hooks, `.claude.json` and transcripts scrubbed by ExOS).
 
 ### Requirement: Slots
 
-`macus agents slot create <program> [--label]`, `macus agents slot delete <slot>` and `macus agents sign-in <instance|slot>` SHALL execute the corresponding ExOS operations as the owner over `STATE/server/control.sock`, and the Models page SHALL list slots with program, label, holder, state, `last_checked_at` (labelled as cached when unattached) and optional `expires_at`.
+`macus agents slot create <program> [--label]`, `macus agents slot delete <slot>` and `macus agents sign-in <instance|slot>` SHALL execute the corresponding ExOS operations as the owner over `STATE/server/control.sock`, and the Models page SHALL list slots with program, label, holder, state (including `quarantined`), `last_checked_at` (labelled as cached when unattached) and optional `expires_at`.
 
 #### Scenario: Delete a held slot
 
