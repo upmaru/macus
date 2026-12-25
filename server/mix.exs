@@ -64,7 +64,7 @@ defmodule Macus.MixProject do
       {:telemetry_metrics, "~> 1.0"},
       {:telemetry_poller, "~> 1.0"},
       {:jason, "~> 1.4"},
-      {:mint, "1.11.0"},
+      {:mint, "1.12.0"},
       {:plug_cowboy, "2.9.0"},
       {:cowboy, "2.21.0"},
       {:tama_mcp, "0.2.1"},
