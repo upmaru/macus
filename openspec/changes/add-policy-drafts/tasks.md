@@ -1,6 +1,6 @@
 # Tasks
 
-Start after upmaru/exos#13 `add-policy-drafts` provides drafts in ExOS, after `add-server-store` provides the control socket, and after `add-first-run-onboarding` provides the `delegation` profile. Unit, protocol and app tests do not establish guest behavior; hardware acceptance uses isolated state directories.
+Start after upmaru/exos#13 `add-policy-drafts` provides drafts in ExOS, after `add-server-store` provides the control socket, and after the later version of `add-first-run-onboarding` (its decision 11) provides the `delegation` profile. Unit, protocol and app tests do not establish guest behavior; hardware acceptance uses isolated state directories.
 
 ## 1. Rules
 

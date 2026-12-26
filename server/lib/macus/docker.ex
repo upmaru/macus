@@ -42,14 +42,34 @@ defmodule Macus.Docker do
 
   @registry Macus.Docker.Relays
   @http_stream_timeout 300_000
+  @follow_timeout 86_400_000
+  @transfer_timeout 3_600_000
   @versioned ~r/\A\/v[0-9]+\.[0-9]+(\/|\z)/
 
   @doc "The Docker relay registry the gateway cancels revoked peers through."
   @spec registry() :: atom()
   def registry, do: @registry
 
-  @doc false
-  def http_stream_timeout, do: @http_stream_timeout
+  @doc """
+  How long an ordinary Docker response may last, in ms, as options of
+  `Opsmaru.Containers.Docker.Plug`. The library picks the one that applies:
+
+    * `:follow_timeout`, 24 hours: followed logs, events, streaming stats and
+      container wait, which have no end of their own;
+    * `:transfer_timeout`, 1 hour: image pull, push, load and save, a classic
+      build, and container export and archive;
+    * `:stream_timeout`, 5 minutes: everything else. It includes every create,
+      so it also bounds how long one holds the lock of
+      `Macus.Docker.Mutations`.
+  """
+  @spec response_limits() :: keyword(pos_integer())
+  def response_limits do
+    [
+      stream_timeout: @http_stream_timeout,
+      follow_timeout: @follow_timeout,
+      transfer_timeout: @transfer_timeout
+    ]
+  end
 
   @doc "Whether a request path is one of Docker's (design decision 1)."
   @spec docker_path?(String.t()) :: boolean()

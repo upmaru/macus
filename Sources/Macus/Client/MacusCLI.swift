@@ -139,6 +139,10 @@ public enum MacusCLI {
       start --without-client [--progress auto|plain|none]
         Start the runtime and gateway without local client setup or Homebrew.
         Run macus client setup later to configure an Incus remote.
+      start --plan [--without-client] [--incus ABSOLUTE_PATH]
+        Show the download, resources and stages of a start. Changes nothing.
+      start --progress json [--progress-file ABSOLUTE_PATH]
+        Write progress as JSON lines for another program, on stderr or into a private file.
 
     Inspection:
       services inspect  Identify the registered installation without changing services.
@@ -230,6 +234,7 @@ public enum MacusCLI {
     Options:
       --json            Machine results on stdout, errors on stderr.
       --progress auto|plain|none    Start and upgrade progress on stderr.
+      --progress-file ABSOLUTE_PATH    With start --progress json, write progress here.
       --state-dir ABSOLUTE_PATH    Select existing or isolated state.
       --timeout SECONDS           Set a bounded deadline.
       --lines N                   Records server logs prints (1...100000, default 50).
@@ -317,8 +322,9 @@ private enum Command {
   case dockerComposeEnroll(prefix: String?)
   case start(
     remote: String, setDefault: Bool, incus: String?, withoutClient: Bool,
-    progress: ProgressSelection,
+    progress: ProgressSelection, progressFile: String?,
     docker: Bool, dockerOptions: DockerOptions)
+  case startPlan(incus: String?, withoutClient: Bool)
   case serverConfigShow
   case serverConfigSet(GatewayConfigurationChange)
   case serverConfigReset
@@ -346,7 +352,8 @@ private func requestsJSON(_ arguments: [String]) -> Bool {
     let token = arguments[index]
     if token == "--json" { return true }
     if token == "--timeout" || token == "--state-dir" || token == "--remote"
-      || token == "--incus" || token == "--progress" || token == "--principal"
+      || token == "--incus" || token == "--progress" || token == "--progress-file"
+      || token == "--principal"
       || token == "--scope" || token == "--expires-in" || token == "--output"
       || token == "--name" || token == "--address" || token == "--server-certificate"
       || token == "--client-fingerprint"
@@ -388,7 +395,7 @@ private func defaultTimeout(_ command: Command) -> Int {
   case .capabilities, .runtimeStatus, .doctor, .dockerStatus, .serverConfigShow, .serverConfigSet,
     .serverConfigReset, .serverTokenIssue, .serverTokenList, .serverTokenRevoke,
     .serverTrustTokenIssue, .serverTrustTokenList, .serverTrustTokenRevoke, .serverLogs,
-    .mcpClient:
+    .mcpClient, .startPlan:
     MacusCLI.readOnlyTimeout
   }
 }
@@ -412,6 +419,8 @@ private func parse(_ arguments: [String]) throws -> Invocation {
   var startDocker = false
   var docker = DockerOptions()
   var progress: String?
+  var progressFile: String?
+  var plan = false
   var principal: String?
   var scopes: [String] = []
   var expiresIn: Int?
@@ -524,9 +533,19 @@ private func parse(_ arguments: [String]) throws -> Invocation {
       guard progress == nil else { throw UsageError(message: "Duplicate --progress") }
       let raw = try value(for: "--progress")
       guard ProgressSelection(rawValue: raw) != nil else {
-        throw UsageError(message: "--progress must be auto, plain or none")
+        throw UsageError(message: "--progress must be auto, plain, none or json")
       }
       progress = raw
+    case "--progress-file":
+      guard progressFile == nil else { throw UsageError(message: "Duplicate --progress-file") }
+      let raw = try value(for: "--progress-file")
+      guard isAbsolute(raw) else {
+        throw UsageError(message: "--progress-file requires an absolute path")
+      }
+      progressFile = raw
+    case "--plan":
+      guard !plan else { throw UsageError(message: "Duplicate --plan") }
+      plan = true
     case "--principal":
       guard principal == nil else { throw UsageError(message: "Duplicate --principal") }
       principal = try value(for: "--principal")
@@ -690,11 +709,17 @@ private func parse(_ arguments: [String]) throws -> Invocation {
       )
     }
     command = .dockerComposeEnroll(prefix: prefix)
+  } else if positionals == ["start"], plan {
+    guard progress == nil, progressFile == nil, !startDocker, docker.isEmpty else {
+      throw UsageError(message: "--plan cannot be combined with progress or Docker setup flags")
+    }
+    command = .startPlan(incus: incusOverride, withoutClient: withoutClient)
   } else if positionals == ["start"] {
     command = .start(
       remote: remote ?? MacusCLI.defaultRemoteName, setDefault: setDefault, incus: incusOverride,
       withoutClient: withoutClient,
       progress: ProgressSelection(rawValue: progress ?? "auto") ?? .auto,
+      progressFile: progressFile,
       docker: startDocker, dockerOptions: docker)
   } else if positionals == ["server", "config", "show"] {
     command = .serverConfigShow
@@ -816,8 +841,17 @@ private func parse(_ arguments: [String]) throws -> Invocation {
   if stale, positionals != ["services", "remove"] {
     throw UsageError(message: "--stale is only valid with services remove")
   }
+  if plan, positionals != ["start"] {
+    throw UsageError(message: "--plan is only valid with start")
+  }
+  if progress == ProgressSelection.json.rawValue, positionals != ["start"] {
+    throw UsageError(message: "--progress json is only valid with start")
+  }
+  if progressFile != nil, positionals != ["start"] || progress != ProgressSelection.json.rawValue {
+    throw UsageError(message: "--progress-file is only valid with start --progress json")
+  }
   if withoutClient {
-    guard case .start = command else {
+    guard positionals == ["start"] else {
       throw UsageError(message: "--without-client is only valid with start")
     }
     guard remote == nil, !setDefault, incusOverride == nil, !startDocker, docker.isEmpty else {
@@ -829,7 +863,7 @@ private func parse(_ arguments: [String]) throws -> Invocation {
   }
   if remote != nil || setDefault || incusOverride != nil {
     switch command {
-    case .clientSetup, .start: break
+    case .clientSetup, .start, .startPlan: break
     default:
       throw UsageError(
         message: "--remote, --set-default and --incus are only valid with start and client setup")
@@ -1080,15 +1114,20 @@ private func execute(
       docker: dockerAdministration(
         environment: environment, runner: runner, gateway: gateway, overrides: overrides))
   case .start(
-    let remote, let setDefault, let incus, let withoutClient, let progress, let docker,
-    let dockerOptions):
+    let remote, let setDefault, let incus, let withoutClient, let progress, let progressFile,
+    let docker, let dockerOptions):
     try await runStart(
       directory: directory, remote: remote, setDefault: setDefault, incusOverride: incus,
       withoutClient: withoutClient, docker: docker, dockerOptions: dockerOptions,
-      progress: progress, timeout: timeout,
+      progress: progress, progressFile: progressFile.map { URL(fileURLWithPath: $0) },
+      timeout: timeout,
       json: json,
       environment: environment, transport: transport, gateway: gateway, runner: runner,
       streams: streams, overrides: overrides)
+  case .startPlan(let incus, let withoutClient):
+    try await planStart(
+      directory: directory, incusOverride: incus, withoutClient: withoutClient, json: json,
+      environment: environment, runner: runner, streams: streams, overrides: overrides)
   case .serverConfigShow:
     try ServerAdministration.showConfiguration(
       directory: directory, json: json, streams: streams, presentation: presentation)

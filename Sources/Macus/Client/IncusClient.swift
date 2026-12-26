@@ -256,8 +256,9 @@ struct IncusClientService: Sendable {
       input: Data(), timeout: timeout, deadline: deadline)
     guard result.status == 0 else {
       throw RuntimeError(
-        .unavailable,
-        "incus could not verify the server behind remote \(remote)\(detail(result)).\(guidance)")
+        .unavailable, "incus could not verify the server behind remote \(remote)",
+        quoting: detail(result)
+      ) { ": \($0)" }.reworded { "\($0).\(guidance)" }
     }
     guard let object = try? JSONSerialization.jsonObject(with: result.stdout) as? [String: Any],
       let environment = object["environment"] as? [String: Any],
@@ -337,14 +338,16 @@ struct IncusClientService: Sendable {
     let result = try await run(
       executable: executable, arguments: arguments, environment: environment, input: input,
       timeout: timeout, deadline: deadline)
-    guard result.status == 0 else { throw RuntimeError(.io, "\(failure)\(detail(result))") }
+    guard result.status == 0 else {
+      throw RuntimeError(.io, failure, quoting: detail(result)) { ": \($0)" }
+    }
     return result
   }
 
   private func detail(_ result: LocalCommandResult) -> String {
     let text = String(decoding: result.stderr, as: UTF8.self).trimmingCharacters(
       in: .whitespacesAndNewlines)
-    return text.isEmpty ? "" : ": \(terminalSafe(String(text.prefix(500))))"
+    return terminalSafe(String(text.prefix(500)))
   }
 
   private func run(

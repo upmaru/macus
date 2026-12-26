@@ -8,7 +8,8 @@ defmodule MacusWeb.Docker do
   resolved peer in `conn.private[:opsmaru_containers_peer]`, so the Plug
   and raw paths see identical identity and register under the same key,
   and calls `Opsmaru.Containers.Docker.Plug`. An admitted request may stay
-  silent until its own deadline (`Macus.Gateway.DockerIdle`).
+  silent until its own limit (`Macus.Docker.response_limits/0`,
+  `Macus.Gateway.DockerIdle`).
 
   Other paths, and every path while Docker is not served (the gateway on
   `ssl`), pass through to the router untouched.
@@ -48,7 +49,7 @@ defmodule MacusWeb.Docker do
 
     case admission do
       {:ok, _peer} ->
-        :ok = Macus.Gateway.DockerIdle.cover(conn, options.stream)
+        :ok = Macus.Gateway.DockerIdle.cover(conn, Docker.Plug.response_timeout(conn, options))
 
         if Mutations.route?(conn.method, conn.request_path) do
           case Mutations.run(options.stream, fn remaining ->
@@ -112,9 +113,8 @@ defmodule MacusWeb.Docker do
       (fn ->
          options =
            Docker.Plug.init(
-             host: Macus.Docker,
-             relay_registry: Macus.Docker.registry(),
-             stream_timeout: Macus.Docker.http_stream_timeout()
+             [host: Macus.Docker, relay_registry: Macus.Docker.registry()] ++
+               Macus.Docker.response_limits()
            )
 
          :persistent_term.put({__MODULE__, :options}, options)

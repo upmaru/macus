@@ -2,20 +2,21 @@
 
 ## Context
 
-`add-app-distribution` puts the runtime inside `Macus.app` and lets the app run its bundled `macus` for explicit owner actions (its decision 4), including Set Up (`macus start --without-client`) with progress. The app process itself never uses Virtualization.framework, never opens `runtime.sock` or `incus.sock`, and reads the runtime through the gateway (`add-native-app`). It already reads owner-local files in the state directory, such as `server/endpoint.json` and the access log.
+`add-app-distribution` puts the runtime inside `Macus.app` and lets the app run its bundled `macus` for explicit owner actions (its decision 4). The app process itself never uses Virtualization.framework, never opens `runtime.sock` or `incus.sock`, and reads the runtime through the gateway (`add-native-app`). It already reads owner-local files in the state directory, such as `server/endpoint.json` and the access log.
 
-`macus start` runs its stages in the client process under the bootstrap lock: preflight, acquisition (the download), verification, preparation and service activation run in `macus start` itself; runtime creation, provisioning and readiness are reported from the runtime through `GET /runtime/progress` once the server is up (`StartupCoordinator`). Its progress reaches stderr as text (`--progress auto|plain|none`).
+`macus start` checks the host first, then creates the state directory, takes the bootstrap lock and runs its stages in the client process: acquisition (the download), verification, preparation and service activation run in `macus start` itself; runtime creation, provisioning and readiness are reported from the runtime through `GET /runtime/progress` once the server is up (`StartupCoordinator`). Its progress reaches stderr as text (`--progress auto|plain|none`).
 
 An MCP client reaches Macus today with the endpoint, a bearer token from `macus server token issue` and the gateway certificate trusted as an authority (`docs/mcp.md`).
 
 ```
-Macus.app                                   macus (bundled, detached)           runtime
-  Welcome ── macus start --plan --json ──▶  plan (changes nothing)
+Macus.app                                   macus (bundled)                    runtime
+  Welcome      reads the state directory only
+  Get Started ── macus services inspect --json, start --plan --json ─▶ change nothing
   Set Up  ── macus start --without-client
              --progress json
-             --progress-file STATE/setup/progress.jsonl ─▶ stages ─────────────▶ create, boot
-  Setting up ◀── tails progress.jsonl ◀──── events, result line
-  Connect  ── enrollment (add-native-app), CLI link, macus models add --check
+             --progress-file STATE/setup/progress.jsonl ─▶ stages ────────────▶ create, boot
+  Setting up ◀── tails progress.jsonl ◀──── events, result line   (detached)
+  Connect  ── enrollment (add-native-app), CLI link
   Ready    ── macus mcp client add claude ─▶ STATE/clients/claude.token
              shows: claude mcp add macus -- macus mcp --token-file …
 
@@ -31,56 +32,77 @@ Claude Code ── stdio ──▶ macus mcp ── pinned TLS + bearer ──�
 
 ## Non-Goals
 
+- Delegated agents, model servers and exOS approvals (decision 11).
 - Writing another program's configuration (`~/.claude`, `~/.codex`, editor settings). The app shows commands; the owner runs them.
-- A GUI for everything `macus` does. Changing providers, policy and budgets stays in `macus` and later changes.
+- A GUI for everything `macus` does.
 - Onboarding for a Homebrew installation. Its owner runs `macus start`; the app, if installed, is a client and skips to Connect.
 
 ## Decisions
 
 ### Client and product responsibilities
 
-The shared Rust and GPUI Kit workspace owns Welcome, Set up, Connect and Ready. Its Macus adapter checks the supported helper contract before dispatching a named owner action. Unknown versions fail with a compatibility diagnostic before any mutation. Macus supplies recorded plan and progress fixtures, runs detached setup, and verifies recovery using the pinned client. On relaunch the client resumes observing the original setup without starting another one.
+The shared Rust and GPUI Kit workspace in `upmaru/opsmaru-desktop` owns Welcome, Set up, Connect and Ready, under its own OpenSpec change. Its Macus adapter checks the supported helper contract before dispatching a named owner action. Unknown versions fail with a compatibility diagnostic before any mutation. Macus supplies the commands and recorded plan and progress examples, and verifies recovery using the pinned client. On relaunch the client resumes observing the original setup without starting another one.
 
-Label the local machine and state directory on review. Connect enrolls the app for local workload access and guides agent pairing. Keep optional central sign-in and host registration outside this flow. A central session or outage cannot change which local installation receives an action.
+Label the local machine and state directory on review. Connect enrolls the app for local workload access and Ready guides agent pairing. Keep optional central sign-in and host registration outside this flow. A central session or outage cannot change which local installation receives an action.
 
 ### 1. When onboarding appears
 
-The app uses `add-app-distribution`'s installation detection for the default state:
+The app decides from files alone what to show, so opening it runs no helper. It checks in this order:
 
-- **None:** the full flow, starting at Welcome.
-- **Served by this bundle and ready:** no onboarding. If the app has not enrolled, Overview offers Connect as today.
-- **Served by another installation** (Homebrew or another copy): Connect and Ready only, because setup belongs to that installation.
+1. **The progress file's run is still going, failed or was interrupted:** Set up, showing that run, whether or not an endpoint is published. A published endpoint does not mean that setup finished: `start` activates the server before it creates and boots the runtime, and leaves it running when a later stage fails.
+2. **The default state has a published endpoint:** no onboarding. If the app has not enrolled, Overview offers Connect as today.
+3. **Neither:** Welcome.
+
+A failed run stays in the file when the owner later finishes setup in a terminal, because a `start` without `--progress-file` does not write there. So in the first case, a failed or interrupted run with a published endpoint also offers **Continue to Connect**, and an app that has already enrolled goes to Overview when the gateway reports the runtime ready.
+
+**Get Started** on Welcome is the first owner action. It runs `add-app-distribution`'s installation detection (`macus services inspect`) and, when nothing is registered, the plan (decision 2). When another installation (Homebrew or another copy) serves the default state, the flow goes to Connect, because setup belongs to that installation.
 
 The flow can be reopened from the Help menu ("Connect an Agent…"), which opens Ready.
 
-### 2. Welcome reads a plan
+*Changed from the first draft:* Welcome itself ran the plan and the detection. The rule that each run of `macus` needs an owner action (decision 10) excludes that, so both follow Get Started, and the figures appear on Set up before the Set Up button is used.
 
-`macus start --plan --json` reports what `start` would do for a state without doing any of it: whether an appliance must be downloaded and its size, whether one is cached, the CPUs, memory and disk of the default configuration, the state directory, and the stages it would run. Welcome shows these figures, so the app hardcodes none of them. `--plan` takes no lock, writes nothing and fails only on preflight errors, which Welcome shows before Set Up.
+### 2. The plan
+
+`macus start --plan [--json]` reports what `start` would do for a state without doing any of it: whether an appliance must be downloaded and its size, whether one is cached, the CPUs, memory and disk, the state directory, and the stages it would run. Set up shows these figures, so the app hardcodes none of them.
+
+- **It changes nothing.** It takes no lock, writes no file, contacts no Macus service and runs no `incus` command.
+- **It fails only where `start`'s host check would:** an unusable state path, an unsupported Mac, a missing entitlement, a missing Incus client with no Homebrew (unless `--without-client`), or incomplete runtime disks. The app shows the error before Set Up.
+- **Cached** means that the unpacked appliance is there with the size in the catalog. Checking its SHA-256 means reading several gigabytes, so `start` does that, and downloads again if it does not match.
+- **For a state that already has a runtime**, the resources are that runtime's own, nothing is downloaded, and the stages that `start` skips are marked.
+- **Not checked:** conflicting launchd jobs, a mismatched server release and an Incus remote name that is already taken. `start` checks these before it downloads anything.
 
 ### 3. Setup outlives the app
 
-- `macus start --progress json` writes one JSON object per line instead of text: `operation_id`, `stage`, `state`, `elapsed_seconds`, and when known `completed_bytes`, `total_bytes`, `detail`, `error_code` and `expected_reboot`, the fields of `StartupProgressEvent`. `--progress-file PATH` writes those lines to a file instead of stderr.
-- The file starts with a header line (`{"setup":1,"run_id":"…","pid":…,"started_at":…,"build":…}`) and ends with a result line (`{"result":"ready"|"failed"|"interrupted","exit":n,"error_code":…}`) written when `start` exits for any reason it can handle. It is created owner-only (`0600`) inside `STATE/setup/` (`0700`) with a fresh UUID `run_id`. The writer holds the bootstrap lock through the final line. Before replacement, under that lock, atomically move the previous canonical file into the owner-only `STATE/setup/pending/<run_id>.jsonl` for `add-server-store`. If preservation fails, leave it intact and refuse replacement. The server can collect a completed run even if it started while setup was running.
-- The app starts its bundled `macus start --without-client --progress json --progress-file STATE/setup/progress.jsonl` in a new session (`POSIX_SPAWN_SETSID`), with stdin from `/dev/null` and stdout and stderr appended to `STATE/setup/start.log`. Quitting the app, or the app crashing, sends it no signal and breaks no pipe it writes to.
-- The app follows the file by tailing it, as it tails the access log. On launch it reads the file: a result line shows the result; no result line and a live writer matching the header `pid` and start time means setup is still running and the app follows it; no result line and no such process means the run ended without one (sleep, power loss, a kill), shown as interrupted with Try Again.
+- `macus start --progress json` writes one JSON object per line instead of text: `operation_id`, `stage`, `state`, `elapsed_seconds` since the run started, and when known `completed_bytes`, `total_bytes`, `detail`, `error_code` and `expected_reboot`, the fields of `StartupProgressEvent`. `--progress-file PATH` needs `--progress json` and writes those lines to a file instead of stderr.
+- **How often.** A line is written when anything but the time or the byte count changes, and at most once a second for bytes alone. A download reports every received block, and writing each would give a file of many megabytes. With this limit the longest allowed run stays below 1 MiB, the size the server accepts.
+- **Header and result.** The file starts with a header line, `{"setup":1,"run_id":"…","pid":…,"started_at":"…","build":{…}}`, and ends with a result line, `{"result":"ready"|"failed"|"interrupted","exit":n,"finished_at":"…"}` with `error_code` and `message` when it is not `ready`, whenever `start` exits in a way it can handle. `started_at` is the start time of the writing process as the kernel reports it, in whole seconds, so a reader can compare it and the `pid` with the running process. `run_id` is a fresh UUID for each run.
+- **Lock.** The writer holds the bootstrap lock from before the header until after the result line. Without the new option `start` runs its host check before it creates the state directory and takes the lock, and releases the lock before Docker setup. With `--progress-file` it creates the state directory and takes the lock first and keeps it to the end, so a failed host check and a Docker failure also reach the file. When another `start` holds the lock, this one fails with `conflict` and leaves that run's file alone.
+- **No file at all.** Some failures come before a file can be written: a wrong option, a state path that `start` refuses, a held lock, or a file that cannot be created. These are reported only on stderr and in the exit status.
+- **Files.** `STATE/setup/` is `0700` and the file is `0600`. The canonical path is `STATE/setup/progress.jsonl`. Before replacing it, under the lock, the writer moves the previous file atomically to `STATE/setup/pending/<run_id>.jsonl` for `add-server-store`, never over an existing file. If that fails, it leaves the file intact and refuses to start. A previous file without a readable header cannot be imported and has no ID, so it is kept as `STATE/setup/unreadable/<new UUID>.jsonl` instead of blocking every later setup. Any other `PATH` must not exist yet, so the option never overwrites a file.
+- **A write that fails later**, for example on a full disk, does not stop setup. `start` says so once on stderr and stops writing progress.
+- **No secrets.** The file has stage names, counts, phases and the error messages that `start` prints. It never has the output of a program that `start` runs, a token or a key. Warnings go to stderr as text.
+- **Detached run.** After the owner clicks Set Up, the app creates `STATE/setup/` and starts its bundled `macus start --without-client --progress json --progress-file STATE/setup/progress.jsonl` in a new session (`POSIX_SPAWN_SETSID`), with stdin from `/dev/null` and stdout and stderr appended to `STATE/setup/start.log`. Quitting the app, or the app crashing, sends it no signal and breaks no pipe it writes to.
+- **Following it.** The app tails the file, as it tails the access log. On launch it reads the file: a result line shows the result; no result line and a live process matching the header's `pid` and `started_at` means setup is still running and the app follows it; no result line and no such process means the run ended without one (power loss, a kill), shown as interrupted with Try Again.
 - The app never opens `runtime.sock`. The later stages already come from the runtime through `macus start`'s own `GET /runtime/progress` polling, so they reach the file like the others.
 
 ### 4. What the progress shows
 
-- **Steps:** the stages from the plan, in order. Titles and one-sentence explanations are the app's own words ("Download the exOS appliance: a small NixOS-based system with Incus, ZFS and QEMU…"). `client_setup` appears only when the app did not pass `--without-client`.
-- **State:** pending, active (spinner, elapsed time), complete (duration), skipped ("Already done", for example a cached appliance), failed.
+- **Steps:** the stages from the plan, in order. Titles and one-sentence explanations are the app's own words ("Download the exOS appliance: a small NixOS-based system with Incus, ZFS and QEMU…"). `client_setup` is marked skipped in the plan when the app passes `--without-client`.
+- **State:** pending, active (spinner, elapsed time), complete (duration), skipped ("Already done"), failed. `elapsed_seconds` counts from the start of the run, so a stage's duration is the difference between its first and last lines.
+- **A cached appliance.** `start` does not skip acquisition for one. It checks the whole disk again, which takes a while, and then reports `complete` with `detail` `cached`. The app shows "Already done" for that. `skipped` is reported when the runtime already exists.
 - **Detail:** the download's bytes, speed and time left from `completed_bytes`/`total_bytes`; the guest phase during first boot from `detail`, with `readableDetail`'s wording.
 - **Overall bar:** stages are weighted by typical duration (constants in the app, tuned from hardware acceptance records), with the download weighted by its measured bytes. The time left is labelled "about" and never counts backwards past zero; when a stage overruns, the estimate grows rather than lying.
 
 ### 5. Failure and retry
 
-A `failed` event or result shows the failed stage expanded with the runtime's last error and what was kept: the download, the disk and any Incus data, as the project requires. Finished steps collapse to their titles. **Try Again** runs the same command again; `start` is already repeatable and reports finished stages as skipped, so the bar resumes where it stopped. **Copy Diagnostics** copies `macus runtime status --json` and the last 200 lines of `start.log`, only when clicked. Nothing is sent anywhere.
+A `failed` event or result shows the failed stage expanded with the last error and what was kept. The disk and any Incus data are always kept, as the project requires. A finished and checked download is kept too. **An unfinished download is not**: `start` removes it and downloads from the beginning next time, and the app says so.
+
+Finished steps collapse to their titles. **Try Again** runs the same command again; `start` is already repeatable, and once the runtime exists it reports the earlier stages as skipped, so the bar resumes where it stopped. **Copy Diagnostics** copies `macus runtime status --json` and the last 200 lines of `start.log`, only when clicked. Nothing is sent anywhere.
 
 ### 6. Connect
 
 - **Let this app see your instances** is required: the app's own enrollment from `add-native-app`, decision 6. Continue stays disabled until it succeeds.
-- **Command line tool:** `add-app-distribution`'s link action, so agents can find `macus` for the bridge. If another `macus` is already on the PATH, the app says which one and the commands on Ready name the bundled executable's full path instead.
-- **Model server (optional):** name, URL, model and how many requests at a time. **Check and Add** runs the bundled `macus models add NAME --kind local --base-url URL --models MODEL --max-concurrency N --check` (`add-model-providers`). `--check` resolves the name under the local-network rule and asks the server for its models before saving anything. Skip leaves providers for later.
+- **Command line tool:** `add-app-distribution`'s link action, so agents can find `macus` for the bridge. If the owner skips it, or another `macus` is already on the PATH, the commands on Ready name the bundled executable's full path instead, and in the second case the app says which other one it found.
 
 ### 7. The MCP bridge
 
@@ -90,37 +112,77 @@ A `failed` event or result shows the failed stage expanded with the runtime's la
 - When the gateway is unreachable or its endpoint changes, it re-reads `endpoint.json` and answers that request with a JSON-RPC error whose data code is `macus_unavailable`, then keeps running. An expired, revoked or unknown token gives `token_invalid`, with the command that renews it.
 - It refuses to start if the token file is not a regular file owned by the user with mode `0600`, so a token that other users could read is never used.
 
-### 8. Agent client tokens and the `delegation` profile
+### 8. Agent client tokens and their scopes
 
-- `macus mcp client add NAME [--expires-in DURATION]` issues a token through the same owner-local issuance as `macus server token issue`, with principal `agent:NAME`, the `delegation` profile and a default expiry of 90 days. It writes the secret atomically to `STATE/clients/NAME.token` (`0600`, directory `0700`) and records the client (token ID, scopes, expiry, never the secret) as a governed agent client in the server store (`add-server-store`). If the client already had a token, that token is revoked after the new file is in place.
+- `macus mcp client add NAME [--expires-in DURATION]` issues a token through the same owner-local issuance as `macus server token issue`, with principal `agent:NAME` and a default expiry of 90 days. It writes the secret atomically to `STATE/clients/NAME.token` (`0600`, directory `0700`) and records the client (token ID, scopes, expiry, never the secret) as a governed agent client in the server store. The store has no such record yet, so task 3.2 adds its table, state graph and `/control` routes as `add-server-store` describes them. If the client already had a token, that token is revoked after the new file is in place.
 - It prints the command for that agent. Known names: `claude` prints `claude mcp add macus -- macus mcp --token-file …`; `codex` prints `codex mcp add macus -- macus mcp --token-file …`. Any other name prints the bridge command alone. `--json` prints the same fields.
 - `macus mcp client remove NAME` revokes the token, moves the client to `removed` and deletes the token file. `macus mcp client list` shows names, scopes and expiry.
-- The base `delegation` profile is a fixed list: `runtime.read`, `incus.read`, and the ExOS grants an outside agent needs to delegate (`models.read`, `instance.mounts`, `agents.provision`, `agents.tasks`), as `search` names them. It never includes `runtime.write`, `runtime.delete`, `incus.write`, `incus.exec`, `incus.delete` or any `incus.native.*` scope. At issuance or rotation, include `policy.read` and `policy.propose` when `add-policy-drafts` is enabled. Independently include `sites.preview` when `add-network-map` previews are enabled. Changing either setting leaves existing tokens unchanged. Preview access also requires a current ExOS grant. The optional `skills.read` and `skills.install` scopes in [Macus #93](https://github.com/upmaru/macus/pull/93) require explicit owner issuance via `macus server token issue --scope` and matching ExOS grants. Neither onboarding nor client rotation adds them. No bearer scope permits source mutations. New instances and writable mounts still need the owner's approval under ExOS policy.
+
+#### Owner decision: what a connected agent may do
+
+**Open. Tasks 3.2 and 4.4 wait for it.** Without exOS nobody approves an agent's steps one by one, so the token's scopes are the only limit. What today's scopes mean, checked in the source:
+
+- `runtime.read` and `incus.read` let an agent see the Linux system, instances, images, networks and storage. They change nothing. Instance settings are included, so a secret that the owner stored in one is visible.
+- `incus.write` lets it create, start, stop, change and snapshot instances. A new instance needs an image that Macus already has, because no remote image source is approved by default. A fresh Macus has none, so the owner has to start the first instance. It has no delete operation, but it can still lose data: an instance changed to *ephemeral* is removed when it stops.
+- `incus.exec` lets it run any command as root inside any running instance, including deleting files there and using the network from there.
+- Both reach every Incus project, including the one that runs Docker's engine, and so any Mac folder the owner has shared with it. A fresh Macus shares no folder. Neither runs anything on the Mac itself.
+- `runtime.write` is different. It can replace the Linux system's configuration, which includes the list of shared Mac folders. With it, an agent could stop Linux, share a folder of the Mac with write access and start it again.
+
+| Option | Scopes | Good | Bad |
+| --- | --- | --- | --- |
+| A. Look only | `runtime.read`, `incus.read` | The agent can break nothing | It can answer questions, but not do any work. Owners who want more must issue a token by hand |
+| B. Look and act, always | A plus `incus.write`, `incus.exec` | Useful at once | Every connected agent can run commands in, change and stop every instance, with no approval, and the owner may not have noticed that they agreed |
+| **C. Look only, and the owner may allow changes for one agent** | A by default. B's scopes after a separate, explained choice for that agent | Safe by default, useful by choice, and visible later in `macus mcp client list` | One more choice on Ready, and "allow changes" is still all instances or none |
+
+**Recommendation: C.** `macus mcp client add NAME` issues A, and `--allow-changes` issues B's scopes. On Ready the choice is a switch, off by default, with this text: "Allow changes. This agent can create, change and stop your containers and virtual machines and run commands in them. Macus does not ask you before each step." Changing the switch issues a new token to the same file, so the agent needs no new setup, and revokes the old token.
+
+**Whichever option is chosen**, onboarding and rotation never issue `runtime.write`, `runtime.delete`, `incus.delete` or any `incus.native.*` scope. An owner who wants those uses `macus server token issue --scope`.
 
 ### 9. Ready
 
 Tabs for Claude Code, Codex and Other MCP client.
 
-- **Agent tabs:** "Add Macus to …" with the command from decision 8 and Copy; "Install the delegation skill" with `macus skill install claude|codex` and Copy; a first request to try. Copy runs `macus mcp client add` first when that client has no token file, so a token exists only once the owner chose that agent. The secret never reaches the clipboard: the command names the file.
-- **Other MCP client:** the endpoint, **Issue Token…** (bundled `macus server token issue` with the `delegation` profile, shown once in a sheet), and the certificate path with Reveal, for clients that speak HTTP directly.
+- **Agent tabs:** "Add Macus to …" with the command from decision 8 and Copy, the access choice from decision 8, and a first request to try, such as "List my Macus instances". Copy runs `macus mcp client add` first when that client has no token file, so a token exists only once the owner chose that agent. The secret never reaches the clipboard: the command names the file.
+- **Other MCP client:** the same bridge command for clients that can start a program. For clients that speak HTTP directly: the endpoint, **Issue Token…** (bundled `macus server token issue` with the scopes from decision 8, shown once in a sheet), and the certificate path with Reveal.
 - **Open Macus** ends the flow at Overview.
 
 ### 10. The app's authority
 
-`AGENTS.md` lists the bundled-`macus` actions the app may run, each only on an explicit owner action: Set Up and Try Again, the start plan, update, remove services, the command line tool link (`add-app-distribution`), registering a local model server, and adding, listing and removing agent client tokens and issuing one token for another client. The app still never opens the private sockets, never runs another installation's `macus` or `incus`, never writes another program's configuration, and shows a token secret only in the one-time Issue Token sheet.
+`AGENTS.md` and `openspec/config.yaml` state the rule for the first version: the app may run only the `macus` inside its own bundle, and each run needs an explicit owner action. The actions are:
+
+- checking for an installation and showing the start plan (Get Started), and setting up (Set Up, Try Again);
+- reading `macus runtime status` for Copy Diagnostics;
+- the app's own enrollment token;
+- adding, listing and removing agent client tokens, and issuing one token for another client.
+
+Linking the command line tool is an owner action too, but it runs no `macus`. Opening the app, relaunching it and following a running setup run nothing. The app still never opens the private sockets, never runs another installation's `macus` or `incus`, never writes another program's configuration, and shows a token secret only in the one-time Issue Token sheet.
+
+Updates and removing the services stay with `add-app-distribution`, whose task 1.1 adds them to the rule when they are built. The later version adds its own actions.
+
+### 11. Later version
+
+Set aside until exOS delegation and model providers exist. **No task in this change covers it, and approving this change does not approve it.** It needs its own tasks and a fresh review against the source. It starts after `add-model-providers` and `add-agent-provisioning`.
+
+- **Model server step.** Connect gains an optional step for a model server on the Mac or the local network: name, URL, model and how many requests at a time. **Check and Add** runs the bundled `macus models add NAME --kind local --base-url URL --models MODEL --max-concurrency N --check`, which resolves the name under the local-network rule and asks the server for its models before it saves anything. Skip leaves providers for later. The app's authority gains this action.
+- **Delegation skill.** Ready shows `macus skill install claude|codex` for the skill in `add-agent-provisioning`.
+- **The `delegation` profile.** A further choice of access for an agent that hands work to agents in instances under exOS approval. Its base list is `runtime.read`, `incus.read`, `models.read`, `instance.mounts`, `agents.provision` and `agents.tasks`, as `search` names them, and it has none of the scopes that decision 8 rules out, nor `incus.write` or `incus.exec`. At issuance or rotation it includes `policy.read` and `policy.propose` when `add-policy-drafts` is enabled and, independently, `sites.preview` when `add-network-map` previews are enabled. Changing either setting leaves existing tokens unchanged. `skills.read` and `skills.install` ([Macus #93](https://github.com/upmaru/macus/pull/93)) stay an explicit `macus server token issue --scope`, with matching exOS grants. New instances and writable mounts still need the owner's approval under exOS policy.
+- **Acceptance.** `add-agent-provisioning` acceptance 3.3, run from a session that was connected through onboarding.
 
 ## Risks
 
-- **A token file on disk.** Any process of the owner can read `STATE/clients/*.token`, as with any agent's own credential file. Mitigation: owner-only files, the `delegation` profile only, 90-day expiry, revocation from the CLI and the Access Log, and ExOS approval for anything that creates or writes.
-- **A detached child.** If setup hangs, nothing the app does stops it. Mitigation: `start`'s own bounded operation and interruption rules apply unchanged; the app offers Copy Diagnostics and names `macus runtime status`.
+- **An agent that may make changes acts without asking.** Macus has no approval step before exOS. Mitigation: read-only by default if the owner takes the recommendation, a plain explanation at the choice, no delete, native or runtime-changing scope, 90-day expiry and revocation that takes effect within 5 seconds.
+- **A token file on disk.** Any process of the owner can read `STATE/clients/*.token`, as with any agent's own credential file. Mitigation: owner-only files, limited scopes, expiry and revocation.
+- **A detached child.** If setup hangs, nothing the app does stops it. Mitigation: `start`'s own time limit and interruption rules apply unchanged; the app offers Copy Diagnostics and names `macus runtime status`.
 - **Agent CLIs change.** `claude mcp add` and `codex mcp add` syntax may change. Mitigation: task 3.2 checks the printed commands against pinned versions, and the bridge command alone always works.
 - **Estimates.** Typical durations vary by Mac and network. Mitigation: measured download speed, an "about" label, and weights tuned from acceptance records.
 
 ## Migration
 
-None. New flags and commands are additive; `start` without `--progress json` behaves as today.
+None. New flags and commands are additive; `start` without the new options behaves as today.
 
 ## Open Questions
 
+- **For the owner:** the scopes of an agent's token (decision 8).
+- Whether a fresh Macus should approve one image source, so that an agent that may make changes can also create the first instance. Today it cannot, and the first version leaves it that way.
 - Whether the app should post a macOS notification when setup finishes while its window is closed.
 - Whether `macus mcp client add` should know other agents' commands (for example editors with MCP settings) or leave them to the bridge command.
