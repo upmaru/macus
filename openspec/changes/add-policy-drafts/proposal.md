@@ -6,7 +6,7 @@ The owner should be able to ask the agent they already use, Claude Code or Codex
 
 ## What Changes
 
-- **Agents propose through `/mcp`.** ExOS's `policy.get` and `policy.drafts.*` appear in Macus `search` and run through `execute` for tokens with `policy.read` and `policy.propose`. The `delegation` profile (`add-first-run-onboarding`) gains both. Nothing on `/mcp` can apply a draft.
+- **Agents propose through `/mcp`.** ExOS's `policy.get` and `policy.drafts.*` appear in Macus `search` and run through `execute` for tokens with `policy.read` and `policy.propose`. The `delegation` profile (the later version of `add-first-run-onboarding`, its decision 11) gains both. Nothing on `/mcp` can apply a draft.
 - **The owner decides locally.** `macus policy drafts list|show|apply|reject` reaches ExOS over the server's control socket as the designated owner. Both decisions bind the draft ID, revision and digest the owner saw. No gateway route applies or rejects a draft, and no token scope allows it.
 - **The Policy page shows drafts live.** A `policy` topic on `/live` pushes the active owner-grant revision and open drafts with ExOS's diff, widening marks and refusals. The page shows each draft as a diff over the current grants, marks widening entries before the agent's explanations, and updates as the agent revises it.
 - **Apply and Reject from the app.** Both buttons run the bundled `macus policy drafts apply|reject`, like the app's other owner actions (`add-app-distribution` decision 4). A draft with widening entries asks for Touch ID or the login password first.
@@ -20,7 +20,7 @@ The owner should be able to ask the agent they already use, Claude Code or Codex
 
 ### Modified Capabilities
 
-None in main specs. Builds on `add-native-app` (Policy page), `add-app-distribution` (bundled `macus`), `add-first-run-onboarding` (`delegation` profile) and `add-agent-provisioning` (the skill).
+None in main specs. Builds on `add-native-app` (Policy page), `add-app-distribution` (bundled `macus`), the later version of `add-first-run-onboarding` (`delegation` profile) and `add-agent-provisioning` (the skill).
 
 ## First release
 

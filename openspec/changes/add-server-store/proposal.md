@@ -26,7 +26,7 @@ None in main specs. `add-first-run-onboarding`, `add-model-providers` and `add-p
 
 ## First release
 
-In the first release, because agent client tokens and model providers depend on it.
+In the first release, because agent client tokens and model providers depend on it. The first version of `add-first-run-onboarding` needs only the agent client record, which its task 3.2 adds here. Task 5.1 does not block it.
 
 ## Impact
 
