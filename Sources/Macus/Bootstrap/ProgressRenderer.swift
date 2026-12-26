@@ -29,7 +29,7 @@ enum ProgressRenderer {
   static func resolve(selection: ProgressSelection, stderrIsTTY: Bool, term: String?, json: Bool)
     -> ProgressRendering
   {
-    if selection == .none { return .none }
+    if selection == .none || selection == .json { return .none }
     let capable = stderrIsTTY && term != nil && term != "dumb" && term?.isEmpty == false
     return selection == .auto && capable && !json ? .animated : .plain
   }

@@ -113,7 +113,9 @@ The first time, it downloads and checks the Linux image, sets up the background 
 | `--docker-cli PATH` | As for [`docker setup`](#macus-docker-setup) |
 | `--docker-context NAME` | As for `docker setup` |
 | `--docker-set-default` | As for `docker setup` |
-| `--progress MODE` | `auto`, `plain` or `none`. See [Progress](#progress) |
+| `--plan` | Show the download, the resources and the stages, and change nothing. See [Setup plan](setup-progress.md#the-plan) |
+| `--progress MODE` | `auto`, `plain`, `none` or `json`. See [Progress](#progress) |
+| `--progress-file PATH` | With `--progress json`, write progress into this private file. See [The progress file](setup-progress.md#the-progress-file) |
 
 What to expect:
 
@@ -181,8 +183,9 @@ With `--json`, the result has these fields:
 | `auto` | Live progress in a terminal, plain lines elsewhere. This is the default |
 | `plain` | Plain lines |
 | `none` | Nothing |
+| `json` | One JSON object per line, for another program. Only for `macus start`. See [Setup plan and progress for programs](setup-progress.md) |
 
-`--json` always uses plain lines, unless you choose `none`. Set `NO_COLOR` to turn off colors.
+`--json` always uses plain lines, unless you choose `none` or `json`. Set `NO_COLOR` to turn off colors.
 
 ```text
 ✔︎ Host checked [0.1s]
@@ -660,5 +663,6 @@ If the services belong to another installation, the error names it. Run the comm
 ## More
 
 - [How the macus command works](cli-internals.md), for people who work on Macus
+- [Setup plan and progress for programs](setup-progress.md), for people who write a program that runs `macus start`
 - [Install Macus](../README.md#install-macus)
 - [Stopping, upgrading and removing a Homebrew package](../Packaging/homebrew/README.md#upgrade-rollback-and-removal)
