@@ -111,7 +111,7 @@ The first time, it downloads and checks the Linux image, sets up the background 
 | `--remote NAME` | The name `incus` uses for Macus. The default is `macus` |
 | `--set-default` | Make Macus the default server for `incus` |
 | `--incus PATH` | Use this `incus` program. Macus then doesn't look for another one or use Homebrew |
-| `--without-client` | Don't set up `incus` or Docker. You don't need Homebrew. You can't combine it with the `incus` or Docker options |
+| `--without-client` | Don't set up `incus` or Docker, and leave what you set up earlier as it is. You don't need Homebrew. You can't combine it with the `incus` or Docker options |
 | `--docker` | Also [set up Docker](#docker-client-setup). Import the engine image first |
 | `--docker-cli PATH` | As for [`docker setup`](#macus-docker-setup) |
 | `--docker-context NAME` | As for `docker setup` |
@@ -127,7 +127,7 @@ What to expect:
 - If you press Ctrl-C, the command stops waiting. Linux keeps running if it has already started.
 - If connecting `incus` fails, run `macus start` again. Linux isn't restarted.
 - If the installation is incomplete, start stops with `invalid_configuration` before it downloads anything. Install Macus again.
-- After you have set up Docker once, a normal `macus start` sets it up again. Repeat your own `--docker-cli` or `--docker-context` if you use them. `--without-client` skips this once.
+- After you have set up Docker once, a normal `macus start` sets it up again. Repeat your own `--docker-cli` or `--docker-context` if you use them. `--without-client` skips it for this start and leaves your Docker settings, engine and containers as they are. If Docker then doesn't answer, run `macus docker setup`.
 
 The result looks like this:
 

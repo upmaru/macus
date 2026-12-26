@@ -93,7 +93,7 @@ Without a progress file, warnings are lines with a `diagnostic` field, such as `
 | `runtime_creation` | Creates the disks |
 | `provisioning` | Starts Linux and sets it up |
 | `readiness` | Waits until Incus answers |
-| `client_setup` | Connects `incus`. Skipped with `--without-client` |
+| `client_setup` | Connects `incus`. Skipped with `--without-client`, whether or not you have `incus` |
 
 `readiness` becomes active while `provisioning` is still running, so more than one stage can be active.
 

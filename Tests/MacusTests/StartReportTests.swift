@@ -1,5 +1,6 @@
 import Foundation
 import Testing
+import os
 
 @testable import Macus
 
@@ -125,6 +126,165 @@ private struct UnexpectedClientCommand: LocalCommandRunner {
   #expect(capture.output.contains("client setup"))
   #expect(!capture.output.contains("Reused existing client"))
   #expect(capture.error.isEmpty)
+}
+
+/// `incus`, `docker` and `brew` in a directory for PATH. Each records that it ran.
+private func recordingTools(_ pair: PairFixture) throws -> (path: String, log: URL) {
+  let bin = pair.tools.root.appendingPathComponent("bin")
+  try FileManager.default.createDirectory(at: bin, withIntermediateDirectories: false)
+  try FileManager.default.copyItem(
+    atPath: pair.tools.incus, toPath: bin.appendingPathComponent("incus").path)
+  for name in ["docker", "brew"] {
+    let tool = bin.appendingPathComponent(name)
+    try Data("#!/bin/sh\necho \"\(name) $*\" >> \"$MACUS_FIXTURE_LOG\"\n".utf8).write(to: tool)
+    chmod(tool.path, 0o755)
+  }
+  return (bin.path + ":/usr/bin:/bin", pair.tools.root.appendingPathComponent("commands.log"))
+}
+
+/// The arguments of Macus.app, which never depend on PATH: for its plan, and for its start at
+/// setup and after an update.
+private let appPlan = ["start", "--plan", "--json", "--without-client"]
+private func appStart(_ pair: PairFixture) -> [String] {
+  let file = pair.state.appendingPathComponent("setup/progress.jsonl").path
+  return ["start", "--without-client", "--progress", "json", "--progress-file", file]
+}
+
+@Test func withoutClientPlansAndStartsTheSameWithAndWithoutIncusOnThePath() async throws {
+  var plans: [NSDictionary] = []
+  var stages: [[String]] = []
+  for onPath in [false, true] {
+    let pair = try PairFixture(layout: .bundle)
+    defer { pair.remove() }
+    // The plan reads the whole configuration.
+    try JSON.encoder().encode(RuntimeConfiguration(applianceManifestPath: "/tmp/manifest.json"))
+      .write(to: pair.state.appendingPathComponent("config.json"))
+    let tools = try recordingTools(pair)
+    let docker = pair.tools.root.appendingPathComponent("docker-config")
+    pair.environment = [
+      "PATH": onPath ? tools.path : "/usr/bin:/bin", "MACUS_FIXTURE_LOG": tools.log.path,
+      "DOCKER_CONFIG": docker.path,
+    ]
+    let incus = pair.tools.root.appendingPathComponent("incus.json")
+    let before = try Data(contentsOf: incus)
+
+    let planned = StartCapture()
+    try #require(await pair.run(appPlan, capture: planned) == 0, "\(planned.error)")
+    var plan = try jsonObject(Data(planned.output.utf8))
+    #expect(plan.removeValue(forKey: "state_directory") as? String == pair.state.path)
+    plans.append(plan as NSDictionary)
+
+    let started = StartCapture()
+    try #require(await pair.run(appStart(pair), capture: started) == 0, "\(started.error)")
+    let record = pair.state.appendingPathComponent("setup/progress.jsonl")
+    stages.append(
+      try String(contentsOf: record, encoding: .utf8).split(separator: "\n").compactMap { line in
+        let event = try jsonObject(Data(line.utf8))
+        guard let stage = event["stage"] as? String, let state = event["state"] as? String,
+          state != "active"
+        else { return nil }
+        return "\(stage) \(state)"
+      })
+
+    // Neither command ran one of the tools or wrote their configuration.
+    #expect(!FileManager.default.fileExists(atPath: tools.log.path))
+    #expect(!FileManager.default.fileExists(atPath: pair.tools.environment["INCUS_CONF"]!))
+    #expect(!FileManager.default.fileExists(atPath: docker.path))
+    #expect(try Data(contentsOf: incus) == before)
+
+    // The recording works: the command line's default does use the client on PATH.
+    if onPath {
+      #expect(await pair.run(["start", "--progress", "none"]) == 0)
+      #expect(try String(contentsOf: tools.log, encoding: .utf8).contains("remote"))
+      #expect(try pair.tools.remoteAddresses()["macus"] != nil)
+    }
+  }
+  #expect(plans[0] == plans[1])
+  #expect(stages[0] == stages[1])
+  #expect(stages[0].last == "client_setup skipped")
+}
+
+@Test func withoutClientKeepsEarlierClientConfigurationWhenThePathChanges() async throws {
+  for (connected, onPathLater) in [(true, false), (true, true), (false, true)] {
+    let setup = try PairFixture(layout: .bundle)
+    defer { setup.remove() }
+    let tools = try recordingTools(setup)
+    let configuration = setup.tools.root.appendingPathComponent("docker-config")
+    let context = configuration.appendingPathComponent("contexts/meta/macus/meta.json")
+    try FileManager.default.createDirectory(
+      at: context.deletingLastPathComponent(), withIntermediateDirectories: true)
+    try Data(#"{"Name":"macus"}"#.utf8).write(to: context)
+    setup.environment = [
+      "PATH": connected ? tools.path : "/usr/bin:/bin", "MACUS_FIXTURE_LOG": tools.log.path,
+      "DOCKER_CONFIG": configuration.path,
+    ]
+    // The old app's runtime, which ends without taking the state with it.
+    let running = OSAllocatedUnfairLock<ScriptedSocket?>(initialState: nil)
+    let state = setup.state
+    setup.launch.runtimeActivation = {
+      let socket = try ScriptedSocket(
+        name: "runtime.sock", directory: state, removesDirectory: false
+      ) { method, path, _ in
+        path == "/runtime/stop"
+          ? mustJSON(200, statusObject(state: "stopped", incus: ""))
+          : readyRuntime(method: method, path: path, directory: state)
+      }
+      running.withLock { $0 = socket }
+    }
+    let first = StartCapture()
+    let arguments = connected ? ["start", "--progress", "none"] : appStart(setup)
+    try #require(await setup.run(arguments, capture: first) == 0, "\(first.error)")
+    #expect(try (setup.tools.remoteAddresses()["macus"] != nil) == connected)
+    // An update removes both services before it replaces the app.
+    setup.launch.register(setup.runtimeJob(loaded: true))
+    setup.launch.register(setup.serverJob(loaded: true))
+    let removed = StartCapture()
+    try #require(
+      await setup.run(["services", "remove"], capture: removed) == 0, "\(removed.error)")
+    running.withLock { $0 }?.stop()
+    setup.probe.controlSocket = false
+    for socket in ["runtime.sock", "server/control.sock"] {
+      try? FileManager.default.removeItem(at: state.appendingPathComponent(socket))
+    }
+    try? FileManager.default.removeItem(at: tools.log)
+
+    /// Everything the two clients keep.
+    func clients() throws -> [String: Data] {
+      let root = setup.tools.root
+      var found = ["incus.json": try Data(contentsOf: root.appendingPathComponent("incus.json"))]
+      for directory in ["conf", "docker-config"] {
+        let below = root.appendingPathComponent(directory)
+        for path in FileManager.default.subpaths(atPath: below.path) ?? [] {
+          found["\(directory)/\(path)"] =
+            (try? Data(contentsOf: below.appendingPathComponent(path))) ?? Data("directory".utf8)
+        }
+      }
+      return found
+    }
+    let before = try clients()
+    #expect(before.keys.contains { $0.hasPrefix("conf/servercerts/") } == connected)
+
+    // The new app starts the same state, with Docker set up earlier.
+    let updated = try PairFixture(state: setup.state, layout: .bundle)
+    defer { updated.remove() }
+    let revision = String(repeating: "cd", count: 20)
+    updated.build = BuildIdentity(version: "0.1.0", revision: revision)
+    try updated.writeManifest(revision: revision)
+    updated.environment = setup.tools.environment.merging(setup.environment) { $1 }
+    updated.environment["PATH"] = onPathLater ? tools.path : "/usr/bin:/bin"
+    updated.probe.serving = true
+    _ = try await updated.probe.prepareLocalCredential(stateDirectory: setup.state, timeout: 5)
+    updated.probe.serving = false
+    updated.probe.control?.setDockerEngine(["enabled": true, "state": "ready"])
+
+    let restart = StartCapture()
+    let status = await updated.run(appStart(updated), capture: restart)
+    try #require(status == 0, "\(restart.error)")
+    #expect(updated.launch.bootstrapped.count == 2)
+    #expect(try clients() == before)
+    #expect(!FileManager.default.fileExists(atPath: tools.log.path))
+    #expect(!updated.probe.requests.contains { $0.path == "/docker/engine" })
+  }
 }
 
 @Test func withoutClientStillRequiresLiveHealth() async throws {

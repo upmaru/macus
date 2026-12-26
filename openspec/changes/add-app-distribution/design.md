@@ -75,7 +75,7 @@ The Developer ID certificate, the notarization API key and the Sparkle EdDSA pri
 
 Every runtime action in the app runs `Contents/Helpers/macus` as a child process with machine-readable output and maps its results and errors:
 
-- **Set up:** `macus start --without-client` for the default state (decision 5), after the owner confirms.
+- **Set up:** `macus start --without-client` for the default state, always with that option (decision 5), after the owner confirms.
 - **Install the command line tool:** decision 7.
 - **Update:** decision 6.
 - **Remove Macus services:** `macus services remove` (decision 9).
@@ -89,7 +89,23 @@ The app offers the other actions only from a stable location: `/Applications` or
 
 ### 5. Starting without the Incus client
 
-`macus start --without-client` does everything `start` does up to a ready runtime and a published gateway, then skips Incus client discovery, installation and remote registration. It succeeds with the runtime ready and reports that no Incus remote was configured and how to add one (`macus client setup`). Without the option, `start` behaves exactly as today. The app uses the option only when no Incus client is on the PATH, and its own connection does not need one: it reaches Incus through the gateway with its own certificate.
+`macus start --without-client` does everything `start` does up to a ready runtime and a published gateway, then skips Incus client discovery, installation and remote registration. It succeeds with the runtime ready and reports that no Incus remote was configured and how to add one (`macus client setup`). Without the option, `start` behaves exactly as today, so the command line keeps its default.
+
+**The app always uses the option:** for the setup plan, Set Up, Try Again, Use This Copy and the restart after an update. It does not matter whether an `incus` command is on the PATH, or how the runtime was first set up. The app's own connection needs no Incus client: it reaches Incus through the gateway with its own certificate. Connecting the `incus` command is a separate step that the owner takes with `macus client setup`.
+
+*Changed from the first draft,* which left the option out when an Incus client was on the PATH. That had three problems (upmaru/macus#147):
+
+- It disagreed with `add-first-run-onboarding`, whose plan and setup always pass the option.
+- An update could add an Incus remote that setup had skipped, only because the owner had installed `incus` in between.
+- An app opened from the Finder gets a short PATH without Homebrew's folders, so the same Mac could give different answers.
+
+**What the option leaves alone.** `start` runs no `incus`, `docker` or Homebrew command with it, and it reads and writes no configuration of theirs. An earlier Incus remote, its certificates and the default remote stay byte for byte as they were. The remote keeps working, because `start` changes neither the server's address nor its certificate.
+
+**Docker** is skipped too. For an owner who set up Docker before an update:
+
+- **Kept:** the recorded choice to use Docker and to forward ports, the engine with its containers, and the Docker context on the Mac. The engine starts with Incus (`boot.autostart`), so Docker normally works again without a further step.
+- **Not done:** the Docker stage of an ordinary `start`. It starts an engine that did not come up, creates a missing one, brings its shared folders in line and adjusts Macus's own Docker projects when a new version needs that. If one of these is needed, Docker requests fail until it runs.
+- **Repair:** `macus docker setup`, or an ordinary `macus start` from a terminal. The app runs neither. After an update it says that it left the `incus` and Docker settings as they were, and names `macus docker setup` for the case that Docker does not answer.
 
 ### 6. Updates with Sparkle 2
 
@@ -99,7 +115,7 @@ Downloading may happen in the background. Installing does not happen silently wh
 
 1. runs the current bundled `macus services remove`, which stops the runtime gracefully (instances stop with it, which the confirmation says) and unregisters both jobs, keeping all data. This is the stop-and-unload half of the documented Homebrew upgrade sequence: `start` reuses a registered job rather than rewriting its plist, so the old registration must go first;
 2. lets Sparkle replace the bundle and relaunch the app;
-3. the new app finds no registration, remembers that the update interrupted a running runtime, and runs the new bundled `macus start` with the same client choice as Set Up: `--without-client` when no Incus client is on the PATH. This registers both jobs for the new revision. A Mac set up without a client therefore restarts without one, rather than failing preflight;
+3. the new app finds no registration, remembers that the update interrupted a running runtime, and runs the new bundled `macus start --without-client`, as Set Up does (decision 5). This registers both jobs for the new revision. The restart needs no Incus client or Homebrew, and it leaves the owner's `incus` and Docker settings as they were, even if the PATH changed since setup;
 4. if `start` reports that the state needs an appliance upgrade, the app says so and offers `macus runtime upgrade` as a separate confirmed action.
 
 If the relaunched app cannot start the runtime, it reports the failed stage like any failed setup; the state is untouched and Set Up retries.
@@ -151,3 +167,4 @@ None for existing installations. A Homebrew user who later installs the app keep
 
 - The exact entitlements `beam.smp` needs under the hardened runtime (task 1.3).
 - Whether a release tree under `Contents/Helpers` seals and notarizes (task 1.3).
+- Whether the app should later offer the Docker repair after an update itself, as a separate confirmed action. Until the owner of the product decides, it only names `macus docker setup` (decision 5).

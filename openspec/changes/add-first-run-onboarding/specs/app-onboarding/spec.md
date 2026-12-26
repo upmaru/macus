@@ -65,12 +65,17 @@ During setup the app SHALL show an overall progress bar with an approximate time
 
 ### Requirement: Setup outlives the app
 
-The app SHALL run its bundled `macus start` detached from its own process, with progress written to `STATE/setup/progress.jsonl`, so that quitting or crashing the app neither stops setup nor loses its progress. On launch the app SHALL resume showing a running setup, its result, or an interrupted run, from that file and the process named in its header, and SHALL NOT open `runtime.sock` or `incus.sock`.
+The app SHALL run its bundled `macus start --without-client` detached from its own process, whatever is on the PATH, after showing the plan for the same option, with progress written to `STATE/setup/progress.jsonl`, so that quitting or crashing the app neither stops setup nor loses its progress. On launch the app SHALL resume showing a running setup, its result, or an interrupted run, from that file and the process named in its header, and SHALL NOT open `runtime.sock` or `incus.sock`.
 
 #### Scenario: Quit during the download
 
 - **WHEN** the owner quits the app while the appliance downloads, then opens it a minute later
 - **THEN** the download has continued and the app shows the current step and progress.
+
+#### Scenario: Incus client on the PATH
+
+- **WHEN** an `incus` executable is on the PATH and the owner clicks Set Up
+- **THEN** the plan and the start have the same arguments as without one, `client_setup` is skipped, and no Incus remote is added.
 
 #### Scenario: Interrupted run
 
