@@ -1,27 +1,27 @@
 # Assemble a development Macus.app
 
-This Apple Silicon build packages the GPUI client with the Swift helper and Elixir server from the same Macus checkout. The app has a development signature. It has no setup flow, service registration, updater, Developer ID signature or notarization. The headless installer and formula need no desktop downloads or Rust toolchain.
+This Apple Silicon build packages the GPUI client with the Swift helper and Elixir server from the same Macus checkout. The app has a development signature. Its first run can set up Macus and connect an agent, but nobody has done either with an assembled app yet. It has no updater, Developer ID signature or notarization. The headless installer and formula need no desktop downloads or Rust toolchain.
 
 ## Build from a clean checkout
 
-Use macOS 26 or later, Xcode, Python 3, authenticated GitHub CLI and the [Macus build tools](../../docs/development.md). Select the Apple Silicon artifact from [the pinned desktop build](https://github.com/upmaru/opsmaru-desktop/actions/runs/51520726402). Keep the tar and JSON together. Leave the tar intact.
+Use macOS 26 or later, Xcode, Python 3, authenticated GitHub CLI and the [Macus build tools](../../docs/development.md). Select the Apple Silicon artifact from [the pinned desktop build](https://github.com/upmaru/opsmaru-desktop/actions/runs/51915137908). Keep the tar and JSON together. Leave the tar intact.
 
 ```sh
 mkdir -p .integration/desktop .integration/assembly
-gh run download 51520726402 --repo upmaru/opsmaru-desktop \
-  --name opsmaru-desktop-aarch64-apple-darwin-298f0f6bc7ac64690c753e1191adc181087234b9 \
+gh run download 51915137908 --repo upmaru/opsmaru-desktop \
+  --name opsmaru-desktop-aarch64-apple-darwin-604b5f532ab7fbd690fa8102a371e2cace8480c0 \
   --dir .integration/desktop
 python3 Packaging/app/assemble.py --desktop .integration/desktop \
   --output "$PWD/.integration/assembly/Macus.app"
 ```
 
-CI retains inputs for five days. Keep a reviewed copy of both files for rebuilds. If they expire, obtain the retained pair or review and pin a new build. Never substitute the latest download. Check the full revision, target and both file digests against the trusted build record independently of the download before updating [desktop.json](desktop.json). The accepted gateway is Macus live payload v1. The helper compatibility pin uses the Macus package version. The `helper_diagnostic` field records support for the explicit read-only check. Confirm that option in the [reviewed desktop source](https://github.com/upmaru/opsmaru-desktop/blob/298f0f6bc7ac64690c753e1191adc181087234b9/crates/desktop/src/main.rs) before accepting a new pin. Older applications can ignore it and open a window.
+CI retains inputs for five days. Keep a reviewed copy of both files for rebuilds. If they expire, obtain the retained pair or review and pin a new build. Never substitute the latest download. Check the full revision, target and both file digests against the trusted build record independently of the download before updating [desktop.json](desktop.json). The accepted gateway is Macus live payload v1. The helper compatibility pin uses the Macus package version. The `helper_diagnostic` field records support for the explicit read-only check. Confirm that option in the [reviewed desktop source](https://github.com/upmaru/opsmaru-desktop/blob/604b5f532ab7fbd690fa8102a371e2cace8480c0/crates/desktop/src/main.rs) before accepting a new pin. Older applications can ignore it and open a window.
 
 The assembled app and the pinned desktop both require macOS 26. `assemble.py` accepts only the minimum that the pinned manifest declares, `macOS 26.0`.
 
 The builder checks both hashes before reading the archive, then validates the platform and contract. The manifest must list exactly the icons, fonts, theme and mark named in [assemble.py](assemble.py), and the bytes of each must match inside the executable. A refusal names every missing or unexpected resource. It runs [install-local.sh](../install-local.sh) into a temporary prefix with its normal provenance and identity checks. Pass `--cassette /absolute/path/to/opsmaru_incus-0.2.11.tama-cassette` to reuse a local release cassette with its checksum and GitHub attestation. Use a trusted, writable parent and a fresh output path. A failed build never replaces a prior app.
 
-The archive holds only the executable. Macus therefore keeps exact copies of the license texts for the embedded fonts and Lucide icons in [licenses](licenses). The builder checks them against the SHA-256 values in `assemble.py` and copies them to `Contents/Resources/licenses` before it signs the app.
+The archive holds only the executable. Macus therefore keeps exact copies of the license texts for the embedded fonts, the Lucide icons and the Alacritty terminal engine in [licenses](licenses). The builder checks them against the SHA-256 values in `assemble.py` and copies them to `Contents/Resources/licenses` before it signs the app.
 
 ## Check a locally built pair
 
@@ -45,7 +45,7 @@ Each Macus revision accepts one resource list and one desktop pin. Change everyt
 2. Update `desktop.json`. Update the build number, artifact name and revision links in this file, except in the dated results.
 3. Compare the `resources` in the reviewed manifest with the desktop's [candidate guide](https://github.com/upmaru/opsmaru-desktop/blob/develop/docs/candidates.md). If the list changed, update `RESOURCES` in `assemble.py`.
 4. If `minimum_platform` in the reviewed manifest changed, update the value that `verify_desktop` requires in `assemble.py`, and the fixture in `Integration/tests/test_desktop_assembly.py`. Check that `LSMinimumSystemVersion` is not lower.
-5. If a font or the icon set changed, copy its license text from the same desktop revision into `licenses` without editing it. Update `LICENSES` in `assemble.py`. Take the hash from the desktop's `fonts.json` or `icons.json`, not from the copy.
+5. Compare `licenses` with the texts that the candidate guide says a product must ship. If a font, the icon set or the terminal engine changed, copy its license text from the same desktop revision without editing it. Update `LICENSES` in `assemble.py`. Take the hash from the desktop's `fonts.json` or `icons.json`, or from the published `alacritty_terminal` package, not from the copy.
 6. Commit, then assemble into a new output path and run every check in [Check a locally built pair](#check-a-locally-built-pair) and [Bundled helper qualification](#bundled-helper-qualification). Record the results in a later commit, because they name the revision that was built.
 
 Assembly refuses a new archive with the old list and an old archive with the new list. It never replaces an app that exists.
@@ -66,7 +66,7 @@ Set `previous_desktop` to the directory with the retained tar and JSON. Run the 
 
 ## Bundled helper qualification
 
-Run the following checks on Apple Silicon for each new desktop pin. Use the exact [desktop revision](https://github.com/upmaru/opsmaru-desktop/tree/298f0f6bc7ac64690c753e1191adc181087234b9) in a separate checkout.
+Run the following checks on Apple Silicon for each new desktop pin. Use the exact [desktop revision](https://github.com/upmaru/opsmaru-desktop/tree/604b5f532ab7fbd690fa8102a371e2cace8480c0) in a separate checkout.
 
 ```sh
 # In opsmaru-desktop
@@ -75,16 +75,33 @@ cargo test --locked -p macus-helper
 # In Macus
 python3 -B -m unittest Integration.tests.test_desktop_assembly
 swift test --no-parallel -Xswiftc -warnings-as-errors \
-  --filter 'bundledHelperError|capabilitiesUsesSuppliedOutputStream|startWithoutClient|withoutClient|startReportsBothServices|aForegroundServerIsReported|clientFailureAfterReadiness|failedStartProgress|interruptAfterTheyAreEstablished|failuresBeforeTheServices|servicesRemove|runtimeJSONExitCodesForceConflictAndTimeout|defaultTimeoutsAreAppliedWithoutWaitingForLifecycle|clientFingerprint|aBoundTokenWithoutItsOutputFile'
+  --filter 'bundledHelperError|capabilitiesUsesSuppliedOutputStream|startWithoutClient|withoutClient|startReportsBothServices|aForegroundServerIsReported|clientFailureAfterReadiness|failedStartProgress|interruptAfterTheyAreEstablished|failuresBeforeTheServices|servicesRemove|runtimeJSONExitCodesForceConflictAndTimeout|defaultTimeoutsAreAppliedWithoutWaitingForLifecycle|clientFingerprint|aBoundTokenWithoutItsOutputFile|servicesInspect|SetupProgressTests|MCPClientTests'
 ```
 
-The [adapter fixtures](https://github.com/upmaru/opsmaru-desktop/tree/298f0f6bc7ac64690c753e1191adc181087234b9/crates/macus-helper) cover the fixed commands, default state, progress, independent 1 MiB output limits, deadlines, cancellation and child reaping. A suspended launch test exchanges directories and restores the original path before the final file check. The substitute must never reach its entry point.
+`SetupProgressTests` and `MCPClientTests` are source files. The filter also matches the file of a test, so each name selects every test in that file, 37 in all.
 
-The Swift fixtures check both setup modes, normal and stale removal, no-op removal, the enrollment token requests and the CLI error envelopes. The [desktop decoder tests](https://github.com/upmaru/opsmaru-desktop/blob/298f0f6bc7ac64690c753e1191adc181087234b9/crates/macus-helper/src/protocol/tests.rs) verify the typed result for each code. Exit 1 covers `conflict`, `invalid_configuration`, `not_found`, `unavailable`, `timeout`, `io` and `invalid_request`. Usage errors return `invalid_request` with exit 2. Interrupted setup returns `interrupted` with exit 130. On its command line, the packaged desktop exposes only the capability check. **Connect to workloads** in its window asks the helper for an enrollment token, or to revoke one. Setup and removal are tested with fixtures.
+The [adapter fixtures](https://github.com/upmaru/opsmaru-desktop/tree/604b5f532ab7fbd690fa8102a371e2cace8480c0/crates/macus-helper) cover the fixed commands, default state, the setup plan, the detached setup and its progress file, the access of agents, independent 1 MiB output limits, deadlines, cancellation and child reaping. A suspended launch test exchanges directories and restores the original path before the final file check. The substitute must never reach its entry point.
+
+The Swift fixtures check both setup modes, the setup plan and progress file, installation inspection, normal and stale removal, no-op removal, the enrollment token requests, the agent clients and the CLI error envelopes. The desktop's copies of the plan and progress examples must be the same files as `Integration/fixtures/setup`. The [desktop decoder tests](https://github.com/upmaru/opsmaru-desktop/blob/604b5f532ab7fbd690fa8102a371e2cace8480c0/crates/macus-helper/src/protocol/tests.rs) verify the typed result for each code. Exit 1 covers `conflict`, `invalid_configuration`, `not_found`, `unavailable`, `timeout`, `io` and `invalid_request`. Usage errors return `invalid_request` with exit 2. Interrupted setup returns `interrupted` with exit 130. On its command line, the packaged desktop exposes only the capability check. In its window, **Get Started** inspects the installation and reads the setup plan, **Set Up** starts the helper detached, **Connect to workloads** asks for an enrollment token or revokes one, and the agent page adds, lists and removes agent clients. **Copy Diagnostics** reads the runtime status. Setup and removal are tested with fixtures.
+
+### Results for the December 26 development pair
+
+On Apple Silicon macOS 27.2.1, Macus `1a3c65c761af3f6cb747627e3c6d570ecbe60027` assembled the [pinned desktop](desktop.json) from the [merged macOS build](https://github.com/upmaru/opsmaru-desktop/actions/runs/51915137908/job/160509157143). The archive and manifest hashes matched the ones in that build's log, and the desktop's own verifier accepted the pair with this pin. This desktop adds the first run, access for agents, a terminal in an instance, its processes and coding agents, and start, stop and restart. Its manifest lists 25 resources: the 21 of the December 24 pair, unchanged, and the `activity`, `arrow-left`, `circle` and `copy` icons. The app has one more license text, for the terminal engine. The macOS 26.0 minimum is the same.
+
+- The bundle check passed: the receipt, helper identity and server manifest agreed on Macus 0.1.0 and the same source revision, and the four license texts were present and unaltered. The desktop returned `compatible` for the real pair and `refused` for a missing or redirected helper. A corrupt replacement left the app unchanged.
+- Deep strict signature checks passed before and after a ZIP round trip, and the extracted app was identical.
+- The isolated release smoke passed with one listener and a clean server-only shutdown.
+- A one-off program sent this desktop's own arguments to the app's helper and read the replies with this desktop's decoders. It used a copy of the app's server, a stand-in runtime socket and temporary state. The capability check, the setup plan of an empty state, the enrollment token, and adding, changing, listing and removing each kind of agent matched. So did the errors for an unknown agent, an invalid fingerprint and a stopped server. No reply to an added agent held the secret of its token. The runtime status was only tried without a runtime.
+- All 85 adapter tests at the desktop revision passed. Three more are ignored: two are helpers that other tests start, and the opt-in disk image test did not run. The 72 selected Swift tests and 10 desktop assembly tests passed. The desktop's plan and progress examples are the same files as the ones here.
+- With a temporary home, an empty state directory and `--no-menu`, the app created its window. Eight seconds later it had no helper running and no network connection open. It wrote nothing to either directory and created no identity.
+- For rollback, reverting `725934d` in a separate checkout gave the same files as its parent. It assembled the retained pair for desktop `298f0f6`, and that app passed the bundle check.
+- Each revision refused the other's desktop with a digest mismatch and created no app.
+
+The first run did not show in this check, because the app offers it only for the default state directory. Nobody looked at the window's content. No setup was started, no installation was inspected, and neither Claude Code nor Codex was connected. The app was not installed, no launch agent or VM was used, and nothing was run on macOS 26 itself. The bundled startup fixture was not repeated. Setup, enrollment, agents, instance actions and the terminal against a running Macus, VoiceOver, hardware and distribution remain separate.
 
 ### Results for the December 24 development pair
 
-On Apple Silicon macOS 27.2.1, Macus `69d7c3d2ec4cced59002c89ea60fac470a91f036` assembled the [pinned desktop](desktop.json) from the [merged macOS build](https://github.com/upmaru/opsmaru-desktop/actions/runs/51520726402/job/159223660811). The archive and manifest hashes matched the ones in that build's log, and the desktop's own verifier accepted the pair with this pin. This desktop adds the Instances page and **Connect to workloads**. Its manifest lists 21 resources: the 20 of the December 23 pair, unchanged, and the `boxes` icon. The license texts and the macOS 26.0 minimum are the same.
+On Apple Silicon macOS 27.2.1, Macus `69d7c3d2ec4cced59002c89ea60fac470a91f036` assembled the [then pinned desktop](https://github.com/upmaru/macus/blob/69d7c3d2ec4cced59002c89ea60fac470a91f036/Packaging/app/desktop.json) from the [merged macOS build](https://github.com/upmaru/opsmaru-desktop/actions/runs/51520726402/job/159223660811). The archive and manifest hashes matched the ones in that build's log, and the desktop's own verifier accepted the pair with this pin. This desktop adds the Instances page and **Connect to workloads**. Its manifest lists 21 resources: the 20 of the December 23 pair, unchanged, and the `boxes` icon. The license texts and the macOS 26.0 minimum are the same.
 
 - The bundle check passed: the receipt, helper identity and server manifest agreed on Macus 0.1.0 and the same source revision. The desktop returned `compatible` for the real pair and `refused` for a missing or redirected helper. A corrupt replacement left the app unchanged.
 - Deep strict signature checks passed before and after a ZIP round trip, and the extracted app was identical.
