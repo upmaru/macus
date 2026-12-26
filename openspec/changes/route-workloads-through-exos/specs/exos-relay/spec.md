@@ -311,7 +311,7 @@ Macus SHALL sign nothing for a token that is revoked, expired or replaced, and S
 
 `macus mcp client add` and `list`, and Ready through their JSON output, SHALL show the access an agent has on the current route, not only the scopes of its token.
 
-- Before the switch, the output and its texts SHALL stay as `mcp-bridge` defines them.
+- Before the switch, the text output SHALL stay as `mcp-bridge` defines it. The JSON output SHALL keep every field and its meaning, and SHALL only gain the two fields below.
 - After the switch it SHALL say which projects the agent can see, which changes it can ask for, that the owner approves each one and for how long, and which of today's operations are unavailable. It SHALL NOT say that Macus does not ask, or that the agent can look at everything.
 - It SHALL say when changes need the owner's agreement again, when a withdrawal is outstanding, when exOS does not answer, and when a rollback ended the access. For the first and the last it SHALL give the command to run.
 - In the JSON output, `allow_changes` SHALL be `true` only when changes are possible on the current route. `client` SHALL also have `workload_route` (`direct`, `exos` or `none`) and `agreement_needed` (a boolean).

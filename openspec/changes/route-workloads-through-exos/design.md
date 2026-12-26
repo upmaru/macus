@@ -322,6 +322,8 @@ If the owner decides to switch without reads, the look-only text must say that t
 
 New there: agreement needed again, waiting for approval, exOS does not answer, and no access after a rollback.
 
+The app must also read the access differently. Today it accepts only the two sets of scopes and refuses an answer whose `allow_changes` does not match them. After the switch an earlier token can hold `incus.write` with `allow_changes` `false`, and a new one has no `incus.exec`. Before the switch the two new JSON fields do not disturb it.
+
 #### What exOS must provide first
 
 | Needed | Today |
