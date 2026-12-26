@@ -39,6 +39,7 @@ The exOS side is `add-routed-workload-providers` in upmaru/exos, building on upm
   - the `<instance>.default.<domain>` alias;
   - reserved-label precedence and shadowing in status and doctor.
 - [ ] 1.7 Run `Integration/scripts/check.sh` and strict OpenSpec validation.
+- [ ] 1.8 Server: recover `activity:{target}` after exOS removed journal entries (upmaru/exos#70). exOS answers `activity_gap` with `pruned_through`, either refusing a join or as a `gap` push before it closes the topic, and `Macus.ExOS.Channels` drops `pruned_through` from a refused join today. Keep it in both cases, discard the view built from the earlier events, and join again after `pruned_through` with a fresh assertion. Submit nothing. Do this before 2.2 relays the topic. Verification: fixture tests of a refused join, a push on a joined topic with and without a cursor, a second gap during recovery, and zero submissions.
 
 ## 2. Stage 1: agent operations and live data through exOS
 
