@@ -109,7 +109,7 @@ For every forwarded request the server signs under [`gateway-assertions`](https:
 
 **Why at the end.** Macus cannot know a streamed body's digest before sending it. Buffering 2 GiB images or build contexts to precompute the digest would cost memory and latency.
 
-**Why not trailers.** Caddy does not pass them on ([measurements](evidence/task-1.4-exos-client.md)). `gateway-assertions` compares the end record with split trailers and with a second, finalizing request.
+**Why not trailers.** Caddy does not pass them on: first [measured with 2.7.5](evidence/task-1.4-exos-client.md), then confirmed with the packaged 2.11.7 in upmaru/exos#73. `gateway-assertions` compares the end record with split trailers and with a second, finalizing request.
 
 **Unavailable until verified.** Macus refuses a body above 4 MiB or of unknown length on an exOS route, before sending any of it, until upmaru/exos#71 has passed with the packaged router and a verifying provider. Docker builds, image loads and image imports need such bodies, so Docker and native Incus do not switch to exOS before then. Their current paths do not change.
 
