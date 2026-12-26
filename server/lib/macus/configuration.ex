@@ -30,6 +30,10 @@ defmodule Macus.Configuration do
   @spec incus_socket(t()) :: String.t()
   def incus_socket(%__MODULE__{state_dir: path}), do: Path.join(path, "incus.sock")
 
+  @doc "The daemon's private relay to exOS. Only the server opens it."
+  @spec exos_socket(t()) :: String.t()
+  def exos_socket(%__MODULE__{state_dir: path}), do: Path.join(path, "exos.sock")
+
   @spec ports_socket(t()) :: String.t()
   def ports_socket(%__MODULE__{state_dir: path}), do: Path.join(path, "ports.sock")
 end
