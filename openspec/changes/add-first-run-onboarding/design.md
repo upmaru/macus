@@ -150,6 +150,8 @@ This was read from Claude Code's changelog and Codex's source on 2026-12-26. Nei
 - **On Ready** the choice is a switch, off by default, with this text: "Allow changes. This agent can create, change and stop your containers and virtual machines and run commands in them. Macus does not ask you before each step." Changing the switch issues a new token to the same file, so the agent needs no new setup, and revokes the old token.
 - **Never issued here.** Onboarding and `macus mcp client` issue nothing beyond this table, on first issuance or rotation: no `runtime.write`, `runtime.delete`, `incus.delete` or `incus.native.*` scope. An owner who wants those uses `macus server token issue --scope`.
 
+**Image sources, decided on 2026-12-26.** A fresh Macus approves no image source for agents. The owner makes the first instance, with the `incus` command or, once the desktop has it, from the form that `allow-app-instance-creation` allows. That form approves its source for the one instance only. An agent with changes allowed can then use the image while Macus holds it. Letting agents download images needs its own plan, with a switch that is off at first.
+
 What was considered is kept below. Without exOS nobody approves an agent's steps one by one, so the token's scopes are the only limit. What today's scopes mean, checked in the source:
 
 - `runtime.read` and `incus.read` let an agent see the Linux system, instances, images, networks and storage. They change nothing. Instance settings are included, so a secret that the owner stored in one is visible.
@@ -210,6 +212,5 @@ None. New flags and commands are additive; `start` without the new options behav
 
 ## Open Questions
 
-- Whether a fresh Macus should approve one image source, so that an agent that may make changes can also create the first instance. Today it cannot, and the first version leaves it that way.
 - Whether the app should post a macOS notification when setup finishes while its window is closed.
 - Whether `macus mcp client add` should know other agents' commands (for example editors with MCP settings) or leave them to the bridge command.

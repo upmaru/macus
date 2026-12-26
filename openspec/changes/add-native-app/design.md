@@ -18,7 +18,7 @@ The runtime status (`RuntimeProgress`) carries a `state` (`absent`, `stopped`, `
 
 **Non-Goals:**
 
-- Managing workloads (create, delete, configure, snapshot, file transfer). These stay with standard Incus clients. `allow-app-instance-actions` allows start, stop and restart.
+- Managing workloads (create, delete, configure, snapshot, file transfer). These stay with standard Incus clients. `allow-app-instance-actions` allows start, stop and restart, and `allow-app-instance-creation` allows the confirmed creation of one instance.
 - Runtime lifecycle from the app (`start`, stop, restart, reset, upgrade, gateway configuration, token administration).
 - Client-to-server commands on the live channel. It is a feed.
 - Remote Macus hosts for the app. The channel is reachable wherever the gateway is; the app serves the state directories of the logged-in user on this Mac.

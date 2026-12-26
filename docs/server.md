@@ -251,6 +251,10 @@ no request body, so it doesn't show which of the three was asked for, or
 whether a stop was forced. Status `202` means that Incus accepted the request,
 not that the action has finished.
 
+Creating an instance is recorded in the same way, as `POST /1.0/instances`. The
+record doesn't show the name or the image of the new instance. A `202` comes
+before any image download, so the instance may still fail to appear.
+
 The gateway's identity differs from the guest's in four places:
 
 - Anonymous `GET /` and `GET /1.0` are answered by the gateway itself and
@@ -316,6 +320,11 @@ owner approves by name in `Macus.MCP.IncusHost` `:image_remotes` (HTTPS,
 `simplestreams`, `incus` or `oci`); the server comes from that setting,
 never from input. With no approved remotes, which is the default, the
 operation refuses before the guest is asked.
+
+This applies to `/mcp` only. A native client with a trusted certificate names
+the image server in its own request, as `incus launch images:debian/13` does.
+The gateway passes that request on unchanged and remembers no server from it,
+so it approves nothing for `/mcp`.
 
 Native streams have fixed limits:
 

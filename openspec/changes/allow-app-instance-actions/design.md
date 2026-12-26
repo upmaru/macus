@@ -20,7 +20,7 @@ Change the rule by the smallest amount that allows start, stop and restart. Do n
 
 ### 2. Name the three actions, not a class of actions
 
-The rule lists start, stop and restart of one instance. "Lifecycle" would also cover create and delete. Each further action needs its own change.
+The rule lists start, stop and restart of one instance. "Lifecycle" would also cover create and delete. Each further action needs its own change, as `allow-app-instance-creation` is for creating one instance.
 
 A forced stop is still a stop. The rule asks for its own confirmation, and the desktop plan offers it only after a clean stop ran out of time.
 
@@ -65,5 +65,5 @@ The present text names `macus-containers`, which holds native containers. The [e
 ## Risks
 
 - **Other plans change the same requirement.** `add-app-distribution` task 1.2 also plans to modify "Read-only boundary". A modified requirement replaces the whole text, so whichever is archived later must keep both exceptions.
-- **The rule grows step by step.** It names three actions, and a scenario checks that others are absent.
+- **The rule grows step by step.** It names three actions, and a scenario checks that others are absent. `allow-app-instance-creation` adds one creation, and its scenario still forbids "create" in the view of an instance.
 - **The app has more access than it uses.** That is so today. Limiting it needs project or action limits in gateway trust, which is separate work.

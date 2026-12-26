@@ -4,7 +4,7 @@
 
 The ExOS agent gateway relays model requests from programs inside enabled instances, replacing a placeholder credential with the provider key (upmaru/exos#13). Core publishes the gateway's X-Wing (ML-KEM-768 + X25519) recipient key at `GET /models/recipient`, stores sealed keys it cannot read, and admits each request against model grants and budgets. Macus reaches ExOS through the router over vsock 8446 (macus#86).
 
-The app is a gateway client that changes nothing apart from its own enrollment and the owner's terminal input.
+The app is a gateway client. The "Read-only boundary" of `native-app` lists the few things it may change, and model providers are not among them.
 
 ## Goals
 
