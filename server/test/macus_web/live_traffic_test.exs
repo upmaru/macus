@@ -495,6 +495,8 @@ defmodule MacusWeb.LiveTrafficTest do
         for module <- modules,
             Code.ensure_loaded?(module),
             function_exported?(module, :__socket__, 1),
+            # Fixtures of other servers are not routed here.
+            not String.starts_with?(inspect(module), "Macus.TestSupport."),
             do: module
 
       assert Enum.sort(channels) == Enum.sort(Map.keys(@channels))

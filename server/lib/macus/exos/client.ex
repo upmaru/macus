@@ -177,8 +177,7 @@ defmodule Macus.ExOS.Client do
 
   defp start(client, caller, request, deadline) do
     with {:ok, request} <- prepare(client, request, deadline),
-         :ok <- safe_socket(client),
-         {:ok, conn} <- connect(client, request.host, deadline) do
+         {:ok, conn} <- dial(client, request.host, deadline) do
       with {:ok, headers, stream} <- sign(client, caller, request, deadline) do
         dispatch(conn, request, headers, stream, deadline)
       else
@@ -244,6 +243,12 @@ defmodule Macus.ExOS.Client do
     end
   end
 
+  @doc false
+  # Shared with `Macus.ExOS.Channels`, so the server has one way to reach exOS.
+  def dial(client, host, deadline) do
+    with :ok <- safe_socket(client), do: connect(client, host, deadline)
+  end
+
   defp safe_socket(client) do
     path = PrivatePath.system_alias(client.socket)
 
@@ -277,7 +282,8 @@ defmodule Macus.ExOS.Client do
   # Signed after connecting, so the lifetime starts with the request and never
   # outlasts what is left of the caller's budget. A caller field the signer
   # does not know fails the request; Macus's own values always win.
-  defp sign(client, caller, request, deadline) do
+  @doc false
+  def sign(client, caller, request, deadline) do
     with {:ok, remaining} <- remaining(deadline, :not_sent) do
       issued_at = System.os_time(:millisecond)
 
