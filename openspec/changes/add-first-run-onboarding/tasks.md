@@ -23,6 +23,8 @@ The [proposal](proposal.md#prerequisites) lists what is met and missing. Section
 
 Built under that repository's own OpenSpec change, with the plan and progress examples recorded by section 2. Record the pinned revision and the packaged result here.
 
+Macus pins desktop `604b5f532ab7fbd690fa8102a371e2cace8480c0`, which has the first run, Connect and Ready. The [packaged result](../../../Packaging/app/README.md#results-for-the-december-26-development-pair) covers the assembled app without a setup, an installation or an agent.
+
 - [x] 4.1 Add the first-run flow: Welcome from files alone, then installation detection and the plan after Get Started. Verification: app tests that opening the app runs no helper, that nothing is written before Set Up, that an unfinished or failed run is shown even with a published endpoint, and that another installation skips to Connect.
 - [x] 4.2 Run setup detached, follow the progress file and resume on launch, replacing the attached `start` request. Verification: app tests with recorded progress files for running, ready, failed, interrupted and cached runs, a reused process ID, and a test that the app never opens the private sockets.
 - [ ] 4.3 Add the progress view: overall bar, steps with explanations, download and phase detail, failure, Try Again and Copy Diagnostics. Verification: app snapshot tests in light and dark appearance. *Open:* the view is built, and tests check its text and layout in both appearances. No test compares its pictures. They were only looked at.
