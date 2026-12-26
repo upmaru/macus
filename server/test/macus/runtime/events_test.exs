@@ -113,6 +113,24 @@ defmodule Macus.Runtime.EventsTest do
     assert large < small * 12
   end
 
+  test "a reader that leaves before it is answered does not end the runtime for the next one",
+       context do
+    fixture = fixture(context)
+    # Suspended, the fixture answers neither reader until both have left.
+    :ok = :sys.suspend(fixture)
+    {:ok, stream} = Client.open_events(context.client)
+    Client.close_events(stream)
+    {:ok, silent} = :gen_tcp.connect({:local, context.sock}, 0, [:binary, active: false])
+    :gen_tcp.close(silent)
+    :ok = :sys.resume(fixture)
+
+    {:ok, stream} = Client.open_events(context.client)
+    wait(fn -> RuntimeEventsFixture.streams(fixture) == 1 end)
+    RuntimeEventsFixture.status(fixture, %{})
+    assert {stream, [%{"state" => "stopped"}]} = read(stream, 1)
+    Client.close_events(stream)
+  end
+
   test "a refused reader and a missing socket are unavailable", context do
     assert {:error, %Error{code: :unavailable, outcome: :not_dispatched}} =
              Client.open_events(context.client)

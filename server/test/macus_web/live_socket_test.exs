@@ -366,7 +366,9 @@ defmodule MacusWeb.LiveSocketTest do
 
       LiveClient.close(first)
       wait_until(fn -> Macus.Live.Sockets.count() == 1 end)
-      assert {:ok, _third} = live(context, token: context.token)
+      {:ok, third} = live(context, token: context.token)
+      # The upgrade is answered before the socket process claims its slot.
+      assert_channels!(third)
 
       # The bound holds in the socket process too, however the race is lost.
       assert Macus.Live.Sockets.claim("live_socket:test", nil) == :error
