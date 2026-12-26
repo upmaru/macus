@@ -9,7 +9,7 @@ The rule was a promise of the app. The gateway never enforced it: it [treats eve
 ## What Changes
 
 - **The app may start, stop or restart one instance** after the owner confirms that action for that instance. It sends one request to the public native `/1.0` API with its own certificate.
-- **Everything else stays forbidden:** create, delete, configure, snapshot, freeze, file transfer, any change to the runtime or gateway, and credentials for other clients.
+- **Everything else stays forbidden by this change:** create, delete, configure, snapshot, freeze, file transfer, any change to the runtime or gateway, and credentials for other clients.
 - **It never stops a temporary (ephemeral) instance**, because Incus deletes it when it stops.
 - **It leaves Docker's instances alone.** It offers no action in the projects `macus-docker` and `macus-containers`, whose instances Macus manages for Docker.
 - **`/live` stays read-only.** It gets no client event.
@@ -24,7 +24,7 @@ None.
 
 ### Modified Capabilities
 
-- `native-app` (introduced by the unarchived `add-native-app` change): the read-only boundary allows exactly these three actions.
+- `native-app` (introduced by the unarchived `add-native-app` change): the read-only boundary allows exactly these three actions. `allow-app-instance-creation` later adds the confirmed creation of one instance and keeps these three with their limits.
 
 ## Impact
 
