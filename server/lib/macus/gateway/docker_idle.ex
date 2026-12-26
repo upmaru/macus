@@ -7,8 +7,8 @@ defmodule Macus.Gateway.DockerIdle do
   Cowboy closes an HTTP/1.1 connection after 60 s without a byte in either
   direction. `docker wait`, `docker logs -f`, `docker events` and a slow
   image pull or load can say nothing for longer than that while they work.
-  They already have a deadline of their own
-  (`Macus.Docker.http_stream_timeout/0`), which is to end them instead.
+  They already have a limit of their own (`Macus.Docker.response_limits/0`),
+  which is to end them instead.
 
   `MacusWeb.Docker` calls `cover/2` for each request it admits. The longer
   limit starts once the request's body has arrived in full, so a caller that

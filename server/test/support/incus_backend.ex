@@ -191,7 +191,9 @@ defmodule Macus.TestSupport.IncusBackend do
         path: req.path,
         qs: req.qs,
         headers: req.headers,
-        body: body
+        body: body,
+        # Whether an exec operation got a signal over its control channel.
+        signalled?: &:ets.member(state.channels, {:signalled, &1})
       }
 
       send(state.observer, {:incus_request_body, req.method, req.path, body})
@@ -441,6 +443,8 @@ defmodule Macus.TestSupport.IncusBackend do
       send(state.observer, {:incus_control, state.operation, message})
 
       if message["command"] == "signal" do
+        :ets.insert(state.channels, {{:signalled, state.operation}, true})
+
         for name <- ["s1", "s2"],
             [{_, pid}] <- [:ets.lookup(state.channels, name)],
             do: send(pid, :eof)

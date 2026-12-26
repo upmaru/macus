@@ -373,13 +373,15 @@ with a 400 and never reaches the engine.
 
 Once a Docker request has been sent in full, the idle limit no longer ends
 it, so its answer may stay silent, as `docker wait`, `docker logs -f`,
-`docker events` and slow image pulls do. A stream to the Docker engine ends at
-its own limit instead, even if it is still sending:
+`docker events` and slow image pulls do. The answer ends at its own limit
+instead, even if it is still sending:
 
-| Stream | Limit |
+| Request | Limit |
 | --- | --- |
-| Ordinary requests, including followed logs, events and image transfers | 5 minutes |
-| Upgraded streams: attached commands, `docker attach` and BuildKit builds | 24 hours |
+| Attached commands, `docker attach` and BuildKit builds | 24 hours |
+| Followed logs, events, streaming stats and `docker wait` | 24 hours |
+| Image pull, push, load and save, classic builds, `docker cp` and `docker export` | 1 hour |
+| Everything else, including creating a container | 5 minutes |
 
 Revoking a certificate ends its streams within 5 seconds. A client that leaves
 a quiet attached command is noticed when the command next writes, or at the
