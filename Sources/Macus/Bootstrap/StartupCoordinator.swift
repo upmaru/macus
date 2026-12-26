@@ -27,12 +27,16 @@ extension StartupCoordinator {
 struct StartupCoordinator {
   var dependencies: Dependencies
 
-  func run(_ request: StartupRequest) async throws -> StartupResult {
+  /// With `lock`, the caller already prepared the state directory and holds its bootstrap lock,
+  /// and keeps it after this returns.
+  func run(_ request: StartupRequest, holding lock: BootstrapLock? = nil) async throws
+    -> StartupResult
+  {
     let budget = StartupBudget(seconds: request.timeout, now: dependencies.now())
     let context = StartContext(
       request: request, budget: budget, dependencies: dependencies, operationID: request.operationID
     )
-    return try await context.run()
+    return try await context.run(holding: lock)
   }
 
   /// Activates the runtime and server jobs of an existing runtime the way start does, without
@@ -90,13 +94,13 @@ private final class StartContext: @unchecked Sendable {
     self.operationID = operationID
   }
 
-  func run() async throws -> StartupResult {
+  func run(holding held: BootstrapLock?) async throws -> StartupResult {
     do {
       try await preflight()
       let paths = RuntimePaths(directory: request.stateDirectory)
       try paths.prepare()
-      let lock = try BootstrapLock(directory: paths.directory)
-      defer { lock.release() }
+      let lock = held == nil ? try BootstrapLock(directory: paths.directory) : nil
+      defer { lock?.release() }
       serviceLabel = LaunchAgentPlan.label(
         stateDirectory: paths.directory, home: dependencies.homeDirectory)
       serverLabel = LaunchAgentPlan.label(
@@ -144,10 +148,10 @@ private final class StartContext: @unchecked Sendable {
       throw error
     } catch {
       var failed = error as? RuntimeError ?? RuntimeError(.io, error.localizedDescription)
-      emit(currentStage, .failed, detail: failed.message, code: failed.code.rawValue)
+      emit(currentStage, .failed, detail: failed.recordedMessage, code: failed.code.rawValue)
       // A partial start is a failure, but says truthfully what it established.
       if let established = establishedServices() {
-        failed = RuntimeError(failed.code, "\(failed.message) \(established)")
+        failed = failed.reworded { "\($0) \(established)" }
       }
       throw failed
     }
@@ -203,20 +207,9 @@ private final class StartContext: @unchecked Sendable {
 
   private func preflight() async throws {
     emit(.preflight, .active)
-    try BootstrapStore.validateState(request.stateDirectory)
-    let host = await dependencies.capabilities()
-    guard host.supported else {
-      throw RuntimeError(
-        .unavailable,
-        "Apple virtualization is unavailable on this host. macus start will not download or create a runtime."
-      )
-    }
-    guard dependencies.hasEntitlement() else {
-      throw RuntimeError(
-        .unavailable,
-        "The macus executable is missing the virtualization entitlement. Install the entitled binary before macus start."
-      )
-    }
+    try await StartupPreflight.host(
+      stateDirectory: request.stateDirectory, capabilities: dependencies.capabilities,
+      hasEntitlement: dependencies.hasEntitlement)
     if request.withoutClient {
       emit(.preflight, .complete)
       return
@@ -225,12 +218,7 @@ private final class StartContext: @unchecked Sendable {
       runner: dependencies.runner,
       streams: MacusStreams(writeOutput: { _ in }, writeError: { _ in }),
       environment: request.environment)
-    switch try client.availability(override: request.incusOverride) {
-    case .missing:
-      throw RuntimeError(
-        .unavailable,
-        "Incus CLI was not found on PATH and Homebrew is not installed. Install Homebrew from https://brew.sh, then rerun macus start. macus does not install Homebrew or use sudo."
-      )
+    switch try StartupPreflight.client(client, override: request.incusOverride) {
     case .executable(let path):
       // The server publishes its endpoint only once it runs; until then its configured URL is
       // the address the remote will name.
@@ -245,7 +233,7 @@ private final class StartContext: @unchecked Sendable {
         throw RuntimeError(
           .conflict, "\(conflict.message) Existing remotes and runtime data were preserved.")
       }
-    case .homebrew:
+    case .homebrew, .missing:
       break
     }
     emit(.preflight, .complete)
@@ -254,12 +242,14 @@ private final class StartContext: @unchecked Sendable {
   private func prepareAbsent(_ paths: RuntimePaths) async throws -> URL {
     emit(.acquisition, .active)
     let acquisition = ApplianceAcquisition(downloader: dependencies.downloader)
+    var cached = true
     let cache = try await acquisition.materialize(
-      entry: dependencies.catalog, directory: paths.directory, budget: budget, now: dependencies.now
-    ) { completed, total in
-      self.emit(.acquisition, .active, completed: completed, total: total)
-    }
-    emit(.acquisition, .complete, detail: "verified")
+      entry: dependencies.catalog, directory: paths.directory, budget: budget,
+      now: dependencies.now, onDownload: { cached = false },
+      onBytes: { completed, total in
+        self.emit(.acquisition, .active, completed: completed, total: total)
+      })
+    emit(.acquisition, .complete, detail: cached ? "cached" : "verified")
     emit(.verification, .complete)
     emit(.preparation, .active)
     let timeout = try budget.remainingSeconds(at: dependencies.now())
@@ -578,10 +568,9 @@ private final class StartContext: @unchecked Sendable {
       throw CancellationError()
     } catch {
       let runtime = error as? RuntimeError ?? RuntimeError(.io, error.localizedDescription)
-      throw RuntimeError(
-        runtime.code,
-        "\(runtime.message) Client setup failed after the runtime became ready; retry macus start without recreating disks."
-      )
+      throw runtime.reworded {
+        "\($0) Client setup failed after the runtime became ready; retry macus start without recreating disks."
+      }
     }
   }
 

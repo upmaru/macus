@@ -259,8 +259,7 @@ struct DockerContextClient: Sendable {
     guard result.status == 0 else {
       let detail = String(decoding: result.stderr.prefix(500), as: UTF8.self)
         .trimmingCharacters(in: .whitespacesAndNewlines)
-      let message = detail.isEmpty ? failure : "\(failure) (\(terminalSafe(detail)))"
-      throw RuntimeError(.unavailable, message)
+      throw RuntimeError(.unavailable, failure, quoting: terminalSafe(detail)) { " (\($0))" }
     }
     return result
   }

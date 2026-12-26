@@ -203,8 +203,7 @@ struct ProcessLaunchControl: LaunchControl {
     guard result.status == 0 else {
       let detail = terminalSafe(
         String(decoding: result.stderr, as: UTF8.self).prefix(500).description)
-      throw RuntimeError(
-        .io, "launchctl kickstart failed\(detail.isEmpty ? "" : ": \(detail)")")
+      throw RuntimeError(.io, "launchctl kickstart failed", quoting: detail) { ": \($0)" }
     }
   }
 
@@ -215,7 +214,7 @@ struct ProcessLaunchControl: LaunchControl {
     guard result.status == 0 else {
       let detail = terminalSafe(
         String(decoding: result.stderr, as: UTF8.self).prefix(500).description)
-      throw RuntimeError(.io, "launchctl bootstrap failed\(detail.isEmpty ? "" : ": \(detail)")")
+      throw RuntimeError(.io, "launchctl bootstrap failed", quoting: detail) { ": \($0)" }
     }
   }
 

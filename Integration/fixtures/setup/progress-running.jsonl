@@ -1,0 +1,7 @@
+{"build":{"revision":"abababababababababababababababababababab","version":"0.1.0"},"pid":4242,"run_id":"00000000-0000-4000-8000-000000000001","setup":1,"started_at":"2026-01-01T09:00:00Z"}
+{"elapsed_seconds":0,"operation_id":"10000000-0000-4000-8000-000000000001","stage":"preflight","state":"active"}
+{"elapsed_seconds":1,"operation_id":"10000000-0000-4000-8000-000000000001","stage":"preflight","state":"complete"}
+{"elapsed_seconds":1,"operation_id":"10000000-0000-4000-8000-000000000001","stage":"acquisition","state":"active"}
+{"completed_bytes":12000000,"elapsed_seconds":2,"operation_id":"10000000-0000-4000-8000-000000000001","stage":"acquisition","state":"active","total_bytes":1000000000}
+{"completed_bytes":340000000,"elapsed_seconds":30,"operation_id":"10000000-0000-4000-8000-000000000001","stage":"acquisition","state":"active","total_bytes":1000000000}
+{"completed_bytes":690000000,"elapsed_seconds":58,"operation_id":"10000000-0000-4000-8000-000000000001","stage":"acquisition","state":"active","total_bytes":1000000000}

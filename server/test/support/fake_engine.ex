@@ -6,8 +6,9 @@ defmodule Macus.TestSupport.FakeEngine do
 
     * `GET /_ping` and `GET /version` (also versioned): API 1.24 to 1.57;
     * `GET /v1.57/containers/json` and `POST /v1.57/containers/create`
-      (echoing the decoded body), and `GET /v1.57/containers/boom/json`,
-      which ends the connection without an answer;
+      (echoing the decoded body, or never answering for the image `never`),
+      and `GET /v1.57/containers/boom/json`, which ends the connection
+      without an answer;
     * `POST /v1.57/exec/<id>/start` without `Upgrade`: a detached start
       (`200`, empty body);
     * quiet streams: `docker wait` and `docker logs -f` of the container
@@ -115,7 +116,7 @@ defmodule Macus.TestSupport.FakeEngine do
       {"HEAD", "/_ping", _} -> reply(socket, 200, "text/plain", "")
       {"GET", "/version", _} -> json(socket, 200, version())
       {"GET", "/containers/json", _} -> json(socket, 200, [%{"Id" => "abc", "Names" => ["/web"]}])
-      {"POST", "/containers/create", _} -> json(socket, 201, created(body))
+      {"POST", "/containers/create", _} -> create(socket, body)
       # An engine that fails after the dial: the connection ends unanswered.
       {"GET", "/containers/boom/json", _} -> :ok
       {"POST", "/exec/" <> _, nil} -> reply(socket, 200, nil, "")
@@ -156,6 +157,14 @@ defmodule Macus.TestSupport.FakeEngine do
     case Regex.run(~r/\A\/v\d+\.\d+(\/.*)\z/, path) do
       [_, rest] -> rest
       nil -> path
+    end
+  end
+
+  defp create(socket, body) do
+    case created(body) do
+      # Until the caller's end closes.
+      %{"Echo" => %{"Image" => "never"}} -> :gen_tcp.recv(socket, 0)
+      answer -> json(socket, 201, answer)
     end
   end
 

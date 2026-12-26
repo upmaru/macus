@@ -358,7 +358,7 @@ struct DockerAdministration: Sendable {
     do { return try await run() } catch is CancellationError { throw CancellationError() } catch let
       error as RuntimeError
     {
-      throw RuntimeError(error.code, "\(name): \(error.message)")
+      throw error.reworded { "\(name): \($0)" }
     } catch {
       throw RuntimeError(.io, "\(name): \(error.localizedDescription)")
     }

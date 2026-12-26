@@ -124,6 +124,8 @@ struct StartupResult: Sendable {
 
 enum ProgressSelection: String, Sendable {
   case auto, plain, none
+  /// `start` only: one JSON object per event, for programs.
+  case json
 }
 
 struct StartupRequest: Sendable {

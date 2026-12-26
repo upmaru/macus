@@ -61,6 +61,27 @@ public struct GatewayEndpoint: Sendable, Equatable {
   /// `discover(stateDirectory:)`, failing with the condition that stopped it. Only reads.
   public static func locate(stateDirectory: URL) throws(DiscoveryFailure) -> GatewayEndpoint {
     let directory = stateDirectory.standardizedFileURL
+    let published = try Self.published(stateDirectory: directory)
+    guard let token = BearerTokenStore.readLocalToken(published.credential) else {
+      throw DiscoveryFailure(
+        .credentialMissing,
+        RuntimeError(
+          .unavailable,
+          "The local CLI credential \(directory.path)/server/local-cli.token is missing or not owner-private. Run macus start to prepare it."
+        ))
+    }
+    return GatewayEndpoint(
+      url: published.url, fingerprint: published.fingerprint,
+      token: "macus.\(token.id).\(token.secret)")
+  }
+
+  /// What the server published, without reading the local CLI's credential: its URL, its
+  /// certificate fingerprint, and where that credential would be. For a client with a token of
+  /// its own. Only reads.
+  static func published(stateDirectory: URL) throws(DiscoveryFailure) -> (
+    url: URL, fingerprint: String, credential: URL
+  ) {
+    let directory = stateDirectory.standardizedFileURL
     let state = GatewayDocument.systemAlias(directory.path)
     let unsafeState = DiscoveryFailure(
       .unsafeOwnership,
@@ -123,18 +144,7 @@ public struct GatewayEndpoint: Sendable, Equatable {
     guard let published = try? parse(metadata) else {
       throw DiscoveryFailure(.malformedEndpoint, malformed)
     }
-    guard
-      let token = BearerTokenStore.readLocalToken(server.appendingPathComponent("local-cli.token"))
-    else {
-      throw DiscoveryFailure(
-        .credentialMissing,
-        RuntimeError(
-          .unavailable,
-          "The local CLI credential \(directory.path)/server/local-cli.token is missing or not owner-private. Run macus start to prepare it."
-        ))
-    }
-    return GatewayEndpoint(
-      url: published.0, fingerprint: published.1, token: "macus.\(token.id).\(token.secret)")
+    return (published.0, published.1, server.appendingPathComponent("local-cli.token"))
   }
 
   static let malformed = RuntimeError(

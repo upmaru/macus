@@ -186,11 +186,9 @@ struct DockerClientTools: Sendable {
     guard result.status == 0 else {
       let detail = String(decoding: result.stderr.prefix(500), as: UTF8.self)
         .trimmingCharacters(in: .whitespacesAndNewlines)
-      let message =
-        detail.isEmpty
-        ? "Homebrew install of \(formula) failed"
-        : "Homebrew install of \(formula) failed (\(terminalSafe(detail)))"
-      throw RuntimeError(.io, message)
+      throw RuntimeError(
+        .io, "Homebrew install of \(formula) failed", quoting: terminalSafe(detail)
+      ) { " (\($0))" }
     }
   }
 

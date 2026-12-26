@@ -91,6 +91,9 @@ final class ScriptedGateway: @unchecked Sendable {
   private var connections = 0
   var responder: @Sendable (String, String, Data) -> Data
   var delay: Double = 0
+  /// Takes over a request's connection when it returns true: `responder` isn't asked, and the
+  /// handler sends what it wants, when it wants.
+  var takeover: (@Sendable (NWConnection, Request) -> Bool)?
   /// The serving server's control socket, from the first `publish()`.
   private(set) var control: ControlServerFixture?
 
@@ -200,6 +203,7 @@ final class ScriptedGateway: @unchecked Sendable {
     let responder = responder
     let delay = delay
     lock.unlock()
+    if takeover?(connection, request) == true { return }
     let reply = responder(request.method, request.path, request.body)
     queue.asyncAfter(deadline: .now() + delay) {
       connection.send(

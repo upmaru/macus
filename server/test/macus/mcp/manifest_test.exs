@@ -138,8 +138,12 @@ defmodule Macus.MCP.ManifestTest do
 
     test "names the two tools and only operations that exist", ctx do
       ids = MapSet.new(Manifest.operations(), & &1.operation_id)
+      # An error code of the `macus mcp` bridge, not an operation.
+      bridge_error = "macus_unavailable"
+      refute bridge_error in ids
 
-      for id <- Regex.scan(~r/`((?:incus|macus)_[a-z_]+)`/, ctx.guide, capture: :all_but_first) do
+      for id <- Regex.scan(~r/`((?:incus|macus)_[a-z_]+)`/, ctx.guide, capture: :all_but_first),
+          hd(id) != bridge_error do
         assert hd(id) in ids, "the guide names #{hd(id)}, which is not an operation"
       end
 

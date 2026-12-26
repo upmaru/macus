@@ -74,7 +74,7 @@ Your containers and settings live in `~/.tama/incus-mac`. See [all commands and 
 
 ## Connect an agent
 
-Agents connect to Macus over MCP at `https://127.0.0.1:8443/mcp`. You give each agent a token that says what it may do. See [Connect an agent over MCP](docs/mcp.md).
+Agents connect to Macus over MCP at `https://127.0.0.1:8443/mcp`. You give each agent a token that says what it may do. An agent that starts its MCP servers as commands uses `macus mcp` instead of the address. See [Connect an agent over MCP](docs/mcp.md).
 
 ## Use Docker
 

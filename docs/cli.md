@@ -28,6 +28,7 @@ In this page, the *runtime* is the Linux system that Macus runs. The *server* is
 | [`macus docker setup`](#macus-docker-setup) | Connect `docker` to Macus |
 | [`macus docker status`](#macus-docker-status) | Show the state of Docker |
 | [`macus docker compose enroll`](#macus-docker-compose-enroll) | Get a name for a native Compose project |
+| [`macus mcp`](#macus-mcp) | Connect an agent over MCP |
 | [`macus server config`](#macus-server-config) | Change the server's address, port or certificate |
 | [`macus server token`](#macus-server-token) | Manage tokens for agents and the API |
 | [`macus server trust token`](#macus-server-trust-token) | Let another computer use Macus |
@@ -45,10 +46,11 @@ In this page, the *runtime* is the Linux system that Macus runs. The *server* is
 | `--json` | Print the result as one JSON object |
 | `--timeout SECONDS` | Give up after this time, from 1 to 3600 seconds. See [below](#timeouts) |
 
-You can put these before or after the command. Three commands accept less:
+You can put these before or after the command. Four commands accept less:
 
 - `macus capabilities` accepts only `--json`.
 - `macus serve` accepts only `--state-dir`, after `serve`.
+- `macus mcp` accepts only `--state-dir` and its own `--token-file`.
 - `macus server ...` commands don't accept `--timeout`.
 
 Every path you pass must be absolute. If an option doesn't fit the command, `macus` stops before it does anything.
@@ -113,7 +115,9 @@ The first time, it downloads and checks the Linux image, sets up the background 
 | `--docker-cli PATH` | As for [`docker setup`](#macus-docker-setup) |
 | `--docker-context NAME` | As for `docker setup` |
 | `--docker-set-default` | As for `docker setup` |
-| `--progress MODE` | `auto`, `plain` or `none`. See [Progress](#progress) |
+| `--plan` | Show the download, the resources and the stages, and change nothing. See [Setup plan](setup-progress.md#the-plan) |
+| `--progress MODE` | `auto`, `plain`, `none` or `json`. See [Progress](#progress) |
+| `--progress-file PATH` | With `--progress json`, write progress into this private file. See [The progress file](setup-progress.md#the-progress-file) |
 
 What to expect:
 
@@ -181,8 +185,9 @@ With `--json`, the result has these fields:
 | `auto` | Live progress in a terminal, plain lines elsewhere. This is the default |
 | `plain` | Plain lines |
 | `none` | Nothing |
+| `json` | One JSON object per line, for another program. Only for `macus start`. See [Setup plan and progress for programs](setup-progress.md) |
 
-`--json` always uses plain lines, unless you choose `none`. Set `NO_COLOR` to turn off colors.
+`--json` always uses plain lines, unless you choose `none` or `json`. Set `NO_COLOR` to turn off colors.
 
 ```text
 ✔︎ Host checked [0.1s]
@@ -472,6 +477,22 @@ macus docker compose enroll myapp
 
 Use the exact name it prints with `docker compose -p NAME`. The prefix is optional. It can have 1 to 32 lowercase letters, digits, underscores or hyphens, and starts with a letter or digit. With `--json`, the name is in `project`.
 
+## Connect an agent
+
+### macus mcp
+
+Connects an agent that starts its MCP servers as commands. The agent runs this command, not you. See [Connect an agent over MCP](mcp.md#with-the-bridge).
+
+```sh
+macus mcp --token-file "$HOME/agent.token"
+```
+
+| Option | What it does |
+| --- | --- |
+| `--token-file PATH` | The file with the agent's token. Required, with its full path. Only you may be able to read it |
+
+It ends with exit code 0 when the agent closes its input.
+
 ## Manage the server
 
 These commands change only the server's own settings. They never start or restart anything, and they never print a token. The state directory must already exist.
@@ -660,5 +681,6 @@ If the services belong to another installation, the error names it. Run the comm
 ## More
 
 - [How the macus command works](cli-internals.md), for people who work on Macus
+- [Setup plan and progress for programs](setup-progress.md), for people who write a program that runs `macus start`
 - [Install Macus](../README.md#install-macus)
 - [Stopping, upgrading and removing a Homebrew package](../Packaging/homebrew/README.md#upgrade-rollback-and-removal)

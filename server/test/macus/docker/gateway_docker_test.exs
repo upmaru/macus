@@ -178,9 +178,26 @@ defmodule Macus.Docker.GatewayDockerTest do
     {:async, bridge_operation(id, %{"fds" => fds})}
   end
 
-  defp guest(_status, _native_project, %{method: "GET", path: "/1.0/operations/bridge-" <> rest}) do
+  defp guest(
+         _status,
+         _native_project,
+         %{method: "GET", path: "/1.0/operations/bridge-" <> rest} = request
+       ) do
     [number | _] = String.split(rest, "/")
-    {:sync, bridge_operation("bridge-" <> number, %{})}
+    id = "bridge-" <> number
+    operation = bridge_operation(id, %{})
+
+    # The helper exits on the SIGTERM that ends its stream.
+    if request.signalled?.(id),
+      do:
+        {:sync,
+         %{
+           operation
+           | "status" => "Success",
+             "status_code" => 200,
+             "metadata" => %{"return" => 143}
+         }},
+      else: {:sync, operation}
   end
 
   defp guest(_status, _native_project, _request), do: nil
@@ -438,25 +455,73 @@ defmodule Macus.Docker.GatewayDockerTest do
       })
   end
 
-  # Starts a followed log (`:ordinary`) or an attached exec (`:raw`) over the
-  # bridge. Returns the client's socket and the exec's four channels by secret:
-  # s0 (input), s1 (output), s2 (error) and sc (control).
-  defp open_bridged(served, kind) do
-    socket = connect(served, served.docker)
+  # Lowers the limits of ordinary Docker responses, by the names
+  # `Docker.Plug.init/1` gives them: `:stream`, `:follow` and `:transfer`.
+  defp limits!(limits) do
+    key = {MacusWeb.Docker, :options}
+    # The first request stores the options.
+    options = :persistent_term.get(key)
+    :persistent_term.put(key, Map.merge(options, Map.new(limits)))
+    on_exit(fn -> :persistent_term.erase(key) end)
+  end
 
-    {request, answer} =
-      case kind do
-        :ordinary ->
-          {"GET /v1.57/containers/c1/logs?follow=1&stdout=1 HTTP/1.1\r\nhost: 127.0.0.1\r\n" <>
-             "connection: close\r\n\r\n",
-           "HTTP/1.1 200 OK\r\nApi-Version: 1.57\r\nTransfer-Encoding: chunked\r\n\r\n"}
+  # Sends an ordinary request over the bridge whose engine answers with its
+  # head and then, with `flow`, a line every 100 ms, but never ends. Returns
+  # how long the client's response lasted, in ms, and the response.
+  defp endless(served, method, path, flow?) do
+    started = System.monotonic_time(:millisecond)
+    {socket, %{"s1" => output}} = open_bridged(served, {method, path})
+    flow = if flow?, do: spawn(fn -> flow(output, 1) end)
+    response = until_last_chunk(socket, "")
+    lasted = System.monotonic_time(:millisecond) - started
+    if flow, do: Process.exit(flow, :kill)
+    refute_received {:incus_channel_pid, "bridge-" <> _, "s1", _}
+    {lasted, response}
+  end
 
-        :raw ->
-          {"POST /v1.57/exec/e1/start HTTP/1.1\r\nhost: 127.0.0.1\r\nconnection: Upgrade\r\n" <>
-             "upgrade: tcp\r\ncontent-type: application/json\r\ncontent-length: 2\r\n\r\n{}",
-           "HTTP/1.1 101 UPGRADED\r\nConnection: Upgrade\r\nUpgrade: tcp\r\n\r\n"}
+  defp until_last_chunk(socket, acc) do
+    if String.ends_with?(acc, "\r\n0\r\n\r\n") do
+      acc
+    else
+      case :ssl.recv(socket, 0, 5_000) do
+        {:ok, data} -> until_last_chunk(socket, acc <> data)
+        {:error, reason} -> flunk("ended (#{inspect(reason)}) after: #{inspect(acc)}")
       end
+    end
+  end
 
+  defp flow(output, n) do
+    lines(output, :ordinary, [n])
+    flow(output, n + 1)
+  end
+
+  # Starts a followed log (`:ordinary`), an attached exec (`:raw`) or an
+  # ordinary request without a body over the bridge. Returns the client's
+  # socket and the exec's four channels by secret: s0 (input), s1 (output),
+  # s2 (error) and sc (control).
+  defp open_bridged(served, :ordinary),
+    do: open_bridged(served, {"GET", "/v1.57/containers/c1/logs?follow=1&stdout=1"})
+
+  defp open_bridged(served, :raw) do
+    open_bridged(
+      served,
+      "POST /v1.57/exec/e1/start HTTP/1.1\r\nhost: 127.0.0.1\r\nconnection: Upgrade\r\n" <>
+        "upgrade: tcp\r\ncontent-type: application/json\r\ncontent-length: 2\r\n\r\n{}",
+      "HTTP/1.1 101 UPGRADED\r\nConnection: Upgrade\r\nUpgrade: tcp\r\n\r\n"
+    )
+  end
+
+  defp open_bridged(served, {method, path}) do
+    open_bridged(
+      served,
+      "#{method} #{path} HTTP/1.1\r\nhost: 127.0.0.1\r\nconnection: close\r\n" <>
+        "content-length: 0\r\n\r\n",
+      "HTTP/1.1 200 OK\r\nApi-Version: 1.57\r\nTransfer-Encoding: chunked\r\n\r\n"
+    )
+  end
+
+  defp open_bridged(served, request, answer) do
+    socket = connect(served, served.docker)
     :ok = :ssl.send(socket, request)
     assert_receive {:incus_channel_pid, "bridge-" <> _ = operation, "s1", output}, 5_000
 
@@ -724,6 +789,95 @@ defmodule Macus.Docker.GatewayDockerTest do
       end
     end
 
+    @tag :capture_log
+    test "each ordinary response ends at the limit for its purpose, not before", context do
+      served = serve!(context)
+      assert {200, _} = request(served, "GET", "/v1.57/containers/json")
+      listener_idle!(300)
+      limits!(stream: 600, transfer: 1_800, follow: 3_000)
+      # Shorter than every limit, so only the dialer's own lifetime lets a
+      # stream reach one.
+      bridge!(Macus.Docker.Dialer.dialer("/usr/libexec/bridge"), 300)
+
+      for {method, path, flow?, from, to} <- [
+            {"GET", "/containers/c1/logs?stdout=1", true, 600, 1_800},
+            {"POST", "/images/create?fromImage=alpine&tag=3", true, 1_800, 3_000},
+            {"GET", "/containers/c1/logs?follow=1&stdout=1", true, 3_000, 5_000},
+            {"POST", "/containers/c1/wait", false, 3_000, 5_000}
+          ] do
+        {lasted, response} = endless(served, method, "/v1.57" <> path, flow?)
+        assert response =~ ~r/\AHTTP\/1.1 200/, "#{method} #{path}: #{response}"
+        assert lasted in from..to, "#{method} #{path} ended after #{lasted} ms"
+
+        # It was still sending when it ended.
+        if flow?, do: assert(response =~ "line #{div(from, 200)}\n")
+      end
+    end
+
+    test "the gateway allows each request the silence its limit needs", context do
+      served = serve!(context)
+      :erlang.trace(:new_processes, true, [:call])
+      :erlang.trace_pattern({Macus.Gateway.DockerIdle, :cover, 2}, true, [])
+      on_exit(fn -> :erlang.trace_pattern({Macus.Gateway.DockerIdle, :cover, 2}, false, []) end)
+
+      for {method, path, limit} <- [
+            {"GET", "/containers/c1/logs?follow=1&stdout=1", 86_400_000},
+            {"GET", "/containers/c1/logs?stdout=1", 300_000},
+            {"GET", "/containers/c1/stats", 86_400_000},
+            {"GET", "/containers/c1/stats?stream=0", 300_000},
+            {"GET", "/events", 86_400_000},
+            {"POST", "/containers/c1/wait", 86_400_000},
+            {"POST", "/images/create?fromImage=alpine", 3_600_000},
+            {"POST", "/images/app/push", 3_600_000},
+            {"GET", "/containers/c1/archive?path=/", 3_600_000},
+            {"POST", "/containers/create", 300_000},
+            {"GET", "/containers/json", 300_000}
+          ] do
+        request(served, method, "/v1.57" <> path)
+        assert_received {:trace, _, :call, {_, :cover, [_, allowed]}}
+        assert {path, allowed} == {path, limit}
+      end
+    end
+
+    test "a create the engine never answers ends at the ordinary limit and frees the lock",
+         context do
+      served = serve!(context)
+      assert {200, _} = request(served, "GET", "/v1.57/containers/json")
+      limits!(stream: 700, transfer: 5_000, follow: 5_000)
+      started = System.monotonic_time(:millisecond)
+
+      assert {status, %{"message" => _}} =
+               request(served, "POST", "/v1.57/containers/create", body: %{"Image" => "never"})
+
+      assert status >= 500
+      assert (System.monotonic_time(:millisecond) - started) in 700..3_000
+      assert_received {:engine, "POST", "/v1.57/containers/create", _}
+      refute_received {:engine, "POST", "/v1.57/containers/create", _}
+
+      assert {201, _} =
+               request(served, "POST", "/v1.57/containers/create", body: %{"Image" => "busybox"})
+
+      assert_received {:engine, "POST", "/v1.57/containers/create", _}
+      refute_received {:engine, "POST", "/v1.57/containers/create", _}
+    end
+
+    @tag :capture_log
+    test "revoking the certificate ends a followed log within 5 s, past the ordinary limit",
+         context do
+      served = serve!(context)
+      assert {200, _} = request(served, "GET", "/v1.57/containers/json")
+      limits!(stream: 700)
+      bridge!(Macus.Docker.Dialer.dialer("/usr/libexec/bridge"), 300)
+      {socket, %{"s1" => output} = channels} = open_bridged(served, :ordinary)
+      lines(output, :ordinary, 1..15)
+      assert followed(socket, "", "line 15") =~ "line 15"
+      monitors = Map.new(channels, fn {secret, pid} -> {Process.monitor(pid), secret} end)
+      deadline = System.monotonic_time(:millisecond) + 5_000
+      trust!(context.state, "docker", [])
+      assert {:error, :closed} = :ssl.recv(socket, 0, 5_000)
+      assert left_open(monitors, deadline) == []
+    end
+
     # The library ended both of these early up to 0.5.3: an attached command
     # with the open phase, and every native stream with the Incus connection.
     @tag :capture_log
@@ -773,9 +927,11 @@ defmodule Macus.Docker.GatewayDockerTest do
 
     @tag :capture_log
     @tag native: true
-    test "a native container's followed log outlives the Incus connection's stream lifetime",
+    test "a native container's followed log outlives the ordinary limit and the Incus connection's",
          context do
       served = serve!(context)
+      assert {200, _} = request(served, "GET", "/v1.57/version")
+      limits!(stream: 700)
       native!(context)
       socket = connect(served, served.docker)
 
