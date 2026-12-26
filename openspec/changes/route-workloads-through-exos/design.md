@@ -101,11 +101,17 @@ For every forwarded request the server signs under [`gateway-assertions`](https:
 
 **Inline bodies.** Macus binds the exact bytes within the inline limit defined by `gateway-assertions`.
 
-**Larger bodies.** Macus forwards a larger or streamed body with chunked framing as it arrives and hashes it in flight. It then appends the signed trailers defined by `gateway-assertions`. It never holds more than the relay window.
+**Larger bodies.** Macus forwards a larger or streamed body with chunked framing as it arrives and hashes it in flight. It ends the body with the signed end record defined by `gateway-assertions`: a fixed 3,365 bytes with the length, the digest and the signature. It never holds more than the relay window.
 
-**Commit on match.** Providers stage the body and commit only when the trailers verify. A broken or short body leaves nothing behind.
+**Commit on match.** Providers stage the body and commit only after the end record verifies. A broken or short body leaves nothing behind.
 
-**Why trailers.** Macus cannot know a streamed body's digest before sending it. Buffering 2 GiB images or build contexts to precompute the digest would cost memory and latency.
+**Never sent twice.** After any body byte, a missing response, a `502` or a `504` leaves the outcome unknown: a provider may have committed before its reply was lost. Macus reports that and does not send the upload again.
+
+**Why at the end.** Macus cannot know a streamed body's digest before sending it. Buffering 2 GiB images or build contexts to precompute the digest would cost memory and latency.
+
+**Why not trailers.** Caddy does not pass them on ([measurements](evidence/task-1.4-exos-client.md)). `gateway-assertions` compares the end record with split trailers and with a second, finalizing request.
+
+**Unavailable until verified.** Macus refuses a body above 4 MiB or of unknown length on an exOS route, before sending any of it, until upmaru/exos#71 has passed with the packaged router and a verifying provider. Docker builds, image loads and image imports need such bodies, so Docker and native Incus do not switch to exOS before then. Their current paths do not change.
 
 ### 5. One loopback `:443` listener split by SNI
 
@@ -194,7 +200,7 @@ Several requirements here supersede text in changes that are not yet archived, s
 **Who connects.** Only the Elixir server talks to exOS. It signs each request, calls the exOS REST routes and joins the exOS Channels, then serves the results on its own surfaces. The Swift daemon carries bytes between `exos.sock` and vsock 8446 and never parses them. Macus.app stays a client of the public gateway: it sees exOS data only through `/live`, and the macOS adapter in `upmaru/opsmaru-desktop` follows the same Channels contract as the Swift reference client. Opsmaru follows the same pattern from its own Elixir server.
 
 **REST: Mint over `exos.sock`.** The server already pins Mint and uses it over the daemon's Unix socket in `Macus.Runtime.Client`. The exOS client uses the same pattern: `Mint.HTTP.connect(:http, {:local, path}, 0, hostname: "macus.internal")`, so the router sees the exOS apex as the host. Mint gives the control this relay needs:
-- request bodies are streamed, so the server can hash a large body as it sends it and append the signed trailers;
+- request bodies are streamed, so the server can hash a large body as it sends it and append the signed end record;
 - every request runs on a connection the caller owns, with an explicit deadline;
 - nothing retries. A request that may have been sent is reported, never replayed.
 

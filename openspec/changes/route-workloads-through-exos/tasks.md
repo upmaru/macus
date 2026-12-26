@@ -24,9 +24,9 @@ The exOS side is `add-routed-workload-providers` in upmaru/exos, building on upm
   - a Phoenix Channels V2 client on `mint_web_socket` over `exos.sock`, with join replies, heartbeat, capped reconnect and rejoin from the last cursor;
   - removal of client-supplied `exos-*` headers and trailers;
   - the canonical host for each API (`incus.<domain>`, `docker.<domain>`) signed and sent whatever the entry point;
-  - inline body digests and signed trailers for chunked streams under `gateway-assertions`.
+  - inline body digests and the signed end record for chunked streams under `gateway-assertions`, with a refusal of larger and streamed bodies until upmaru/exos#71 has passed.
 
-  Tests with a fixture router that verifies assertions and trailers and rejects forged and expired ones.
+  Tests with a fixture router that verifies assertions and end records and rejects forged and expired ones.
 - [ ] 1.5 Server:
   - root CA and control-name leaves;
   - the `:443` SNI listener with `unrecognized_name` refusal, and `421` when a request's host differs from the SNI name;
@@ -70,7 +70,7 @@ The exOS side is `add-routed-workload-providers` in upmaru/exos, building on upm
 - [ ] 3.3 Published-port forwarding follows exOS publication events, with resync after a gap, through vsock 8445.
 - [ ] 3.4 Docker TLS context for `docker.macus.internal` with the Macus root CA. The default context stays the Unix socket.
 - [ ] 3.5 Fixture tests:
-  - build context and image load with trailers;
+  - build context and image load with end records;
   - interrupted upload;
   - Docker `exos_unavailable`;
   - an interrupted create is not replayed.
@@ -90,7 +90,7 @@ The exOS side is `add-routed-workload-providers` in upmaru/exos, building on upm
 - [ ] 4.4 Fixture tests:
   - untrusted certificate;
   - migration and image-copy peers handled by exOS;
-  - image import with trailers;
+  - image import with end records;
   - `exos_unavailable` in Incus error shape.
 - [ ] 4.5 Hardware acceptance, isolated state, explicit opt-in:
   - `incus list`, exec, console, file push and pull, image import and export, snapshot, and migration to another host, by name and on the gateway port;
