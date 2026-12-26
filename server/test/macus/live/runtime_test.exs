@@ -372,21 +372,48 @@ defmodule Macus.Live.RuntimeTest do
     assert incus == %{"state" => "closed"}
   end
 
-  test "a stream with neither lines nor keep-alives within the stall limit fails", context do
-    Application.put_env(:macus, Source, stall_ms: 300)
+  test "keep-alives hold a stream open, and without them it stalls", context do
+    # The observer's clock is moved instead of waited for, so a slow machine
+    # cannot use up the limit between two keep-alives.
+    Application.put_env(:macus, Source, stall_ms: 60_000)
     daemon = daemon(context)
     {:ok, subscription} = subscribe()
     connected(daemon)
     status(daemon, %{})
     {subscription, {:value, _}} = next(subscription)
+    observer = Observers.whereis(Source, :runtime)
 
-    # Keep-alives hold it open.
-    for _ <- 1..8 do
-      Process.sleep(60)
+    # Together far past the limit, each time within it.
+    for _ <- 1..4 do
+      aged = age(observer, 40_000)
       RuntimeEventsFixture.keep_alive(daemon)
+      wait(fn -> seen(observer) > aged end)
+      send(observer, :stall_check)
     end
 
-    quiet(subscription, 10)
+    # Handled after every check above.
+    seen(observer)
+    quiet(subscription, 0)
+
+    age(observer, 60_001)
+    send(observer, :stall_check)
     {_subscription, {:unavailable, "runtime_stream_stalled"}} = next(subscription)
+  end
+
+  test "a silent stream is found by the source's own checks", context do
+    Application.put_env(:macus, Source, stall_ms: 300)
+    daemon(context)
+    {:ok, subscription} = subscribe()
+    {_subscription, {:unavailable, "runtime_stream_stalled"}} = next(subscription)
+  end
+
+  # When the observer last heard from the stream, on its own clock.
+  defp seen(observer), do: :sys.get_state(observer).source_state.seen
+
+  # Lets `ms` pass for the stream; returns when it was then last heard.
+  defp age(observer, ms) do
+    :sys.replace_state(observer, fn %{source_state: source} = state ->
+      %{state | source_state: %{source | seen: source.seen - ms}}
+    end).source_state.seen
   end
 end

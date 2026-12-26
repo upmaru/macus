@@ -5,7 +5,8 @@ defmodule Macus.TestSupport.RuntimeEventsFixture do
   lines (`status/2`), keep-alives (`keep_alive/1`), raw bytes (`raw/2`),
   ends every open stream as a stopping daemon would (`drop/1`), and counts
   the streams it holds (`streams/1`). With `refuse: true` each request is
-  answered 503, as at the reader bound. Every other path is a 404.
+  answered 503, as at the reader bound. Every other path is a 404. Like the
+  daemon, it outlives a reader that leaves at any point.
   """
 
   use GenServer
@@ -71,7 +72,14 @@ defmodule Macus.TestSupport.RuntimeEventsFixture do
 
   @impl true
   def handle_info({:accepted, socket}, state) do
-    request = read_head(socket, "")
+    case read_head(socket, "") do
+      {:ok, request} -> answer(socket, request, state)
+      # The reader left before it finished asking.
+      {:error, :closed} -> {:noreply, state}
+    end
+  end
+
+  defp answer(socket, request, state) do
     [line | _] = String.split(request, "\r\n")
     state = %{state | requests: [line | state.requests]}
 
@@ -87,14 +95,15 @@ defmodule Macus.TestSupport.RuntimeEventsFixture do
         {:noreply, state}
 
       true ->
-        :ok =
-          :gen_tcp.send(
-            socket,
-            "HTTP/1.1 200 OK\r\nContent-Type: application/x-ndjson\r\n" <>
-              "Transfer-Encoding: chunked\r\nConnection: close\r\n\r\n"
-          )
+        head =
+          "HTTP/1.1 200 OK\r\nContent-Type: application/x-ndjson\r\n" <>
+            "Transfer-Encoding: chunked\r\nConnection: close\r\n\r\n"
 
-        {:noreply, %{state | streams: [socket | state.streams]}}
+        case :gen_tcp.send(socket, head) do
+          :ok -> {:noreply, %{state | streams: [socket | state.streams]}}
+          # The reader left before it was answered.
+          {:error, :closed} -> {:noreply, state}
+        end
     end
   end
 
@@ -126,10 +135,9 @@ defmodule Macus.TestSupport.RuntimeEventsFixture do
 
   defp read_head(socket, acc) do
     if String.contains?(acc, "\r\n\r\n") do
-      acc
+      {:ok, acc}
     else
-      {:ok, data} = :gen_tcp.recv(socket, 0, 5_000)
-      read_head(socket, acc <> data)
+      with {:ok, data} <- :gen_tcp.recv(socket, 0, 5_000), do: read_head(socket, acc <> data)
     end
   end
 
