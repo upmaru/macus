@@ -138,7 +138,11 @@ defmodule Macus.Incus.SharedClientTest do
       http_clients = for {file, source} <- sources, source =~ ~r/Mint\.|:ssl\.connect/, do: file
       raw_dials = for {file, source} <- sources, source =~ ":gen_tcp.connect", do: {file, source}
 
-      assert http_clients == ["lib/macus/runtime/client.ex"]
+      # Both speak HTTP on a private Unix socket: the runtime's and exOS's.
+      assert http_clients == ["lib/macus/exos/client.ex", "lib/macus/runtime/client.ex"]
+      {_, exos} = List.keyfind(sources, "lib/macus/exos/client.ex", 0)
+      assert exos =~ ~r/Mint\.HTTP1?\.connect\(\s*:http,\s*\{:local,/
+      assert [_dial] = Regex.scan(~r/Mint\.HTTP1?\.connect\(/, exos)
       assert [{"lib/macus/guest_loopback.ex", port_relay}] = raw_dials
       # The raw dial is the private Unix socket for the numeric port relay.
       assert [_dial] = :binary.matches(port_relay, ":gen_tcp.connect")

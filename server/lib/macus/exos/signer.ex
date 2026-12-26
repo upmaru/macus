@@ -43,6 +43,9 @@ defmodule Macus.ExOS.Signer do
     {key, id, :crypto.hash_update(hash, bytes), count + byte_size(bytes)}
   end
 
+  @doc "The number of bytes accumulated so far."
+  def sent({_key, _id, _hash, count}), do: count
+
   @doc "Signs the final count and digest with the original assertion's key and ID."
   def finish({key, id, hash, count}) do
     length = Integer.to_string(count)
