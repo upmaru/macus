@@ -105,6 +105,8 @@ macOS
                                        exOS appliance (systemd)
                                          ├─ Incus Unix socket, flow-controlled (vsock 8443)
                                          ├─ read-only health (vsock 8444)
+                                         ├─ exos-router Unix socket, flow-controlled (vsock 8446, unused)
+                                         ├─ read-only inventory of Incus names (vsock 8448, unused)
                                          ├─ fresh ZFS tama-data/metadata or recognized legacy ext4
                                          └─ Incus workloads and portable artifacts
 ```
