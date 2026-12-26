@@ -4,8 +4,9 @@ defmodule Macus.ExOS.Signer do
 
   The relay supplies authenticated claims, including a fresh ID and deadline,
   after choosing the canonical host and stripping client-supplied ExOS headers.
-  The signer computes both digests. For streams, keep the returned context
-  with the request until all bytes have been sent.
+  The signer refuses any `exos-*` header that is left, so a missed one cannot
+  travel beside the signature. It computes both digests. For streams, keep
+  the returned context with the request until all bytes have been sent.
   """
 
   alias Teals.MLDSA65
@@ -27,6 +28,7 @@ defmodule Macus.ExOS.Signer do
   @doc "Signs claims from the relay, computing the body and headers from the outgoing request."
   def sign(key, claims, headers, body) do
     with :ok <- validate(claims),
+         :ok <- unreserved(headers),
          {:ok, descriptor} <- describe(body),
          {:ok, payload} <- payload(claims, headers, descriptor),
          {:ok, signature} <- MLDSA65.sign(key, "exos-assertion/1\0" <> payload) do
@@ -86,6 +88,14 @@ defmodule Macus.ExOS.Signer do
 
   defp valid_field?({name, value}),
     do: is_binary(value) and Regex.match?(Map.get(@fields, name, @identifier), value)
+
+  defp unreserved(headers) do
+    if Enum.any?(headers, fn {k, _} ->
+         String.starts_with?(String.downcase(k, :ascii), "exos-")
+       end),
+       do: {:error, :reserved_header},
+       else: :ok
+  end
 
   defp describe(:streamed), do: {:ok, %{"streamed" => true}}
 

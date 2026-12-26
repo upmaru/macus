@@ -9,7 +9,8 @@ defmodule Macus.PrivatePath do
   sticky directories such as `/private/tmp` are accepted). A private entry
   belongs to the owner and has mode 0600.
 
-  `replace/2` is the only writer: it replaces a private file atomically.
+  `replace/2` and `create/2` are the only writers. Both write a complete
+  private file atomically; `create/2` never replaces an existing one.
 
   `{:error, :enoent}` is returned only when the checked directory or entry
   itself is absent; every other failure, including an unsafe or missing
@@ -121,6 +122,39 @@ defmodule Macus.PrivatePath do
   """
   @spec replace(String.t(), iodata()) :: :ok | {:error, :unwritable}
   def replace(path, bytes) do
+    with {:ok, temporary} <- write_temporary(path, bytes) do
+      case File.rename(temporary, path) do
+        :ok ->
+          commit(path)
+
+        _ ->
+          File.rm(temporary)
+          {:error, :unwritable}
+      end
+    end
+  end
+
+  @doc """
+  Creates `path` with `bytes` as atomically and durably as `replace/2`, but
+  returns `{:error, :exists}` and changes nothing when any entry is already
+  there. A hard link puts the finished file in place, because a rename would
+  replace a file another process created meanwhile.
+  """
+  @spec create(String.t(), iodata()) :: :ok | {:error, :exists | :unwritable}
+  def create(path, bytes) do
+    with {:ok, temporary} <- write_temporary(path, bytes) do
+      linked = File.ln(temporary, path)
+      File.rm(temporary)
+
+      case linked do
+        :ok -> commit(path)
+        {:error, :eexist} -> {:error, :exists}
+        {:error, _} -> {:error, :unwritable}
+      end
+    end
+  end
+
+  defp write_temporary(path, bytes) do
     base = path |> Path.basename() |> Path.rootname()
 
     temporary =
@@ -133,9 +167,8 @@ defmodule Macus.PrivatePath do
          :ok <- File.chmod(temporary, 0o600),
          :ok <- :file.write(device, bytes),
          :ok <- :file.sync(device),
-         :ok <- :file.close(device),
-         :ok <- File.rename(temporary, path) do
-      commit(path)
+         :ok <- :file.close(device) do
+      {:ok, temporary}
     else
       _ ->
         File.rm(temporary)
