@@ -110,6 +110,22 @@ defmodule Macus.ExOS.ChannelsTest do
       assert_receive {:exos_channel, _, @activity, {:joined, nil}}, 8_000
     end
 
+    test "that is never answered leaves nothing behind when it is tried again", ctx do
+      websocket(ctx, fn _socket -> Process.sleep(:infinity) end)
+      channels = channels(ctx, timeout: 100)
+      :ok = Channels.subscribe(channels, @activity, @read)
+      for _ <- 1..4, do: assert_receive({:exos_channel, _, _, {:interrupted, :timeout}}, 2_000)
+
+      state = :sys.get_state(channels)
+      # Each attempt was a join and a leave on the same connection.
+      assert state.last_ref >= 8
+      assert map_size(state.pending) <= 1
+
+      :ok = Channels.unsubscribe(channels, @activity)
+      assert %{pending: pending, link: nil} = :sys.get_state(channels)
+      assert pending == %{}
+    end
+
     test "with claims that cannot be signed is refused and never sent", ctx do
       endpoint(ctx)
       channels = channels(ctx)

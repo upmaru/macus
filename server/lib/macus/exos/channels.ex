@@ -499,7 +499,7 @@ defmodule Macus.ExOS.Channels do
     case waiting do
       :heartbeat -> put_in(state.link.beat, nil)
       {kind, name, ^join_ref} -> reply(state, kind, name, state.topics[name], join_ref, payload)
-      # An answer to a leave, or to something no longer waited for.
+      # The answer to a leave, or to something no longer waited for.
       _ -> state
     end
   end
@@ -585,7 +585,7 @@ defmodule Macus.ExOS.Channels do
         state
 
       %{join_ref: join_ref} ->
-        {state, _ref} = push(state, join_ref, name, "phx_leave", %{}, :leave)
+        {state, _ref} = push(state, join_ref, name, "phx_leave", %{}, nil)
         state
     end
   end
@@ -596,7 +596,7 @@ defmodule Macus.ExOS.Channels do
     {topic, topics} = Map.pop(state.topics, name)
     cancel(topic.timer)
     for {_pid, monitor} <- topic.subscribers, do: Process.demonitor(monitor, [:flush])
-    %{state | topics: topics}
+    abandon(%{state | topics: topics}, name)
   end
 
   # `{code, retryable}` of exOS's typed error, given as JSON or decoded.
@@ -618,7 +618,8 @@ defmodule Macus.ExOS.Channels do
 
   defp push(state, join_ref, name, event, payload, waiting) do
     ref = Integer.to_string(state.last_ref + 1)
-    state = %{state | last_ref: state.last_ref + 1, pending: Map.put(state.pending, ref, waiting)}
+    pending = if waiting, do: Map.put(state.pending, ref, waiting), else: state.pending
+    state = %{state | last_ref: state.last_ref + 1, pending: pending}
     {send_frame(state, {:text, Jason.encode!([join_ref, ref, name, event, payload])}), ref}
   end
 
@@ -642,11 +643,18 @@ defmodule Macus.ExOS.Channels do
 
     if is_map_key(changes, :status) do
       cancel(topic.timer)
-      put_topic(state, name, topic |> Map.merge(changes) |> Map.put(:timer, nil))
+
+      state
+      |> abandon(name)
+      |> put_topic(name, topic |> Map.merge(changes) |> Map.put(:timer, nil))
     else
       put_topic(state, name, Map.merge(topic, changes))
     end
   end
+
+  # A late answer to an abandoned request is ignored.
+  defp abandon(state, name),
+    do: %{state | pending: Map.reject(state.pending, &match?({_, {_, ^name, _}}, &1))}
 
   defp topic_timer(state, name, ms) do
     cancel(state.topics[name].timer)
