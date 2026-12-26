@@ -45,18 +45,44 @@ The exOS side is `add-routed-workload-providers` in upmaru/exos, building on upm
 - [ ] 2.1 MCP:
   - `search` asks Macus's index and exOS `POST /catalog/search` on every call, each with the full limit, and returns host results first, then exOS results, each in its own order and labelled by source (design decision 11);
   - `execute` forwards exOS operations to `POST /executions` and reports denial, `needs_approval` and failure truthfully;
-  - host operations stay local.
+  - host operations stay local;
+  - an exOS request carries the scopes of `exos-relay` “Scopes signed for agents” and never the token's own (2.8).
 - [ ] 2.2 Using the 1.4 Channels client, `/live` workload topics relay `workloads:{target}`, `workload:{target}:{project}/{name}` and `activity:{target}`. The two workload topics join with `workloads.read` assertions. For activity, sign `executions.read` for the same principal and target with `api_version` set to `"1"`. Verify that exOS denies access without a current `read_own` grant. On exOS restart, resubscribe and send a fresh snapshot.
 - [ ] 2.3 Container DNS records from exOS channels instead of Incus.
 - [ ] 2.4 `exos_unavailable` tool errors, and search results that report exOS as unavailable.
-- [ ] 2.5 Run fixtures for every scenario in `exos-relay` “Workload operations through exOS” and “Live data from exOS Channels” and the stage 1 acceptance scenarios. Count submissions across a lost reply, denial, provider withdrawal and a gateway restart.
+- [ ] 2.5 Run fixtures for every scenario in `exos-relay` “Workload operations through exOS”, “Scopes signed for agents”, “Agreement to changes through exOS”, “Agent access ends with its token”, “Effective agent access shown” and “Live data from exOS Channels” and the stage 1 acceptance scenarios. Count submissions across a lost reply, denial, provider withdrawal and a gateway restart.
 - [ ] 2.6 Hardware acceptance on Apple Silicon, isolated state, explicit opt-in:
   - discover `incus_instance_create` through MCP. Deny one request. Record the pending execution ID for a separate request and approve its exact plan with `start: true`. Disconnect after native submission. Recover status by target and execution ID and resume progress from the last cursor. Correlate the journal, dispatch and native operation. Verify zero native submissions for denial and one for success.
   - verify the running container in `/live` and workload DNS. Refuse agent exec, stop, delete and writes via direct MCP, native Incus or Docker with no additional mutation.
   - stop exOS. Check `exos_unavailable` for workload execution, local search results with the exOS source unavailable, working host operations and `/runtime`, unavailable workload topics and `SERVFAIL` for feed-dependent names.
   - exercise restart and a broken-release rollback through the host runtime. Verify workload continuity, fresh admission, journal gap, live snapshots and DNS recovery without replay or fallback.
   - after recovery, have the owner stop and delete the test container through the existing gateway port with separate native credentials. Verify attributed `ungoverned_change` events, live removal and DNS withdrawal. Retain a redacted hardware record.
-- [ ] 2.7 After 2.6 passes, remove `Macus.Dex.IncusExecutor`, `Macus.Dex.NativeExecutor`, `Macus.MCP.IncusHost` and the `/live` Incus observers.
+- [ ] 2.7 After 2.6 and 2.14 pass, remove `Macus.Dex.IncusExecutor`, `Macus.Dex.NativeExecutor`, `Macus.MCP.IncusHost` and the `/live` Incus observers.
+
+### Agents connected before and after the switch
+
+Design decision 12. Tasks 2.8 to 2.13 come before the switch, and 2.14 belongs to its acceptance. The numbers continue so that 2.1 to 2.7 keep theirs.
+
+- [ ] 2.8 **Owner decision:** decide the choices in design decision 12: switching only with instance reads, the agent projects, agreeing again to changes, and access after a rollback. Record them there and correct the requirements if a choice differs from the recommendation. Then confirm with exOS every row of “What exOS must provide first”. Verification: strict OpenSpec validation, and a link to the exOS change for each row.
+- [ ] 2.9 Server: sign the scopes for each route and access. Reserve `macus:owner`. Refuse another `target_id`. Give a submission its own deadline of up to five minutes, separate from the wait of the call. Verification: tests of the exact signed scopes for each row of the table and each kind of token: look only, changes allowed before and after the switch, issued by hand with every scope, without `incus.read`, and with principal `owner`. A fixture with exOS's intake rules refuses each look-only write.
+- [ ] 2.10 Server: count route changes and store the count with each token. Add the agent projects, the owner grants written on agreement, their withdrawal and the outstanding state. Verification: tests of an upgraded store without counts, agreement for one of two agents, refused and unanswered grants, a lost answer to a policy change, removal while exOS is down, and two switches with a rollback between them. No route change adds authority to any token.
+- [ ] 2.11 Server and CLI: show waiting requests to the owner with their plan and remaining time, and relay approval or denial from the control socket as `macus:owner`. Verification: tests of approval, denial, expiry, a server restart while one waits, a second decision, and an attempt through `/mcp` and with every kind of token.
+- [ ] 2.12 CLI: show the effective access in `macus mcp client add` and `list` and in their JSON output. Update `docs/mcp.md` with the switch and not before it. Verification: tests of each state in design decision 12, and that the output before the switch is byte for byte today's.
+- [ ] 2.13 In `upmaru/opsmaru-desktop`, under its own change: replace the texts listed in design decision 12 and add the new states. Pin that revision here. Verification: app tests of each state for both routes, and a switch refused with an earlier pin.
+- [ ] 2.14 Hardware acceptance on Apple Silicon, isolated state, explicit opt-in, with the real exOS intake and policy. Connect `look` as look only and `change` with changes allowed **before** the switch. Count the requests that reach exOS intake, native Incus and the old executors in every step. Afterwards the old executors must have received none since the switch.
+  - **Before the switch.** Both work on the direct path, and the texts are today's. This only sets up the test. It is not the first-run acceptance, which stays in `add-first-run-onboarding` 5.1 with its own record.
+  - **Switch.** Without a new setup, `look` finds and runs the offered reads in the agent projects and sees no other project. `change` can do the same and nothing more. CLI and Ready show both, and that `change` needs agreement.
+  - **Look only.** `look` asks for create, exec, stop, update and delete by name. Zero submissions reach Incus.
+  - **Agreement.** Allow changes for `change` again. `look` keeps its access. `change` finds create.
+  - **Denial.** `change` asks for a create outside its grant, one that the owner denies and one that expires. Zero native submissions for all three.
+  - **Lost answer.** Lose the answer to one create before the agent gets the execution ID, and repeat it with the same key. Approve it once. Verify one execution, one native create and the running instance.
+  - **No exec or stop.** `change` tries exec, stop and delete on that instance through `/mcp`, native Incus and Docker. All are refused and the instance keeps running.
+  - **Outage.** Stop exOS while one create waits. Both agents get `exos_unavailable`, host operations work and Ready says why. After recovery the create ran at most once, and only if it was approved in time.
+  - **Rotation.** Replace the token of `change` with the same access while a create waits, then approve it: one create. Repeat with a replacement without changes: no create. The earlier tokens are refused.
+  - **Revocation.** Remove `change` while a create waits, and again while exOS is down. No create, no grant left in `GET /policy` after recovery, and `look` is unaffected.
+  - **Rollback.** Roll stage 1 back. Neither agent reaches an instance and no waiting request runs. Connect `look` again: it works on the direct path with today's texts. Switch once more: no token gains anything.
+
+  Retain a redacted record, separate from 2.6 and from the first run.
 
 ## 3. Stage 2: Docker through exos-containers-gateway
 

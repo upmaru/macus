@@ -89,7 +89,7 @@ For every forwarded request the server signs under [`gateway-assertions`](https:
 | Docker client, by TLS certificate or the Mac's Unix socket | `docker.engine`, plus the fingerprint when TLS is used |
 | `/live` subscriber on `workloads:{target}` or `workload:{target}:{project}/{name}` | `workloads.read` |
 | `/live` subscriber on `activity:{target}` | `executions.read` with `api_version` set to `"1"`. exOS also requires a current `read_own` grant for the gateway, principal and target |
-| MCP caller | the operation scopes its bearer credential holds |
+| MCP caller | a fixed set for each route and access, never the token's own scopes. See [decision 12](#12-what-connected-agents-may-do-after-stage-1) |
 
 **Key distribution.** The public key reaches exOS through the appliance seed. The private key stays owner-private on the Mac. Rotate keys with an overlapping seed as defined by `gateway-assertions`.
 
@@ -183,6 +183,7 @@ Several requirements here supersede text in changes that are not yet archived, s
 | `add-elixir-server` `client-cli` "Server remote registration" | `gateway-names` "Client trust setup" |
 | `add-docker-engine` `docker-engine` engine and native-container requirements | `exos-relay`; exOS `exos-containers-gateway` |
 | `cache-gateway-trust` `server-gateway` trust lookup requirements | removed with `Macus.Proxy.Trust` in stage 3 |
+| `add-first-run-onboarding` `mcp-bridge` "Access of agent clients" (scopes and texts of the two accesses) and "Agent client output for programs" (meaning of `allow_changes`) | `exos-relay` "Agreement to changes through exOS" and "Effective agent access shown", on the exOS route only |
 | `add-container-dns` `container-dns` "Workload names" record sources and precedence | `exos-relay` "Host integration driven by exOS", `gateway-names` "Name precedence and shadowing" |
 
 `incus-transport` and `incus-client` are handled by deltas in this change. The `incus-client` capability is removed entirely.
@@ -222,6 +223,122 @@ Host results go first because they are few and always available, and an agent as
 - *Split one limit between the sources.* Rejected: a fixed split would drop relevant host results, or an adaptive one would depend on scores again.
 - *Copy the exOS catalog into Macus's index.* Rejected: it would go stale and would make Macus decide what a caller may see.
 
+### 12. What connected agents may do after stage 1
+
+**Status: proposed. The owner has not decided the choices marked *Owner choice* yet.** This closes the design part of [upmaru/macus#146](https://github.com/upmaru/macus/issues/146). Until the switch, nothing changes: today's scopes, texts and direct path stay as they are.
+
+#### Why today's scopes are not enough
+
+An agent client holds `runtime.read` and `incus.read`, and with changes allowed also `incus.write` and `incus.exec`. exOS asks for more, and grants less:
+
+| exOS rule | Effect on an agent |
+| --- | --- |
+| [Intake](https://github.com/upmaru/exos/blob/2ee300a25653e46ea7b69a5483805a178ec96cc1/docs/execution-intake.md#host-authorization) needs `executions.read` and `executions.submit` for every submission, also for a read | With today's scopes alone, exOS refuses every submission |
+| A write also needs `executions.mutate`, which lets the host attach an approval to it | Without it no write can run |
+| [Every operation that is not read-only needs an approval](https://github.com/upmaru/exos/blob/2ee300a25653e46ea7b69a5483805a178ec96cc1/docs/capability-dispatch.md#governed-operations), even where the policy asks for none. The requester cannot give it | An agent with changes allowed can only ask |
+| [Policy](https://github.com/upmaru/exos/blob/2ee300a25653e46ea7b69a5483805a178ec96cc1/docs/deployment-policy.md) lists exact callers, operations, projects, images and limits, without wildcards. A governed project must be a restricted Incus project | "Everything" cannot be granted. An agent reaches only the projects that are named |
+| The first governed version has one Incus operation, `incus_instance_create` | No instance reads, exec, stop, update, snapshot or delete |
+
+#### Which scopes Macus signs
+
+Macus signs fixed sets for each route and never copies a token's scopes. The `exos-relay` requirement "Scopes signed for agents" has the table. In short:
+
+- **Look only:** `incus.read`, plus `executions.read` and `executions.submit` where the route needs them. `executions.submit` allows nothing by itself: the operation's own scope is checked too, so it carries reads only. `executions.mutate` and `incus.write` are never signed.
+- **Changes allowed:** also `incus.write`, and `executions.mutate` on a submission.
+- **Never signed for an agent:** `incus.exec`, `incus.delete`, `incus.native` and `incus.native.*`, `docker.engine`, `workloads.read`, `approvals.decide`, `policy.*`, `journal.*`, `ingress.*`, and the scopes of exOS's own operations such as `workspace.*` or `process.*`. Offering one later needs its own mapping and the owner's agreement.
+
+`/live` instance topics need a client certificate today, not a token. That stays, so agents get no `workloads.read`. They follow their own work with `execution_status`.
+
+**Identity.** The principal stays `agent:NAME`, across token replacement too, so an agent finds its earlier executions. A name that the owner removes and uses again finds them as well. The target is the one Macus runs. A `target_id` that names another one is refused without sending anything. The owner is signed as `macus:owner`. No token can carry that name, because `macus server token issue` accepts no colon. The baseline must name `macus:owner` and not `owner`, which a token can carry.
+
+#### Who has to agree again
+
+| Client | After the switch | Agree again? |
+| --- | --- | --- |
+| Look only, connected before | Look only, in the agent projects | No. It is less than the owner allowed |
+| Changes allowed, connected before | **Look only**, until the owner agrees | **Yes**, for each agent. The owner agreed to other operations, in all projects and without being asked. No project or limit was ever chosen |
+| Connected after the switch | What the owner chose, under the new texts | That choice is the agreement |
+| A token from `macus server token issue` | At most look only, whatever its scopes are. exOS shows it nothing unless the policy names its principal | It cannot get changes. Its principal is free text that two programs can share, so exOS could not tell who asked |
+
+*Owner choice:* asking again for agents that may make changes. The owner agrees by running `macus mcp client add NAME --allow-changes` or with **Allow changes** on Ready. Both issue a new token to the same file, so the agent needs no new setup.
+
+**How Macus knows.** The server counts route changes, and each token record keeps the count at which it was issued. A token without one counts as issued before the first switch. Changes are possible only with a token of an agent client that holds `incus.write` and has the current count. So an old token can lose authority at a switch and never gain any.
+
+**New tokens on the exOS route leave out `incus.exec`.** When exOS gets command execution later, no token already has it by accident.
+
+#### Projects and reads
+
+- *Owner choice:* **which projects agents may use.** Today they reach all of them. The recommendation is one new restricted project made for agents. Restricting a project that is in use, such as `default`, can break what runs there. The owner names the projects once, before the switch, and every agent's grant covers only those.
+- *Owner choice:* **wait for reads.** No governed instance read is planned in exOS yet. If stage 1 switches with create alone, a look-only agent sees no instance at all, and Ready's first request, "List my Macus instances", fails. The recommendation is to switch only when exOS also offers `incus_instance_list`, `incus_instance_get` and `incus_instance_state_get`. Macus must not fill the gap from its own data, because exOS decides what an agent may see.
+
+#### Asking for a change
+
+1. The agent sends `incus_instance_create` with an idempotency key. Macus stores the dispatch before it sends anything.
+2. exOS checks the scopes, the policy and the plan, and answers with an execution ID that waits for approval. The tool result says so.
+3. The owner sees the plan and approves or denies it. The decision goes to exOS as `macus:owner` from the control socket, never through `/mcp` or a token.
+4. exOS checks everything again and creates the instance once.
+
+**The time to decide is at most five minutes.** exOS fixes the deadline with the first signed request, and 300 seconds is the longest it accepts. So the signed deadline of a submission must not be the 30 seconds of the MCP call. The call returns earlier and the request keeps waiting.
+
+**After a lost answer** the agent repeats the call with the same key. Macus then sends the same dispatch, byte for byte, under a new signature, and exOS returns the existing execution. Macus never does this by itself.
+
+#### Replacing, removing and revoking
+
+- **Same access.** The new token continues under the same principal. Waiting requests stay valid.
+- **Less access, removal, revocation or expiry.** Macus stops signing at once and ends running requests and joins within its 5 seconds. It relays no approval for that agent's waiting requests, and withdraws the grant with new owner grants. exOS checks the grant again at admission. A create that exOS had already admitted finishes, and Macus says so.
+- **exOS is down meanwhile.** The token still ends at once. Macus records the withdrawal as outstanding and shows it. Until it is confirmed, Macus signs nothing for that principal and relays no approval for it.
+- **A lost answer to a policy change.** Macus reads `GET /policy` and compares revision and digest before it sends anything else.
+
+#### Outage and rollback
+
+- **exOS down.** Agents get `exos_unavailable`. Nothing goes to the old executors.
+- *Owner choice:* **rollback of the stage.** The route count goes up again, so tokens issued before the rollback reach no instance on either path. The host operations keep working. The recommendation is that the owner connects an agent again to give it direct access, under the texts that are true for that path. Waiting exOS requests are never replayed there.
+- **The switch and the rollback** cover all agents at once. Macus first stops admitting agent requests and lets the running ones end or ends them. No request moves from one path to the other.
+
+#### What the owner sees
+
+Today's texts are correct until the switch and must not change before it. The switch waits until both `macus` and the pinned app have the new ones.
+
+| | Before the switch | After the switch |
+| --- | --- | --- |
+| Look only | Look only | Look only. "This agent can look at the instances in these projects: `agents`. It can change nothing. It can see their settings, with any password stored there." |
+| Changes allowed | Changes allowed. "This agent can create, change and stop your containers and virtual machines and run commands in them. Macus does not ask you before each step." | Changes with approval. "This agent can ask to create instances in these projects: `agents`. You approve each one, within 5 minutes. It cannot change, stop or delete instances or run commands in them." |
+| Changes allowed, not agreed again | Does not occur | Look only. "Changes need your agreement again", with the command |
+| exOS does not answer | Does not occur | The access as above, and "exOS does not answer. Agents cannot use instances until it does." |
+| Connected before a rollback | Does not occur | No access to instances. "Connect this agent again to give it access", with the command |
+
+If the owner decides to switch without reads, the look-only text must say that the agent cannot see instances yet.
+
+**Follow-up in `upmaru/opsmaru-desktop`**, under its own change. These texts become wrong at the switch:
+
+| Where | Text |
+| --- | --- |
+| Ready, **Allow changes** on | "This agent can create, change and stop your containers and virtual machines and run commands in them. Macus does not ask you before each step." |
+| Ready, **Allow changes** off | "… the agent can look at everything and change nothing …" |
+| Ready, first request | "List my Macus instances", unless exOS offers that read |
+| Ready, access and results | "Can make changes", "… can make changes", "It allows changes." |
+| Map, agent details | "It can look at every instance and change nothing.", "Its current token can look at every instance and change nothing." and "It can create, change and stop every instance and run commands in them." |
+| `docs/overview.md`, `docs/macus.md` and the `add-macus-agent-connection` requirement | The same statements, and that an agent can use any image Macus already holds |
+
+New there: agreement needed again, waiting for approval, exOS does not answer, and no access after a rollback.
+
+#### What exOS must provide first
+
+| Needed | Today |
+| --- | --- |
+| The three instance reads above | Only create is planned for the first version |
+| Intake that lets policy decide a governed operation | The [`submit` grant](https://github.com/upmaru/exos/blob/2ee300a25653e46ea7b69a5483805a178ec96cc1/docs/execution-intake.md#host-authorization) in host configuration lists the operation with its exact input |
+| `read_own` for each connected agent | Host configuration, per principal |
+| A way for Macus to install a new baseline when the owner connects an agent, without a restart | A baseline names exact principals, and owner grants cannot go beyond it. Client names are free, so a fixed list cannot cover them. [upmaru/exos#69](https://github.com/upmaru/exos/pull/69) adds a route for owner grants only |
+| The approval route and preview | [upmaru/exos#69](https://github.com/upmaru/exos/pull/69) states that decisions have no route yet |
+| `incus.read` and `incus.write` as the scopes the Incus operations declare | Not written down in the provider contract yet |
+
+**Alternatives considered:**
+- *Forward the token's scopes.* Rejected: exOS refuses every submission.
+- *Give each existing token the exOS scopes for its access.* Rejected for changes: the owner never chose projects or limits, and an old token would decide for them.
+- *End all agent tokens at the switch.* Rejected: a look-only agent loses nothing the owner has to decide about, and it would only have to be connected again.
+- *Answer reads from the direct path until exOS has them.* Rejected: that is the bypass this change removes.
+
 ## Risks and trade-offs
 
 - **exOS is a single point of management failure.** This is accepted by design. Readiness, the `exos_unavailable` errors and `/runtime` recovery keep it diagnosable and recoverable, and workloads keep running.
@@ -233,13 +350,13 @@ Host results go first because they are few and always available, and an agent as
 
 ## Migration
 
-- **Stage 1** narrows the agent catalog to operations available through exOS for the target and Macus host operations. Command execution returns with governed instance access. Agent stop and delete require separate governed contracts. The owner's native clients retain their existing paths until their respective cutovers.
+- **Stage 1** narrows the agent catalog to operations available through exOS for the target and Macus host operations. Agents connected before keep at most look only until the owner agrees to changes again (decision 12). Command execution returns with governed instance access. Agent stop and delete require separate governed contracts. The owner's native clients retain their existing paths until their respective cutovers.
 - **Stage 2** moves Docker to exOS and removes the in-Macus engine only after Docker acceptance.
 - **Stage 3** keeps the gateway port's `/1.0` working. Existing gateway-trusted Incus certificates are exported to exOS trust once, as the owner principal, before `Macus.Proxy.Trust` is removed. The owner can re-register a remote by name with `macus client setup`.
 - **The appliance.** An appliance that does not serve vsock 8446 needs `macus runtime upgrade`. Incus data is preserved throughout. A failed stage leaves the old path in place.
 
 ## Open questions
 
-- **Approvals.** How does the owner approve a pending exOS execution: CLI, the native app, or both? And what happens while the app is closed?
+- **Approvals.** How does the owner approve a pending exOS execution: CLI, the native app, or both? And what happens while the app is closed? The owner has at most five minutes (decision 12). Stage 1 needs at least the CLI.
 - **Leaf certificate type.** Should control-name leaves be ECDSA P-256, for TEALS compatibility with Docker clients, or match the gateway's P-384?
 - **Root CA storage.** Is the root CA key in the login Keychain reachable from the headless server job on every supported macOS version, or does the owner-only file become the default?

@@ -55,7 +55,7 @@ The owner decided on 2026-12-11 that Macus authenticates and exOS executes. Macu
 - Port forwarding and container DNS records follow exOS events. Macus provisions the shared-folder path table to exOS.
 
 **Staged switchover.** Each stage keeps today's path until it passes explicit hardware acceptance on isolated state:
-1. Agent operations, live data and workload DNS use exOS. The first governed Incus operation creates a container with optional start. Agents lose direct Incus operations at cutover. Command execution needs governed instance access, and agent stop and delete need separate provider contracts. The owner cleans up the test container through the existing native gateway after recovery.
+1. Agent operations, live data and workload DNS use exOS. The first governed Incus operation creates a container with optional start. Agents lose direct Incus operations at cutover. Command execution needs governed instance access, and agent stop and delete need separate provider contracts. The owner cleans up the test container through the existing native gateway after recovery. An agent connected before the switch can at most look until the owner agrees to changes again, and the owner approves each change (design decision 12).
 2. Docker goes through `exos-containers-gateway`.
 3. `/1.0` goes through `exos-incus-gateway`. Then both libraries, the Incus coverage tooling, `incus.sock` and the 8443 bridge are removed.
 
@@ -112,12 +112,13 @@ The owner decided on 2026-12-11 that Macus authenticates and exOS executes. Macu
   - exOS readiness in health and status;
   - removal of `incus.sock`, its relay and `RelayIncusQuery`;
   - the inventory read from the guest helper;
-  - `macus client setup` and `macus doctor` for names, CA trust and shadowing.
+  - `macus client setup` and `macus doctor` for names, CA trust and shadowing;
+  - the effective access of agents in `macus mcp client`, and the owner's approvals.
 - **Server:**
   - an `exos.sock` client with the assertion signer and the body digest trailer;
   - the SNI listener, the CA and leaf certificates;
   - relays for `/1.0`, Docker, `/live` and previews;
-  - MCP forwarding;
+  - MCP forwarding, with fixed scopes for agents and the owner grants behind them;
   - event consumers for port forwarding, DNS and preview names;
   - removal of the modules and dependencies listed above.
 - **Appliance (`macus-appliance` and exOS):**
