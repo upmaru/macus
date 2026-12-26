@@ -339,7 +339,14 @@ defmodule Macus.ExOS.ClientTest do
     end
 
     test "that delivers nothing ends at the deadline", ctx do
-      router(ctx, admit: false, handler: fn _ -> {:raw, fn _ -> Process.sleep(:infinity) end} end)
+      parent = self()
+
+      stuck = fn _socket ->
+        send(parent, {:worker, self()})
+        Process.sleep(:infinity)
+      end
+
+      router = router(ctx, admit: false, handler: fn _ -> {:raw, stuck} end)
 
       idle = fn idle ->
         Process.sleep(5)
@@ -356,6 +363,12 @@ defmodule Macus.ExOS.ClientTest do
         assert {:ok, {:error, %Error{code: :timeout, outcome: ^outcome}}} =
                  Task.yield(task, 3_000) || Task.shutdown(task, :brutal_kill)
       end
+
+      # The fixture's worker ends with its router.
+      assert_receive {:worker, worker}
+      monitor = Process.monitor(worker)
+      GenServer.stop(router, :shutdown)
+      assert_receive {:DOWN, ^monitor, :process, _, _}, 1_000
     end
 
     test "whose reader raises closes the connection", ctx do
