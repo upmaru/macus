@@ -235,6 +235,46 @@ private func id(_ token: String) -> String { String(token.split(separator: ".")[
   #expect(fixture.valid("claude") == [id(try fixture.token("claude"))])
 }
 
+@Test func aFileThatIsNotSavedForGoodKeepsTheOldTokenValid() async throws {
+  let fixture = try ClientFixture()
+  defer { fixture.remove() }
+  _ = try await fixture.add("claude")
+  let old = id(try fixture.token("claude"))
+  // The file can still be replaced in a directory that cannot be read, but not synced.
+  let directory = fixture.directory.path
+  fixture.server.intercept = { _, path in
+    if path == "/control/agent-clients" { _ = chmod(directory, 0o300) }
+    return nil
+  }
+  let (status, _, error) = await fixture.cli("add", "claude")
+  fixture.server.intercept = nil
+  #expect(chmod(directory, 0o700) == 0)
+  #expect(status == 1 && error.contains("may still be valid"))
+  #expect(fixture.valid("claude") == [old, id(try fixture.token("claude"))])
+  #expect(
+    !fixture.server.requests().map(\.path).dropFirst(2).contains { $0.hasSuffix("/complete") })
+  fixture.expectRevocable()
+}
+
+@Test func removingWaitsForTheFirstAdd() async throws {
+  let fixture = try ClientFixture()
+  defer { fixture.remove() }
+  // The removal starts while the first add, which creates the directory, waits for the server.
+  let removal = Mutex<Task<Int32, Never>?>(nil)
+  fixture.server.intercept = { _, path in
+    if path == "/control/agent-clients" {
+      removal.withLock { $0 = Task { await fixture.cli("remove", "claude").status } }
+      usleep(200_000)
+    }
+    return nil
+  }
+  _ = try await fixture.add("claude")
+  let task = try #require(removal.withLock { $0 })
+  #expect(await task.value == 0)
+  #expect(fixture.valid("claude").isEmpty)
+  #expect(try fixture.names() == [".lock"])
+}
+
 @Test func aFileThatCannotBeReplacedKeepsTheOldTokenAndRevokesTheNew() async throws {
   let fixture = try ClientFixture()
   defer { fixture.remove() }

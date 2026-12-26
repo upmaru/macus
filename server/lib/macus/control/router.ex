@@ -340,6 +340,9 @@ defmodule Macus.Control.Router do
   def describe(:invalid_access),
     do: {400, "invalid_request", "allow_changes is true or false"}
 
+  def describe(:token_expired),
+    do: {409, "conflict", "The new token has already expired"}
+
   def describe(:invalid_addresses),
     do: {400, "invalid_request", "Give 1 to 8 distinct HOST:PORT addresses"}
 

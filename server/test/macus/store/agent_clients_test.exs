@@ -198,6 +198,28 @@ defmodule Macus.Store.AgentClientsTest do
     end)
   end
 
+  test "a token that expired before it was completed replaces nothing", context do
+    run(context, fn ->
+      now = DateTime.utc_now()
+      old = add!(context, "claude", true)
+      new = add!(context, "claude", false, now: now, expires_at: DateTime.add(now, 60))
+
+      # The expiry job has not run, so the record still says active.
+      assert token_state(new) == "active"
+
+      assert {:error, :token_expired} =
+               AgentClients.complete(context.uid, "claude", new, now: DateTime.add(now, 60))
+
+      assert token_state(old) == "active"
+      assert client(old).current_state == "active"
+
+      assert {:ok, _, [_]} =
+               AgentClients.complete(context.uid, "claude", new, now: DateTime.add(now, 59))
+
+      assert token_state(old) == "revoked"
+    end)
+  end
+
   test "removing revokes the token with one event each", context do
     run(context, fn ->
       id = add!(context, "codex", true)

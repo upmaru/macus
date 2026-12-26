@@ -118,21 +118,22 @@ struct MCPClients: Sendable {
         } catch let withdrawal as RuntimeError {
           throw RuntimeError(
             withdrawal.code,
-            "\(message(error)). The new token, which no file holds, could not be revoked: \(withdrawal.message) Then run \(command("remove", name)) or add the client again"
+            "\(sentence(error)) The new token, which no file holds, could not be revoked. \(sentence(withdrawal)) Run \(command("remove", name)) or add the client again"
           )
         }
         throw error
       }
-      try? GatewayDocument.syncDirectory(directory)
 
       do {
+        // A crash must not bring back the old file once its token is revoked.
+        try GatewayDocument.syncDirectory(directory)
         let response = try await control.request(
           "POST", "/control/agent-clients/\(name)/complete", body: ["token_id": client.tokenID])
         return (client, (response["replaced"] as? [Any])?.isEmpty == false)
       } catch let error as RuntimeError {
         throw RuntimeError(
           error.code,
-          "The new token is in \(tokenFile(name).path), but an earlier token of \(name) may still be valid: \(error.message) Then add the client again to revoke it"
+          "The new token is in \(tokenFile(name).path), but an earlier token of \(name) may still be valid. \(sentence(error)) Add the client again to revoke it"
         )
       }
     }
@@ -154,10 +155,6 @@ struct MCPClients: Sendable {
   /// Revokes the client's tokens, then deletes its file. Finishes an earlier removal that
   /// stopped before the file was deleted.
   func remove(name: String) async throws {
-    guard access(directory.path, F_OK) == 0 else {
-      _ = try await removeRecords(name)
-      return
-    }
     try prepareDirectory()
     try await withLock {
       do {
@@ -223,8 +220,9 @@ struct MCPClients: Sendable {
     RuntimeError(.io, "The Macus server returned a malformed agent client")
   }
 
-  private func message(_ error: any Error) -> String {
-    (error as? RuntimeError)?.message ?? "Cannot write the token file"
+  private func sentence(_ error: any Error) -> String {
+    let message = (error as? RuntimeError)?.message ?? "Cannot write the token file"
+    return message.hasSuffix(".") ? message : message + "."
   }
 
   /// `<state-dir>/clients`, 0700 and this user's. The state directory must exist.

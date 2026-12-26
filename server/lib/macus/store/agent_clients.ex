@@ -88,16 +88,25 @@ defmodule Macus.Store.AgentClients do
   Makes the token `token_id` the client's only one: every other active record
   of `name` becomes `rotated` and its token is revoked, in one transaction.
   `{:error, :not_found}` when `token_id` is not the token of an active
-  record of `name`; then nothing changes. Returns the record and those it
+  record of `name`, and `{:error, :token_expired}` when it no longer works;
+  then nothing changes. Option: `:now`. Returns the record and those it
   replaced.
   """
-  @spec complete(non_neg_integer(), term(), term()) ::
+  @spec complete(non_neg_integer(), term(), term(), keyword()) ::
           {:ok, AgentClient.t(), [AgentClient.t()]} | {:error, term()}
-  def complete(uid, name, token_id) do
+  def complete(uid, name, token_id, opts \\ []) do
+    now = Keyword.get(opts, :now, DateTime.utc_now())
+
     finish(uid, name, "rotate", fn active ->
       case Enum.split_with(active, &(&1.bearer_token.token_id == token_id)) do
-        {[%{bearer_token: %{current_state: "active"}} = current], others} -> {current, others}
-        _ -> Repo.rollback(:not_found)
+        {[%{bearer_token: %{current_state: "active"} = token} = current], others} ->
+          # Its state changes only some time after it expires.
+          if DateTime.compare(token.expires_at, now) == :gt,
+            do: {current, others},
+            else: Repo.rollback(:token_expired)
+
+        _ ->
+          Repo.rollback(:not_found)
       end
     end)
   end
