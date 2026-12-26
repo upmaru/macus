@@ -65,7 +65,14 @@ defmodule Macus.TestSupport.ExOSRouter do
 
   defp accept(listener, config) do
     {:ok, socket} = :gen_tcp.accept(listener)
-    pid = spawn(fn -> receive(do: (:go -> serve(socket, config))) end)
+
+    # Linked, so that a handler that never returns ends with the router.
+    pid =
+      spawn(fn ->
+        Process.link(config.router)
+        receive(do: (:go -> serve(socket, config)))
+      end)
+
     :ok = :gen_tcp.controlling_process(socket, pid)
     send(pid, :go)
     accept(listener, config)
