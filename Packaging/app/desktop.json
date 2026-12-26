@@ -1,10 +1,10 @@
 {
   "version": "0.1.0",
-  "revision": "298f0f6bc7ac64690c753e1191adc181087234b9",
+  "revision": "604b5f532ab7fbd690fa8102a371e2cace8480c0",
   "target": "aarch64-apple-darwin",
   "protocol": "macus-live-v1",
-  "sha256": "852a2df7a57238072f2365aa3744e9fa2327db68c01fe185d28d83a874e59abc",
-  "manifest_sha256": "1d8bc38b924b00a2e3086cd2d88ee60acef762e53b0afd215691c64ca4ce2185",
+  "sha256": "16bfb37c503b68985ac3e8ba7a06e85ff4df0e500ed7d2388abfb4025a1162a8",
+  "manifest_sha256": "7ffd7cddf75b5a1f943c80fb3d86c5b4350380274a954b69d674b994531b4fb4",
   "helper_version": "0.1.0",
   "helper_diagnostic": "--check-macus-helper"
 }

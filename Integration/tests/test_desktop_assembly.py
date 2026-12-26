@@ -112,8 +112,9 @@ class DesktopAssembly(unittest.TestCase):
             str(refusal.exception),
             "desktop resources do not match this Macus revision: "
             "missing fonts/HostGrotesk-Medium.ttf, fonts/HostGrotesk-Regular.ttf, "
-            "fonts/HostGrotesk-SemiBold.ttf, fonts/JetBrainsMono-Regular.ttf, icons/boxes.svg, "
-            "icons/clock-alert.svg, icons/close.svg, icons/laptop.svg, icons/loader.svg, "
+            "fonts/HostGrotesk-SemiBold.ttf, fonts/JetBrainsMono-Regular.ttf, icons/activity.svg, "
+            "icons/arrow-left.svg, icons/boxes.svg, icons/circle.svg, icons/clock-alert.svg, "
+            "icons/close.svg, icons/copy.svg, icons/laptop.svg, icons/loader.svg, "
             "icons/monitor.svg, icons/rotate-ccw-clock.svg, mark.svg, upmaru.json; "
             "unexpected icons/chevron-right.svg, icons/file-text.svg, icons/square-terminal.svg")
 

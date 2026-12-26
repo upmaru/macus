@@ -17,9 +17,9 @@ TARGET = "aarch64-apple-darwin"
 # Everything the pinned desktop manifest lists. Change this list, the pin and the licenses together.
 RESOURCES = {
     *("icons/" + name + ".svg" for name in (
-        "boxes", "check", "circle-check", "circle-x", "clock-alert", "close", "globe", "info",
-        "laptop", "layout-dashboard", "loader", "monitor", "refresh-cw", "rotate-ccw-clock",
-        "triangle-alert",
+        "activity", "arrow-left", "boxes", "check", "circle", "circle-check", "circle-x",
+        "clock-alert", "close", "copy", "globe", "info", "laptop", "layout-dashboard", "loader",
+        "monitor", "refresh-cw", "rotate-ccw-clock", "triangle-alert",
     )),
     *("fonts/" + name + ".ttf" for name in (
         "HostGrotesk-Regular", "HostGrotesk-Medium", "HostGrotesk-SemiBold", "JetBrainsMono-Regular",
@@ -27,9 +27,11 @@ RESOURCES = {
     "upmaru.json",
     "mark.svg",
 }
-# The archive carries only the executable, so Macus ships the texts its fonts and icons require.
+# The archive carries only the executable, so Macus ships the texts its fonts, icons and
+# terminal engine require.
 LICENSE_DIR = Path(__file__).with_name("licenses")
 LICENSES = {
+    "Alacritty-LICENSE.txt": "8884289e3969c089cd556c53fa1d3f51d86b29e52a8c1d660a55ce8292986910",
     "HostGrotesk-OFL.txt": "386b93abff8765eeae26a8e4cf58421e724e15cd5317cec8101df84e4693687e",
     "JetBrainsMono-OFL.txt": "30f0c136e3c88e422d0791acd97238870f9054a9729bc34cf2ff0d4ed8cac4ad",
     "Lucide-LICENSE.txt": "b495047bd93a9b06913511076f504daba17d5bbeb3e0650f3bb53a4220329c57",
