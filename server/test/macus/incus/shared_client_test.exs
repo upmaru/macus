@@ -139,7 +139,15 @@ defmodule Macus.Incus.SharedClientTest do
       raw_dials = for {file, source} <- sources, source =~ ":gen_tcp.connect", do: {file, source}
 
       # Both speak HTTP on a private Unix socket: the runtime's and exOS's.
-      assert http_clients == ["lib/macus/exos/client.ex", "lib/macus/runtime/client.ex"]
+      # The Channels client upgrades a connection that the exOS client opened.
+      assert http_clients == [
+               "lib/macus/exos/channels.ex",
+               "lib/macus/exos/client.ex",
+               "lib/macus/runtime/client.ex"
+             ]
+
+      {_, channels} = List.keyfind(sources, "lib/macus/exos/channels.ex", 0)
+      refute channels =~ ~r/Mint\.HTTP[12]?\.connect/
       {_, exos} = List.keyfind(sources, "lib/macus/exos/client.ex", 0)
       assert exos =~ ~r/Mint\.HTTP1?\.connect\(\s*:http,\s*\{:local,/
       assert [_dial] = Regex.scan(~r/Mint\.HTTP1?\.connect\(/, exos)
