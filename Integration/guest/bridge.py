@@ -42,8 +42,9 @@ EXOS_PROBE_TIMEOUT = 0.5
 # planned model relay.
 INVENTORY_PORT = 8448
 INVENTORY_REQUEST = b'GET /inventory HTTP/1.1'
+# For all reads from Incus together, then for writing the whole answer.
 INVENTORY_TIMEOUT = 30
-INVENTORY_READ_TIMEOUT = 10
+INVENTORY_ANSWER_TIMEOUT = 10
 INVENTORY_LIMIT = 16 * 1048576
 INVENTORY_POOL = 'default'
 FLOW_VERSION = 1
@@ -328,12 +329,36 @@ def incus_health():
         connection.close()
 
 
+class DeadlineSocket(socket.socket):
+    """A socket timeout bounds one wait; this bounds all of them, however slowly bytes come."""
+    deadline = 0
+
+    def limit(self):
+        remaining = self.deadline - time.monotonic()
+        if remaining <= 0:
+            raise TimeoutError('inventory deadline')
+        self.settimeout(remaining)
+
+    def recv_into(self, *args):
+        self.limit()
+        return super().recv_into(*args)
+
+    def sendall(self, *args):
+        self.limit()
+        return super().sendall(*args)
+
+
 class IncusConnection(http.client.HTTPConnection):
     """Incus on its Unix socket, also when a kept-alive connection has to be reopened."""
 
+    def __init__(self, deadline):
+        super().__init__('localhost')
+        self.deadline = deadline
+
     def connect(self):
-        self.sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-        self.sock.settimeout(self.timeout)
+        self.sock = DeadlineSocket(socket.AF_UNIX, socket.SOCK_STREAM)
+        self.sock.deadline = self.deadline
+        self.sock.limit()
         self.sock.connect(INCUS_SOCKET)
 
 
@@ -351,12 +376,9 @@ def incus_names(urls, prefix):
 
 def incus_inventory():
     """Names only, one level per project, as the host's upgrade reads them today."""
-    deadline = time.monotonic() + INVENTORY_TIMEOUT
-    connection = IncusConnection('localhost', timeout=INVENTORY_READ_TIMEOUT)
+    connection = IncusConnection(time.monotonic() + INVENTORY_TIMEOUT)
 
     def get(path):
-        if time.monotonic() >= deadline:
-            raise TimeoutError('inventory deadline')
         connection.request('GET', path)
         response = connection.getresponse()
         body = response.read(INVENTORY_LIMIT + 1)
@@ -656,7 +678,8 @@ def inventory(client):
         # Never a partial list, which would read as lost workloads.
         print(f'Incus inventory failed: {type(error).__name__}', flush=True)
         code, result = '503 Service Unavailable', {'error': 'Incus inventory is unavailable'}
-    client.settimeout(INVENTORY_TIMEOUT)
+    # `sendall` counts this against the whole answer, not each part of it.
+    client.settimeout(INVENTORY_ANSWER_TIMEOUT)
     respond(client, code, result)
 
 

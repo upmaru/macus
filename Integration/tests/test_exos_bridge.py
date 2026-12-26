@@ -18,6 +18,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 import unittest
 from unittest import mock
 
@@ -317,6 +318,7 @@ class InventoryTests(ExosCase):
         super().setUp()
         self.requests = []
         self.connections = 0
+        self.dripping = None
         self.answers = copy.deepcopy(INCUS)
         case = self
 
@@ -335,6 +337,13 @@ class InventoryTests(ExosCase):
                 self.send_response(200 if answer is not None else 404)
                 self.send_header('Content-Length', str(len(body)))
                 self.end_headers()
+                if self.path == case.dripping:
+                    # Always another byte, well within any timeout of a single read.
+                    with contextlib.suppress(OSError):
+                        for _ in range(200):
+                            self.wfile.write(b' ')
+                            time.sleep(0.02)
+                    return
                 self.wfile.write(body)
 
             def address_string(self):
@@ -418,6 +427,25 @@ class InventoryTests(ExosCase):
         Path(bridge.INCUS_SOCKET).unlink()
         with contextlib.redirect_stdout(io.StringIO()):
             self.assertEqual(self.request(bridge.inventory, self.READ)[0], 503)
+
+    def test_the_deadline_covers_every_read_together(self):
+        self.patch('INVENTORY_TIMEOUT', 0.3)
+        self.dripping = '/1.0/profiles?project=default'
+        self.answers[self.dripping] = b' ' * 1000
+        started = time.monotonic()
+        with contextlib.redirect_stdout(io.StringIO()) as log:
+            self.assertEqual(self.request(bridge.inventory, self.READ)[0], 503)
+        self.assertLess(time.monotonic() - started, 2)
+        self.assertEqual(log.getvalue(), 'Incus inventory failed: TimeoutError\n')
+
+    def test_a_host_that_stops_reading_the_answer_is_dropped(self):
+        self.patch('INVENTORY_ANSWER_TIMEOUT', 0.2)
+        self.answers['/1.0/instances?project=default'] = [
+            f'/1.0/instances/{number:063}' for number in range(20000)]
+        host, worker = self.handled(bridge.inventory)
+        host.sendall(self.READ)
+        worker.join(5)
+        self.assertFalse(worker.is_alive())
 
     def test_does_not_need_the_router(self):
         self.assertFalse(Path(self.router_path).exists())
