@@ -159,6 +159,34 @@ defmodule Macus.ExOS.SignerTest do
              ExOSVerifier.admit(seed, request(ctx, forged), now)
   end
 
+  test "an inline assertion covers the body's length, bytes and framing", ctx do
+    seed = ctx.v["seed"]
+    now = ctx.claims["issued_at"]
+    sized = &[{"content-length", Integer.to_string(&1)}]
+
+    {:ok, header, nil} = Signer.sign(ctx.key, ctx.claims, ctx.headers, "abc")
+    assert {:ok, claims} = ExOSVerifier.admit(seed, request(ctx, header), now)
+    assert :ok = ExOSVerifier.body(seed, claims, sized.(3), "abc", %{})
+
+    for {framing, bytes, trailers} <- [
+          {sized.(3), "abd", %{}},
+          {sized.(2), "ab", %{}},
+          {sized.(4), "abcd", %{}},
+          {sized.(4), "abc", %{}},
+          {[], "abc", %{}},
+          {[{"transfer-encoding", "chunked"}], "abc", %{}},
+          {sized.(3), "abc", ctx.v["trailers"]}
+        ] do
+      assert {:error, "body_integrity"} =
+               ExOSVerifier.body(seed, claims, framing, bytes, trailers)
+    end
+
+    {:ok, header, nil} = Signer.sign(ctx.key, ctx.claims, ctx.headers, "")
+    assert {:ok, empty} = ExOSVerifier.admit(seed, request(ctx, header), now)
+    assert :ok = ExOSVerifier.body(seed, empty, [], "", %{})
+    assert {:error, "body_integrity"} = ExOSVerifier.body(seed, empty, sized.(1), "a", %{})
+  end
+
   test "the payload stays canonical for quotes, backslashes and characters beyond ASCII", ctx do
     path = "/1.0/files?path=\"a\\b\"/é\u2028\x7f🙂"
     claims = %{ctx.claims | "path" => path}
