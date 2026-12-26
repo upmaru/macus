@@ -28,6 +28,7 @@ In this page, the *runtime* is the Linux system that Macus runs. The *server* is
 | [`macus docker setup`](#macus-docker-setup) | Connect `docker` to Macus |
 | [`macus docker status`](#macus-docker-status) | Show the state of Docker |
 | [`macus docker compose enroll`](#macus-docker-compose-enroll) | Get a name for a native Compose project |
+| [`macus mcp client`](#macus-mcp-client) | Give an agent access, list agents or stop one |
 | [`macus mcp`](#macus-mcp) | Connect an agent over MCP |
 | [`macus server config`](#macus-server-config) | Change the server's address, port or certificate |
 | [`macus server token`](#macus-server-token) | Manage tokens for agents and the API |
@@ -51,7 +52,7 @@ You can put these before or after the command. Four commands accept less:
 - `macus capabilities` accepts only `--json`.
 - `macus serve` accepts only `--state-dir`, after `serve`.
 - `macus mcp` accepts only `--state-dir` and its own `--token-file`.
-- `macus server ...` commands don't accept `--timeout`.
+- `macus mcp client ...` and `macus server ...` commands don't accept `--timeout`.
 
 Every path you pass must be absolute. If an option doesn't fit the command, `macus` stops before it does anything.
 
@@ -479,6 +480,28 @@ Use the exact name it prints with `docker compose -p NAME`. The prefix is option
 
 ## Connect an agent
 
+### macus mcp client
+
+Gives [agents](mcp.md#with-the-bridge) access to Macus. The server must be running.
+
+```sh
+macus mcp client add claude
+macus mcp client add codex --allow-changes --expires-in 30d
+macus mcp client list
+macus mcp client remove claude
+```
+
+`add` makes a token, puts it in `clients/NAME.token` in the state directory and prints the command that connects the agent. A name has up to 63 lowercase letters, digits, `_` and `-`. It starts with a letter or digit.
+
+| Option for `add` | What it does |
+| --- | --- |
+| `--allow-changes` | Lets the agent create, change and stop instances and run commands in them. Without it, the agent can only look |
+| `--expires-in TIME` | When the token stops working, such as `90m`, `12h` or `30d`. The default is 90 days |
+
+If you add a name again, the new token replaces the old one and has only the access you name this time. If Macus can't revoke the old token, the command fails and says so. Add the client again to finish.
+
+`list` shows each agent's access, scopes and expiry. `remove` revokes the token and deletes its file. No command shows a token, also not with `--json`. With `--json`, `add` also gives the bridge's command as a list of arguments in `bridge`.
+
 ### macus mcp
 
 Connects an agent that starts its MCP servers as commands. The agent runs this command, not you. See [Connect an agent over MCP](mcp.md#with-the-bridge).
@@ -489,7 +512,7 @@ macus mcp --token-file "$HOME/agent.token"
 
 | Option | What it does |
 | --- | --- |
-| `--token-file PATH` | The file with the agent's token. Required, with its full path. Only you may be able to read it |
+| `--token-file PATH` | The file with the agent's token. Required, with its full path. Only you may be able to read it. If the file can't be used, the command keeps running and tells the agent what is wrong |
 
 It ends with exit code 0 when the agent closes its input.
 

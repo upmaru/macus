@@ -17,10 +17,14 @@ final class ControlServerFixture: @unchecked Sendable {
   private let lock = NSLock()
   private var bearer: [[String: Any]] = []
   private var trust: [[String: Any]] = []
+  private var clients: [[String: Any]] = []
   private var engine: [String: Any]?
   private var socket: ScriptedSocket!
   /// Runs once a trust token is recorded, before the response carries it to the client.
   var trustTokenIssued: (@Sendable () -> Void)?
+  /// Answers a request instead of the store when it returns a response. Empty data closes the
+  /// connection, as a server that stopped does.
+  var intercept: (@Sendable (_ method: String, _ path: String) -> Data?)?
 
   init(state: URL) throws {
     self.state = state
@@ -47,6 +51,13 @@ final class ControlServerFixture: @unchecked Sendable {
     defer { lock.unlock() }
     readRedemptions()
     return trust
+  }
+
+  /// Every agent client record, active or not.
+  var agentClients: [[String: Any]] {
+    lock.lock()
+    defer { lock.unlock() }
+    return clients
   }
 
   /// Sets the Docker engine record `GET /control/docker` returns.
@@ -111,6 +122,7 @@ final class ControlServerFixture: @unchecked Sendable {
   // MARK: Routes
 
   private func respond(_ method: String, _ path: String, _ body: Data) -> Data {
+    if let response = intercept?(method, path) { return response }
     lock.lock()
     defer { lock.unlock() }
     readRedemptions()
@@ -118,7 +130,7 @@ final class ControlServerFixture: @unchecked Sendable {
     let request = (try? JSONSerialization.jsonObject(with: body)) as? [String: Any] ?? [:]
     var parts = path.split(separator: "/").map(String.init)
     var id = ""
-    if parts.count == 4, parts[3] == "revoke" {
+    if parts.count == 4, ["revoke", "complete", "remove"].contains(parts[3]) {
       id = parts[2]
       parts[2] = ":id"
     }
@@ -186,11 +198,69 @@ final class ControlServerFixture: @unchecked Sendable {
             code: "conflict",
             message: "The token is \(state ?? "unknown") and can no longer be revoked"))
       }
+    case ("GET", ["control", "agent-clients"]):
+      return mustJSON(
+        200, ["clients": clients.filter { $0["state"] as? String == "active" }.map(client)])
+    case ("POST", ["control", "agent-clients"]):
+      guard let name = request["name"] as? String, MCPClients.isName(name),
+        let allowChanges = jsonBool(request["allow_changes"])
+      else { return invalid("The agent client request is invalid") }
+      let (token, record) = issueBearer(
+        principal: "agent:\(name)",
+        scopes: ["runtime.read", "incus.read"]
+          + (allowChanges ? ["incus.write", "incus.exec"] : []),
+        expiresAt: request["expires_at"] as? String
+          ?? GatewayDocument.timestamp(Date(timeIntervalSinceNow: 90 * 86_400)))
+      clients.append([
+        "name": name, "allow_changes": allowChanges, "state": "active",
+        "token_id": record["id"] ?? "",
+      ])
+      return mustJSON(201, ["token": token, "client": client(clients[clients.count - 1])])
+    case ("POST", ["control", "agent-clients", ":id", "complete"]):
+      let ended = end(id, to: "rotated") { $0 != request["token_id"] as? String }
+      return mustJSON(200, ["replaced": ended])
+    case ("POST", ["control", "agent-clients", ":id", "remove"]):
+      let only = request["token_id"] as? String
+      let ended = end(id, to: "removed") { only == nil || $0 == only }
+      guard !ended.isEmpty else {
+        return mustJSON(404, errorObject(code: "not_found", message: "No such record"))
+      }
+      return mustJSON(200, ["removed": ended])
     case ("GET", ["control", "docker"]):
       return mustJSON(200, ["engine": engine.map { $0 as Any } ?? NSNull()])
     default:
       return mustJSON(404, errorObject(code: "not_found", message: "No control route"))
     }
+  }
+
+  /// The client with its token's fields, as the server shows it.
+  private func client(_ record: [String: Any]) -> [String: Any] {
+    let token = bearer.first { $0["id"] as? String == record["token_id"] as? String } ?? [:]
+    var client = record
+    for key in ["scopes", "created_at", "expires_at", "last_used_at"] { client[key] = token[key] }
+    client["token_state"] = token["state"]
+    return client
+  }
+
+  /// Ends the active records of a client whose token ID passes, and revokes those tokens.
+  private func end(_ name: String, to state: String, where matches: (String?) -> Bool) -> [[String:
+    Any]]
+  {
+    var ended: [[String: Any]] = []
+    for index in clients.indices
+    where clients[index]["name"] as? String == name
+      && clients[index]["state"] as? String == "active"
+      && matches(clients[index]["token_id"] as? String)
+    {
+      clients[index]["state"] = state
+      if let token = bearer.firstIndex(where: {
+        $0["id"] as? String == clients[index]["token_id"] as? String
+      }) {
+        bearer[token]["state"] = "revoked"
+      }
+      ended.append(client(clients[index]))
+    }
+    return ended
   }
 
   private func invalid(_ message: String) -> Data {

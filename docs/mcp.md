@@ -2,40 +2,77 @@
 
 Connect an agent to Macus and it can manage your containers, virtual machines and the Linux system they run on. You decide what each agent may do.
 
-First [start Macus](../README.md#start-macus). Then make a token for the agent:
+First [start Macus](../README.md#start-macus). Then add your agent:
 
 ```bash
-macus server token issue --principal agent --scope incus.read --scope runtime.read \
-  --expires-in 7d --output "$HOME/agent.token"
+macus mcp client add claude
 ```
 
-This agent can look at everything and change nothing. The token is in the new file `agent.token`. Macus never shows it again.
+This makes a token for the agent and prints one more command. Run that command, and the agent is connected. The agent can look at everything and change nothing. That includes the settings of your instances, so it can see a password you stored there.
 
 ## Connecting
 
-There are two ways to connect. Use the bridge if your agent starts MCP servers as commands. Use the address if your agent connects to a URL.
+There are two ways to connect. Use the bridge if your agent starts MCP servers as commands, as Claude Code and Codex do. Use the address if your agent connects to a URL.
 
 ### With the bridge
 
-Give your agent this command, with the full path of the token file:
+`macus mcp client add NAME` prints what to run next:
 
-```bash
-macus mcp --token-file "$HOME/agent.token"
-```
+| Name | It prints |
+| --- | --- |
+| `claude` | `claude mcp add --scope user macus -- macus mcp --token-file PATH` |
+| `codex` | `codex mcp add macus -- macus mcp --token-file PATH` |
+| Any other name | `macus mcp --token-file PATH`, the command to give to your agent |
 
-The agent starts the command itself and talks to it over stdio. You don't copy the token, and there is no certificate to trust: the bridge accepts only the certificate that your Macus server published. If you use another state directory, add `--state-dir` and its full path.
+Macus doesn't change your agent's settings itself. Both agents then use Macus in all your projects. To use it only in the project folder you are in, leave out `--scope user` for Claude Code.
 
-- Only you may be able to read the token file. `macus server token issue` makes it that way (mode `0600`). The bridge refuses any other file, and links.
-- To replace the token, remove the file and issue a new token with the same `--output`. The next request uses it. You don't have to restart the agent.
-- If you restart Macus, the bridge finds it again by itself.
+You choose what the agent may do each time you add it:
+
+| Command | What the agent can do |
+| --- | --- |
+| `macus mcp client add claude` | Look only. It gets the scopes `runtime.read` and `incus.read` |
+| `macus mcp client add claude --allow-changes` | Also create, change and stop instances, and run commands in them. It gets `incus.write` and `incus.exec` too |
+
+With `--allow-changes`, Macus doesn't ask you before each step. Neither choice lets the agent use the delete operations, change the Linux system or use the native Incus operations. For those, [issue a token yourself](#with-your-own-token).
+
+- **Replace a token.** Add the client again. The old token stops working, and the next request uses the new one. You don't have to restart the agent. Say `--allow-changes` again if the agent should keep it: without it, the new token can only look.
+- **Expiry.** A token works for 90 days. Choose another time with `--expires-in`, such as `7d`.
+- **See your agents.** `macus mcp client list` shows each agent, its access and when its token expires.
+- **Stop an agent.** `macus mcp client remove claude` revokes the token and deletes its file.
+
+The agent starts the bridge itself and talks to it over stdio. You don't copy the token, and there is no certificate to trust: the bridge accepts only the certificate that your Macus server published. If you restart Macus, the bridge finds it again by itself.
 
 Your agent must use MCP version `2026-07-28` over stdio. If it uses only an earlier version, it reports an "unsupported protocol version" and doesn't connect. Start Macus before the agent, because an agent chooses the version when it connects.
 
+These versions should connect with their default settings:
+
+| Agent | From version | If it's older |
+| --- | --- | --- |
+| Claude Code | 2.1.292 | It may not connect. Update it |
+| Codex | 0.173.0 | It doesn't connect, because the feature `mcp_connection_sharing` is off |
+
+The versions come from Claude Code's changelog and Codex's source code. We haven't tested the connection with either agent yet. If Claude Code doesn't connect, check that `MCP_PROTOCOL_NEGOTIATION` isn't set to `legacy`.
+
 [How the bridge works](#the-bridge) has the details.
+
+#### With your own token
+
+To choose the scopes yourself, issue a token and give its file to the bridge:
+
+```bash
+macus server token issue --principal agent --scope incus.read --scope incus.delete \
+  --expires-in 7d --output "$HOME/agent.token"
+macus mcp --token-file "$HOME/agent.token"
+```
+
+The token is in the new file `agent.token`. Macus never shows it again. If you use another state directory, add `--state-dir` and its full path.
+
+- Only you may be able to read the token file. `macus server token issue` makes it that way (mode `0600`). The bridge uses no other file, and no links. It then answers every request with `token_invalid` and says what is wrong.
+- To replace the token, remove the file and issue a new token with the same `--output`. Then revoke the old one.
 
 ### With the address
 
-Give your MCP client three things:
+[Issue a token](#with-your-own-token), then give your MCP client three things:
 
 | Setting | Value |
 | --- | --- |
@@ -56,7 +93,7 @@ Requests that are still running end within 5 seconds.
 
 ## Scopes decide what an agent sees
 
-A scope is a permission. Repeat `--scope` to give an agent more than one. An agent can only find and run the operations its scopes allow. For any other operation, Macus answers `not_found`.
+A scope is a permission. [`macus mcp client add`](#with-the-bridge) chooses the scopes for you. With `macus server token issue`, repeat `--scope` to give an agent more than one. An agent can only find and run the operations its scopes allow. For any other operation, Macus answers `not_found`.
 
 | Scope | What the agent can do |
 | --- | --- |
@@ -198,6 +235,7 @@ See [Bearer tokens](server.md#bearer-tokens) for more about tokens.
 
 - **Replies.** A JSON reply is one line. An event stream is one line for each message, written as it arrives. A notification writes nothing. The gateway's early refusals have no `id`, so the bridge adds the request's.
 - **Parallel requests.** Up to 8 requests run at once. Up to 64 more wait in the bridge, and it refuses the next one with `too_many_requests`.
+- **Checking the version.** If Macus doesn't answer `server/discover` within 2 seconds, the bridge answers with `macus_unavailable` and keeps running. No other request has this limit. Agents may treat a server that gives no answer as one with an earlier MCP version.
 - **Cancelling.** `notifications/cancelled` closes the connection of that request, which is how MCP cancels over HTTP. The gateway then stops the work. The notification itself isn't sent.
 - **Ending.** When the agent closes stdin or ends the process, the running requests are closed.
 - **Privacy.** Stdout holds only MCP messages. Stderr holds only connection problems, never a message or a token. The bridge writes no files.
@@ -207,7 +245,7 @@ The bridge never sends a message twice. When it answers a request itself, it use
 | `code` | Meaning |
 | --- | --- |
 | `macus_unavailable` | The bridge can't reach the server, the certificate is wrong, or the connection ended without an answer. Later requests try again |
-| `token_invalid` | The token is expired, revoked or unknown, or its file can't be used. `command` shows how to issue a new one |
+| `token_invalid` | The token is expired, revoked or unknown, or its file can't be used. `command` shows how to issue a new one. For an agent client it is `macus mcp client add`, which gives look-only access unless you add `--allow-changes` |
 | `too_many_requests` | 8 requests are running and 64 are waiting. Try again when one is done |
 | `message_too_large` | The message is larger than 1 MiB |
 | `parse_error`, `invalid_message` | The line isn't JSON, or isn't one JSON object |

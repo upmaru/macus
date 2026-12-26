@@ -17,11 +17,17 @@ defmodule Macus.Control.Router do
       POST /control/trust-tokens             issue {name, addresses, server_fingerprint,
                                                     expires_at, client_fingerprint?, scope?}
       POST /control/trust-tokens/:id/revoke  revoke
+      GET  /control/agent-clients            active agent clients
+      POST /control/agent-clients            issue {name, allow_changes, expires_at?}
+      POST /control/agent-clients/:name/complete
+                                             retire the client's other tokens {token_id}
+      POST /control/agent-clients/:name/remove
+                                             revoke and remove {token_id?}
       GET  /control/docker                   the Docker engine record, or null
       GET  /control/events?record=KIND&id=ID a record's events, oldest first
 
-  `KIND` is `bearer_token`, `trust_token`, `docker_engine` (ID `engine`) or
-  `setup_run`.
+  `KIND` is `bearer_token`, `trust_token`, `agent_client` (the ID of its
+  token), `docker_engine` (ID `engine`) or `setup_run`.
   """
 
   use Plug.Router
@@ -31,7 +37,17 @@ defmodule Macus.Control.Router do
   alias Macus.Auth.Token
   alias Macus.Docker.State
   alias Macus.{Repo, Store}
-  alias Macus.Store.{BearerToken, BearerTokens, DockerEngine, SetupRun, TrustToken, TrustTokens}
+
+  alias Macus.Store.{
+    AgentClient,
+    AgentClients,
+    BearerToken,
+    BearerTokens,
+    DockerEngine,
+    SetupRun,
+    TrustToken,
+    TrustTokens
+  }
 
   plug :match
 
@@ -131,6 +147,47 @@ defmodule Macus.Control.Router do
     end)
   end
 
+  get "/control/agent-clients" do
+    run(conn, fn _store ->
+      {:ok, 200, %{"clients" => Enum.map(AgentClients.list(), &AgentClients.to_map/1)}}
+    end)
+  end
+
+  post "/control/agent-clients" do
+    params = conn.body_params
+
+    run(conn, fn store ->
+      with {:ok, expires_at} <- optional_time(params["expires_at"]),
+           {:ok, token, client} <-
+             AgentClients.add(store.uid, params["name"], params["allow_changes"],
+               expires_at: expires_at
+             ) do
+        {:ok, 201, %{"token" => token, "client" => AgentClients.to_map(client)}}
+      end
+    end)
+  end
+
+  post "/control/agent-clients/:name/complete" do
+    run(conn, fn store ->
+      with {:ok, client, replaced} <-
+             AgentClients.complete(store.uid, name, conn.body_params["token_id"]) do
+        {:ok, 200,
+         %{
+           "client" => AgentClients.to_map(client),
+           "replaced" => Enum.map(replaced, &AgentClients.to_map/1)
+         }}
+      end
+    end)
+  end
+
+  post "/control/agent-clients/:name/remove" do
+    run(conn, fn store ->
+      with {:ok, removed} <- AgentClients.remove(store.uid, name, conn.body_params["token_id"]) do
+        {:ok, 200, %{"removed" => Enum.map(removed, &AgentClients.to_map/1)}}
+      end
+    end)
+  end
+
   get "/control/docker" do
     run(conn, fn _store ->
       engine =
@@ -182,6 +239,7 @@ defmodule Macus.Control.Router do
     case kind do
       "bearer_token" -> parent(BearerToken, :token_id, id, :bearer_token_id)
       "trust_token" -> parent(TrustToken, :token_id, id, :trust_token_id)
+      "agent_client" -> agent_client(id)
       "docker_engine" -> parent(DockerEngine, :key, id, :docker_engine_id)
       "setup_run" -> parent(SetupRun, :run_id, id, :setup_run_id)
       _ -> {:error, :invalid_record}
@@ -189,6 +247,11 @@ defmodule Macus.Control.Router do
   end
 
   defp record(_kind, _id), do: {:error, :invalid_record}
+
+  defp agent_client(token_id) do
+    with %BearerToken{id: token} <- BearerTokens.get(token_id) || {:error, :not_found},
+         do: parent(AgentClient, :bearer_token_id, token, :agent_client_id)
+  end
 
   defp parent(schema, field, id, key) do
     case Repo.get_by(schema, [{field, id}]) do
@@ -269,6 +332,17 @@ defmodule Macus.Control.Router do
       {400, "invalid_request",
        "A name is 1-128 characters: letters, digits, '.', '_', '@' or '-', starting with a letter or digit"}
 
+  def describe(:invalid_client_name),
+    do:
+      {400, "invalid_request",
+       "A client name is 1-63 characters: lowercase letters, digits, '_' or '-', starting with a letter or digit"}
+
+  def describe(:invalid_access),
+    do: {400, "invalid_request", "allow_changes is true or false"}
+
+  def describe(:token_expired),
+    do: {409, "conflict", "The new token has already expired"}
+
   def describe(:invalid_addresses),
     do: {400, "invalid_request", "Give 1 to 8 distinct HOST:PORT addresses"}
 
@@ -284,7 +358,7 @@ defmodule Macus.Control.Router do
   def describe(:invalid_record),
     do:
       {400, "invalid_request",
-       "record is bearer_token, trust_token, docker_engine or setup_run, with an id"}
+       "record is bearer_token, trust_token, agent_client, docker_engine or setup_run, with an id"}
 
   def describe(:too_many_tokens),
     do: {409, "conflict", "The store holds the most tokens it allows; revoke some first"}

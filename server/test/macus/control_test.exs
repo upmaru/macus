@@ -178,6 +178,51 @@ defmodule Macus.ControlTest do
              request(ctx.path, "POST", "/control/trust-tokens/#{id}/revoke")
   end
 
+  test "an agent client is added, completed, listed and removed", ctx do
+    start_control!(ctx.store)
+    clients = "/control/agent-clients"
+
+    add = fn allow ->
+      {201, %{"token" => "macus." <> _ = token, "client" => client}} =
+        request(ctx.path, "POST", clients, %{"name" => "claude", "allow_changes" => allow})
+
+      refute Jason.encode!(client) =~ token
+      {token, client}
+    end
+
+    {first_token, %{"token_id" => first}} = add.(true)
+    {second_token, %{"token_id" => second}} = add.(false)
+
+    assert {200, %{"client" => %{"token_id" => ^second}, "replaced" => [replaced]}} =
+             request(ctx.path, "POST", "#{clients}/claude/complete", %{"token_id" => second})
+
+    assert %{"token_id" => ^first, "state" => "rotated", "token_state" => "revoked"} = replaced
+
+    assert {200, %{"clients" => [listed]} = listing} = request(ctx.path, "GET", clients)
+
+    assert %{
+             "name" => "claude",
+             "allow_changes" => false,
+             "scopes" => ["runtime.read", "incus.read"],
+             "token_state" => "active"
+           } = listed
+
+    for token <- [first_token, second_token] do
+      {:ok, _id, secret} = Macus.Auth.Token.parse(token)
+      refute Jason.encode!(listing) =~ secret
+    end
+
+    assert {200, %{"removed" => [%{"token_id" => ^second, "state" => "removed"}]}} =
+             request(ctx.path, "POST", "#{clients}/claude/remove")
+
+    assert {200, %{"clients" => []}} = request(ctx.path, "GET", clients)
+
+    assert {200, %{"events" => events}} =
+             request(ctx.path, "GET", "/control/events?record=agent_client&id=#{second}")
+
+    assert Enum.map(events, & &1["name"]) == ["add", "remove"]
+  end
+
   test "invalid requests are named errors and change nothing", ctx do
     start_control!(ctx.store)
 
@@ -191,6 +236,12 @@ defmodule Macus.ControlTest do
            "invalid_request"},
           {"POST", "/control/tokens/0123456789abcdef/revoke", nil, 404, "not_found"},
           {"POST", "/control/trust-tokens", %{"name" => "x"}, 400, "invalid_request"},
+          {"POST", "/control/agent-clients", %{"name" => "../x", "allow_changes" => false}, 400,
+           "invalid_request"},
+          {"POST", "/control/agent-clients", %{"name" => "claude"}, 400, "invalid_request"},
+          {"POST", "/control/agent-clients/claude/remove", nil, 404, "not_found"},
+          {"GET", "/control/events?record=agent_client&id=0123456789abcdef", nil, 404,
+           "not_found"},
           {"GET", "/control/events?record=widget&id=1", nil, 400, "invalid_request"},
           {"GET", "/control/nothing", nil, 404, "not_found"},
           {"GET", "/1.0", nil, 404, "not_found"}

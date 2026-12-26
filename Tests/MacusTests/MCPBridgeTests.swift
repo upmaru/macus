@@ -21,8 +21,10 @@ private final class Agent: @unchecked Sendable {
   private var ended = false
   private var bridge: Task<Void, Never>?
 
-  init(state: URL, token: String = agentToken) throws {
-    tokenFile = URL(fileURLWithPath: "/private/tmp/macust\(UUID().uuidString.prefix(8))")
+  init(state: URL, token: String = agentToken, tokenFile: URL? = nil) throws {
+    self.tokenFile =
+      tokenFile ?? URL(fileURLWithPath: "/private/tmp/macust\(UUID().uuidString.prefix(8))")
+    let tokenFile = self.tokenFile
     try writePrivate(Data((token + "\n").utf8), to: tokenFile)
     let bridge = try MCPBridge(
       stateDirectory: state, tokenFile: MCPTokenFile(path: tokenFile.path),
@@ -546,6 +548,53 @@ private final class Held: @unchecked Sendable {
   #expect(!agent.stderr.joined().contains(String(repeating: "B", count: 43)))
 }
 
+@Test func aSilentGatewayStillGetsTheVersionCheckAnswered() async throws {
+  let gateway = try ScriptedGateway { _, _, body in json(result(body)) }
+  defer { gateway.stop() }
+  // Takes each request and answers only what is no version check.
+  gateway.takeover = { _, request in
+    String(decoding: request.body, as: UTF8.self).contains("server/discover")
+  }
+  let agent = try Agent(state: gateway.directory)
+  defer { agent.close() }
+  let start = ContinuousClock.now
+  try agent.send(call("1", "server/discover"))
+  let answer = try await agent.object()
+  #expect(ContinuousClock.now - start < .seconds(8))
+  #expect(answer["id"] as? Int == 1)
+  #expect(errorData(answer)?["code"] as? String == "macus_unavailable")
+  try agent.send(call("2", "tools/list"))
+  #expect(try await agent.object()["result"] != nil)
+  #expect(gateway.requests().count == 2)
+}
+
+@Test func anAgentClientIsToldToAddItselfAgain() async throws {
+  let gateway = try ScriptedGateway { _, _, _ in
+    httpMessage(status: "HTTP/1.1 401 Unauthorized", headers: ["Content-Length: 0"], body: Data())
+  }
+  defer { gateway.stop() }
+  let clients = gateway.directory.appendingPathComponent("clients")
+  try FileManager.default.createDirectory(at: clients, withIntermediateDirectories: false)
+  let agent = try Agent(
+    state: gateway.directory, tokenFile: clients.appendingPathComponent("claude.token"))
+  defer { agent.close() }
+  let command = "macus --state-dir \(gateway.directory.path) mcp client add claude"
+  func expectRepair(_ id: Int) async throws {
+    try agent.send(call("\(id)", "tools/list"))
+    let answer = try await agent.object()
+    #expect(errorData(answer)?["code"] as? String == "token_invalid")
+    #expect(errorData(answer)?["command"] as? String == command)
+    let message = (answer["error"] as? [String: Any])?["message"] as? String ?? ""
+    #expect(
+      message.contains(command) && message.contains("looking only, unless you add --allow-changes"))
+    #expect(!message.contains("server token issue"))
+  }
+  // Refused by the gateway, and after the client was removed with its file.
+  try await expectRepair(1)
+  try FileManager.default.removeItem(at: agent.tokenFile)
+  try await expectRepair(2)
+}
+
 @Test func theTokenFileMustBePrivate() throws {
   let directory = URL(fileURLWithPath: "/private/tmp/macusf\(UUID().uuidString.prefix(8))")
   try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
@@ -840,19 +889,44 @@ private final class BridgeProcess {
   let token = gateway.directory.appendingPathComponent("agent.token")
   try writePrivate(Data(agentToken.utf8), to: token)
   #expect(chmod(token.path, 0o644) == 0)
-  let loose = try await runMacus(state + ["mcp", "--token-file", token.path])
-  #expect(loose.status == 1)
-  #expect(loose.stderr.contains(token.path) && loose.stderr.contains("0644"))
-  #expect(chmod(token.path, 0o600) == 0)
   let link = gateway.directory.appendingPathComponent("link.token")
   #expect(symlink(token.path, link.path) == 0)
-  let linked = try await runMacus(state + ["mcp", "--token-file", link.path])
-  #expect(linked.status == 1)
-  #expect(linked.stderr.contains("is a link"))
+  let missing = gateway.directory.appendingPathComponent("missing.token")
+  for (file, problem) in [(token, "0644"), (link, "is a link"), (missing, "does not exist")] {
+    // It keeps running, so that the agent is told what is wrong, and sends nothing.
+    let agent = try BridgeProcess(state + ["mcp", "--token-file", file.path])
+    defer { agent.close() }
+    try agent.send(call("1", "server/discover"))
+    try agent.send(call("2", "tools/list"))
+    let handle = agent.output.fileHandleForReading
+    let answers = try await SocketIO.run {
+      var data = Data()
+      while data.filter({ $0 == 10 }).count < 2 {
+        let chunk = handle.availableData
+        if chunk.isEmpty { break }
+        data.append(chunk)
+      }
+      return data.split(separator: 10)
+    }
+    #expect(answers.count == 2)
+    for answer in answers {
+      let object = try jsonObject(Data(answer))
+      #expect(errorData(object)?["code"] as? String == "token_invalid")
+      let message = (object["error"] as? [String: Any])?["message"] as? String ?? ""
+      #expect(message.contains(file.path) && message.contains(problem))
+    }
+    #expect(agent.process.isRunning)
+    try agent.input.fileHandleForWriting.close()
+    let errors = try await agent.rest(agent.errors)
+    #expect(errors.contains(file.path) && errors.contains(problem))
+    #expect(await eventually { !agent.process.isRunning })
+    #expect(agent.process.terminationStatus == 0)
+  }
+  #expect(chmod(token.path, 0o600) == 0)
 
   for arguments in [
     ["mcp"], ["mcp", "--token-file"], ["mcp", "--token-file", "relative"],
-    ["mcp", "--token-file", token.path, "--json"], ["mcp", "client", "--token-file", token.path],
+    ["mcp", "--token-file", token.path, "--json"], ["mcp", "other", "--token-file", token.path],
     ["mcp", "--token-file", token.path, "--timeout", "5"],
     ["mcp", "--token-file", token.path, "--token-file", token.path],
   ] {

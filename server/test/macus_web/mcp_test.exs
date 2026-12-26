@@ -347,6 +347,44 @@ defmodule MacusWeb.MCPTest do
       assert_received :backend_reached
     end
 
+    test "an agent client reaches only the operations of its access", %{state: state} do
+      AuthFixtures.store!(state, [])
+      {:ok, config} = Macus.Configuration.new(state)
+      uid = File.stat!(state).uid
+
+      add = fn allow ->
+        {:ok, token, _} =
+          Macus.Store.run(config, fn ->
+            Macus.Store.AgentClients.add(uid, "claude", allow)
+          end)
+
+        token
+      end
+
+      for {token, exec} <- [{add.(false), false}, {add.(true), true}] do
+        for {operation, allowed} <- [
+              {"incus_instance_list", true},
+              {"incus_instance_exec", exec},
+              {"incus_instance_state_update", exec},
+              {"incus_instance_delete", false}
+            ] do
+          %{body: body} = call_tool("search", %{"query" => operation, "limit" => 20}, token)
+          found = body["result"]["structuredContent"]["results"]
+          assert Enum.any?(found, &(&1["operation_id"] == operation)) == allowed, operation
+
+          arguments = %{
+            "cassette" => "opsmaru_incus",
+            "operation_id" => operation,
+            "input" => %{}
+          }
+
+          %{body: body} = call_tool("execute", arguments, token)
+          kind = get_in(body, ["result", "structuredContent", "error", "kind"])
+          assert kind == "not_found" == not allowed, operation
+        end
+      end
+    end
+
     test "refused credentials and missing scopes never reach the backend", %{state: state} do
       {valid, valid_record} = AuthFixtures.token!(["incus.read"])
       {revoked, revoked_record} = AuthFixtures.token!(["incus.read"])

@@ -23,6 +23,7 @@ defmodule Macus.Auth.Token do
              incus.native.read incus.native.write incus.native.delete incus.native.admin)
   @token ~r/\Amacus\.([0-9a-f]{16})\.([A-Za-z0-9_-]{43})\z/
   @principal ~r/\A[A-Za-z0-9][A-Za-z0-9._@-]{0,127}\z/
+  @agent ~r/\Aagent:[a-z0-9][a-z0-9_-]{0,62}\z/
 
   @doc "The scopes a Macus bearer credential may carry."
   @spec scopes() :: [String.t()]
@@ -30,7 +31,8 @@ defmodule Macus.Auth.Token do
 
   @doc """
   Creates a token and its record for `principal` with `scopes`. Options:
-  `:expires_at` (a future `DateTime`, default none) and `:now`.
+  `:expires_at` (a future `DateTime`, default none), `:now`, and `agent:
+  true` for the principal `agent:NAME`, which is refused otherwise.
   Refuses unknown, duplicate or empty scopes.
   """
   @spec new(String.t(), [String.t()], keyword()) ::
@@ -41,7 +43,7 @@ defmodule Macus.Auth.Token do
     expires_at = Keyword.get(opts, :expires_at)
 
     cond do
-      not principal?(principal) ->
+      not if(opts[:agent], do: agent?(principal), else: principal?(principal)) ->
         {:error, :invalid_principal}
 
       not scopes?(scopes) ->
@@ -86,6 +88,8 @@ defmodule Macus.Auth.Token do
 
   @doc false
   def principal?(principal), do: is_binary(principal) and Regex.match?(@principal, principal)
+
+  defp agent?(principal), do: Regex.match?(@agent, principal)
 
   @doc false
   def scopes?(scopes) do

@@ -179,6 +179,13 @@ public enum MacusCLI {
     Agents:
       mcp --token-file ABSOLUTE_PATH
         Serve MCP over stdio for an agent, using this state's gateway and the token in the file.
+      mcp client add NAME [--allow-changes] [--expires-in DURATION]
+        Issue a token for an agent into STATE/clients/NAME.token and print how to connect it.
+        The agent can only look, unless --allow-changes lets it create, change and stop
+        instances and run commands in them. Adding a client again replaces its token and its
+        access. It expires after 90 days by default.
+      mcp client list                 List agents, their access and their expiry.
+      mcp client remove NAME          Revoke an agent's token and delete its file.
 
     Server administration (owner-local; never starts services or touches VM disks):
       server config show              Show the gateway listener configuration.
@@ -329,6 +336,7 @@ private enum Command {
   case serverTrustTokenList
   case serverTrustTokenRevoke(id: String)
   case serverLogs(lines: Int, follow: Bool)
+  case mcpClient(MCPClientCommand)
 }
 
 private struct Invocation {
@@ -387,7 +395,7 @@ private func defaultTimeout(_ command: Command) -> Int {
   case .capabilities, .runtimeStatus, .doctor, .dockerStatus, .serverConfigShow, .serverConfigSet,
     .serverConfigReset, .serverTokenIssue, .serverTokenList, .serverTokenRevoke,
     .serverTrustTokenIssue, .serverTrustTokenList, .serverTrustTokenRevoke, .serverLogs,
-    .startPlan:
+    .mcpClient, .startPlan:
     MacusCLI.readOnlyTimeout
   }
 }
@@ -424,6 +432,7 @@ private func parse(_ arguments: [String]) throws -> Invocation {
   var gateway = GatewayConfigurationChange()
   var lines: Int?
   var follow = false
+  var allowChanges = false
   var positionals: [String] = []
   func value(for flag: String) throws -> String {
     guard index + 1 < arguments.count, !arguments[index + 1].hasPrefix("-") else {
@@ -633,6 +642,9 @@ private func parse(_ arguments: [String]) throws -> Invocation {
     case "--follow":
       guard !follow else { throw UsageError(message: "Duplicate --follow") }
       follow = true
+    case "--allow-changes":
+      guard !allowChanges else { throw UsageError(message: "Duplicate --allow-changes") }
+      allowChanges = true
     default:
       if token.hasPrefix("-") { throw UsageError(message: "Unknown flag \(token)") }
       positionals.append(token)
@@ -780,6 +792,24 @@ private func parse(_ arguments: [String]) throws -> Invocation {
     command = .serverTrustTokenRevoke(id: positionals[4])
   } else if positionals == ["server", "logs"] {
     command = .serverLogs(lines: lines ?? GatewayAccessLog.defaultLines, follow: follow)
+  } else if positionals == ["mcp", "client", "list"] {
+    command = .mcpClient(.list)
+  } else if positionals.count == 4, positionals.prefix(2) == ["mcp", "client"],
+    ["add", "remove"].contains(positionals[2])
+  {
+    let name = positionals[3]
+    guard MCPClients.isName(name) else {
+      throw UsageError(
+        message:
+          "A client name is 1 to 63 lowercase letters, digits, underscores or hyphens, starting with a letter or digit"
+      )
+    }
+    command = .mcpClient(
+      positionals[2] == "remove"
+        ? .remove(name: name)
+        : .add(name: name, allowChanges: allowChanges, expiresIn: expiresIn))
+  } else if positionals.prefix(2) == ["mcp", "client"] {
+    throw UsageError(message: "Use mcp client add NAME, mcp client list or mcp client remove NAME")
   } else if positionals == ["list"] || positionals.first == "show" {
     throw UsageError(
       message:
@@ -893,13 +923,19 @@ private func parse(_ arguments: [String]) throws -> Invocation {
       throw UsageError(message: "--lines and --follow are only valid with server logs")
     }
   }
+  if allowChanges {
+    guard case .mcpClient(.add) = command else {
+      throw UsageError(message: "--allow-changes is only valid with mcp client add")
+    }
+  }
   if expiresIn != nil || output != nil {
     switch command {
     case .serverTokenIssue, .serverTrustTokenIssue: break
+    case .mcpClient(.add) where output == nil: break
     default:
       throw UsageError(
         message:
-          "--expires-in and --output are only valid with server token issue and server trust token issue"
+          "--output is only valid with server token issue and server trust token issue, and --expires-in also with mcp client add"
       )
     }
   }
@@ -910,6 +946,10 @@ private func parse(_ arguments: [String]) throws -> Invocation {
     // Local administration has no request deadline to bound.
     guard timeout == nil else {
       throw UsageError(message: "server commands do not accept --timeout")
+    }
+  case .mcpClient:
+    guard timeout == nil else {
+      throw UsageError(message: "mcp client commands do not accept --timeout")
     }
   default: break
   }
@@ -1121,6 +1161,9 @@ private func execute(
     try await ServerAdministration.logs(
       lines: lines, follow: follow, json: json, directory: directory, streams: streams,
       installSignals: overrides.installSignals)
+  case .mcpClient(let command):
+    try await command.run(
+      directory: directory, json: json, streams: streams, presentation: presentation)
   }
 }
 
