@@ -1,5 +1,7 @@
 #!/usr/bin/python3
 """Host-CID-only vsock streams; no workload API translation or command endpoint."""
+import base64
+import binascii
 import collections
 import concurrent.futures
 import http.client
@@ -12,10 +14,13 @@ import subprocess
 import time
 import traceback
 import socket
+import tempfile
 import threading
+import urllib.parse
 
 INCUS_SOCKET = '/var/lib/incus/unix.socket'
 relay_ready = threading.Event()
+exos_ready = threading.Event()
 
 # Incus relay on vsock port 8443, always flow-controlled. Virtualization.framework
 # services every vsock connection on one serial queue that blocks writing into a full
@@ -27,6 +32,21 @@ PORT_RELAY_PORT = 8445
 PORT_RELAY_TIMEOUT = 2
 PORT_RELAY_REQUEST = struct.Struct('>H')
 PORT_RELAY_ACK = b'\0'
+# exOS relay: the same framing, joined to the socket of exos-router. The router may be
+# absent (an appliance without exOS) or start later, so each stream dials it afresh.
+EXOS_RELAY_PORT = 8446
+EXOS_ROUTER_SOCKET = '/run/exos-router/router.sock'
+EXOS_ROUTER_TIMEOUT = 2
+EXOS_PROBE_TIMEOUT = 0.5
+# Incus names for the runtime upgrade's before and after comparison. 8447 is left to the
+# planned model relay.
+INVENTORY_PORT = 8448
+INVENTORY_REQUEST = b'GET /inventory HTTP/1.1'
+# For all reads from Incus together, then for writing the whole answer.
+INVENTORY_TIMEOUT = 30
+INVENTORY_ANSWER_TIMEOUT = 10
+INVENTORY_LIMIT = 16 * 1048576
+INVENTORY_POOL = 'default'
 FLOW_VERSION = 1
 WINDOW = 262144
 MAX_PAYLOAD = 65536
@@ -41,6 +61,15 @@ GUEST_CONTRACT = 1
 GUEST_RECORD = '/etc/macus-guest'
 STORAGE_IDENTITY = '/etc/tama-storage'
 STORAGE_BACKEND = '/run/tama-storage-backend'
+# Optional in the seed: an exOS seed document (version 1) naming this host and the public
+# keys of the gateways that may sign requests to it. exOS reads the installed copy.
+EXOS_SEED_RECORD = '/etc/macus-exos-seed.json'
+EXOS_SEED = '/var/lib/exos-seed/seed.json'
+EXOS_SEED_LIMIT = 65536
+EXOS_IDENTIFIER = re.compile(r'[A-Za-z0-9._:-]{1,128}')
+EXOS_DOMAIN = re.compile(r'(?=.{1,253}\Z)[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?'
+                         r'(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)*')
+MLDSA65_PUBLIC_KEY_BYTES = 1952
 PACKAGE_RETRY_SECONDS = 60
 REVISION = re.compile(r'[0-9a-f]{64}')
 APPLIANCE_ID = re.compile(r'[A-Za-z0-9][A-Za-z0-9._-]{0,127}')
@@ -50,6 +79,7 @@ POOL_GUID = re.compile(r'[0-9]{1,20}')
 TOKEN = re.compile(r'[a-z0-9][a-z0-9-]{0,31}')
 package_lock = threading.Lock()
 package_cache = {'value': None}
+exos_seed_state = {'value': 'absent'}
 
 
 def host_peer(peer):
@@ -160,6 +190,119 @@ def guest_identity():
     return result
 
 
+def require_fields(value, required, optional=()):
+    """Exact fields only, so nothing but the documented public values is ever installed."""
+    if not isinstance(value, dict) or not set(required) <= set(value) <= {*required, *optional}:
+        raise ValueError('unexpected fields')
+
+
+def require_unique(values, pattern):
+    if not isinstance(values, list) or not values or \
+            not all(isinstance(value, str) and pattern.fullmatch(value) for value in values) or \
+            len(set(values)) != len(values):
+        raise ValueError('invalid identifiers')
+
+
+def require_gateway_key(key):
+    require_fields(key, ('key_id', 'public_key'), ('not_before', 'not_after'))
+    encoded = key['public_key']
+    if not isinstance(encoded, str):
+        raise ValueError('invalid public key')
+    try:
+        raw = base64.b64decode(encoded + '=' * (-len(encoded) % 4), altchars=b'-_', validate=True)
+    except (binascii.Error, ValueError):
+        raise ValueError('invalid public key') from None
+    if len(raw) != MLDSA65_PUBLIC_KEY_BYTES or \
+            base64.urlsafe_b64encode(raw).rstrip(b'=').decode() != encoded:
+        raise ValueError('invalid public key')
+    window = [key[name] for name in ('not_before', 'not_after') if name in key]
+    if not all(type(value) is int and value >= 0 for value in window) or window != sorted(window):
+        raise ValueError('invalid key window')
+
+
+def parse_exos_seed(data):
+    """At least as strict as exOS is with its seed, and no field beyond the ones used here."""
+    document = json.loads(data)
+    require_fields(document, ('version', 'host_id', 'domain', 'gateways'), ('targets',))
+    if type(document['version']) is not int or document['version'] != 1:
+        raise ValueError('unsupported version')
+    require_unique([document['host_id']], EXOS_IDENTIFIER)
+    require_unique([document['domain']], EXOS_DOMAIN)
+    if 'targets' in document:
+        require_unique(document['targets'], EXOS_IDENTIFIER)
+    if not isinstance(document['gateways'], list) or not document['gateways']:
+        raise ValueError('no gateways')
+    for gateway in document['gateways']:
+        require_fields(gateway, ('id', 'keys'))
+        if not isinstance(gateway['keys'], list):
+            raise ValueError('no keys')
+        for key in gateway['keys']:
+            require_gateway_key(key)
+        require_unique([key['key_id'] for key in gateway['keys']], EXOS_IDENTIFIER)
+    require_unique([gateway['id'] for gateway in document['gateways']], EXOS_IDENTIFIER)
+    return document
+
+
+def write_exos_seed(document):
+    directory = os.path.dirname(EXOS_SEED)
+    os.makedirs(directory, mode=0o700, exist_ok=True)
+    # mkstemp creates the file readable by its owner only; the rename shows it complete.
+    descriptor, temporary = tempfile.mkstemp(prefix='.seed-', dir=directory)
+    try:
+        with os.fdopen(descriptor, 'w', encoding='ascii') as stream:
+            json.dump(document, stream, separators=(',', ':'), sort_keys=True)
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.replace(temporary, EXOS_SEED)
+    except BaseException:
+        os.unlink(temporary)
+        raise
+
+
+def read_exos_seed():
+    try:
+        with open(EXOS_SEED_RECORD, 'rb') as stream:
+            data = stream.read(EXOS_SEED_LIMIT + 1)
+    except FileNotFoundError:
+        return None
+    if len(data) > EXOS_SEED_LIMIT:
+        raise ValueError('record too large')
+    return parse_exos_seed(data)
+
+
+def install_exos_seed():
+    """Installs the seed's gateway keys where exOS reads them. Nothing here may stop the
+    guest: a seed without the record is an older one, and a bad record installs nothing."""
+    try:
+        document = read_exos_seed()
+        state = 'absent'
+        if document is not None:
+            write_exos_seed(document)
+            state = 'installed'
+    except Exception as error:
+        state = 'failed' if isinstance(error, OSError) else 'invalid'
+        # The kind only: the record's contents never reach a log.
+        print(f'TAMA_EXOS_SEED_{state.upper()}: {type(error).__name__}', flush=True)
+    exos_seed_state['value'] = state
+
+
+def exos_router_answers():
+    try:
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as router:
+            router.settimeout(EXOS_PROBE_TIMEOUT)
+            router.connect(EXOS_ROUTER_SOCKET)
+            return True
+    except OSError:
+        return False
+
+
+def exos_health():
+    """The exOS side of this appliance. It never decides whether the guest is healthy."""
+    return {'relay_version': FLOW_VERSION,
+            'router': 'available' if exos_router_answers() else 'unavailable',
+            'gateway_keys': exos_seed_state['value']}
+
+
 def incus_health():
     connection = http.client.HTTPConnection('localhost', timeout=2)
     connection.sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
@@ -184,6 +327,86 @@ def incus_health():
         }
     finally:
         connection.close()
+
+
+class DeadlineSocket(socket.socket):
+    """A socket timeout bounds one wait; this bounds all of them, however slowly bytes come."""
+    deadline = 0
+
+    def limit(self):
+        remaining = self.deadline - time.monotonic()
+        if remaining <= 0:
+            raise TimeoutError('inventory deadline')
+        self.settimeout(remaining)
+
+    def recv_into(self, *args):
+        self.limit()
+        return super().recv_into(*args)
+
+    def sendall(self, *args):
+        self.limit()
+        return super().sendall(*args)
+
+
+class IncusConnection(http.client.HTTPConnection):
+    """Incus on its Unix socket, also when a kept-alive connection has to be reopened."""
+
+    def __init__(self, deadline):
+        super().__init__('localhost')
+        self.deadline = deadline
+
+    def connect(self):
+        self.sock = DeadlineSocket(socket.AF_UNIX, socket.SOCK_STREAM)
+        self.sock.deadline = self.deadline
+        self.sock.limit()
+        self.sock.connect(INCUS_SOCKET)
+
+
+def incus_names(urls, prefix):
+    """The names below `prefix` in a listing of URLs, such as `custom/data` for a volume."""
+    names = []
+    for url in urls:
+        path = url.partition('?')[0]
+        parts = path[len(prefix) + 1:].split('/')
+        if not path.startswith(prefix + '/') or not all(parts):
+            raise ValueError('unexpected Incus URL')
+        names.append('/'.join(urllib.parse.unquote(part, errors='strict') for part in parts))
+    return names
+
+
+def incus_inventory():
+    """Names only, one level per project, as the host's upgrade reads them today."""
+    connection = IncusConnection(time.monotonic() + INVENTORY_TIMEOUT)
+
+    def get(path):
+        connection.request('GET', path)
+        response = connection.getresponse()
+        body = response.read(INVENTORY_LIMIT + 1)
+        if response.status != 200 or len(body) > INVENTORY_LIMIT:
+            raise ValueError('unexpected Incus response')
+        metadata = json.loads(body)['metadata']
+        if not isinstance(metadata, list):
+            raise ValueError('unexpected Incus response')
+        return metadata
+
+    projects = []
+    try:
+        for name in incus_names(get('/1.0/projects'), '/1.0/projects'):
+            scope = 'project=' + urllib.parse.quote(name, safe='')
+            volumes = f'/1.0/storage-pools/{INVENTORY_POOL}/volumes'
+            projects.append({
+                'name': name,
+                'instances': sorted(incus_names(get(f'/1.0/instances?{scope}'), '/1.0/instances')),
+                # Incus expires cached images on its own schedule, which is not a loss.
+                'volumes': sorted(volume for volume in incus_names(get(f'{volumes}?{scope}'), volumes)
+                                  if not volume.startswith('image/')),
+                'networks': sorted(network['name'] for network in
+                                   get(f'/1.0/networks?{scope}&recursion=1') if network['managed']),
+                'profiles': sorted(incus_names(get(f'/1.0/profiles?{scope}'), '/1.0/profiles')),
+            })
+    finally:
+        connection.close()
+    return {'schema_version': 1, 'projects': sorted(projects, key=lambda project: project['name'])}
 
 
 class ProtocolError(Exception):
@@ -362,6 +585,15 @@ def flow_relay(client):
         FlowConnection(client, incus).run()
 
 
+def exos_relay(client):
+    """A router that is absent closes the stream before a byte of it is relayed."""
+    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as router:
+        router.settimeout(EXOS_ROUTER_TIMEOUT)
+        router.connect(EXOS_ROUTER_SOCKET)
+        router.settimeout(None)
+        FlowConnection(client, router).run()
+
+
 def port_relay(client):
     client.settimeout(PORT_RELAY_TIMEOUT)
     request = bytearray()
@@ -384,28 +616,71 @@ def port_relay(client):
         FlowConnection(client, peer).run()
 
 
-def health(client):
+def read_request(client):
+    """The bytes up to and past the end of the request head, or None without a whole head."""
     client.settimeout(3)
     request = bytearray()
     while b'\r\n\r\n' not in request:
         chunk = client.recv(4096)
         if not chunk or len(request) + len(chunk) > 16384:
-            return
+            return None
         request.extend(chunk)
+    return bytes(request)
+
+
+def respond(client, code, result):
+    body = json.dumps(result, separators=(',', ':')).encode()
+    client.sendall(f'HTTP/1.1 {code}\r\nContent-Length: {len(body)}\r\nConnection: close\r\n\r\n'.encode() + body)
+
+
+def health(client):
+    request = read_request(client)
+    if request is None:
+        return
     if not request.startswith(b'GET /health HTTP/1.1\r\n'):
         code, result = '404 Not Found', {'error': 'unknown health route'}
     else:
         try:
             if not relay_ready.is_set():
                 raise RuntimeError('Incus relay listener is unavailable')
+            if not exos_ready.is_set():
+                raise RuntimeError('exOS relay listener is unavailable')
             result = incus_health()
             result['flow_relay_version'] = FLOW_VERSION
             result.update(guest_identity())
+            result['exos'] = exos_health()
             code = '200 OK'
         except (OSError, ValueError, KeyError, RuntimeError) as error:
             code, result = '503 Service Unavailable', {'error': str(error)}
-    body = json.dumps(result, separators=(',', ':')).encode()
-    client.sendall(f'HTTP/1.1 {code}\r\nContent-Length: {len(body)}\r\nConnection: close\r\n\r\n'.encode() + body)
+    respond(client, code, result)
+
+
+def inventory_request(request):
+    """Whether this is the one accepted read: its exact request line and no body."""
+    head, _, rest = request.partition(b'\r\n\r\n')
+    line, *headers = head.split(b'\r\n')
+    names = {header.partition(b':')[0].strip().lower() for header in headers}
+    return line == INVENTORY_REQUEST and not rest and \
+        not names & {b'content-length', b'transfer-encoding', b'upgrade'}
+
+
+def inventory(client):
+    request = read_request(client)
+    if request is None:
+        return
+    if not inventory_request(request):
+        respond(client, '404 Not Found', {'error': 'unknown inventory route'})
+        return
+    try:
+        code, result = '200 OK', incus_inventory()
+    except (OSError, ValueError, KeyError, TypeError, AttributeError,
+            http.client.HTTPException) as error:
+        # Never a partial list, which would read as lost workloads.
+        print(f'Incus inventory failed: {type(error).__name__}', flush=True)
+        code, result = '503 Service Unavailable', {'error': 'Incus inventory is unavailable'}
+    # `sendall` counts this against the whole answer, not each part of it.
+    client.settimeout(INVENTORY_ANSWER_TIMEOUT)
+    respond(client, code, result)
 
 
 def serve(port, handler, ready=None):
@@ -453,7 +728,7 @@ def serve(port, handler, ready=None):
 
 
 def run_or_exit(port, handler, ready=None):
-    """Either listener failing invalidates the entire helper, including health."""
+    """A failed listener invalidates the entire helper, including health."""
     try:
         serve(port, handler, ready)
     except BaseException:
@@ -462,10 +737,17 @@ def run_or_exit(port, handler, ready=None):
         os._exit(1)
 
 
-if __name__ == '__main__':
+def main():
+    install_exos_seed()
     threading.Thread(target=watch_incus_package, daemon=True).start()
-    threading.Thread(target=run_or_exit, args=(RELAY_PORT, flow_relay, relay_ready),
-                     daemon=True).start()
+    for port, handler, ready in ((RELAY_PORT, flow_relay, relay_ready),
+                                 (EXOS_RELAY_PORT, exos_relay, exos_ready),
+                                 (INVENTORY_PORT, inventory, None)):
+        threading.Thread(target=run_or_exit, args=(port, handler, ready), daemon=True).start()
     # A failure specific to the optional port listener must not stop Incus or health.
     threading.Thread(target=serve, args=(PORT_RELAY_PORT, port_relay), daemon=True).start()
     run_or_exit(8444, health)
+
+
+if __name__ == '__main__':
+    main()

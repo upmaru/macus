@@ -36,17 +36,23 @@ class BridgeTests(unittest.TestCase):
         sleep.assert_called_once_with(0.1)
         self.assertFalse(ready.is_set())
 
-    def test_health_waits_for_relay_listener_and_advertises_flow_relay(self):
+    def test_health_waits_for_both_relay_listeners_and_advertises_them(self):
         client = mock.Mock()
         client.recv.return_value = b'GET /health HTTP/1.1\r\n\r\n'
         bridge.relay_ready.clear()
+        bridge.exos_ready.clear()
         try:
             with mock.patch.object(bridge, 'incus_health',
                                    side_effect=lambda: {'protocol_version': 1}) as probe, \
                     mock.patch.object(bridge, 'guest_identity',
-                                      return_value={'guest_contract': 1}):
-                bridge.health(client)
-                self.assertTrue(client.sendall.call_args.args[0].startswith(b'HTTP/1.1 503'))
+                                      return_value={'guest_contract': 1}), \
+                    mock.patch.object(bridge, 'exos_health', return_value={'relay_version': 1}):
+                for ready, other in ((bridge.relay_ready, bridge.exos_ready),
+                                     (bridge.exos_ready, bridge.relay_ready)):
+                    other.clear()
+                    ready.set()
+                    bridge.health(client)
+                    self.assertTrue(client.sendall.call_args.args[0].startswith(b'HTTP/1.1 503'))
                 probe.assert_not_called()
                 bridge.relay_ready.set()
                 bridge.health(client)
@@ -54,14 +60,16 @@ class BridgeTests(unittest.TestCase):
                 self.assertTrue(response.startswith(b'HTTP/1.1 200'))
                 body = json.loads(response.split(b'\r\n\r\n', 1)[1])
                 self.assertEqual(body, {'protocol_version': 1, 'flow_relay_version': 1,
-                                        'guest_contract': 1})
+                                        'guest_contract': 1, 'exos': {'relay_version': 1}})
         finally:
             bridge.relay_ready.clear()
+            bridge.exos_ready.clear()
 
     def test_health_merges_identity_only_when_ready(self):
         client = mock.Mock()
         client.recv.return_value = b'GET /health HTTP/1.1\r\n\r\n'
         bridge.relay_ready.set()
+        bridge.exos_ready.set()
         try:
             with mock.patch.object(bridge, 'incus_health', side_effect=RuntimeError('not ready')), \
                     mock.patch.object(bridge, 'guest_identity') as identity:
@@ -70,6 +78,7 @@ class BridgeTests(unittest.TestCase):
             identity.assert_not_called()
         finally:
             bridge.relay_ready.clear()
+            bridge.exos_ready.clear()
 
     def test_flow_relay_uses_the_incus_relay_port(self):
         self.assertEqual(bridge.RELAY_PORT, 8443)
