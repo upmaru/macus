@@ -13,6 +13,23 @@ private func relayBytes(_ count: Int, from socket: SocketDescriptor) throws -> D
   return accumulated
 }
 
+/// Names the step that stopped. It reports the error only, never payload bytes.
+private struct RelayPhaseFailure: Error, CustomStringConvertible {
+  let phase: String
+  let cause: any Error
+  var description: String { "Stopped waiting for \(phase): \(cause)" }
+}
+
+private func relayPhase<T>(_ phase: String, _ work: () throws -> T) throws -> T {
+  do { return try work() } catch { throw RelayPhaseFailure(phase: phase, cause: error) }
+}
+
+/// Whether the peer ended its stream without sending more. The relay may be shutting that stream
+/// down right now, so this must not sleep in `read`; see `readPolling`.
+private func relayEnded(_ socket: SocketDescriptor) throws -> Bool {
+  try readPolling(socket, seconds: 5).isEmpty
+}
+
 @Test func guestPortRelayAcknowledgesThenPreservesBinaryAndHalfClose() async throws {
   let (client, local) = try socketPair()
   let (guest, simulatedGuest) = try socketPair()
@@ -43,7 +60,7 @@ private func relayBytes(_ count: Int, from socket: SocketDescriptor) throws -> D
     client.shutdownWrite()
     #expect(try relayBytes(1, from: client) == Data([0]))
     #expect(try relayBytes(response.count, from: client) == response)
-    #expect(try client.read(maximum: 1).isEmpty)
+    #expect(try relayEnded(client))
   }
   try await remote
   await relay.value
@@ -65,7 +82,7 @@ private func relayBytes(_ count: Int, from socket: SocketDescriptor) throws -> D
   try await SocketIO.run {
     try client.write(Data([0]))
     client.shutdownWrite()
-    #expect(try client.read(maximum: 1).isEmpty)
+    #expect(try relayEnded(client))
   }
   await relay.value
 }
@@ -88,11 +105,19 @@ private func relayBytes(_ count: Int, from socket: SocketDescriptor) throws -> D
   try await SocketIO.run {
     let request = Data([0, 0])
     try client.write(request + Data([1, 2, 3]))
-    #expect(try relayBytes(2, from: simulatedGuest) == request)
+    let received = try relayPhase("the guest request") {
+      try relayBytes(2, from: simulatedGuest)
+    }
+    #expect(received == request)
     try simulatedGuest.write(Data([0]))
-    #expect(try relayBytes(1, from: client) == Data([0]))
-    #expect(try client.read(maximum: 1).isEmpty)
-    #expect(try simulatedGuest.read(maximum: 1).isEmpty)
+    let acknowledgement = try relayPhase("the client acknowledgement") {
+      try relayBytes(1, from: client)
+    }
+    #expect(acknowledgement == Data([0]))
+    let clientEnded = try relayPhase("the client end") { try relayEnded(client) }
+    #expect(clientEnded)
+    let guestEnded = try relayPhase("the guest end") { try relayEnded(simulatedGuest) }
+    #expect(guestEnded)
   }
   await relay.value
 }
@@ -111,7 +136,7 @@ private func relayBytes(_ count: Int, from socket: SocketDescriptor) throws -> D
   }
   try await SocketIO.run {
     try client.write(Data([0, 0]))
-    #expect(try client.read(maximum: 1).isEmpty)
+    #expect(try relayEnded(client))
   }
   await relay.value
 }
@@ -134,7 +159,7 @@ private func relayBytes(_ count: Int, from socket: SocketDescriptor) throws -> D
     try client.write(request)
     #expect(try relayBytes(2, from: simulatedGuest) == request)
     try simulatedGuest.write(Data([1]))
-    #expect(try client.read(maximum: 1).isEmpty)
+    #expect(try relayEnded(client))
   }
   await relay.value
 }
