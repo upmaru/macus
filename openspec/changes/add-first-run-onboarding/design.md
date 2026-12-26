@@ -18,7 +18,7 @@ Macus.app                                   macus (bundled)                    r
   Setting up ◀── tails progress.jsonl ◀──── events, result line   (detached)
   Connect  ── enrollment (add-native-app), CLI link
   Ready    ── macus mcp client add claude ─▶ STATE/clients/claude.token
-             shows: claude mcp add macus -- macus mcp --token-file …
+             shows: claude mcp add --scope user macus -- macus mcp --token-file …
 
 Claude Code ── stdio ──▶ macus mcp ── pinned TLS + bearer ──▶ gateway /mcp
 ```
@@ -106,21 +106,51 @@ Finished steps collapse to their titles. **Try Again** runs the same command aga
 
 ### 7. The MCP bridge
 
-- `macus mcp --token-file PATH [--state DIR]` speaks MCP over stdio: one JSON-RPC message per line on stdin and stdout.
-- For each message it sends `POST /mcp` to the gateway found in `STATE/server/endpoint.json`, with the pinned certificate and TLS 1.3 exactly as the `macus` CLI does, and the bearer token read from the file for that request. A JSON reply becomes one line on stdout; an event-stream reply becomes one line per message; a notification's `202` writes nothing.
-- It handles up to eight requests at once, keeps the 1 MiB body limit locally, adds no tools of its own and changes no message. It never logs bodies; stderr carries only connection diagnostics.
-- When the gateway is unreachable or its endpoint changes, it re-reads `endpoint.json` and answers that request with a JSON-RPC error whose data code is `macus_unavailable`, then keeps running. An expired, revoked or unknown token gives `token_invalid`, with the command that renews it.
-- It refuses to start if the token file is not a regular file owned by the user with mode `0600`, so a token that other users could read is never used.
+- `macus mcp --token-file PATH [--state-dir DIR]` speaks MCP over stdio: one JSON-RPC message per line on stdin and stdout. Both paths are absolute, like every path of the CLI.
+- For each message it sends `POST /mcp` to the gateway found in `STATE/server/endpoint.json`, with the pinned certificate and TLS 1.3 exactly as the `macus` CLI does, and the bearer token read from the file for that request. A JSON reply becomes one line on stdout and an event-stream reply one line per message.
+- **Refusals without an ID.** The gateway refuses some requests before it reads their ID, for example with a 401. The bridge adds the request's ID, because a stdio client finds its request only by that.
+- **Notifications and responses.** The gateway accepts no notification and answers one with 400. The bridge writes nothing to stdout for it. It does not forward an agent's JSON-RPC responses, which Streamable HTTP does not allow and which answer nothing, because the gateway asks agents nothing.
+- **Cancelling.** Over HTTP a client cancels by closing the request's connection. So the bridge does that when the agent sends `notifications/cancelled`, and does not forward the notification, which the gateway would refuse. The gateway then stops the work, and the request gets no answer.
+- **Limits.** Eight requests run at once and 64 more wait. The next one is refused at once with `too_many_requests`: a bridge that stopped reading until there was room could not see a cancellation. A message over 1 MiB is refused with `message_too_large`. In both cases nothing was sent.
+- It adds no tools of its own, changes no message and sends none twice. It never logs bodies; stderr carries only connection diagnostics.
+- **Its own errors** are JSON-RPC errors whose `data.code` names the condition, with `data.dispatched` as in `execute`. When the gateway is unreachable the code is `macus_unavailable` (-31000). The bridge keeps running and reads `endpoint.json` again for the next request. An expired, revoked or unknown token gives `token_invalid` (-31001) with the command that issues a new one: `macus mcp client add NAME` for a client's own file in `STATE/clients/`, and `macus server token issue` for any other file. The first gives look only, so the message also says that `--allow-changes` allows changes.
+- **It never uses a token file** that is not a regular file owned by the user with mode `0600`, so a token that other users could read is never sent. It keeps running then and answers each request with `token_invalid`, the reason and the repair command. Only wrong arguments end it. The first draft ended it for a bad file too, but an agent may remember a server that exits for days (Risks).
+- **The version check has its own limit.** `server/discover` gets `macus_unavailable` when the gateway has not answered within 2 seconds. Claude Code waits at most 3 seconds for it, as read from the program. Every other request may take as long as the gateway allows.
+
+**Which agents can connect.** The gateway speaks only MCP `2026-07-28`, which has no `initialize` handshake. The bridge does not translate the older one: it forwards `initialize`, and the gateway refuses it and names the version it supports. So an agent must try the new version first on a stdio server:
+
+| Agent | Over stdio | Expected |
+| --- | --- | --- |
+| Claude Code from 2.1.292 | Tries the new version first, unless `MCP_PROTOCOL_NEGOTIATION=legacy` is set | Connects |
+| Claude Code before 2.1.292 | Not stated in its changelog | May not connect |
+| Codex from 0.173.0 | Tries the new version first, because `mcp_connection_sharing` is on by default | Connects |
+| Codex before 0.173.0 | Sends `initialize`, because that feature is off by default | **Does not connect** with its default settings |
+
+This was read from Claude Code's changelog and Codex's source on 2026-12-26. Neither agent was run against Macus, which task 3.2 still asks for. An agent that starts while Macus is down falls back to `initialize` too, and has to reconnect once Macus runs. A later outage needs no reconnect.
 
 ### 8. Agent client tokens and their scopes
 
-- `macus mcp client add NAME [--expires-in DURATION]` issues a token through the same owner-local issuance as `macus server token issue`, with principal `agent:NAME` and a default expiry of 90 days. It writes the secret atomically to `STATE/clients/NAME.token` (`0600`, directory `0700`) and records the client (token ID, scopes, expiry, never the secret) as a governed agent client in the server store. The store has no such record yet, so task 3.2 adds its table, state graph and `/control` routes as `add-server-store` describes them. If the client already had a token, that token is revoked after the new file is in place.
-- It prints the command for that agent. Known names: `claude` prints `claude mcp add macus -- macus mcp --token-file …`; `codex` prints `codex mcp add macus -- macus mcp --token-file …`. Any other name prints the bridge command alone. `--json` prints the same fields.
-- `macus mcp client remove NAME` revokes the token, moves the client to `removed` and deletes the token file. `macus mcp client list` shows names, scopes and expiry.
+- `macus mcp client add NAME [--allow-changes] [--expires-in DURATION]` issues a token through the same owner-local issuance as `macus server token issue`, with principal `agent:NAME` and a default expiry of 90 days. It writes the secret atomically to `STATE/clients/NAME.token` (`0600`, directory `0700`) and records the client (token ID, scopes, expiry, never the secret) as a governed agent client in the server store. The store has no such record yet, so task 3.2 adds its table, state graph and `/control` routes as `add-server-store` describes them. If the client already had a token, that token is revoked after the new file is in place.
+- It prints the command for that agent. Known names: `claude` prints `claude mcp add --scope user macus -- macus mcp --token-file …`; `codex` prints `codex mcp add macus -- macus mcp --token-file …`. Any other name prints the bridge command alone. It also says which access the client now has. `--json` prints the same facts as fields that the app reads (`mcp-bridge` spec).
+- **For Claude Code the command has `--scope user`.** Without it, `claude mcp add` adds Macus only for the project folder the owner is in, so the agent would seem not connected in every other folder. Codex always adds a server for all projects.
+- **Replacing a token** takes two steps in the server, because `macus` writes the file in between: the server issues the new token with its record, and once the file is in place it revokes the client's other tokens. If the second step fails, `add` ends with an error, both tokens work and `list` shows both. The next `add` or `remove` of that client revokes them. No token of a client is ever valid without a record.
+- **Names** have 1 to 63 lowercase letters, digits, `_` or `-` and start with a letter or digit, because a name is also a file name and the Mac's file system ignores case. The principal `agent:NAME` is only for these tokens: `macus server token issue` refuses it.
+- `macus mcp client remove NAME` revokes the token, moves the client to `removed` and deletes the token file. `macus mcp client list` shows names, access, scopes and expiry.
 
 #### Owner decision: what a connected agent may do
 
-**Open. Tasks 3.2 and 4.4 wait for it.** Without exOS nobody approves an agent's steps one by one, so the token's scopes are the only limit. What today's scopes mean, checked in the source:
+**Decided on 2026-12-26: option C.** A connected agent may only look, and the owner may allow changes for one agent with a switch. The exact scopes are:
+
+| Access | Scopes |
+| --- | --- |
+| **Look only** (default) | `runtime.read`, `incus.read` |
+| **Changes allowed** | `runtime.read`, `incus.read`, `incus.write`, `incus.exec` |
+
+- **On the command line.** `macus mcp client add NAME` issues look only, and `--allow-changes` allows changes. The option states the access of the token being issued, not a lasting setting: without it the new token is always look only, also for a client that had changes allowed. The output says which access the client now has. So a renewal never keeps the wider access unnoticed.
+- **On Ready** the choice is a switch, off by default, with this text: "Allow changes. This agent can create, change and stop your containers and virtual machines and run commands in them. Macus does not ask you before each step." Changing the switch issues a new token to the same file, so the agent needs no new setup, and revokes the old token.
+- **Never issued here.** Onboarding and `macus mcp client` issue nothing beyond this table, on first issuance or rotation: no `runtime.write`, `runtime.delete`, `incus.delete` or `incus.native.*` scope. An owner who wants those uses `macus server token issue --scope`.
+
+What was considered is kept below. Without exOS nobody approves an agent's steps one by one, so the token's scopes are the only limit. What today's scopes mean, checked in the source:
 
 - `runtime.read` and `incus.read` let an agent see the Linux system, instances, images, networks and storage. They change nothing. Instance settings are included, so a secret that the owner stored in one is visible.
 - `incus.write` lets it create, start, stop, change and snapshot instances. A new instance needs an image that Macus already has, because no remote image source is approved by default. A fresh Macus has none, so the owner has to start the first instance. It has no delete operation, but it can still lose data: an instance changed to *ephemeral* is removed when it stops.
@@ -134,16 +164,12 @@ Finished steps collapse to their titles. **Try Again** runs the same command aga
 | B. Look and act, always | A plus `incus.write`, `incus.exec` | Useful at once | Every connected agent can run commands in, change and stop every instance, with no approval, and the owner may not have noticed that they agreed |
 | **C. Look only, and the owner may allow changes for one agent** | A by default. B's scopes after a separate, explained choice for that agent | Safe by default, useful by choice, and visible later in `macus mcp client list` | One more choice on Ready, and "allow changes" is still all instances or none |
 
-**Recommendation: C.** `macus mcp client add NAME` issues A, and `--allow-changes` issues B's scopes. On Ready the choice is a switch, off by default, with this text: "Allow changes. This agent can create, change and stop your containers and virtual machines and run commands in them. Macus does not ask you before each step." Changing the switch issues a new token to the same file, so the agent needs no new setup, and revokes the old token.
-
-**Whichever option is chosen**, onboarding and rotation never issue `runtime.write`, `runtime.delete`, `incus.delete` or any `incus.native.*` scope. An owner who wants those uses `macus server token issue --scope`.
-
 ### 9. Ready
 
 Tabs for Claude Code, Codex and Other MCP client.
 
-- **Agent tabs:** "Add Macus to …" with the command from decision 8 and Copy, the access choice from decision 8, and a first request to try, such as "List my Macus instances". Copy runs `macus mcp client add` first when that client has no token file, so a token exists only once the owner chose that agent. The secret never reaches the clipboard: the command names the file.
-- **Other MCP client:** the same bridge command for clients that can start a program. For clients that speak HTTP directly: the endpoint, **Issue Token…** (bundled `macus server token issue` with the scopes from decision 8, shown once in a sheet), and the certificate path with Reveal.
+- **Agent tabs:** "Add Macus to …" with the command from decision 8 and Copy, the switch from decision 8, and a first request to try, such as "List my Macus instances". Copy runs `macus mcp client add` first when that client has no token file, so a token exists only once the owner chose that agent. The secret never reaches the clipboard: the command names the file. When the owner opens Ready, the app reads the access of the current tokens with `macus mcp client list --json`, so the switch shows what is true.
+- **Other MCP client:** the same bridge command for clients that can start a program. For clients that speak HTTP directly: the endpoint, **Issue Token…** (bundled `macus server token issue` with the look-only scopes, or those that allow changes after the same switch, shown once in a sheet), and the certificate path with Reveal.
 - **Open Macus** ends the flow at Overview.
 
 ### 10. The app's authority
@@ -170,9 +196,11 @@ Set aside until exOS delegation and model providers exist. **No task in this cha
 
 ## Risks
 
-- **An agent that may make changes acts without asking.** Macus has no approval step before exOS. Mitigation: read-only by default if the owner takes the recommendation, a plain explanation at the choice, no delete, native or runtime-changing scope, 90-day expiry and revocation that takes effect within 5 seconds.
+- **An agent that may make changes acts without asking.** Macus has no approval step before exOS. Mitigation: look only by default and again at every renewal, a separate switch for each agent with a plain explanation, no delete, native or runtime-changing scope, 90-day expiry and revocation that takes effect within 5 seconds.
 - **A token file on disk.** Any process of the owner can read `STATE/clients/*.token`, as with any agent's own credential file. Mitigation: owner-only files, limited scopes, expiry and revocation.
 - **A detached child.** If setup hangs, nothing the app does stops it. Mitigation: `start`'s own time limit and interruption rules apply unchanged; the app offers Copy Diagnostics and names `macus runtime status`.
+- **An agent with an older MCP version cannot connect.** Codex before 0.173.0 is one, with its default settings. Mitigation: `docs/mcp.md` names the oldest versions that should connect, and the gateway's refusal names the version it supports.
+- **Claude Code may remember a bad start for 7 days.** Its changelog says that a local server that does not answer the version check (2.1.292), or that exits early for any reason (2.1.318), is connected the older way for 7 days, which Macus does not support. So the bridge always starts and always answers the check quickly, with an error if it must (decision 7). That Claude Code does not remember such an error is expected from the program's text, not tested, and no way to clear its memory is confirmed. Mitigation: the run in task 3.2 covers these starts.
 - **Agent CLIs change.** `claude mcp add` and `codex mcp add` syntax may change. Mitigation: task 3.2 checks the printed commands against pinned versions, and the bridge command alone always works.
 - **Estimates.** Typical durations vary by Mac and network. Mitigation: measured download speed, an "about" label, and weights tuned from acceptance records.
 
@@ -182,7 +210,6 @@ None. New flags and commands are additive; `start` without the new options behav
 
 ## Open Questions
 
-- **For the owner:** the scopes of an agent's token (decision 8).
 - Whether a fresh Macus should approve one image source, so that an agent that may make changes can also create the first instance. Today it cannot, and the first version leaves it that way.
 - Whether the app should post a macOS notification when setup finishes while its window is closed.
 - Whether `macus mcp client add` should know other agents' commands (for example editors with MCP settings) or leave them to the bridge command.
