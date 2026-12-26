@@ -314,6 +314,50 @@ defmodule Macus.ExOS.ClientTest do
       assert mailbox() == []
     end
 
+    test "that fails after exOS refused the request reports the refusal", ctx do
+      router(ctx)
+      agent = %{principal: "agent", scopes: ["catalog.read"]}
+
+      # The refusal arrives while the reader still waits for the client.
+      late = fn result ->
+        fn ->
+          {:more, "x",
+           fn ->
+             Process.sleep(200)
+             result
+           end}
+        end
+      end
+
+      for result <- [{:error, :closed}, {:done, ""}, {:more, "", fn -> flunk("read again") end}] do
+        body = {:stream, @inline_limit + 1, late.(result)}
+        request = %{api: :docker, method: "POST", path: "/build", body: body}
+        assert refused(ctx.client, request, agent) == {403, "scope_missing", "docker.engine"}
+      end
+
+      assert mailbox() == []
+    end
+
+    test "that delivers nothing ends at the deadline", ctx do
+      router(ctx, admit: false, handler: fn _ -> {:raw, fn _ -> Process.sleep(:infinity) end} end)
+
+      idle = fn idle ->
+        Process.sleep(5)
+        {:more, "", fn -> idle.(idle) end}
+      end
+
+      for {length, outcome} <- [{nil, :unknown}, {10, :not_sent}] do
+        body = {:stream, length, fn -> idle.(idle) end}
+        request = %{api: :docker, method: "POST", path: "/build", body: body}
+
+        task =
+          Task.async(fn -> Client.request(ctx.client, @owner, request, timeout_ms: 200) end)
+
+        assert {:ok, {:error, %Error{code: :timeout, outcome: ^outcome}}} =
+                 Task.yield(task, 3_000) || Task.shutdown(task, :brutal_kill)
+      end
+    end
+
     test "whose reader raises closes the connection", ctx do
       parent = self()
 

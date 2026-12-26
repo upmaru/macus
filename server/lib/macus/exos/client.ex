@@ -386,13 +386,22 @@ defmodule Macus.ExOS.Client do
     end
   end
 
-  defp upload(exchange, {:stream, length, reader}, stream, deadline) do
+  # Reading may wait for the client, so an answer is looked for first.
+  defp upload(exchange, {:stream, _, _} = body, stream, deadline) do
+    with {:ok, exchange} <- poll(exchange) do
+      if answered?(exchange),
+        do: {:ok, exchange},
+        else: upload_next(exchange, body, stream, deadline)
+    end
+  end
+
+  defp upload_next(exchange, {:stream, length, reader}, stream, deadline) do
     {result, bytes, reader} = take(reader)
     sent = Signer.sent(stream) + byte_size(bytes)
 
     if result == :error or (is_integer(length) and sent > length) or
          (is_integer(length) and result == :done and sent < length) do
-      failure(:body_incomplete, :unknown, exchange)
+      last_words(exchange, :body_incomplete)
     else
       with {:ok, exchange} <- send_part(exchange, bytes, deadline) do
         stream = Signer.update(stream, bytes)
@@ -419,7 +428,7 @@ defmodule Macus.ExOS.Client do
     with {:ok, exchange} <- poll(exchange) do
       cond do
         answered?(exchange) -> {:ok, exchange}
-        part == "" -> {:ok, exchange}
+        part == "" -> in_time(exchange, deadline)
         true -> write(exchange, part, deadline)
       end
     end
@@ -438,8 +447,16 @@ defmodule Macus.ExOS.Client do
     end
   end
 
-  # The router may answer and close while a part is being written. Its answer
-  # is then already in the mailbox and says more than the failed write.
+  # A reader that keeps returning nothing must not outlast the deadline.
+  defp in_time(exchange, deadline) do
+    case remaining(deadline, :unknown) do
+      {:ok, _} -> {:ok, exchange}
+      {:error, error} -> {:error, error, exchange}
+    end
+  end
+
+  # The router may answer and close while a part is being read or written. Its
+  # answer is then already in the mailbox and says more than the failure.
   defp last_words(exchange, code) do
     case poll(exchange) do
       {:ok, %{headers: headers} = exchange} when headers != nil -> {:ok, exchange}
