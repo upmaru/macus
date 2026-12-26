@@ -59,6 +59,11 @@ public enum MacusCLI {
         try await Daemon.run(arguments: arguments, environment: environment, streams: streams)
         return 0
       }
+      if let status = await MCPBridgeCommand.run(
+        arguments: arguments, environment: environment, streams: streams)
+      {
+        return status
+      }
       let invocation = try parse(arguments)
       let directory: URL
       if case .capabilities = invocation.command {
@@ -170,6 +175,10 @@ public enum MacusCLI {
       docker compose enroll [PREFIX]
         Print the new native project name for docker compose -p NAME.
       start --docker accepts the Docker CLI and context flags after registering the Incus client.
+
+    Agents:
+      mcp --token-file ABSOLUTE_PATH
+        Serve MCP over stdio for an agent, using this state's gateway and the token in the file.
 
     Server administration (owner-local; never starts services or touches VM disks):
       server config show              Show the gateway listener configuration.

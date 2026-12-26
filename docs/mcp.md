@@ -13,6 +13,28 @@ This agent can look at everything and change nothing. The token is in the new fi
 
 ## Connecting
 
+There are two ways to connect. Use the bridge if your agent starts MCP servers as commands. Use the address if your agent connects to a URL.
+
+### With the bridge
+
+Give your agent this command, with the full path of the token file:
+
+```bash
+macus mcp --token-file "$HOME/agent.token"
+```
+
+The agent starts the command itself and talks to it over stdio. You don't copy the token, and there is no certificate to trust: the bridge accepts only the certificate that your Macus server published. If you use another state directory, add `--state-dir` and its full path.
+
+- Only you may be able to read the token file. `macus server token issue` makes it that way (mode `0600`). The bridge refuses any other file, and links.
+- To replace the token, remove the file and issue a new token with the same `--output`. The next request uses it. You don't have to restart the agent.
+- If you restart Macus, the bridge finds it again by itself.
+
+Your agent must use MCP version `2026-07-28` over stdio. If it uses only an earlier version, it reports an "unsupported protocol version" and doesn't connect. Start Macus before the agent, because an agent chooses the version when it connects.
+
+[How the bridge works](#the-bridge) has the details.
+
+### With the address
+
 Give your MCP client three things:
 
 | Setting | Value |
@@ -170,12 +192,34 @@ This is separate from the Linux system: an agent can search while Linux is stopp
 
 See [Bearer tokens](server.md#bearer-tokens) for more about tokens.
 
+## The bridge
+
+`macus mcp` reads one JSON-RPC message per line from stdin and writes one per line to stdout. Each message becomes one `POST /mcp`, unchanged. The headers that Streamable HTTP needs come from the message. The bridge adds no tools, and the scopes and limits on this page apply to it too.
+
+- **Replies.** A JSON reply is one line. An event stream is one line for each message, written as it arrives. A notification writes nothing. The gateway's early refusals have no `id`, so the bridge adds the request's.
+- **Parallel requests.** Up to 8 requests run at once. Up to 64 more wait in the bridge, and it refuses the next one with `too_many_requests`.
+- **Cancelling.** `notifications/cancelled` closes the connection of that request, which is how MCP cancels over HTTP. The gateway then stops the work. The notification itself isn't sent.
+- **Ending.** When the agent closes stdin or ends the process, the running requests are closed.
+- **Privacy.** Stdout holds only MCP messages. Stderr holds only connection problems, never a message or a token. The bridge writes no files.
+
+The bridge never sends a message twice. When it answers a request itself, it uses a JSON-RPC error with these fields in `data`:
+
+| `code` | Meaning |
+| --- | --- |
+| `macus_unavailable` | The bridge can't reach the server, the certificate is wrong, or the connection ended without an answer. Later requests try again |
+| `token_invalid` | The token is expired, revoked or unknown, or its file can't be used. `command` shows how to issue a new one |
+| `too_many_requests` | 8 requests are running and 64 are waiting. Try again when one is done |
+| `message_too_large` | The message is larger than 1 MiB |
+| `parse_error`, `invalid_message` | The line isn't JSON, or isn't one JSON object |
+
+`dispatched` means the same as [in `execute`](#errors-and-dispatched): `false` if nothing ran, `true` if the request may have run.
+
 ## Not provided
 
 Macus leaves these out on purpose:
 
 - A separate MCP tool for each operation. The list of operations can grow without changing the tools.
 - MCP tasks, notifications, subscriptions, resources, resource templates, prompts and completions. These methods answer "method not found".
-- A stdio transport, or a second MCP address.
+- A second MCP address. [The bridge](#the-bridge) is a stdio client of the same one.
 - Interactive commands, terminals, consoles and streamed input. Use the `incus` command for those.
 - A shell on your Mac, or requests to any address the agent chooses. An agent can't pick another backend, socket, owner or cluster.
