@@ -2,6 +2,7 @@ defmodule Macus.ExOS.SignerTest do
   use ExUnit.Case, async: true
 
   alias Macus.ExOS.Signer
+  alias Macus.TestSupport.ExOSVerifier
   alias Teals.MLDSA65
 
   # Exact copy from upmaru/exos@1d98bd0 test/fixtures. Public test key only.
@@ -97,6 +98,116 @@ defmodule Macus.ExOS.SignerTest do
 
     assert {:error, :invalid_body} =
              Signer.sign(ctx.key, ctx.claims, [], :binary.copy("a", 4_194_305))
+  end
+
+  test "the fixture verifier agrees with the shared vectors", ctx do
+    seed = ctx.v["seed"]
+    claims = Jason.decode!(ctx.v["canonical_payload"])
+    request = request(ctx, ctx.v["assertion"])
+    body = decode(ctx.v["body"])
+    chunked = [{"transfer-encoding", "chunked"}]
+    trailers = ctx.v["trailers"]
+
+    assert {:ok, ^claims} = ExOSVerifier.admit(seed, request, claims["issued_at"])
+    assert :ok = ExOSVerifier.body(seed, claims, chunked, body, trailers)
+
+    invalid = request(ctx, ctx.v["invalid_assertion"])
+    assert {:error, "signature_invalid"} = ExOSVerifier.admit(seed, invalid, claims["issued_at"])
+    other = %{claims | "id" => ctx.v["invalid_trailer_assertion_id"]}
+
+    for {claims, framing, bytes, trailers} <- [
+          {other, chunked, body, trailers},
+          {claims, chunked, body <> "x", trailers},
+          {claims, chunked, body, Map.delete(trailers, "exos-body-signature")},
+          {claims, [{"content-length", "13"}], body, trailers}
+        ] do
+      assert {:error, "body_integrity"} =
+               ExOSVerifier.body(seed, claims, framing, bytes, trailers)
+    end
+  end
+
+  test "the fixture verifier admits what Macus signs and refuses every change", ctx do
+    seed = ctx.v["seed"]
+    now = ctx.claims["issued_at"]
+    {:ok, header, stream} = Signer.sign(ctx.key, ctx.claims, ctx.headers, :streamed)
+    request = request(ctx, header)
+    assert {:ok, claims} = ExOSVerifier.admit(seed, request, now)
+
+    {:ok, trailers} = stream |> Signer.update("ab") |> Signer.update("c") |> Signer.finish()
+    chunked = [{"transfer-encoding", "chunked"}]
+    assert :ok = ExOSVerifier.body(seed, claims, chunked, "abc", trailers)
+
+    for {field, changed} <- [
+          {"method", %{request | method: "DELETE"}},
+          {"host", %{request | host: "docker.macus.internal"}},
+          {"path", %{request | path: request.path <> "?all=1"}},
+          {"headers", %{request | headers: [{"range", "bytes=0-1"} | request.headers]}}
+        ] do
+      assert {:error, {"request_mismatch", ^field}} = ExOSVerifier.admit(seed, changed, now)
+    end
+
+    deadline = ctx.claims["deadline"]
+    assert {:error, "assertion_expired"} = ExOSVerifier.admit(seed, request, deadline + 30_001)
+
+    assert {:error, "assertion_not_yet_valid"} =
+             ExOSVerifier.admit(seed, request, now - 30_001)
+
+    {:ok, other, _} = MLDSA65.generate_key()
+    {:ok, forged, _} = Signer.sign(other, ctx.claims, ctx.headers, :streamed)
+
+    assert {:error, "signature_invalid"} =
+             ExOSVerifier.admit(seed, request(ctx, forged), now)
+  end
+
+  test "an inline assertion covers the body's length, bytes and framing", ctx do
+    seed = ctx.v["seed"]
+    now = ctx.claims["issued_at"]
+    sized = &[{"content-length", Integer.to_string(&1)}]
+
+    {:ok, header, nil} = Signer.sign(ctx.key, ctx.claims, ctx.headers, "abc")
+    assert {:ok, claims} = ExOSVerifier.admit(seed, request(ctx, header), now)
+    assert :ok = ExOSVerifier.body(seed, claims, sized.(3), "abc", %{})
+
+    for {framing, bytes, trailers} <- [
+          {sized.(3), "abd", %{}},
+          {sized.(2), "ab", %{}},
+          {sized.(4), "abcd", %{}},
+          {sized.(4), "abc", %{}},
+          {[], "abc", %{}},
+          {[{"transfer-encoding", "chunked"}], "abc", %{}},
+          {sized.(3), "abc", ctx.v["trailers"]}
+        ] do
+      assert {:error, "body_integrity"} =
+               ExOSVerifier.body(seed, claims, framing, bytes, trailers)
+    end
+
+    {:ok, header, nil} = Signer.sign(ctx.key, ctx.claims, ctx.headers, "")
+    assert {:ok, empty} = ExOSVerifier.admit(seed, request(ctx, header), now)
+    assert :ok = ExOSVerifier.body(seed, empty, [], "", %{})
+    assert {:error, "body_integrity"} = ExOSVerifier.body(seed, empty, sized.(1), "a", %{})
+  end
+
+  test "the payload stays canonical for quotes, backslashes and characters beyond ASCII", ctx do
+    path = "/1.0/files?path=\"a\\b\"/é\u2028\x7f🙂"
+    claims = %{ctx.claims | "path" => path}
+    {:ok, header, nil} = Signer.sign(ctx.key, claims, [], "")
+    assert {:ok, %{"path" => ^path}} = ExOSVerifier.authenticate(ctx.v["seed"], header)
+  end
+
+  test "refuses to sign while a client's exos header remains", ctx do
+    for name <- ["exos-assertion", "Exos-Principal"] do
+      assert {:error, :reserved_header} =
+               Signer.sign(ctx.key, ctx.claims, [{name, "forged"} | ctx.headers], "")
+    end
+  end
+
+  defp request(ctx, header) do
+    %{
+      method: ctx.claims["method"],
+      host: ctx.claims["host"],
+      path: ctx.claims["path"],
+      headers: [{"exos-assertion", header} | ctx.headers]
+    }
   end
 
   defp decode(encoded), do: Base.url_decode64!(encoded, padding: false)
