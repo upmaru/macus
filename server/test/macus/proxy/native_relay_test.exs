@@ -1549,15 +1549,22 @@ defmodule Macus.Proxy.NativeRelayTest do
     end
   end
 
-  defp until_closed(ws, timeout) do
-    case Mint.WebSocket.recv(ws.conn, 0, timeout) do
+  # Reads until the connection closes, for at most `ms` in all: the gateway's
+  # pings don't extend it.
+  defp until_closed(ws, ms),
+    do: read_until_closed(ws, System.monotonic_time(:millisecond) + ms)
+
+  defp read_until_closed(ws, deadline) do
+    remaining = max(deadline - System.monotonic_time(:millisecond), 0)
+
+    case Mint.WebSocket.recv(ws.conn, 0, remaining) do
       {:ok, conn, responses} ->
         data = for {:data, _, data} <- responses, into: "", do: data
         ws = decode(%{ws | conn: conn}, data)
 
         if Enum.any?(ws.frames, &match?({:close, _, _}, &1)),
           do: {ws, :closed},
-          else: until_closed(ws, timeout)
+          else: read_until_closed(ws, deadline)
 
       {:error, conn, reason, _} when reason in [:timeout, @timeout] ->
         {%{ws | conn: conn}, :open}
