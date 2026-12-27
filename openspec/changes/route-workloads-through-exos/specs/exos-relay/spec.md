@@ -74,7 +74,7 @@ Once the switchover is complete, Macus SHALL have no path to Incus or a Docker e
 ### Requirement: Signed request assertions
 
 Macus SHALL authenticate callers before forwarding over `exos.sock`, except for the narrowly scoped server peers below and the preview tunnel in `gateway-names`. In both cases Macus authenticates itself to exOS and grants no general client authority.
-- Macus SHALL sign each request and channel join under [`gateway-assertions`](https://github.com/upmaru/exos/blob/1d98bd03672414f60565202e32fd5b4c78c03cba/openspec/changes/define-gateway-assertions/specs/gateway-assertions/spec.md). Its admission deadline SHALL stay within the caller's remaining budget.
+- Macus SHALL sign each request and channel join under [`gateway-assertions`](https://github.com/upmaru/exos/blob/1d98bd03672414f60565202e32fd5b4c78c03cba/openspec/changes/define-gateway-assertions/specs/gateway-assertions/spec.md). Its admission deadline SHALL stay within the caller's remaining budget. For an execution that can wait for the owner, that budget is the time to decide, as "Agreement to changes through exOS" defines.
 - Macus SHALL remove all client-supplied `exos-*` headers and trailers before signing.
 - The host Macus signs and sends SHALL be the canonical name of the API the request belongs to, whichever entry point the client used: `incus.<domain>` for native Incus and `docker.<domain>` for Docker, whether the request came on a control name, the gateway port or the Mac Unix socket. Macus SHALL replace the client's `Host` with that name before relaying, so the signed host and the exOS router's choice always agree.
 - The gateway public key SHALL be written into the appliance seed, and the private key SHALL stay owner-private on the Mac.
@@ -172,7 +172,7 @@ MCP `search` SHALL return Macus host operations from Macus's own index, together
 - `execute` of an exOS operation SHALL be sent to `POST /executions` with the caller's assertion, and SHALL report exOS's state truthfully, including denial, pending approval with its execution ID, and failure.
 - `execute` of a Macus host operation SHALL run locally.
 - Macus SHALL NOT index, describe or execute Incus or Docker operations itself.
-- Macus MUST NOT retry an execution whose request reached exOS.
+- Macus MUST NOT retry an execution whose request reached exOS. When the caller repeats a call with the same idempotency key, Macus SHALL send the same dispatch to recover the existing execution, and a changed call under that key SHALL be refused.
 
 #### Scenario: Search across both sources
 
@@ -194,10 +194,143 @@ MCP `search` SHALL return Macus host operations from Macus's own index, together
 - **WHEN** exOS answers an execution with `needs_approval`
 - **THEN** the tool result reports the pending state and execution ID and does not claim success
 
+#### Scenario: Answer to a create lost
+
+- **WHEN** the answer to a create is lost, the server restarts and the agent repeats the call with the same idempotency key
+- **THEN** the agent gets the original execution and its current state, and Incus receives at most one create
+
 #### Scenario: Host operation while exOS is down
 
 - **WHEN** exOS is unavailable and an agent runs `macus_network_status`
 - **THEN** the host operation runs locally, and search still returns host operations with exOS results reported unavailable
+
+### Requirement: Scopes signed for agents
+
+On the exOS route Macus SHALL sign, for a caller with a bearer credential on `/mcp`, only the scopes in this table. It SHALL NOT copy the credential's own scopes into an assertion.
+
+| exOS route | Look only | Changes allowed |
+| --- | --- | --- |
+| `GET /catalog`, `POST /catalog/search` | `incus.read` | `incus.read`, `incus.write` |
+| `POST /executions` | `executions.read`, `executions.submit`, `incus.read` | `executions.mutate`, `executions.read`, `executions.submit`, `incus.read`, `incus.write` |
+| `GET /executions/{id}`, its events, and joins of `executions:{id}` and `activity:{target}` | `executions.read` | `executions.read` |
+| Any other route or topic | Nothing is sent | Nothing is sent |
+
+- A credential without `incus.read` SHALL get no exOS request at all. Its Macus host operations SHALL depend on its `runtime.*` scopes as before.
+- Changes allowed SHALL apply only under "Agreement to changes through exOS". Every other credential with `incus.read` SHALL be look only, whatever else it holds.
+- The principal SHALL be the credential's own, `agent:NAME` for an agent client, and SHALL stay the same when its token is replaced.
+- The target SHALL be the one this Macus runs. Macus SHALL refuse an input whose `target_id` names another target, without sending a request.
+- The owner SHALL be signed as `macus:owner`, only for requests from the control socket or another entry point that authenticates the owner. No bearer credential SHALL be issued with that principal. `approvals.decide`, `policy.read` and `policy.write` SHALL be signed only for the owner.
+- An operation that exOS does not offer to the caller SHALL be answered as not found, without a submission and without another path. In stage 1 this covers command execution, stop, update, snapshot and delete.
+
+#### Scenario: Look-only agent reads
+
+- **WHEN** a look-only agent executes a read that exOS offers it
+- **THEN** Macus signs exactly `executions.read`, `executions.submit` and `incus.read` for `agent:NAME`, and exOS admits the read
+
+#### Scenario: Look-only agent names a write
+
+- **WHEN** a look-only agent executes `incus_instance_create`, which it never saw in `search`
+- **THEN** the answer is `not_found` and Incus receives nothing
+- **AND** exOS refuses the same submission if it arrives with the look-only scopes
+
+#### Scenario: Command execution in stage 1
+
+- **WHEN** an agent whose token holds `incus.exec` executes `incus_instance_exec` or stops an instance with `incus_instance_state_update`
+- **THEN** the answer is `not_found`, and neither exOS, the old executors, native Incus nor Docker runs anything
+
+#### Scenario: Another target
+
+- **WHEN** an agent executes an exOS operation with a `target_id` that is not this Macus's target
+- **THEN** Macus refuses it and opens no `exos.sock` stream
+
+#### Scenario: Token named like the owner
+
+- **WHEN** a token was issued with principal `owner` and its holder calls `/mcp`
+- **THEN** exOS sees the principal `owner`, which the baseline does not designate, and never `macus:owner`
+
+### Requirement: Agreement to changes through exOS
+
+The server SHALL count route changes, a switch to exOS or a rollback, and SHALL store with each bearer token the count at which it was issued. A token without a stored count SHALL count as issued before the first switch.
+
+- On the exOS route, changes SHALL be allowed only for a token of an active agent client that holds `incus.write` and has the current count. An older token SHALL be look only.
+- A route change SHALL NOT add a scope, an operation or a project to any token.
+- The owner agrees by issuing a new token with changes allowed after the switch, with `macus mcp client add NAME --allow-changes` or the app. Macus SHALL then write owner grants that name that agent, the operations it may ask for and the agent projects. It SHALL NOT report that changes are allowed before exOS has activated them.
+- An operation that exOS offers later SHALL need a new agreement, also when it uses a scope the agent already has.
+- Tokens issued by `macus mcp client` on the exOS route SHALL NOT carry `incus.exec`.
+- The owner SHALL name the agent projects before the switch. Every agent grant SHALL cover only those projects.
+- Every change SHALL need the owner's approval of its exact plan. The signed deadline of a submission SHALL leave the owner up to five minutes and SHALL NOT be cut to the wait of the MCP call.
+
+#### Scenario: Agent with changes allowed before the switch
+
+- **WHEN** `claude` was connected with changes allowed, the route switches, and the agent asks for a create
+- **THEN** the answer is `not_found`, reads still work, and `macus mcp client list` says that changes need the owner's agreement again
+
+#### Scenario: Owner agrees again
+
+- **WHEN** the owner then runs `macus mcp client add claude --allow-changes`
+- **THEN** exOS activates grants for `agent:claude`, the same token file holds a new token without `incus.exec`, and the agent can ask for a create without a new setup
+- **AND** another agent's access is unchanged
+
+#### Scenario: exOS refuses the grants
+
+- **WHEN** exOS refuses the owner grants or does not answer while the owner agrees
+- **THEN** the command fails and says what is known, and the agent stays look only
+
+#### Scenario: Owner denies a create
+
+- **WHEN** an agent with changes allowed asks for a create and the owner denies it or lets the time pass
+- **THEN** the agent's status reports that it was not submitted, and Incus receives no create
+
+### Requirement: Agent access ends with its token
+
+Macus SHALL sign nothing for a token that is revoked, expired or replaced, and SHALL end its running requests and joins within its documented bound.
+
+- When an agent client is removed, loses changes or has no valid token left, Macus SHALL withdraw its grants from the owner grants and SHALL refuse to relay an approval for its waiting requests.
+- If the withdrawal cannot be confirmed, Macus SHALL keep it as outstanding and show it. Until it is confirmed, Macus SHALL sign nothing for that principal and relay no approval for it.
+- After an unknown outcome of a policy change, Macus SHALL compare `GET /policy` with what it sent before it sends another document.
+- A replacement with the same access SHALL keep waiting requests and the agent's own history.
+- An execution that exOS admitted before the end of access MAY finish. Macus SHALL report it to the owner and SHALL NOT present the access as still valid.
+
+#### Scenario: Token replaced while a create waits
+
+- **WHEN** a create waits for approval and the owner replaces the token with changes allowed again
+- **THEN** the old token is refused, the new one reads the same execution, and one approval leads to one create
+
+#### Scenario: Changes withdrawn while a create waits
+
+- **WHEN** a create waits for approval and the owner adds the client again without `--allow-changes`
+- **THEN** Macus relays no approval for it, exOS holds no create grant for that agent, and Incus receives no create
+
+#### Scenario: Agent removed while exOS is down
+
+- **WHEN** exOS does not answer and the owner removes an agent client
+- **THEN** its token is refused at once and the owner sees that the withdrawal is outstanding
+- **AND** when exOS is back, Macus withdraws the grants before it signs or relays anything for that name
+
+### Requirement: Effective agent access shown
+
+`macus mcp client add` and `list`, and Ready through their JSON output, SHALL show the access an agent has on the current route, not only the scopes of its token.
+
+- Before the switch, the text output SHALL stay as `mcp-bridge` defines it. The JSON output SHALL keep every field and its meaning, and SHALL only gain the two fields below.
+- After the switch it SHALL say which projects the agent can see, which changes it can ask for, that the owner approves each one and for how long, and which of today's operations are unavailable. It SHALL NOT say that Macus does not ask, or that the agent can look at everything.
+- It SHALL say when changes need the owner's agreement again, when a withdrawal is outstanding, when exOS does not answer, and when a rollback ended the access. For the first and the last it SHALL give the command to run.
+- In the JSON output, `allow_changes` SHALL be `true` only when changes are possible on the current route. `client` SHALL also have `workload_route` (`direct`, `exos` or `none`) and `agreement_needed` (a boolean).
+- The switch SHALL be refused while `macus` or the pinned app would still show the earlier texts.
+
+#### Scenario: Before the switch
+
+- **WHEN** the owner lists agents while agents still use the direct path
+- **THEN** the texts are today's, `workload_route` is `direct` and `agreement_needed` is `false`
+
+#### Scenario: Changes allowed after the switch
+
+- **WHEN** the owner allows changes for an agent on the exOS route
+- **THEN** the output says that it can ask to create instances in the named projects, that each one needs approval within five minutes, and that it cannot change, stop or delete instances or run commands in them
+
+#### Scenario: Earlier app
+
+- **WHEN** the pinned app has only the earlier texts and the owner starts the switch
+- **THEN** Macus refuses it, names the reason and keeps the direct path
 
 ### Requirement: Live data from exOS Channels
 
@@ -269,13 +402,19 @@ Each stage:
 - SHALL pass fixture tests.
 - SHALL pass explicit opt-in hardware acceptance on isolated state before the old path for that surface is removed.
 
-A failed stage SHALL preserve Incus data and the previous configuration. Rollback SHALL NOT grant agents direct access. Fixture results SHALL NOT count as hardware acceptance.
+A failed stage SHALL preserve Incus data and the previous configuration. Rollback SHALL NOT grant agents direct access. A switch or rollback SHALL cover all agents at once and SHALL let running agent requests end, or end them, before the other path accepts any. After a rollback of stage 1 a token issued before it SHALL reach no workload operation on either path until the owner connects that agent again. Fixture results SHALL NOT count as hardware acceptance. A result of the first run on the direct path SHALL NOT count for stage 1, nor the reverse.
 
 #### Scenario: Stage 1 create and recovery
 
 - **WHEN** the agent receives a pending execution ID, the owner approves its exact create plan with `start: true` and the gateway loses the outcome after submission
 - **THEN** the gateway recovers status by target and execution ID, with one native create, a running container in `/live` and a workload DNS answer
 - **AND** agent exec, stop and delete attempts against the create-only provider and direct writes through legacy paths are refused before any native mutation
+
+#### Scenario: Stage 1 rolled back
+
+- **WHEN** the owner rolls stage 1 back while one agent is look only and another waits for an approval
+- **THEN** both get no instance operation, their host operations still work, and the waiting create is never sent to the old executors
+- **AND** an agent that the owner connects again gets the access and the texts of the direct path
 
 #### Scenario: Stage 1 outage and owner cleanup
 
