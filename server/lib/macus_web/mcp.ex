@@ -5,7 +5,8 @@ defmodule MacusWeb.MCP do
   The router forwards `/mcp` here; any longer path is not found, so the
   server has one MCP endpoint. The transport reads and bounds its own body
   (1 MiB), authenticates every request with `Macus.MCP.Authorization` and
-  serves `Macus.MCP.Server`. No task store, runner or notification adapter
+  serves `Macus.MCP.Server`, or `Macus.MCP.ExOSServer` after a switch to exOS
+  (`Macus.MCP.Route`). No task store, runner or notification adapter
   is configured, so no task or subscription capability is advertised.
 
   An authenticated request is registered with `Macus.Auth.Streams` for its
@@ -17,8 +18,8 @@ defmodule MacusWeb.MCP do
   connection's idle limit once a call runs, so neither ends a command that is
   still allowed to run.
 
-  The transport runtime is built and validated once, on first use, rather
-  than at router compile time.
+  The transport runtime of a server is built and validated once, on first use,
+  rather than at router compile time.
   """
 
   @behaviour Plug
@@ -32,7 +33,6 @@ defmodule MacusWeb.MCP do
   @transport_ms CallLimit.longest() + 5_000
 
   @options [
-    server: Macus.MCP.Server,
     authorization: Macus.MCP.Authorization,
     cache: Macus.MCP.Cache,
     telemetry_prefix: [:macus, :mcp],
@@ -44,7 +44,7 @@ defmodule MacusWeb.MCP do
 
   @impl true
   def call(%Plug.Conn{path_info: []} = conn, _opts) do
-    Transport.call(conn, runtime())
+    Transport.call(conn, runtime(server(Macus.MCP.Route.current())))
   after
     # The request is over: its credential no longer has a stream here.
     Macus.Auth.Streams.unregister()
@@ -57,12 +57,16 @@ defmodule MacusWeb.MCP do
     |> halt()
   end
 
-  @doc "The validated transport runtime."
-  def runtime do
-    case :persistent_term.get({__MODULE__, :runtime}, nil) do
+  # On an unknown route the tools refuse to run anything.
+  defp server(:exos), do: Macus.MCP.ExOSServer
+  defp server(_route), do: Macus.MCP.Server
+
+  @doc "The validated transport runtime of a server."
+  def runtime(server \\ Macus.MCP.Server) do
+    case :persistent_term.get({__MODULE__, server}, nil) do
       nil ->
-        runtime = Transport.init(@options)
-        :persistent_term.put({__MODULE__, :runtime}, runtime)
+        runtime = Transport.init([server: server] ++ @options)
+        :persistent_term.put({__MODULE__, server}, runtime)
         runtime
 
       runtime ->

@@ -4,14 +4,19 @@ defmodule Macus.MCP.Tools.Search do
   allow, ranked across every cassette, through `TamaDEX.MCP.handle_search/3`
   (see `Macus.MCP.search/2`). Results only describe operations; running one
   still goes through `execute` and all its checks.
+
+  It serves the direct route only (`Macus.MCP.Route`). If the route changed
+  since the request arrived, nothing is searched.
   """
 
   use Macus.MCP.DexTool, tool: :search_tool
 
   @impl TamaMCP.Tool
   def call(arguments, context) do
-    arguments
-    |> Macus.MCP.search(context)
+    case Macus.MCP.Route.current() do
+      :direct -> Macus.MCP.search(arguments, context)
+      _ -> Macus.MCP.unavailable()
+    end
     |> Macus.MCP.DexTool.respond()
   end
 end

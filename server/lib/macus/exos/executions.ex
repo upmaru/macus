@@ -1,0 +1,239 @@
+defmodule Macus.ExOS.Executions do
+  @moduledoc """
+  The catalog and execution routes of exOS for one agent call.
+
+  Every function signs for the holder of the session's token
+  (`Macus.ExOS.Agent`) and ends at the deadline it is given, a value of
+  `System.monotonic_time(:millisecond)`.
+
+  ## Submitting
+
+  `submit/5` sends one `POST /executions` with a new dispatch ID, once.
+  Nothing here sends it again, whatever happens to the answer. exOS returns a
+  result only in that answer and does not keep it. `await/3` asks
+  `GET /executions/{id}` until the execution has ended or the deadline is
+  reached, so it can learn how an execution ended and never what it returned.
+  Asking for the status starts nothing, so a failed question is asked again
+  within the deadline.
+
+  ## Failures
+
+  A failure says what is known about the request:
+
+    * `:not_sent`: exOS did not get it;
+    * `:refused`: exOS answered that it does not take it (status 4xx);
+    * `:unknown`: exOS may have acted on it. This includes every 5xx answer
+      without an execution, because it does not say when exOS stopped. It also
+      includes `execution_forbidden` and `execution_not_found` as the answer to
+      a submission. exOS checks the caller's access again before it releases a
+      result, so they can follow an execution that ran.
+  """
+
+  alias Macus.ExOS.{Agent, Client, Error}
+  alias Macus.ExOS.Client.Response
+
+  @open ["recorded", "running"]
+  @first_pause_ms 100
+  @longest_pause_ms 2_000
+  @after_running ["execution_forbidden", "execution_not_found"]
+  @id ~r/\A[A-Za-z0-9_-]{1,128}\z/
+  @code ~r/\A[a-z][a-z0-9_]{0,63}\z/
+
+  @typedoc "Who asks, and the target the agent named, if any."
+  @type session :: %{
+          required(:client) => Client.t(),
+          required(:state) => Macus.Configuration.t(),
+          required(:token_id) => String.t(),
+          optional(:target_id) => term()
+        }
+
+  @typedoc """
+  `error` is exOS's error object without its code, as far as it sent one.
+  """
+  @type failure :: %{
+          code: String.t(),
+          outcome: :not_sent | :refused | :unknown,
+          status: pos_integer() | nil,
+          error: map()
+        }
+
+  @typedoc "exOS's receipt: its `result` and `error` are nil when it has none."
+  @type receipt :: %{
+          id: String.t(),
+          stage: String.t(),
+          result: map() | nil,
+          error: map() | nil
+        }
+
+  @doc "The contract version of each operation that the caller may see."
+  @spec versions(session(), integer()) ::
+          {:ok, %{String.t() => String.t()}} | {:error, failure()}
+  def versions(session, deadline) do
+    with {:ok, body} <- get(session, "/catalog", deadline) do
+      with %{"execution_api_versions" => apis, "operations" => operations} <- body,
+           true <- is_list(apis) and "1" in apis and is_list(operations),
+           versions =
+             for(%{"operation_id" => id, "contract_version" => v} <- operations, do: {id, v}),
+           true <- length(versions) == length(operations),
+           true <- Enum.all?(versions, fn {id, v} -> is_binary(id) and is_binary(v) end),
+           true <- versions == Enum.uniq_by(versions, &elem(&1, 0)) do
+        {:ok, Map.new(versions)}
+      else
+        _ -> {:error, invalid_response()}
+      end
+    end
+  end
+
+  @doc "exOS's answer to a catalog search, with its complete contracts."
+  @spec search(session(), String.t(), 1..10, integer()) ::
+          {:ok, %{results: [map()], truncated: boolean()}} | {:error, failure()}
+  def search(session, query, limit, deadline) do
+    body = %{"nonce" => random(), "query" => query, "limit" => limit}
+
+    with {:ok, body} <- exchange(session, "POST", "/catalog/search", body, deadline) do
+      case body do
+        %{"results" => results, "truncated" => truncated}
+        when is_list(results) and is_boolean(truncated) ->
+          {:ok, %{results: results, truncated: truncated}}
+
+        _ ->
+          {:error, invalid_response()}
+      end
+    end
+  end
+
+  @doc "Submits one operation, once."
+  @spec submit(session(), String.t(), String.t(), map(), integer()) ::
+          {:ok, receipt()} | {:error, failure()}
+  def submit(session, operation, version, input, deadline) do
+    step = %{
+      "step_id" => "1",
+      "operation_id" => operation,
+      "contract_version" => version,
+      "input" => input
+    }
+
+    body = %{"dispatch_id" => random(), "nonce" => random(), "steps" => [step]}
+
+    with {:ok, status, answer} <- send_request(session, "POST", "/executions", body, deadline) do
+      # A failed or denied execution has a receipt too, under an error status.
+      with :error <- receipt(answer), do: {:error, status |> failure(answer) |> submitted()}
+    end
+  end
+
+  defp submitted(%{code: code} = failure) when code in @after_running,
+    do: %{failure | outcome: :unknown}
+
+  defp submitted(failure), do: failure
+
+  @doc """
+  Waits until the execution has ended, asking exOS for its status, and
+  returns the last receipt that is known. Its stage says whether it ended.
+  """
+  @spec await(session(), receipt(), integer()) :: receipt()
+  def await(session, receipt, deadline), do: await(session, receipt, deadline, @first_pause_ms)
+
+  defp await(session, %{stage: stage} = receipt, deadline, pause) when stage in @open do
+    if now() + pause < deadline do
+      Process.sleep(pause)
+      next = min(pause * 2, @longest_pause_ms)
+
+      case status(session, receipt.id, deadline) do
+        {:ok, newer} -> await(session, newer, deadline, next)
+        {:error, %{outcome: :refused}} -> receipt
+        {:error, _} -> await(session, receipt, deadline, next)
+      end
+    else
+      receipt
+    end
+  end
+
+  defp await(_session, receipt, _deadline, _pause), do: receipt
+
+  defp status(session, id, deadline) do
+    with {:ok, body} <- get(session, "/executions/" <> id, deadline) do
+      case receipt(body) do
+        {:ok, %{id: ^id} = receipt} -> {:ok, receipt}
+        _ -> {:error, invalid_response()}
+      end
+    end
+  end
+
+  defp receipt(%{"execution_id" => id, "stage" => stage} = body)
+       when is_binary(id) and is_binary(stage) do
+    result = body["result"]
+    error = body["error"]
+
+    if Regex.match?(@id, id) and Regex.match?(@code, stage) and
+         (is_nil(result) or is_map(result)) and (is_nil(error) or is_map(error)),
+       do: {:ok, %{id: id, stage: stage, result: result, error: error}},
+       else: :error
+  end
+
+  defp receipt(_body), do: :error
+
+  defp get(session, path, deadline), do: exchange(session, "GET", path, nil, deadline)
+
+  defp exchange(session, method, path, body, deadline) do
+    case send_request(session, method, path, body, deadline) do
+      {:ok, 200, %{} = answer} -> {:ok, answer}
+      {:ok, status, answer} -> {:error, failure(status, answer)}
+      error -> error
+    end
+  end
+
+  defp send_request(session, method, path, body, deadline) do
+    request = %{
+      method: method,
+      path: path,
+      headers: if(body, do: [{"content-type", "application/json"}], else: []),
+      body: if(body, do: Jason.encode!(body), else: "")
+    }
+
+    opts = [timeout_ms: max(deadline - now(), 0), target_id: session[:target_id]]
+
+    case Agent.request(session.client, session.state, session.token_id, request, opts) do
+      {:ok, %Response{status: status, body: body}} ->
+        case Jason.decode(body) do
+          {:ok, answer} -> {:ok, status, answer}
+          {:error, _} -> {:ok, status, nil}
+        end
+
+      {:error, %Error{code: code, outcome: outcome}} ->
+        {:error, %{code: Atom.to_string(code), outcome: outcome, status: nil, error: %{}}}
+    end
+  end
+
+  defp failure(status, %{"error" => %{"code" => code} = error}) when is_binary(code) do
+    if Regex.match?(@code, code),
+      do: %{
+        code: code,
+        outcome: outcome(status),
+        status: status,
+        error: Map.delete(error, "code")
+      },
+      else: %{invalid_response() | status: status, outcome: outcome(status)}
+  end
+
+  defp failure(status, _answer),
+    do: %{invalid_response() | status: status, outcome: outcome(status)}
+
+  defp outcome(status) when status in 400..499, do: :refused
+  defp outcome(_status), do: :unknown
+
+  defp invalid_response,
+    do: %{code: "invalid_response", outcome: :unknown, status: nil, error: %{}}
+
+  @doc "exOS's code of a receipt that has an error, if it is a well-formed one."
+  @spec error_code(receipt()) :: String.t() | nil
+  def error_code(%{error: %{"code" => code}}) when is_binary(code),
+    do: if(Regex.match?(@code, code), do: code)
+
+  def error_code(_receipt), do: nil
+
+  # 128 random bits: a dispatch ID no one has used, or the nonce that keeps
+  # the signed digest from confirming a guess at the body.
+  defp random, do: Base.url_encode64(:crypto.strong_rand_bytes(16), padding: false)
+
+  defp now, do: System.monotonic_time(:millisecond)
+end

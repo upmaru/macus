@@ -2,7 +2,8 @@ defmodule Macus.MCP.Tools.Execute do
   @moduledoc """
   The `execute` tool: runs one operation, addressed by cassette and
   operation ID, through `TamaDEX.MCP.handle_execute/4` with the caller's
-  verified scopes and the Macus executors (see `Macus.MCP.execute/2`).
+  verified scopes and the Macus executors (see `Macus.MCP.execute/2`). After a
+  switch to exOS (`Macus.MCP.Route`) it is `Macus.MCP.ExOS.execute/2`.
 
   A tool runs only after the whole request has arrived, so this is where the
   connection's idle limit is raised to the call's own (`Macus.MCP.CallLimit`).
@@ -16,8 +17,11 @@ defmodule Macus.MCP.Tools.Execute do
     connection = (context.assigns || %{})[:connection]
     :ok = MacusWeb.IdleTimeout.cover(connection, Macus.MCP.CallLimit.execute(arguments))
 
-    arguments
-    |> Macus.MCP.execute(context)
+    case Macus.MCP.Route.current() do
+      :direct -> Macus.MCP.execute(arguments, context)
+      :exos -> Macus.MCP.ExOS.execute(arguments, context)
+      :unknown -> Macus.MCP.unavailable()
+    end
     |> Macus.MCP.DexTool.respond()
   end
 end

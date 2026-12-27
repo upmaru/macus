@@ -1,0 +1,419 @@
+defmodule Macus.MCP.ExOS do
+  @moduledoc """
+  `search` and `execute` while agents reach Incus through exOS
+  (`Macus.MCP.Route`).
+
+  Macus's own operations, the `macus` cassette, stay local. The cassette
+  `opsmaru_incus` belongs to exOS: Macus neither searches its own copy nor
+  runs it with its own executors, also when exOS does not answer.
+
+  ## Which operations
+
+  Only the three instance reads of `reads/0` are forwarded. exOS decides
+  whether the caller may run them. Every other operation is `not_found`
+  without a request, and does not appear in a search. Creates are to follow.
+
+  ## Reads
+
+  To exOS a read is a submission, so it is sent once
+  (`Macus.ExOS.Executions`). exOS returns the data only in the answer to it.
+  If that answer is lost, or an execution ends later, the data is gone: the
+  error says so, that nothing was changed, and that calling again is safe. That
+  call is a new submission.
+
+  ## Search
+
+  exOS is asked for every search and nothing is kept. Host results come
+  first, then those of exOS in its order. exOS needs a query of at most
+  256 bytes and 16 words, has no tags and returns at most 10 results. A
+  search that it cannot take, or does not answer, still returns the host
+  results, with exOS under `"unavailable"`.
+
+  The joined answer keeps the limits of tama-dex, which each source keeps only
+  for itself: 1024 characters for a description and 64 KiB in all. Input schemas
+  are left out first, then results, both from the end, so those of exOS go
+  before those of the host.
+
+  ## Configuration
+
+  `config :macus, Macus.MCP.ExOS, client: {module, function, args}` names a
+  function that returns `{:ok, %Macus.ExOS.Client{}}`. No release sets it yet.
+  Without it every request here is `exos_unavailable`.
+  """
+
+  alias Macus.ExOS.{Client, Executions}
+  alias Macus.MCP.CallLimit
+
+  @cassette "opsmaru_incus"
+  @host "macus"
+  @reads ["incus_instance_get", "incus_instance_list", "incus_instance_state_get"]
+  @search_limit 10
+  @default_limit 5
+  @max_description 1024
+  @answer_bytes 64 * 1024
+  # A search waits less than a call, since it has local results to return.
+  @search_ms 10_000
+  # `dispatched: true` alone reads like an uncertain write.
+  @harmless "Nothing was changed, and calling again is safe."
+
+  @doc "The operations that are forwarded to exOS."
+  @spec reads() :: [String.t()]
+  def reads, do: @reads
+
+  @doc "The `search` tool on this route."
+  @spec search(map(), TamaMCP.Context.t(), GenServer.server()) :: map()
+  def search(arguments, context, index \\ Macus.Dex.index()) do
+    case Macus.MCP.search(host_only(arguments), context, index) do
+      %{"results" => found, "truncated" => truncated} ->
+        # Asked only to check the arguments when the caller wants exOS alone.
+        host = if arguments["cassette"] == @cassette, do: [], else: found
+        truncated = truncated and host != []
+
+        arguments
+        |> ask(context)
+        |> case do
+          {:ok, results, more} ->
+            %{"results" => host ++ results, "truncated" => truncated or more}
+
+          :not_asked ->
+            %{"results" => host, "truncated" => truncated}
+
+          {:unavailable, reason} ->
+            %{"results" => host, "truncated" => truncated, "unavailable" => [reason]}
+        end
+        |> fit()
+
+      error ->
+        error
+    end
+  end
+
+  defp fit(%{"results" => results} = answer) do
+    if results == [] or byte_size(Jason.encode!(answer)) <= @answer_bytes do
+      answer
+    else
+      # The last result that still has its schema, counted from the end.
+      case results |> Enum.reverse() |> Enum.find_index(&is_map_key(&1, "input_schema")) do
+        nil ->
+          fit(%{answer | "results" => Enum.drop(results, -1), "truncated" => true})
+
+        index ->
+          fit(%{answer | "results" => List.update_at(results, -1 - index, &without_schema/1)})
+      end
+    end
+  end
+
+  defp without_schema(result),
+    do: result |> Map.delete("input_schema") |> Map.put("schema_omitted", true)
+
+  # The index also holds Macus's own copy of the Incus operations.
+  defp host_only(%{"cassette" => cassette} = arguments) when cassette != @cassette, do: arguments
+  defp host_only(%{} = arguments), do: Map.put(arguments, "cassette", @host)
+  defp host_only(arguments), do: arguments
+
+  defp ask(arguments, context) do
+    cond do
+      Map.get(arguments, "cassette", @cassette) != @cassette -> :not_asked
+      Map.get(arguments, "source", @cassette) != @cassette -> :not_asked
+      Map.get(arguments, "tags", []) != [] -> unavailable("unsupported_filter")
+      is_nil(arguments["query"]) -> unavailable("invalid_search")
+      true -> ask_exos(arguments, context)
+    end
+  end
+
+  defp ask_exos(arguments, context) do
+    limit = min(CallLimit.call_ms(), @search_ms)
+
+    asked =
+      CallLimit.run(limit, fn ->
+        with {:ok, session} <- session(context),
+             # The most exOS returns: some may be operations Macus does not forward.
+             {:ok, %{results: hits, truncated: more}} <-
+               Executions.search(session, arguments["query"], @search_limit, deadline(limit)) do
+          case Enum.split(
+                 for(%{"operation_id" => id} = hit <- hits, id in @reads, do: hit),
+                 wanted(arguments)
+               ) do
+            {hits, rest} -> {translate(hits, arguments), more or rest != []}
+          end
+        end
+      end)
+
+    case asked do
+      {:ok, {{:ok, results}, more}} -> {:ok, results, more}
+      {:ok, {:error, %{code: "not_permitted"}}} -> :not_asked
+      {:ok, {:error, %{code: "invalid_search"}}} -> unavailable("invalid_search")
+      {:ok, {:error, %{code: code}}} -> unavailable("exos_unavailable", code)
+      {:ok, {:invalid, _more}} -> unavailable("exos_unavailable", "invalid_response")
+      :timeout -> unavailable("exos_unavailable", "timeout")
+    end
+  end
+
+  defp wanted(arguments), do: Map.get(arguments, "limit", @default_limit)
+
+  defp translate(hits, arguments) do
+    results = Enum.map(hits, &result(&1, Map.get(arguments, "include_schemas", true)))
+    if :invalid in results, do: :invalid, else: {:ok, results}
+  end
+
+  # exOS's contract in the form of a tama-dex result. exOS has no summary, tags
+  # or cassette version, and none is made up.
+  defp result(
+         %{
+           "operation_id" => id,
+           "description" => description,
+           "input_schema" => %{} = schema,
+           "permissions" => permissions,
+           "effects" => effects
+         } = hit,
+         schemas?
+       )
+       when is_binary(description) and is_list(permissions) and is_binary(effects) do
+    if Enum.all?(permissions, &is_binary/1) do
+      description = describe(description, hit["usage"])
+
+      base = %{
+        "cassette" => @cassette,
+        "cassette_version" => nil,
+        "operation_id" => id,
+        "source" => @cassette,
+        "summary" => "",
+        "description" => String.slice(description, 0, @max_description),
+        "description_truncated" => String.length(description) > @max_description,
+        "tags" => [],
+        "scopes" => permissions,
+        "destructive" => effects == "destructive",
+        "deprecated" => false,
+        "confirmation" => nil,
+        "bounds" => %{}
+      }
+
+      if schemas?, do: Map.put(base, "input_schema", schema), else: base
+    else
+      :invalid
+    end
+  end
+
+  defp result(_hit, _schemas?), do: :invalid
+
+  defp describe(description, usage) when is_binary(usage), do: description <> "\n\n" <> usage
+  defp describe(description, _usage), do: description
+
+  defp unavailable(code, reason \\ nil) do
+    message =
+      case code do
+        "invalid_search" ->
+          "exOS was not searched. It needs a query of 1 to 16 words and at most 256 bytes."
+
+        "unsupported_filter" ->
+          "exOS was not searched. Its operations have no tags. Search without tags."
+
+        "exos_unavailable" ->
+          "exOS did not answer, so its operations are missing here. Try again shortly."
+      end
+
+    entry = %{"source" => @cassette, "code" => code, "message" => message}
+    {:unavailable, if(reason in [nil, code], do: entry, else: Map.put(entry, "reason", reason))}
+  end
+
+  @doc "The `execute` tool on this route."
+  @spec execute(map(), TamaMCP.Context.t(), GenServer.server()) :: map()
+  def execute(arguments, context, index \\ Macus.Dex.index())
+
+  def execute(
+        %{"cassette" => @cassette, "operation_id" => operation, "input" => %{} = input} = call,
+        context,
+        _index
+      )
+      when map_size(call) == 3 do
+    limit = CallLimit.call_ms()
+
+    # Ends a little before the call is ended, so that the answer can say what
+    # is known about the execution.
+    deadline = deadline(limit - min(1_000, div(limit, 10)))
+
+    case CallLimit.run(limit, fn -> forward(operation, input, context, deadline) end) do
+      {:ok, response} -> response
+      :timeout -> unknown("timeout", nil)
+    end
+  end
+
+  def execute(%{"steps" => steps} = arguments, context, index) when is_list(steps) do
+    if Enum.any?(steps, &match?(%{"cassette" => @cassette}, &1)),
+      do: error("not_batchable", "Incus operations run one at a time. Nothing was run."),
+      else: local(arguments, context, index)
+  end
+
+  def execute(arguments, context, index), do: local(arguments, context, index)
+
+  # Macus's own executor only, whatever the index holds.
+  defp local(arguments, context, index),
+    do: Macus.MCP.execute(arguments, context, index, Map.take(Macus.MCP.executors(), [@host]))
+
+  defp forward(operation, input, context, deadline) when operation in @reads do
+    {target, input} = Map.pop(input, "target_id")
+
+    with :ok <- without_key(input),
+         {:ok, session} <- session(context),
+         session = Map.put(session, :target_id, target),
+         {:catalog, {:ok, versions}} <- {:catalog, Executions.versions(session, deadline)},
+         {:ok, version} <- Map.fetch(versions, operation),
+         {:ok, receipt} <- Executions.submit(session, operation, version, input, deadline) do
+      session |> Executions.await(receipt, deadline) |> answer(operation, session)
+    else
+      :error -> not_found()
+      {:refused, response} -> response
+      # Nothing was submitted, whatever became of the question.
+      {:catalog, {:error, failure}} -> not_submitted(%{failure | outcome: :not_sent})
+      {:error, %{outcome: :unknown} = failure} -> unknown(failure.code, nil)
+      {:error, failure} -> not_submitted(failure)
+    end
+  end
+
+  defp forward(_operation, _input, _context, _deadline), do: not_found()
+
+  # exOS refuses both names inside an input. A read cannot be recovered with a
+  # key, because exOS does not keep its result.
+  defp without_key(input) do
+    if is_map_key(input, "idempotency_key"),
+      do: {:refused, error("invalid_input", "A read takes no idempotency_key. Nothing was run.")},
+      else: :ok
+  end
+
+  defp answer(%{stage: "succeeded", result: %{} = result}, operation, _session),
+    do: operation |> fields() |> Map.put("result", result)
+
+  # Ended later than exOS answered, so the result was never sent.
+  defp answer(%{stage: "succeeded"} = receipt, _operation, session),
+    do: unknown("result_not_kept", governance(receipt, session))
+
+  defp answer(%{stage: stage} = receipt, operation, session)
+       when stage in ["denied", "failed", "indeterminate", "not_submitted"] do
+    code = Executions.error_code(receipt) || stage
+    error = receipt.error || %{}
+
+    operation_error =
+      %{
+        "kind" => code,
+        "message" => said(error) || ended(stage),
+        "governance" => governance(receipt, session)
+      }
+      |> with_details(error)
+
+    operation
+    |> fields()
+    |> Map.merge(%{"operation_error" => %{"error" => operation_error}, "dispatched" => true})
+  end
+
+  # Still running at the end of the call, or in a stage Macus does not know.
+  defp answer(receipt, _operation, session),
+    do: unknown("not_finished", governance(receipt, session))
+
+  defp ended("denied"), do: "exOS did not allow this. Nothing was read."
+  defp ended("not_submitted"), do: "exOS did not start this. Nothing was read."
+  defp ended(_stage), do: "exOS could not complete the read. " <> @harmless
+
+  defp fields(operation),
+    do: %{"cassette" => @cassette, "operation_id" => operation, "source" => @cassette}
+
+  defp governance(receipt, session) do
+    %{
+      "execution_id" => receipt.id,
+      "stage" => receipt.stage,
+      "target_id" => session.client.target
+    }
+  end
+
+  defp not_submitted(%{code: "other_target"}),
+    do:
+      error("invalid_input", "This Macus does not run the target in target_id. Nothing was run.")
+
+  defp not_submitted(%{code: "not_permitted"}), do: not_found()
+
+  # exOS's own refusal of this submission.
+  defp not_submitted(%{outcome: :refused, code: code, status: status, error: error}) do
+    kind = if status == 400, do: "invalid_input", else: "not_ready"
+    message = said(error) || "exOS did not accept this. Nothing was run."
+    error(kind, message, Map.put(others(error), "code", code))
+  end
+
+  defp not_submitted(%{code: code}) do
+    details = %{"code" => "exos_unavailable"}
+    details = if code == "exos_unavailable", do: details, else: Map.put(details, "reason", code)
+
+    error("not_ready", "exOS is not available. Nothing was run. Try again shortly.", details)
+  end
+
+  defp not_found, do: error("not_found", "No such operation is available to this caller.")
+
+  defp unknown(code, governance) do
+    message =
+      case code do
+        "result_not_kept" ->
+          "The read ended after exOS had answered, and exOS keeps no results."
+
+        "not_finished" ->
+          "The read had not ended when the call did, and exOS keeps no results."
+
+        code when code in ["execution_forbidden", "execution_not_found"] ->
+          "exOS does not give this caller the result. The read may have run."
+
+        _ ->
+          "No complete answer from exOS. The read may have run."
+      end
+
+    details = %{"code" => code}
+    details = if governance, do: Map.put(details, "execution", governance), else: details
+
+    error = error("dispatch_failed", message <> " " <> @harmless, details)
+    put_in(error, ["error", "dispatched"], true)
+  end
+
+  defp error(kind, message, details \\ %{}) do
+    error = %{"kind" => kind, "dispatched" => false, "message" => message}
+    %{"error" => if(details == %{}, do: error, else: Map.put(error, "details", details))}
+  end
+
+  # exOS's own words and fields, such as the projects to choose from.
+  defp said(%{"message" => message}) when is_binary(message) and message != "",
+    do: String.slice(message, 0, 256)
+
+  defp said(_error), do: nil
+
+  defp others(error), do: Map.drop(error, ["code", "message", "retryable"])
+
+  defp with_details(operation_error, error) do
+    case others(error) do
+      others when others == %{} -> operation_error
+      others -> Map.put(operation_error, "details", others)
+    end
+  end
+
+  # The token's ID comes from its verifier, never from the request.
+  # `Macus.ExOS.Agent` reads its access from the store. Without `incus.read` a
+  # token has none, which is known before anything is asked.
+  defp session(context) do
+    with %{"token_id" => token_id} when is_binary(token_id) <- context.claims || %{},
+         true <- "incus.read" in (context.scopes || []) do
+      with {:ok, state, _uid} <- Macus.Auth.owner(),
+           {:ok, %Client{} = client} <- client() do
+        {:ok, %{client: client, state: state, token_id: token_id}}
+      else
+        _ -> {:error, not_sent("exos_unavailable")}
+      end
+    else
+      _ -> {:error, not_sent("not_permitted")}
+    end
+  end
+
+  defp client do
+    case Application.get_env(:macus, __MODULE__, [])[:client] do
+      {module, function, args} -> apply(module, function, args)
+      nil -> :error
+    end
+  end
+
+  defp not_sent(code), do: %{code: code, outcome: :not_sent, status: nil, error: %{}}
+
+  defp deadline(ms), do: System.monotonic_time(:millisecond) + ms
+end

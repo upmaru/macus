@@ -25,6 +25,9 @@ defmodule Macus.TestSupport.ExOSRouter do
   def start_link(opts), do: GenServer.start_link(__MODULE__, opts)
   def requests(router), do: router |> GenServer.call(:requests) |> Enum.reverse()
 
+  @doc "The requests that were admitted and complete, with `:claims` and `:body`."
+  def verified(router), do: router |> GenServer.call(:verified) |> Enum.reverse()
+
   @impl true
   def init(opts) do
     Process.flag(:trap_exit, true)
@@ -43,11 +46,16 @@ defmodule Macus.TestSupport.ExOSRouter do
     seed = Keyword.fetch!(opts, :seed)
     config = %{seed: seed, router: router, admit: Keyword.get(opts, :admit, true)}
     spawn_link(fn -> accept(listener, Map.put(config, :handler, opts[:handler] || (&ok/1))) end)
-    {:ok, %{requests: [], used: MapSet.new()}}
+    {:ok, %{requests: [], verified: [], used: MapSet.new()}}
   end
 
   @impl true
   def handle_call(:requests, _from, state), do: {:reply, state.requests, state}
+
+  def handle_call(:verified, _from, state), do: {:reply, state.verified, state}
+
+  def handle_call({:verified, request}, _from, state),
+    do: {:reply, :ok, %{state | verified: [request | state.verified]}}
 
   def handle_call({:record, request}, _from, state),
     do: {:reply, :ok, %{state | requests: [request | state.requests]}}
@@ -100,6 +108,7 @@ defmodule Macus.TestSupport.ExOSRouter do
          {:ok, body, trailers} <- body(socket, request.headers, rest),
          :ok <- ExOSVerifier.body(config.seed, claims, request.headers, body, trailers) do
       request = Map.merge(request, %{claims: claims, body: body, trailers: trailers})
+      :ok = GenServer.call(config.router, {:verified, request})
       answer(socket, config.handler.(request))
     else
       :closed -> :ok

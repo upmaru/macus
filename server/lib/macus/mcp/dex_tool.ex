@@ -9,10 +9,39 @@ defmodule Macus.MCP.DexTool do
   schemas. The tools need no tool-level scope. tama-dex checks every
   operation against the caller's verified scopes, so a scope on the tool
   would only be an outer gate.
+
+  `:exos_search_tool` is `search_tool/0` for the exOS route: its description
+  also states what exOS takes and how to ask again when something was left out,
+  and a result can name the sources that were not searched, under
+  `"unavailable"`.
   """
 
+  @unavailable %{
+    "type" => "array",
+    "minItems" => 1,
+    "description" => "Sources that were not searched. Their operations are missing.",
+    "items" => %{
+      "type" => "object",
+      "required" => ["source", "code", "message"],
+      "properties" => %{
+        "source" => %{"type" => "string"},
+        "code" => %{"enum" => ["exos_unavailable", "invalid_search", "unsupported_filter"]},
+        "reason" => %{"type" => "string"},
+        "message" => %{"type" => "string", "maxLength" => 256}
+      },
+      "additionalProperties" => false
+    }
+  }
+
+  @exos_limits " Incus operations come from exOS, which needs a query of 1 to 16 words and at most " <>
+                 "256 bytes, has no tags and returns at most 10 results. Without such a query only " <>
+                 "Macus host operations are found, and unavailable says why. If truncated is true, " <>
+                 "there are more results: search with a narrower query, a higher limit or " <>
+                 "include_schemas false. If a result has schema_omitted, its schema did not fit: " <>
+                 "search for its operation_id with a lower limit."
+
   defmacro __using__(opts) do
-    tool = apply(TamaDEX.MCP, Keyword.fetch!(opts, :tool), [])
+    tool = definition(Keyword.fetch!(opts, :tool))
 
     quote do
       use TamaMCP.Tool,
@@ -26,6 +55,18 @@ defmodule Macus.MCP.DexTool do
       raw_output_schema(unquote(Macro.escape(tool.output_schema)))
     end
   end
+
+  @doc "The definition behind a tool name of this module or of `TamaDEX.MCP`."
+  @spec definition(atom()) :: TamaDEX.MCP.definition()
+  def definition(:exos_search_tool) do
+    success = [Access.key!(:output_schema), "oneOf", Access.at(0), "properties"]
+
+    TamaDEX.MCP.search_tool()
+    |> put_in(success ++ ["unavailable"], @unavailable)
+    |> Map.update!(:description, &(&1 <> @exos_limits))
+  end
+
+  def definition(tool), do: apply(TamaDEX.MCP, tool, [])
 
   @doc """
   Sends a tama-dex handler response as structured content. An `"error"`
