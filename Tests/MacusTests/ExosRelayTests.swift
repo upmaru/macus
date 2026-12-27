@@ -173,6 +173,25 @@ private final class FixtureRouter: @unchecked Sendable {
   }
 }
 
+/// `FixtureGuestDriver` on a host said to support virtualization, which CI's does not.
+private actor BridgeVM: VirtualMachineDriver {
+  private let guest: FixtureGuestDriver
+  init(_ guest: BridgeGuest) { self.guest = FixtureGuestDriver(directory: guest.directory) }
+  func capabilities() async -> HostCapabilities {
+    HostCapabilities(supported: true, nestedVirtualization: true)
+  }
+  func start(configuration: RuntimeConfiguration, paths: RuntimePaths) async throws {
+    try await guest.start(configuration: configuration, paths: paths)
+  }
+  func requestStop() async throws { try await guest.requestStop() }
+  func forceStop() async throws { try await guest.forceStop() }
+  func isRunning() async -> Bool { await guest.isRunning() }
+  func openStream(port: UInt32) async throws -> GuestStream {
+    try await guest.openStream(port: port)
+  }
+  func health() async throws -> GuestHealth { try await guest.health() }
+}
+
 /// A ready runtime serving its sockets over a fixture guest.
 private struct ExosRuntime {
   let state: Fixture
@@ -186,7 +205,7 @@ private struct ExosRuntime {
     state = try Fixture()
     guest = try await BridgeGuest(exos: exos)
     service = try RuntimeService(
-      driver: FixtureGuestDriver(directory: guest.directory),
+      driver: BridgeVM(guest),
       store: StateStore(paths: state.paths), stallLimit: .seconds(300),
       exosProbeTimeout: probeTimeout, exosStartLimit: startLimit)
     server = try await APIServer(service: service, paths: state.paths)
@@ -474,6 +493,31 @@ func applianceWithoutThisRelayIsIncompatibleAndGetsNoRequest(relay: Int?) async 
   }
   #expect(asked.duration(to: .now) < .seconds(10))
   #expect(router.readinessRequests.count < 8)
+  router.stop()
+  await runtime.close()
+}
+
+@Test func exosProbeBoundsTheConnectionAttemptToo() async {
+  let asked = ContinuousClock.now
+  let result = await ExosProbe.run(
+    open: {
+      try await Task.sleep(for: .seconds(60))
+      throw RuntimeError(.io, "not reached")
+    }, timeout: .milliseconds(100))
+  #expect(result == .silent)
+  #expect(asked.duration(to: .now) < .seconds(20))
+}
+
+@Test func healthIsRefusedWhenTheGuestStopsWhileTheRouterIsAsked() async throws {
+  let runtime = try await ExosRuntime(probeTimeout: .seconds(4))
+  let router = try runtime.guest.router()
+  try await runtime.start()
+  router.answer(.silent)
+  let service = runtime.service
+  let health = Task { try await service.runtimeHealth() }
+  while router.readinessRequests.isEmpty { try await Task.sleep(for: .milliseconds(5)) }
+  #expect(try await service.stop().state == .stopped)
+  await #expect(throws: RuntimeError.self) { try await health.value }
   router.stop()
   await runtime.close()
 }

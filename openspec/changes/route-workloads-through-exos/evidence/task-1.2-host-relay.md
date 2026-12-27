@@ -9,8 +9,8 @@ Fixture evidence only. The guest is the real guest helper (`Integration/guest/br
 | An old appliance, or one with another relay version | `applianceWithoutThisRelayIsIncompatibleAndGetsNoRequest` |
 | Owner-only socket. Failing to create it leaves today's sockets serving | `exosSocketIsPrivateAndOptional` |
 | No router, and a stream from an earlier boot | `exosSocketClosesWithoutAnAnswerWhileNoRouterServes`, `exosStreamOfAnEarlierBootIsRefused` |
-| The four readiness states | `exosReadinessFollowsTheRouterAndNeverTheRuntime`, `exosThatNeverAnswersStopsCountingAsStarting`, `silentRouterDelaysStatusOnceAndBriefly` |
-| Status and health routes, and CLI text as before | `runtimeRoutesPublishExosReadinessBesideTodaysFields`, `exosReportNeverFailsGuestHealth`, `upgradeAvailabilityIsShownInStartAndStatus` |
+| The four readiness states | `exosReadinessFollowsTheRouterAndNeverTheRuntime`, `exosThatNeverAnswersStopsCountingAsStarting`, `silentRouterDelaysStatusOnceAndBriefly`, `exosProbeBoundsTheConnectionAttemptToo` |
+| Status and health routes, and CLI text as before | `runtimeRoutesPublishExosReadinessBesideTodaysFields`, `exosReportNeverFailsGuestHealth`, `healthIsRefusedWhenTheGuestStopsWhileTheRouterIsAsked`, `upgradeAvailabilityIsShownInStartAndStatus` |
 | Upgrade inventory from the helper without a router, and from an older appliance over the Incus relay. An upgrade ends open exOS streams | `helperAndRelayListTheSameNames`, `upgradeReadsNamesFromTheHelperAndEndsExosStreams`, `malformedHelperInventoryIsRefused` |
 
 ## Open

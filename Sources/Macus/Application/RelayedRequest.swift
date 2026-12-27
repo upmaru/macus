@@ -9,7 +9,7 @@ enum RelayedRequest {
     _ path: String, open: @escaping @Sendable () async throws -> GuestStream,
     deadline: ContinuousClock.Instant
   ) async throws -> LocalHTTPResponse {
-    let stream = try await open()
+    let stream = try await connect(open, deadline: deadline)
     var pair: [Int32] = [-1, -1]
     guard socketpair(AF_UNIX, SOCK_STREAM, 0, &pair) == 0 else {
       stream.socket.shutdown()
@@ -44,5 +44,23 @@ enum RelayedRequest {
     await relay.value
     await stream.release()
     return try result.get()
+  }
+
+  /// Cancels a connection attempt at the deadline. One that succeeds all the same is returned,
+  /// and the exchange, whose time is up, ends it.
+  private static func connect(
+    _ open: @escaping @Sendable () async throws -> GuestStream, deadline: ContinuousClock.Instant
+  ) async throws -> GuestStream {
+    let attempt = Task { try await open() }
+    let limit = Task {
+      try await Task.sleep(until: deadline, clock: .continuous)
+      attempt.cancel()
+    }
+    defer { limit.cancel() }
+    return try await withTaskCancellationHandler {
+      try await attempt.value
+    } onCancel: {
+      attempt.cancel()
+    }
   }
 }

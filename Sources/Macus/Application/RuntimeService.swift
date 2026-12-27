@@ -160,9 +160,13 @@ public actor RuntimeService {
   }
   /// The guest's health and exOS readiness. exOS never makes an answering guest unhealthy.
   public func runtimeHealth() async throws -> RuntimeHealth {
-    let guest = try await health()
+    _ = try await health()
     await refreshExos()
-    return RuntimeHealth(guest: guest, exos: exosStatus())
+    // The guest can stop while the router is asked, so only what is known now is returned.
+    guard let guestHealth else {
+      throw RuntimeError(.unavailable, lastError ?? "Incus is not ready")
+    }
+    return RuntimeHealth(guest: guestHealth, exos: exosStatus())
   }
   public func create(_ value: RuntimeConfiguration) async throws -> RuntimeStatus {
     try beginMutation()
