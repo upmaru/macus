@@ -530,8 +530,15 @@ func applianceWithoutThisRelayIsIncompatibleAndGetsNoRequest(relay: Int?) async 
   #expect(status["state"] as? String == "ready")
   #expect(status["incus_socket"] as? String == runtime.state.paths.incusSocket.path)
   #expect((status["exos"] as? [String: Any])?["state"] as? String == "ready")
-  // The server removes only `incus_socket` from what it publishes.
-  #expect(!"\(status)".contains("exos.sock"))
+  #expect(status["exos_socket"] as? String == runtime.state.paths.exosSocket.path)
+  // The server passes these on to `/live` and clients as they are, so they name no path.
+  for path in ["/runtime/health", "/runtime/progress", "/runtime/capabilities"] {
+    #expect(!"\(try await runtime.json(path))".contains(".sock"))
+  }
+  var events = try await runtime.service.openEvents().makeAsyncIterator()
+  let event = try #require(await events.next())
+  let line = String(decoding: try JSON.encoder().encode(event), as: UTF8.self)
+  #expect(line.contains("incus_access") && !line.contains(".sock") && !line.contains("_socket"))
 
   router.stop()
   let health = try await runtime.json("/runtime/health")

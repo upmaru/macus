@@ -18,9 +18,7 @@ The exOS side is `add-routed-workload-providers` in upmaru/exos, building on upm
 
   Fixture-guest tests for stalled streams, half-close and an old appliance.
 
-  The code and tests are in place ([evidence](evidence/task-1.2-host-relay.md)). Open:
-  - exOS agrees to the readiness route proposed in design decision 13 and serves it;
-  - private Swift status names `exos.sock`, once the server removes the path from what it publishes.
+  The code and tests are in place ([evidence](evidence/task-1.2-host-relay.md)). Open: exOS agrees to the readiness route proposed in design decision 13 and serves it.
 - [ ] 1.3 Spike: is the root CA key in the login Keychain reachable from the headless server launchd job? Can the job bind `127.0.0.1:443` and `[::1]:443` unprivileged on macOS 26? Record the results in the design.
 - [ ] 1.4 Server:
   - the gateway signing key and signer conforming to `gateway-assertions`, tested against ExOS's shared vectors,
@@ -71,8 +69,10 @@ Design decision 12. Tasks 2.8 to 2.13 come before the switch, and 2.14 belongs t
 - [ ] 2.8 **Owner decision:** decide the choices in design decision 12: switching only with instance reads, the agent projects, agreeing again to changes, and access after a rollback. Record them there and correct the requirements if a choice differs from the recommendation. Then confirm with exOS every row of “What exOS must provide first”. Verification: strict OpenSpec validation, and a link to the exOS change for each row.
   - Done: the owner accepted all four recommendations on 27 December 2026 by merging upmaru/macus#148. They are recorded in design decision 12. The requirements already say the same.
   - Open: exOS has not confirmed the rows of “What exOS must provide first”.
-- [ ] 2.9 Server: sign the scopes for each route and access. Reserve `macus:owner`. Refuse another `target_id`. Give a submission its own deadline of up to five minutes, separate from the wait of the call. Verification: tests of the exact signed scopes for each row of the table and each kind of token: look only, changes allowed before and after the switch, issued by hand with every scope, without `incus.read`, and with principal `owner`. A fixture with exOS's intake rules refuses each look-only write.
+- [x] 2.9 Server: sign the scopes for each route and access. Reserve `macus:owner`. Refuse another `target_id`. Give a submission its own deadline of up to five minutes, separate from the wait of the call. Verification: tests of the exact signed scopes for each row of the table and each kind of token: look only, changes allowed before and after the switch, issued by hand with every scope, without `incus.read`, and with principal `owner`. A fixture with exOS's intake rules refuses each look-only write. [Evidence](evidence/task-2.9-agent-scopes.md). No request uses it before 2.1 to 2.4.
 - [ ] 2.10 Server: count route changes and store the count with each token. Add the agent projects, the owner grants written on agreement, their withdrawal and the outstanding state. Verification: tests of an upgraded store without counts, agreement for one of two agents, refused and unanswered grants, a lost answer to a policy change, removal while exOS is down, and two switches with a rollback between them. No route change adds authority to any token.
+  - Done with 2.9, which needs it to tell the tokens apart: the count of route changes, the count stored with each token, and the tests of an upgraded store without counts and of two switches with a rollback between them. Nothing in Macus changes the route yet.
+  - Open: everything else.
 - [ ] 2.11 Server and CLI: show waiting requests to the owner with their plan and remaining time, and relay approval or denial from the control socket as `macus:owner`. Verification: tests of approval, denial, expiry, a server restart while one waits, a second decision, and an attempt through `/mcp` and with every kind of token.
 - [ ] 2.12 CLI: show the effective access in `macus mcp client add` and `list` and in their JSON output. Update `docs/mcp.md` with the switch and not before it. Verification: tests of each state in design decision 12, and that before the switch the text output is byte for byte today's and the JSON output differs only by the two new fields.
 - [ ] 2.13 In `upmaru/opsmaru-desktop`, under its own change: replace the texts listed in design decision 12, read the new JSON output and add the new states. Pin that revision here. Verification: app tests of each state for both routes, and a switch refused with an earlier pin.

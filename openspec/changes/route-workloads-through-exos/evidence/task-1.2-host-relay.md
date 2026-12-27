@@ -1,11 +1,13 @@
 # Task 1.2: the daemon's exOS side
 
-Fixture evidence only. The guest is the real guest helper (`Integration/guest/bridge.py`) with Unix sockets in place of vsock, over a fixture Incus and a fixture router. No appliance, VM, exOS process or real Incus took part. No surface uses `exos.sock`. Task 1.2 stays open because of the points below.
+Fixture evidence only. The guest is the real guest helper (`Integration/guest/bridge.py`) with Unix sockets in place of vsock, over a fixture Incus and a fixture router. No appliance, VM, exOS process or real Incus took part. No surface uses `exos.sock`. Task 1.2 stays open because of the point below.
 
 | Part of the task | Tests (`Tests/MacusTests/ExosRelayTests.swift`) |
 | --- | --- |
 | `exos.sock` on the flow-controlled relay, half-close | `exosSocketRelaysBinaryAndHalfCloseToTheRouter` |
 | A stalled stream holds up no other stream, status or health | `stalledExosStreamHoldsUpNothingElse` |
+| Private status names `exos.sock`, and health, progress, capabilities and events name no socket | `runtimeRoutesPublishExosReadinessBesideTodaysFields` |
+| No answer of the public `/runtime` or of the runtime operations on `/mcp` names a private socket | every request in `runtime_test.exs` and `dex/runtime_test.exs` |
 | An old appliance, or one with another relay version | `applianceWithoutThisRelayIsIncompatibleAndGetsNoRequest` |
 | Owner-only socket. Failing to create it leaves today's sockets serving | `exosSocketIsPrivateAndOptional` |
 | No router, and a stream from an earlier boot | `exosSocketClosesWithoutAnAnswerWhileNoRouterServes`, `exosStreamOfAnEarlierBootIsRefused` |
@@ -16,7 +18,6 @@ Fixture evidence only. The guest is the real guest helper (`Integration/guest/br
 ## Open
 
 - **The readiness route is a proposal** (design decision 13). exOS serves none, so only the fixture router is ever `ready`.
-- **Private Swift status does not name `exos.sock`.** The server would publish the path. It has to remove it first.
 
 ## For later stages
 

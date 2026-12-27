@@ -9,6 +9,7 @@ defmodule MacusWeb.RuntimeTest do
     "api_version" => 1,
     "state" => "stopped",
     "incus_socket" => "/private/state/incus.sock",
+    "exos_socket" => "/private/state/exos.sock",
     "last_error" => nil,
     "uptime_seconds" => 0
   }
@@ -74,6 +75,9 @@ defmodule MacusWeb.RuntimeTest do
         else: conn
 
     conn = MacusWeb.Endpoint.call(conn, MacusWeb.Endpoint.init([]))
+    # No public answer names a private socket.
+    refute conn.resp_body =~ "/private/state/"
+    refute conn.resp_body =~ "_socket"
     {conn.status, Jason.decode!(conn.resp_body), conn}
   end
 
@@ -124,20 +128,18 @@ defmodule MacusWeb.RuntimeTest do
     end
   end
 
-  test "status loses the private socket path and gains public readiness", context do
+  test "status loses the private socket paths and gains public readiness", context do
     swift!(context, ok())
 
     assert {200, status, _} = call(:get, "/runtime/status", context.tokens.read)
-    refute Map.has_key?(status, "incus_socket")
-    refute inspect(status) =~ "incus.sock"
     assert status["state"] == "stopped"
     assert status["server_ready"] == true
     assert status["runtime_ready"] == false
     assert status["server_endpoint"] == nil
 
     # Mutations answering with a status object are projected the same way.
-    assert {200, started, _} = call(:post, "/runtime/start", context.tokens.write)
-    refute Map.has_key?(started, "incus_socket")
+    assert {200, %{"runtime_ready" => false}, _} =
+             call(:post, "/runtime/start", context.tokens.write)
   end
 
   test "status names the running gateway and separates its readiness", context do
@@ -381,8 +383,6 @@ defmodule MacusWeb.RuntimeTest do
     body = ~s({"staging_id":"#{@id}"})
     assert {200, result, _} = call(:post, "/runtime/upgrade", context.tokens.write, body)
     assert result["backup_id"] == @id
-    refute Map.has_key?(result["status"], "incus_socket")
-    refute inspect(result) =~ "incus.sock"
     assert result["status"]["server_ready"] == true
     assert result["status"]["runtime_ready"] == false
   end

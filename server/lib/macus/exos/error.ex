@@ -11,6 +11,9 @@ defmodule Macus.ExOS.Error do
   answer from exOS, including a refusal or its router's own
   `exos_unavailable`, is a response and not this error. Errors contain no
   paths, headers, assertions or backend text.
+
+  `:not_permitted` and `:other_target` are Macus's own refusals of an agent's
+  request (`Macus.ExOS.Agent`). They are always `:not_sent`.
   """
 
   @enforce_keys [:code, :outcome]
@@ -25,6 +28,8 @@ defmodule Macus.ExOS.Error do
           | :timeout
           | :invalid_response
           | :response_too_large
+          | :not_permitted
+          | :other_target
 
   @type t :: %__MODULE__{code: code(), outcome: :not_sent | :unknown}
 end
