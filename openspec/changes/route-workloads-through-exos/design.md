@@ -231,7 +231,7 @@ Host results go first because they are few and always available, and an agent as
 
 ### 12. What connected agents may do after stage 1
 
-**Status: proposed. The owner has not decided the choices marked *Owner choice* yet.** This closes the design part of [upmaru/macus#146](https://github.com/upmaru/macus/issues/146). Until the switch, nothing changes: today's scopes, texts and direct path stay as they are.
+**Status: decided. The owner accepted the four choices marked *Owner choice* on 27 December 2026, by merging [upmaru/macus#148](https://github.com/upmaru/macus/pull/148).** exOS has not yet confirmed what it must provide first, listed below. This closes the design part of [upmaru/macus#146](https://github.com/upmaru/macus/issues/146). Until the switch, nothing changes: today's scopes, texts and direct path stay as they are.
 
 #### Why today's scopes are not enough
 
@@ -266,7 +266,7 @@ Macus signs fixed sets for each route and never copies a token's scopes. The `ex
 | Connected after the switch | What the owner chose, under the new texts | That choice is the agreement |
 | A token from `macus server token issue` | At most look only, whatever its scopes are. exOS shows it nothing unless the policy names its principal | It cannot get changes. Its principal is free text that two programs can share, so exOS could not tell who asked |
 
-*Owner choice:* asking again for agents that may make changes. The owner agrees by running `macus mcp client add NAME --allow-changes` or with **Allow changes** on Ready. Both issue a new token to the same file, so the agent needs no new setup.
+*Owner choice:* the owner agrees again to each agent that may make changes, once per agent. The owner does this by running `macus mcp client add NAME --allow-changes` or with **Allow changes** on Ready. Both issue a new token to the same file, so the agent needs no new setup.
 
 **How Macus knows.** The server counts route changes, and each token record keeps the count at which it was issued. A token without one counts as issued before the first switch. Changes are possible only with a token of an agent client that holds `incus.write` and has the current count. So an old token can lose authority at a switch and never gain any.
 
@@ -274,8 +274,8 @@ Macus signs fixed sets for each route and never copies a token's scopes. The `ex
 
 #### Projects and reads
 
-- *Owner choice:* **which projects agents may use.** Today they reach all of them. The recommendation is one new restricted project made for agents. Restricting a project that is in use, such as `default`, can break what runs there. The owner names the projects once, before the switch, and every agent's grant covers only those.
-- *Owner choice:* **wait for reads.** No governed instance read is planned in exOS yet. If stage 1 switches with create alone, a look-only agent sees no instance at all, and Ready's first request, "List my Macus instances", fails. The recommendation is to switch only when exOS also offers `incus_instance_list`, `incus_instance_get` and `incus_instance_state_get`. Macus must not fill the gap from its own data, because exOS decides what an agent may see.
+- *Owner choice:* **which projects agents may use.** Today they reach all of them. After the switch they use one new restricted project made for agents. Restricting a project that is in use, such as `default`, can break what runs there. The owner names the projects once, before the switch, and every agent's grant covers only those.
+- *Owner choice:* **wait for reads.** No governed instance read is planned in exOS yet. If stage 1 switches with create alone, a look-only agent sees no instance at all, and Ready's first request, "List my Macus instances", fails. So the switch waits until exOS also offers `incus_instance_list`, `incus_instance_get` and `incus_instance_state_get`. Macus must not fill the gap from its own data, because exOS decides what an agent may see.
 
 #### Asking for a change
 
@@ -298,7 +298,7 @@ Macus signs fixed sets for each route and never copies a token's scopes. The `ex
 #### Outage and rollback
 
 - **exOS down.** Agents get `exos_unavailable`. Nothing goes to the old executors.
-- *Owner choice:* **rollback of the stage.** The route count goes up again, so tokens issued before the rollback reach no instance on either path. The host operations keep working. The recommendation is that the owner connects an agent again to give it direct access, under the texts that are true for that path. Waiting exOS requests are never replayed there.
+- *Owner choice:* **rollback of the stage.** The route count goes up again, so tokens issued before the rollback reach no instance on either path. The host operations keep working. The owner connects an agent again to give it direct access, under the texts that are true for that path. Waiting exOS requests are never replayed there.
 - **The switch and the rollback** cover all agents at once. Macus first stops admitting agent requests and lets the running ones end or ends them. No request moves from one path to the other.
 
 #### What the owner sees
@@ -312,8 +312,6 @@ Today's texts are correct until the switch and must not change before it. The sw
 | Changes allowed, not agreed again | Does not occur | Look only. "Changes need your agreement again", with the command |
 | exOS does not answer | Does not occur | The access as above, and "exOS does not answer. Agents cannot use instances until it does." |
 | Connected before a rollback | Does not occur | No access to instances. "Connect this agent again to give it access", with the command |
-
-If the owner decides to switch without reads, the look-only text must say that the agent cannot see instances yet.
 
 **Follow-up in `upmaru/opsmaru-desktop`**, under its own change. These texts become wrong at the switch:
 

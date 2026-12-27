@@ -5,7 +5,8 @@ defmodule Macus.TestSupport.ExOSChannels do
   Like exOS it verifies the upgrade's assertion before Phoenix sees it, then
   every join and renewal, refuses an assertion it has seen, binds joins to the
   identity of the upgrade, replays events after the cursor of a join and
-  closes a channel at its assertion's deadline.
+  closes a channel at its assertion's deadline. After a cut it refuses an
+  activity cursor below it, and ends a joined activity topic that it overtook.
 
   The hub outlives the endpoint, so a test can stop and start the endpoint and
   publish while nothing is connected.
@@ -17,6 +18,7 @@ defmodule Macus.TestSupport.ExOSChannels do
 
     def start_link(seed) do
       state = %{seed: seed, used: MapSet.new(), log: [], events: [], channels: %{}, refuse: []}
+      state = Map.put(state, :cut, 0)
       Agent.start_link(fn -> state end, name: __MODULE__)
     end
 
@@ -47,7 +49,7 @@ defmodule Macus.TestSupport.ExOSChannels do
       end)
     end
 
-    @doc "Registers a joined channel and returns the events after its cursor."
+    @doc "Registers a joined channel. Returns its position and the events after its cursor."
     def attach(topic, cursor) do
       pid = self()
 
@@ -55,8 +57,24 @@ defmodule Macus.TestSupport.ExOSChannels do
         missed =
           for {^topic, event} <- state.events, cursor && event["sequence"] > cursor, do: event
 
-        {missed, put_in(state.channels[topic], pid)}
+        latest = for {_, %{"sequence" => sequence}} <- state.events, do: sequence
+        position = cursor || Enum.max([state.cut | latest])
+        {{position, missed}, put_in(state.channels[topic], pid)}
       end)
+    end
+
+    def cut, do: Agent.get(__MODULE__, & &1.cut)
+
+    @doc "Removes the events up to `through`, and tells every joined channel."
+    def prune(through) do
+      pids =
+        Agent.get_and_update(__MODULE__, fn state ->
+          events = Enum.reject(state.events, fn {_, event} -> event["sequence"] <= through end)
+          {Map.values(state.channels), %{state | cut: through, events: events}}
+        end)
+
+      for pid <- pids, do: send(pid, {:cut, through})
+      :ok
     end
 
     def channel(topic), do: Agent.get(__MODULE__, & &1.channels[topic])
@@ -82,13 +100,18 @@ defmodule Macus.TestSupport.ExOSChannels do
     def join(topic, params, socket) do
       socket = assign(socket, :after, params["after"])
 
-      with {:ok, claims} <- ExOSChannels.admit_join(:join, topic, params, socket) do
-        for event <- Hub.attach(topic, params["after"]),
-            do: send(self(), {:push, "execution", event})
-
-        {:ok, expire(socket, claims)}
+      with {:ok, claims} <- ExOSChannels.admit_join(:join, topic, params, socket),
+           :ok <- continuous(topic, params["after"], Hub.cut()) do
+        {position, missed} = Hub.attach(topic, params["after"])
+        for event <- missed, do: send(self(), {:push, "execution", event})
+        {:ok, socket |> assign(:position, position) |> expire(claims)}
       end
     end
+
+    defp continuous("activity:" <> _, cursor, cut) when is_integer(cursor) and cursor < cut,
+      do: {:error, ExOSChannels.gap(cut)}
+
+    defp continuous(_topic, _cursor, _cut), do: :ok
 
     @impl true
     def handle_in("renew", params, socket) do
@@ -101,8 +124,19 @@ defmodule Macus.TestSupport.ExOSChannels do
     @impl true
     def handle_info({:push, event, payload}, socket) do
       push(socket, event, payload)
-      {:noreply, socket}
+      {:noreply, assign(socket, :position, payload["sequence"] || socket.assigns.position)}
     end
+
+    def handle_info({:cut, through}, %{topic: "activity:" <> _} = socket) do
+      if socket.assigns.position < through do
+        push(socket, "gap", ExOSChannels.gap(through))
+        {:stop, :normal, socket}
+      else
+        {:noreply, socket}
+      end
+    end
+
+    def handle_info({:cut, _through}, socket), do: {:noreply, socket}
 
     def handle_info({:timeout, timer, :expire}, %{assigns: %{timer: timer}} = socket),
       do: {:stop, :normal, socket}
@@ -144,12 +178,14 @@ defmodule Macus.TestSupport.ExOSChannels do
     use Phoenix.Endpoint, otp_app: :macus
 
     alias Macus.TestSupport.ExOSChannels
-    alias Macus.TestSupport.ExOSChannels.Socket
+    alias Macus.TestSupport.ExOSChannels.{Hub, Socket}
 
     socket("/socket", Socket, websocket: true, longpoll: false)
 
     @impl Plug
     def call(conn, opts) do
+      Hub.record({:request, {conn.method, conn.request_path}})
+
       case ExOSChannels.admit_upgrade(conn) do
         {:ok, claims} ->
           conn = Plug.Conn.fetch_query_params(conn)
@@ -227,6 +263,13 @@ defmodule Macus.TestSupport.ExOSChannels do
 
   def error(code) do
     %{"error" => %{"code" => code, "message" => code, "retryable" => code == "keys_unavailable"}}
+  end
+
+  @doc "exOS's error for a cursor below its last removed sequence."
+  def gap(through) do
+    message = "entries after the cursor were removed"
+    error = %{"code" => "activity_gap", "message" => message, "retryable" => false}
+    %{"error" => Map.put(error, "pruned_through", through)}
   end
 
   defp admit(request) do
