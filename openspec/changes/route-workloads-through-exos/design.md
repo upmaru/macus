@@ -88,7 +88,8 @@ For every forwarded request the server signs under [`gateway-assertions`](https:
 | Incus client on `incus.macus.internal` or the gateway port | `incus.native` plus the certificate fingerprint |
 | Docker client, by TLS certificate or the Mac's Unix socket | `docker.engine`, plus the fingerprint when TLS is used |
 | `/live` subscriber on `workloads:{target}` or `workload:{target}:{project}/{name}` | `workloads.read` |
-| `/live` subscriber on `activity:{target}` | `executions.read` with `api_version` set to `"1"`. exOS also requires a current `read_own` grant for the gateway, principal and target |
+| `/live` subscriber on `activity:{target}` | `executions.read` with `api_version` set to `"1"`. For executions of exOS itself, exOS also requires a current `read_own` grant for the gateway, principal and target. For governed ones the scope is [to be enough](https://github.com/upmaru/exos/blob/2907257894ef03ae7efde2b8863ea046ab02ebda/openspec/changes/add-governed-incus-providers/specs/governed-provider-execution/spec.md), which exOS has not built yet |
+| `GET /executions`, the [snapshot](https://github.com/upmaru/exos/blob/2907257894ef03ae7efde2b8863ea046ab02ebda/docs/execution-intake.md#read-a-snapshot) of what `activity:{target}` shows | The same |
 | MCP caller | a fixed set for each route and access, never the token's own scopes. See [decision 12](#12-what-connected-agents-may-do-after-stage-1) |
 
 **Key distribution.** The public key reaches exOS through the appliance seed. The private key stays owner-private on the Mac. Rotate keys with an overlapping seed as defined by `gateway-assertions`.
@@ -236,7 +237,7 @@ Host results go first because they are few and always available, and an agent as
 
 ### 12. What connected agents may do after stage 1
 
-**Status: decided. The owner accepted the four choices marked *Owner choice* on 27 December 2026, by merging [upmaru/macus#148](https://github.com/upmaru/macus/pull/148).** exOS has not yet confirmed what it must provide first, listed below. This closes the design part of [upmaru/macus#146](https://github.com/upmaru/macus/issues/146). Until the switch, nothing changes: today's scopes, texts and direct path stay as they are.
+**Status: decided. The owner accepted the four choices marked *Owner choice* on 27 December 2026, by merging [upmaru/macus#148](https://github.com/upmaru/macus/pull/148).** exOS has built or specified what it must provide first, listed below. The body of its route for approvals is still open. This closes the design part of [upmaru/macus#146](https://github.com/upmaru/macus/issues/146). Until the switch, nothing changes: today's scopes, texts and direct path stay as they are.
 
 #### Why today's scopes are not enough
 
@@ -280,7 +281,7 @@ Macus signs fixed sets for each route and never copies a token's scopes. The `ex
 #### Projects and reads
 
 - *Owner choice:* **which projects agents may use.** Today they reach all of them. After the switch they use one new restricted project made for agents. Restricting a project that is in use, such as `default`, can break what runs there. The owner names the projects once, before the switch, and every agent's grant covers only those.
-- *Owner choice:* **wait for reads.** exOS has [specified the three instance reads](https://github.com/upmaru/exos/blob/0d6b4792c8cc80cc857555bb88f33c2ba36e9d6f/openspec/changes/add-governed-incus-providers/specs/governed-provider-execution/spec.md) and not built them yet. If stage 1 switches with create alone, a look-only agent sees no instance at all, and Ready's first request, "List my Macus instances", fails. So the switch waits until exOS also offers `incus_instance_list`, `incus_instance_get` and `incus_instance_state_get`. Macus must not fill the gap from its own data, because exOS decides what an agent may see.
+- *Owner choice:* **wait for reads.** exOS has [specified the three instance reads](https://github.com/upmaru/exos/blob/2907257894ef03ae7efde2b8863ea046ab02ebda/openspec/changes/add-governed-incus-providers/specs/governed-provider-execution/spec.md) and built them in its Incus provider. Its core does not dispatch them yet. If stage 1 switches with create alone, a look-only agent sees no instance at all, and Ready's first request, "List my Macus instances", fails. So the switch waits until exOS also offers `incus_instance_list`, `incus_instance_get` and `incus_instance_state_get`. Macus must not fill the gap from its own data, because exOS decides what an agent may see.
 
 #### Asking for a change
 
@@ -337,14 +338,16 @@ The app must also read the access differently. Today it accepts only the two set
 
 #### What exOS must provide first
 
+State of exOS `develop` at `2907257`. A row is met when an exOS release has it.
+
 | Needed | Today |
 | --- | --- |
-| The three instance reads above | [Specified](https://github.com/upmaru/exos/blob/0d6b4792c8cc80cc857555bb88f33c2ba36e9d6f/openspec/changes/add-governed-incus-providers/specs/governed-provider-execution/spec.md), not built |
-| Intake that lets policy decide a governed operation | The [`submit` grant](https://github.com/upmaru/exos/blob/2ee300a25653e46ea7b69a5483805a178ec96cc1/docs/execution-intake.md#host-authorization) in host configuration lists the operation with its exact input. [For the three reads](https://github.com/upmaru/exos/blob/0d6b4792c8cc80cc857555bb88f33c2ba36e9d6f/openspec/changes/add-governed-incus-providers/specs/governed-provider-execution/spec.md) the policy is to take its place. Open for create |
-| `read_own` for each connected agent | Host configuration, per principal |
-| A way for Macus to install a new baseline when the owner connects an agent, without a restart | A baseline names exact principals, and owner grants cannot go beyond it. Client names are free, so a fixed list cannot cover them. [upmaru/exos#69](https://github.com/upmaru/exos/pull/69) adds a route for owner grants only |
-| The approval route and preview | [upmaru/exos#69](https://github.com/upmaru/exos/pull/69) states that decisions have no route yet |
-| `incus.read` and `incus.write` as the scopes the Incus operations declare | `incus.read` is specified for the three reads. `incus.write` is not written down in the provider contract yet |
+| The three instance reads above | Built in the [Incus provider](https://github.com/upmaru/exos/blob/2907257894ef03ae7efde2b8863ea046ab02ebda/docs/incus-provider.md) and tested against a scripted Incus. Core does not dispatch them yet ([task 2.15](https://github.com/upmaru/exos/blob/2907257894ef03ae7efde2b8863ea046ab02ebda/openspec/changes/add-governed-incus-providers/tasks.md)) |
+| Intake that lets policy decide a governed operation | [Specified](https://github.com/upmaru/exos/blob/2907257894ef03ae7efde2b8863ea046ab02ebda/openspec/changes/add-governed-incus-providers/specs/governed-provider-execution/spec.md), not built. For reads the policy alone decides (task 2.15). For a create, the host configuration lists the operation without a caller, and the policy, the scopes and an approval decide (task 2.16) |
+| Reading its own executions, for each connected agent | [Specified](https://github.com/upmaru/exos/blob/2907257894ef03ae7efde2b8863ea046ab02ebda/openspec/changes/add-governed-incus-providers/specs/governed-provider-execution/spec.md): for governed executions the signed `executions.read` is enough. Not built (task 2.17). Today the host configuration needs `read_own` for each principal |
+| Agents that the owner connects later, without a new baseline or a restart | Built. A baseline grant with [`new_principals`](https://github.com/upmaru/exos/blob/2907257894ef03ae7efde2b8863ea046ab02ebda/docs/deployment-policy.md#agents-that-the-owner-names-later) for `agent:` lets the owner name each agent in owner grants, which `PUT /policy/owner-grants` replaces while exOS runs |
+| The approval route and preview | [Specified](https://github.com/upmaru/exos/blob/2907257894ef03ae7efde2b8863ea046ab02ebda/openspec/changes/add-governed-incus-providers/specs/governed-provider-execution/spec.md) as `POST /executions/{id}/approvals`, without the form of its body, and not built. Today exOS takes a decision only through its [trusted host adapter](https://github.com/upmaru/exos/blob/2907257894ef03ae7efde2b8863ea046ab02ebda/docs/capability-dispatch.md#preview-and-approve-a-destructive-operation) |
+| `incus.read` and `incus.write` as the scopes the Incus operations declare | The Incus provider uses `incus.read` for the reads and `incus.write` for the create |
 
 **Alternatives considered:**
 - *Forward the token's scopes.* Rejected: exOS refuses every submission.
@@ -368,7 +371,13 @@ The daemon carries exOS traffic without reading it. For health and upgrades it m
 
 An appliance without a router is not asked, so status takes no longer than today. The two minutes only bound how long a silent exOS is called starting. Nothing waits for them.
 
-**Proposed: the readiness route.** exOS has not defined one, and `add-routed-workload-providers` refuses every request without an assertion. The daemon has no signing key, and a check must not add a journal entry every time. The smallest route that works: `exos-router` answers `GET /ready` for the host `localhost`, which is never a provider name or the exOS domain, without admission. It returns `200` with `{"protocol":"exos-router/1"}` while core is reachable and `503` otherwise. It names no host data and no workload. Until exOS serves it, an exOS with a router reports `incompatible`. Confirm it with exOS before stage 1.
+**The readiness route.** exOS serves [`GET /ready`](https://github.com/upmaru/exos/blob/2907257894ef03ae7efde2b8863ea046ab02ebda/docs/router.md#readiness) for the host `localhost`, without an assertion and without a journal entry. The daemon needs neither a signing key nor admission.
+
+- `200` with `{"protocol":"exos-router/1"}` means that core runs and has a usable seed.
+- `503` with `exos_unavailable` means that core is stopped, still starting or silent for 500 ms, or that its seed is missing or invalid. exOS does not say which, so neither does Macus.
+- Without a router the connection fails.
+
+`200` does not promise that the next request is admitted. A clock that is wrong or a journal that cannot record shows on the request itself. An exOS from before this route refuses the question for its missing assertion and is reported as `incompatible`.
 
 **Inventory names.** The upgrade reads them from the guest helper (`GET /inventory`, vsock 8448). A helper that serves them also reports the exOS relay in its health, so that decides, and an error is never answered by trying the other path. An older appliance, which is the one being replaced, is still read through `RelayIncusQuery` until stage 3. After stage 3 such an appliance can only be upgraded without the comparison, or through an earlier Macus.
 
