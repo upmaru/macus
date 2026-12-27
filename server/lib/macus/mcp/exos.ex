@@ -18,7 +18,8 @@ defmodule Macus.MCP.ExOS do
   To exOS a read is a submission, so it is sent once
   (`Macus.ExOS.Executions`). exOS returns the data only in the answer to it.
   If that answer is lost, or an execution ends later, the data is gone: the
-  error says so, and the agent may call again, which is a new submission.
+  error says so, that nothing was changed, and that calling again is safe. That
+  call is a new submission.
 
   ## Search
 
@@ -45,6 +46,8 @@ defmodule Macus.MCP.ExOS do
   @default_limit 5
   # A search waits less than a call, since it has local results to return.
   @search_ms 10_000
+  # `dispatched: true` alone reads like an uncertain write.
+  @harmless "Nothing was changed, and calling again is safe."
 
   @doc "The operations that are forwarded to exOS."
   @spec reads() :: [String.t()]
@@ -278,7 +281,7 @@ defmodule Macus.MCP.ExOS do
 
   defp ended("denied"), do: "exOS did not allow this. Nothing was read."
   defp ended("not_submitted"), do: "exOS did not start this. Nothing was read."
-  defp ended(_stage), do: "exOS could not complete the read."
+  defp ended(_stage), do: "exOS could not complete the read. " <> @harmless
 
   defp fields(operation),
     do: %{"cassette" => @cassette, "operation_id" => operation, "source" => @cassette}
@@ -317,24 +320,22 @@ defmodule Macus.MCP.ExOS do
     message =
       case code do
         "result_not_kept" ->
-          "The read ended after exOS had answered, and exOS keeps no results. Call again to read."
+          "The read ended after exOS had answered, and exOS keeps no results."
 
         "not_finished" ->
-          "The read had not ended when the call did, and exOS keeps no results. Call again to read."
+          "The read had not ended when the call did, and exOS keeps no results."
 
         code when code in ["execution_forbidden", "execution_not_found"] ->
           "exOS does not give this caller the result. The read may have run."
 
         _ ->
-          "No complete answer from exOS. The read may have run. Call again to read."
+          "No complete answer from exOS. The read may have run."
       end
 
     details = %{"code" => code}
     details = if governance, do: Map.put(details, "execution", governance), else: details
 
-    error =
-      error("dispatch_failed", message <> " It changed nothing.", details)
-
+    error = error("dispatch_failed", message <> " " <> @harmless, details)
     put_in(error, ["error", "dispatched"], true)
   end
 

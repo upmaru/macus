@@ -122,7 +122,7 @@ defmodule MacusWeb.MCPExOSTest do
   end
 
   describe "both servers" do
-    test "differ only in one optional field of a search answer", ctx do
+    test "differ only in the search description and one optional field of its answer", ctx do
       token = agent!(ctx, "look", false)
       direct = {rpc("server/discover", %{}, token), tools(token)}
       switch!(ctx, "exos")
@@ -132,7 +132,15 @@ defmodule MacusWeb.MCPExOSTest do
 
       field = ["search", "outputSchema", "oneOf", Access.at(0), "properties", "unavailable"]
       assert {%{"type" => "array"}, rest} = pop_in(tools, field)
-      assert rest == elem(direct, 1)
+
+      # An agent reads exOS's limits before it meets them.
+      today = elem(direct, 1)["search"]["description"]
+      limits = String.replace_prefix(rest["search"]["description"], today, "")
+
+      for limit <- ["1 to 16 words", "256 bytes", "no tags", "10 results"],
+          do: assert(limits =~ limit)
+
+      assert put_in(rest, ["search", "description"], today) == elem(direct, 1)
       assert Macus.MCP.ExOSServer.version() == Macus.MCP.Server.version()
     end
   end
@@ -219,7 +227,8 @@ defmodule MacusWeb.MCPExOSTest do
             {%{"query" => String.duplicate("s", 257)}, "invalid_search"}
           ] do
         assert %{"results" => results, "unavailable" => [reason]} = search(token, arguments)
-        assert %{"source" => "opsmaru_incus", "code" => ^code, "message" => _} = reason
+        assert %{"source" => "opsmaru_incus", "code" => ^code, "message" => message} = reason
+        if code == "invalid_search", do: assert(message =~ "1 to 16 words and at most 256 bytes")
         assert Enum.all?(results, &(&1["source"] == "macus"))
       end
 
@@ -404,7 +413,7 @@ defmodule MacusWeb.MCPExOSTest do
 
       assert %{"error" => error} = execute(token, "incus_instance_list", %{})
       assert %{"kind" => "dispatch_failed", "dispatched" => true} = error
-      assert error["message"] =~ "Call again"
+      assert error["message"] =~ "Nothing was changed, and calling again is safe."
       assert_received {:submitted, "incus_instance_list"}
       refute_received {:submitted, _}
       # Nor the same submission again, which exOS would recognize.
@@ -533,7 +542,10 @@ defmodule MacusWeb.MCPExOSTest do
         assert %{"kind" => ^kind, "dispatched" => ^dispatched, "details" => %{"code" => ^code}} =
                  error
 
-        if not dispatched, do: assert(error["message"] == "from exOS")
+        if dispatched,
+          do: assert(error["message"] =~ "Nothing was changed, and calling again is safe."),
+          else: assert(error["message"] == "from exOS")
+
         assert Enum.count(ExOSRouter.requests(router), &(&1.path == "/executions")) == 1
       end
     end

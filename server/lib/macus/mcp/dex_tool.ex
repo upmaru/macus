@@ -10,8 +10,9 @@ defmodule Macus.MCP.DexTool do
   operation against the caller's verified scopes, so a scope on the tool
   would only be an outer gate.
 
-  `:exos_search_tool` is `search_tool/0` for the exOS route: a result can also
-  name the sources that were not searched, under `"unavailable"`.
+  `:exos_search_tool` is `search_tool/0` for the exOS route: its description
+  also states what exOS takes, and a result can name the sources that were not
+  searched, under `"unavailable"`.
   """
 
   @unavailable %{
@@ -30,6 +31,10 @@ defmodule Macus.MCP.DexTool do
       "additionalProperties" => false
     }
   }
+
+  @exos_limits " Incus operations come from exOS, which needs a query of 1 to 16 words and at most " <>
+                 "256 bytes, has no tags and returns at most 10 results. Without such a query only " <>
+                 "Macus host operations are found, and unavailable says why."
 
   defmacro __using__(opts) do
     tool = definition(Keyword.fetch!(opts, :tool))
@@ -51,7 +56,10 @@ defmodule Macus.MCP.DexTool do
   @spec definition(atom()) :: TamaDEX.MCP.definition()
   def definition(:exos_search_tool) do
     success = [Access.key!(:output_schema), "oneOf", Access.at(0), "properties"]
-    put_in(TamaDEX.MCP.search_tool(), success ++ ["unavailable"], @unavailable)
+
+    TamaDEX.MCP.search_tool()
+    |> put_in(success ++ ["unavailable"], @unavailable)
+    |> Map.update!(:description, &(&1 <> @exos_limits))
   end
 
   def definition(tool), do: apply(TamaDEX.MCP, tool, [])

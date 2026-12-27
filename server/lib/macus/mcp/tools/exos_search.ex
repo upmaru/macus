@@ -1,8 +1,9 @@
 defmodule Macus.MCP.Tools.ExOSSearch do
   @moduledoc """
   The `search` tool while agents reach Incus through exOS
-  (`Macus.MCP.ExOS.search/2`). It differs from `Macus.MCP.Tools.Search` in one
-  optional field of its answer, which names exOS when it was not searched.
+  (`Macus.MCP.ExOS.search/2`). It differs from `Macus.MCP.Tools.Search` in its
+  description, which states what exOS takes, and in one optional field of its
+  answer, which names exOS when it was not searched.
   """
 
   use Macus.MCP.DexTool, tool: :exos_search_tool

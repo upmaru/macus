@@ -180,11 +180,11 @@ Macus MUST NOT buffer a whole request body before forwarding it.
 MCP `search` SHALL return Macus host operations from Macus's own index, together with exOS results from `POST /catalog/search` for the caller's principal and scopes, each labelled with its source.
 - Macus SHALL send every search to exOS when it is made and SHALL NOT cache or index exOS catalog results.
 - Each source SHALL be searched with the caller's result limit, exOS for at most the 10 results that one of its searches returns. Macus SHALL say when there are more.
-- When exOS cannot take a search, because it has no query, a query beyond exOS's limits or a filter that exOS does not know, Macus SHALL NOT send a changed one. It SHALL return the host results and say that exOS was not searched and why.
+- When exOS cannot take a search, because it has no query, a query beyond exOS's limits or a filter that exOS does not know, Macus SHALL NOT send a changed one. It SHALL return the host results and say that exOS was not searched and why. The description of `search` on the exOS route SHALL state exOS's limits.
 - Results SHALL be ordered with every host result first, then every exOS result, each source keeping its own index's order. Macus SHALL NOT compare or combine relevance scores across sources.
 - Every result SHALL keep its source and operation ID, and `execute` SHALL route by that source.
 - `execute` of an exOS operation SHALL be sent to `POST /executions` with the caller's assertion, and SHALL report exOS's state truthfully, including denial, pending approval with its execution ID, and failure.
-- An instance read SHALL be submitted once for each call. exOS returns its result only in the answer to the submission. When that answer is lost, or the read ends later, Macus SHALL answer with an error that says that the result was not received and that the agent can call again. It SHALL NOT claim a result or submit the read again itself.
+- An instance read SHALL be submitted once for each call. exOS returns its result only in the answer to the submission. When that answer is lost, or the read ends later, Macus SHALL answer with an error that says that the result was not received, that nothing was changed and that calling again is safe. It SHALL NOT claim a result or submit the read again itself.
 - `execute` of a Macus host operation SHALL run locally.
 - Macus SHALL NOT index, describe or execute Incus or Docker operations itself.
 - Macus MUST NOT retry an execution whose request reached exOS. When the caller repeats a call with the same idempotency key, Macus SHALL send the same dispatch to recover the existing execution, and a changed call under that key SHALL be refused.
@@ -207,7 +207,7 @@ MCP `search` SHALL return Macus host operations from Macus's own index, together
 #### Scenario: Answer to a read lost
 
 - **WHEN** exOS ran a read and its answer does not reach Macus
-- **THEN** the agent gets an error that says that the result was not received, exOS has one submission, and a new call by the agent is a new submission
+- **THEN** the agent gets an error that says that the result was not received, that nothing was changed and that calling again is safe. exOS has one submission, and a new call by the agent is a new submission
 
 #### Scenario: Agent creates an instance
 
@@ -216,7 +216,7 @@ MCP `search` SHALL return Macus host operations from Macus's own index, together
 
 #### Scenario: Pending approval
 
-- **WHEN** exOS answers an execution with `needs_approval`
+- **WHEN** exOS answers a create with an execution that waits for approval
 - **THEN** the tool result reports the pending state and execution ID and does not claim success
 
 #### Scenario: Answer to a create lost

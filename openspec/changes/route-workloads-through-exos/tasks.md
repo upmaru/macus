@@ -47,11 +47,11 @@ The exOS side is `add-routed-workload-providers` in upmaru/exos, building on upm
 
 - [ ] 2.1 MCP:
   - `search` asks Macus's index and exOS `POST /catalog/search` on every call, each with the caller's limit (exOS returns at most 10), and returns host results first, then exOS results, each in its own order and labelled by source (design decision 11);
-  - `execute` forwards exOS operations to `POST /executions` and reports denial, `needs_approval` and failure truthfully;
+  - `execute` forwards exOS operations to `POST /executions` and reports denial, a create that waits for approval and failure truthfully;
   - host operations stay local;
   - an exOS request carries the scopes of `exos-relay` “Scopes signed for agents” and never the token's own (2.8).
   - Done, with fixtures: `search`, and `execute` of the three instance reads, with the wait for an execution that has not ended. [Evidence](evidence/task-2.1-agent-reads.md). The route stays `direct`, so no installed Macus uses it, and nothing has run against a real exOS.
-  - Open: creates with their idempotency key and approval, once exOS's intake for them is settled.
+  - Open: creates with their idempotency key and approval, once exOS's intake for them is settled. The route must not be switched before that, because agents with changes allowed would have no create.
 - [ ] 2.2 Using the 1.4 Channels client, `/live` workload topics relay `workloads:{target}`, `workload:{target}:{project}/{name}` and `activity:{target}`. The two workload topics join with `workloads.read` assertions. For activity, sign `executions.read` for the same principal and target with `api_version` set to `"1"`. Verify that exOS denies access without a current `read_own` grant. On exOS restart, resubscribe and send a fresh snapshot. After an activity gap, discard the view and join after `pruned_through` (1.8). Later step, once exOS serves its `GET /executions` snapshot: read all its pages first, then join after the sequence that it names.
 - [ ] 2.3 Container DNS records from exOS channels instead of Incus.
 - [x] 2.4 `exos_unavailable` tool errors, and search results that report exOS as unavailable. Verified with fixtures only. [Evidence](evidence/task-2.1-agent-reads.md).
