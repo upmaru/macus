@@ -9,10 +9,30 @@ defmodule Macus.MCP.DexTool do
   schemas. The tools need no tool-level scope. tama-dex checks every
   operation against the caller's verified scopes, so a scope on the tool
   would only be an outer gate.
+
+  `:exos_search_tool` is `search_tool/0` for the exOS route: a result can also
+  name the sources that were not searched, under `"unavailable"`.
   """
 
+  @unavailable %{
+    "type" => "array",
+    "minItems" => 1,
+    "description" => "Sources that were not searched. Their operations are missing.",
+    "items" => %{
+      "type" => "object",
+      "required" => ["source", "code", "message"],
+      "properties" => %{
+        "source" => %{"type" => "string"},
+        "code" => %{"enum" => ["exos_unavailable", "invalid_search", "unsupported_filter"]},
+        "reason" => %{"type" => "string"},
+        "message" => %{"type" => "string", "maxLength" => 256}
+      },
+      "additionalProperties" => false
+    }
+  }
+
   defmacro __using__(opts) do
-    tool = apply(TamaDEX.MCP, Keyword.fetch!(opts, :tool), [])
+    tool = definition(Keyword.fetch!(opts, :tool))
 
     quote do
       use TamaMCP.Tool,
@@ -26,6 +46,15 @@ defmodule Macus.MCP.DexTool do
       raw_output_schema(unquote(Macro.escape(tool.output_schema)))
     end
   end
+
+  @doc "The definition behind a tool name of this module or of `TamaDEX.MCP`."
+  @spec definition(atom()) :: TamaDEX.MCP.definition()
+  def definition(:exos_search_tool) do
+    success = [Access.key!(:output_schema), "oneOf", Access.at(0), "properties"]
+    put_in(TamaDEX.MCP.search_tool(), success ++ ["unavailable"], @unavailable)
+  end
+
+  def definition(tool), do: apply(TamaDEX.MCP, tool, [])
 
   @doc """
   Sends a tama-dex handler response as structured content. An `"error"`

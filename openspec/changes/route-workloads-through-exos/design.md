@@ -218,11 +218,15 @@ Slipstream was considered and rejected: it connects only to a host and port take
 Macus's index holds only its host operations after stage 1, and exOS's index holds the provider operations. A search asks both every time: exOS is not cached, so a policy change, a provider activation or withdrawal, or a scope change shows in the next search, and exOS stays the only place that decides what a caller may see.
 
 The two indexes score results independently, so their scores are not comparable. Results are therefore ordered by a fixed rule:
-- each source is searched with the caller's full limit;
+- each source is searched with the caller's limit, exOS for at most the 10 results it returns;
 - host results come first, then exOS results, each in its own index's order;
 - each result keeps its source and operation ID, and `execute` routes by source.
 
 Host results go first because they are few and always available, and an agent asking about the runtime should not lose them behind workload operations.
+
+**What exOS cannot take.** Macus's search accepts 20 results, 512 bytes, filters by tag and no query at all. [exOS's catalog](https://github.com/upmaru/exos/blob/0d6b4792c8cc80cc857555bb88f33c2ba36e9d6f/docs/catalog.md#search-for-a-contract) needs a query of 1 to 16 words and at most 256 bytes, and has no tags. Macus does not shorten or change such a search. It returns the host results and says that exOS was not searched and why, as it does when exOS does not answer. On the exOS route the `search` tool has one more optional field for this, `unavailable`. The tool definitions of the direct route do not change.
+
+**Reads.** exOS runs a read as a submission to `POST /executions`. It returns the result only in the answer to that request and [does not keep it](https://github.com/upmaru/exos/blob/0d6b4792c8cc80cc857555bb88f33c2ba36e9d6f/openspec/changes/add-governed-incus-providers/specs/governed-provider-execution/spec.md). Asking for the execution later gives only its stage. So a read whose answer is lost cannot be recovered, and one that ends later has no data for the agent. The tool error says so, and that the agent can call again, which is a new submission. Macus itself never submits twice. `execute` reads `GET /catalog` first, because a submission names the contract version and an operation that is not listed is answered as not found.
 
 **Alternatives considered:**
 - *Interleave by score.* Rejected: it would look precise while mixing unrelated scales.
@@ -275,7 +279,7 @@ Macus signs fixed sets for each route and never copies a token's scopes. The `ex
 #### Projects and reads
 
 - *Owner choice:* **which projects agents may use.** Today they reach all of them. After the switch they use one new restricted project made for agents. Restricting a project that is in use, such as `default`, can break what runs there. The owner names the projects once, before the switch, and every agent's grant covers only those.
-- *Owner choice:* **wait for reads.** No governed instance read is planned in exOS yet. If stage 1 switches with create alone, a look-only agent sees no instance at all, and Ready's first request, "List my Macus instances", fails. So the switch waits until exOS also offers `incus_instance_list`, `incus_instance_get` and `incus_instance_state_get`. Macus must not fill the gap from its own data, because exOS decides what an agent may see.
+- *Owner choice:* **wait for reads.** exOS has [specified the three instance reads](https://github.com/upmaru/exos/blob/0d6b4792c8cc80cc857555bb88f33c2ba36e9d6f/openspec/changes/add-governed-incus-providers/specs/governed-provider-execution/spec.md) and not built them yet. If stage 1 switches with create alone, a look-only agent sees no instance at all, and Ready's first request, "List my Macus instances", fails. So the switch waits until exOS also offers `incus_instance_list`, `incus_instance_get` and `incus_instance_state_get`. Macus must not fill the gap from its own data, because exOS decides what an agent may see.
 
 #### Asking for a change
 
@@ -307,11 +311,13 @@ Today's texts are correct until the switch and must not change before it. The sw
 
 | | Before the switch | After the switch |
 | --- | --- | --- |
-| Look only | Look only | Look only. "This agent can look at the instances in these projects: `agents`. It can change nothing. It can see their settings, with any password stored there." |
+| Look only | Look only | Look only. "This agent can look at the instances in these projects: `agents`. It can change nothing. It can see the names of their settings, but not a password stored there." |
 | Changes allowed | Changes allowed. "This agent can create, change and stop your containers and virtual machines and run commands in them. Macus does not ask you before each step." | Changes with approval. "This agent can ask to create instances in these projects: `agents`. You approve each one, within 5 minutes. It cannot change, stop or delete instances or run commands in them." |
 | Changes allowed, not agreed again | Does not occur | Look only. "Changes need your agreement again", with the command |
 | exOS does not answer | Does not occur | The access as above, and "exOS does not answer. Agents cannot use instances until it does." |
 | Connected before a rollback | Does not occur | No access to instances. "Connect this agent again to give it access", with the command |
+
+The look-only text says that passwords are not shown because [exOS returns the values](https://github.com/upmaru/exos/blob/0d6b4792c8cc80cc857555bb88f33c2ba36e9d6f/openspec/changes/add-governed-incus-providers/specs/governed-provider-execution/spec.md) of `boot.*`, `image.*`, `limits.*` and `security.*` only. Of every other setting it returns the name. Before the switch an agent reads instances from Incus itself, and there it does see a password that is stored in a setting.
 
 **Follow-up in `upmaru/opsmaru-desktop`**, under its own change. These texts become wrong at the switch:
 
@@ -332,12 +338,12 @@ The app must also read the access differently. Today it accepts only the two set
 
 | Needed | Today |
 | --- | --- |
-| The three instance reads above | Only create is planned for the first version |
-| Intake that lets policy decide a governed operation | The [`submit` grant](https://github.com/upmaru/exos/blob/2ee300a25653e46ea7b69a5483805a178ec96cc1/docs/execution-intake.md#host-authorization) in host configuration lists the operation with its exact input |
+| The three instance reads above | [Specified](https://github.com/upmaru/exos/blob/0d6b4792c8cc80cc857555bb88f33c2ba36e9d6f/openspec/changes/add-governed-incus-providers/specs/governed-provider-execution/spec.md), not built |
+| Intake that lets policy decide a governed operation | The [`submit` grant](https://github.com/upmaru/exos/blob/2ee300a25653e46ea7b69a5483805a178ec96cc1/docs/execution-intake.md#host-authorization) in host configuration lists the operation with its exact input. [For the three reads](https://github.com/upmaru/exos/blob/0d6b4792c8cc80cc857555bb88f33c2ba36e9d6f/openspec/changes/add-governed-incus-providers/specs/governed-provider-execution/spec.md) the policy is to take its place. Open for create |
 | `read_own` for each connected agent | Host configuration, per principal |
 | A way for Macus to install a new baseline when the owner connects an agent, without a restart | A baseline names exact principals, and owner grants cannot go beyond it. Client names are free, so a fixed list cannot cover them. [upmaru/exos#69](https://github.com/upmaru/exos/pull/69) adds a route for owner grants only |
 | The approval route and preview | [upmaru/exos#69](https://github.com/upmaru/exos/pull/69) states that decisions have no route yet |
-| `incus.read` and `incus.write` as the scopes the Incus operations declare | Not written down in the provider contract yet |
+| `incus.read` and `incus.write` as the scopes the Incus operations declare | `incus.read` is specified for the three reads. `incus.write` is not written down in the provider contract yet |
 
 **Alternatives considered:**
 - *Forward the token's scopes.* Rejected: exOS refuses every submission.

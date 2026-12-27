@@ -13,6 +13,9 @@ defmodule Macus.MCP do
   carries those only when its owner issued it with them explicitly; the
   composite `incus.*` scopes never imply them, so a caller without them can
   neither find nor run a native operation.
+
+  This is the direct route, which every installed Macus uses. The tools choose
+  the route for each call (`Macus.MCP.Route`); `Macus.MCP.ExOS` is the other.
   """
 
   alias Macus.MCP.CallLimit
@@ -61,15 +64,21 @@ defmodule Macus.MCP do
   The call may take `Macus.MCP.CallLimit.execute/1`. One that reaches its
   limit is ended and answered with `dispatch_failed` and `"dispatched" =>
   true`, since the operation may have taken effect. It is never sent again.
+  `executors` are the only ones that can run it.
   """
-  @spec execute(map(), TamaMCP.Context.t(), GenServer.server()) :: map()
-  def execute(arguments, %TamaMCP.Context{} = context, index \\ Macus.Dex.index()) do
+  @spec execute(map(), TamaMCP.Context.t(), GenServer.server(), map()) :: map()
+  def execute(
+        arguments,
+        %TamaMCP.Context{} = context,
+        index \\ Macus.Dex.index(),
+        executors \\ executors()
+      ) do
     limit = CallLimit.execute(arguments)
 
     result =
       CallLimit.run(limit, fn ->
         available(fn ->
-          TamaDEX.MCP.handle_execute(index, arguments, caller(context), executors())
+          TamaDEX.MCP.handle_execute(index, arguments, caller(context), executors)
         end)
       end)
 
@@ -97,7 +106,9 @@ defmodule Macus.MCP do
     }
   end
 
-  defp unavailable do
+  @doc "The answer when nothing was asked or run. The caller may try again."
+  @spec unavailable() :: map()
+  def unavailable do
     %{
       "error" => %{
         "kind" => "not_ready",

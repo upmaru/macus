@@ -179,10 +179,12 @@ Macus MUST NOT buffer a whole request body before forwarding it.
 
 MCP `search` SHALL return Macus host operations from Macus's own index, together with exOS results from `POST /catalog/search` for the caller's principal and scopes, each labelled with its source.
 - Macus SHALL send every search to exOS when it is made and SHALL NOT cache or index exOS catalog results.
-- Each source SHALL be searched with the caller's full result limit.
+- Each source SHALL be searched with the caller's result limit, exOS for at most the 10 results that one of its searches returns. Macus SHALL say when there are more.
+- When exOS cannot take a search, because it has no query, a query beyond exOS's limits or a filter that exOS does not know, Macus SHALL NOT send a changed one. It SHALL return the host results and say that exOS was not searched and why.
 - Results SHALL be ordered with every host result first, then every exOS result, each source keeping its own index's order. Macus SHALL NOT compare or combine relevance scores across sources.
 - Every result SHALL keep its source and operation ID, and `execute` SHALL route by that source.
 - `execute` of an exOS operation SHALL be sent to `POST /executions` with the caller's assertion, and SHALL report exOS's state truthfully, including denial, pending approval with its execution ID, and failure.
+- An instance read SHALL be submitted once for each call. exOS returns its result only in the answer to the submission. When that answer is lost, or the read ends later, Macus SHALL answer with an error that says that the result was not received and that the agent can call again. It SHALL NOT claim a result or submit the read again itself.
 - `execute` of a Macus host operation SHALL run locally.
 - Macus SHALL NOT index, describe or execute Incus or Docker operations itself.
 - Macus MUST NOT retry an execution whose request reached exOS. When the caller repeats a call with the same idempotency key, Macus SHALL send the same dispatch to recover the existing execution, and a changed call under that key SHALL be refused.
@@ -196,6 +198,16 @@ MCP `search` SHALL return Macus host operations from Macus's own index, together
 
 - **WHEN** exOS withdraws a provider or the caller's scopes change between two searches
 - **THEN** the second search reflects it, because Macus asked exOS again instead of answering from a copy
+
+#### Scenario: Search that exOS cannot take
+
+- **WHEN** an agent searches without a query, or with more than 16 words
+- **THEN** the result lists the host operations and says that exOS was not searched and why
+
+#### Scenario: Answer to a read lost
+
+- **WHEN** exOS ran a read and its answer does not reach Macus
+- **THEN** the agent gets an error that says that the result was not received, exOS has one submission, and a new call by the agent is a new submission
 
 #### Scenario: Agent creates an instance
 

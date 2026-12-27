@@ -1,0 +1,703 @@
+defmodule MacusWeb.MCPExOSTest do
+  @moduledoc """
+  Agents on `/mcp` with a real token, on both routes. exOS is the fixture of
+  `Macus.TestSupport.ExOSIntake`; no real exOS is involved.
+  """
+
+  # The index, the verifier's state and the backends are global.
+  use ExUnit.Case, async: false
+
+  alias Macus.{Configuration, Store}
+  alias Macus.ExOS.{Client, Key}
+  alias Macus.MCP.{CallLimit, IncusHost}
+  alias Macus.Store.{AgentClients, BearerTokens, WorkloadRoutes}
+  alias Macus.TestSupport.{AuthFixtures, DexFixtures, ExOSIntake, ExOSRouter}
+  alias Opsmaru.Incus.Operations.{Composite, Native}
+
+  @version "2026-07-28"
+  @reads ~w(incus_instance_get incus_instance_list incus_instance_state_get)
+  @submit ~w(executions.read executions.submit incus.read)
+
+  setup_all do
+    dir = DexFixtures.private_root!()
+    on_exit(fn -> File.rm_rf!(dir) end)
+    documents = [Composite.openapi(), Native.openapi()]
+    cassette = DexFixtures.cassette!(dir, "opsmaru_incus", "0.2.0", documents)
+    start_supervised!({TamaDEX.Index, path: :memory, name: Macus.Dex.Index})
+    {:ok, _} = TamaDEX.import(Macus.Dex.Index, cassette.path, sha256: cassette.sha256)
+    macus = Macus.Dex.RuntimeDocument.document()
+    {:ok, _} = TamaDEX.load(Macus.Dex.Index, macus, cassette: "macus")
+    :ok
+  end
+
+  setup do
+    root = Path.join("/private/tmp", "mx-#{System.unique_integer([:positive])}")
+    File.mkdir!(root)
+    File.chmod!(root, 0o700)
+    on_exit(fn -> File.rm_rf!(root) end)
+    {dir, uid} = AuthFixtures.state!(root)
+    AuthFixtures.configure!(dir, uid)
+    AuthFixtures.store!(dir, [])
+    {:ok, state} = Configuration.new(dir)
+    {:ok, key} = Key.create(state, uid)
+
+    names = [gateway: "macus", audience: "vz", target: "vz-1", domain: "macus.internal"]
+    {:ok, client} = Client.new(state, uid, [key: key] ++ names)
+
+    put_env(Macus.MCP.ExOS, client: {__MODULE__, :client, [client]})
+
+    # Tells the test whenever one of Macus's own executors reaches for Incus.
+    put_env(IncusHost,
+      owner_uid: uid,
+      owner_key: Macus.Auth.owner_key(uid),
+      ready: {__MODULE__, :incus_reached, [self()]}
+    )
+
+    seed = %{
+      "version" => 1,
+      "host_id" => "vz",
+      "domain" => "macus.internal",
+      "targets" => ["vz-1"],
+      "gateways" => [%{"id" => "macus", "keys" => [Key.seed_entry(key)]}]
+    }
+
+    intake = start_supervised!(ExOSIntake)
+    ctx = %{state: state, uid: uid, intake: intake, seed: seed}
+    Map.put(ctx, :router, router!(ctx, ExOSIntake.handler(intake)))
+  end
+
+  def client(client), do: {:ok, client}
+
+  def incus_reached(test) do
+    send(test, :incus_reached)
+    false
+  end
+
+  describe "an installed Macus" do
+    test "keeps every agent on today's path, with exOS running and configured", ctx do
+      # The route of a new store. Nothing in the server changes it.
+      assert run(ctx, &WorkloadRoutes.current/0) == "direct"
+
+      for {name, changes} <- [{"look", false}, {"change", true}],
+          token = agent!(ctx, name, changes) do
+        tools = tools(token)
+
+        for {tool, definition} <- [
+              {"search", TamaDEX.MCP.search_tool()},
+              {"execute", TamaDEX.MCP.execute_tool()}
+            ] do
+          assert tools[tool]["description"] == definition.description
+          assert tools[tool]["inputSchema"] == definition.input_schema
+          assert tools[tool]["outputSchema"] == definition.output_schema
+        end
+
+        # The operations and texts of Macus's own index, which exOS does not have.
+        found = search(token, %{"query" => "instance", "limit" => 20})
+        assert Map.keys(found) == ["results", "truncated"]
+        assert @reads -- ids(found) == []
+        assert Enum.all?(found["results"], &(&1["summary"] != ""))
+
+        for operation <- @reads do
+          input = if operation == "incus_instance_list", do: %{}, else: %{"name" => "web"}
+
+          assert %{"operation_error" => %{"error" => %{"kind" => "host_not_ready"}}} =
+                   execute(token, operation, input)
+
+          assert_received :incus_reached
+        end
+      end
+
+      assert ExOSRouter.requests(ctx.router) == []
+    end
+
+    test "returns to today's path after a rollback", ctx do
+      switch!(ctx, "exos")
+      switch!(ctx, "direct")
+      token = agent!(ctx, "look", false)
+      assert %{"operation_error" => _} = execute(token, "incus_instance_list", %{})
+      assert_received :incus_reached
+      refute Map.has_key?(search(token, %{"query" => "instance"}), "unavailable")
+      assert ExOSRouter.requests(ctx.router) == []
+    end
+  end
+
+  describe "both servers" do
+    test "differ only in one optional field of a search answer", ctx do
+      token = agent!(ctx, "look", false)
+      direct = {rpc("server/discover", %{}, token), tools(token)}
+      switch!(ctx, "exos")
+      {discovered, tools} = {rpc("server/discover", %{}, token), tools(token)}
+
+      assert discovered == elem(direct, 0)
+
+      field = ["search", "outputSchema", "oneOf", Access.at(0), "properties", "unavailable"]
+      assert {%{"type" => "array"}, rest} = pop_in(tools, field)
+      assert rest == elem(direct, 1)
+      assert Macus.MCP.ExOSServer.version() == Macus.MCP.Server.version()
+    end
+  end
+
+  describe "search through exOS" do
+    setup :exos
+
+    test "returns host results first, then exOS's own contracts in its order", ctx do
+      token = both!(ctx)
+      found = search(token, %{"query" => "status", "limit" => 20})
+      assert "macus_runtime_status" in ids(found)
+
+      found = search(token, %{"query" => "instance", "limit" => 20})
+      assert Enum.drop_while(found["results"], &(&1["source"] == "macus")) |> ids() == @reads
+
+      list = Enum.find(found["results"], &(&1["operation_id"] == "incus_instance_list"))
+      assert %{"cassette" => "opsmaru_incus", "source" => "opsmaru_incus"} = list
+      assert %{"scopes" => ["incus.read"], "destructive" => false, "summary" => ""} = list
+      assert list["input_schema"]["properties"]["project"]
+      # exOS's text, which Macus's own index does not have.
+      assert list["description"] =~ "with contract version 1"
+      refute Map.has_key?(found, "unavailable")
+      refute_received :incus_reached
+    end
+
+    test "asks each time, signed for the token, and shows only what Macus forwards", ctx do
+      # exOS also offers this caller a create and a sample of the host.
+      token = agent!(ctx, "change", true)
+      search(token, %{"query" => "instance", "limit" => 1, "include_schemas" => false})
+      ExOSIntake.withdraw(ctx.intake, "incus_instance_get")
+      found = search(token, %{"query" => "instance", "source" => "opsmaru_incus"})
+      assert ids(found) == @reads -- ["incus_instance_get"]
+
+      assert [first, second] = requests(ctx)
+
+      for request <- [first, second] do
+        assert {"POST", "/catalog/search"} = {request.method, request.path}
+        assert request.claims["principal"] == "agent:change"
+        assert request.claims["scopes"] == ["incus.read", "incus.write"]
+        assert %{"query" => "instance", "limit" => 10, "nonce" => _} = Jason.decode!(request.body)
+      end
+
+      refute Jason.decode!(first.body)["nonce"] == Jason.decode!(second.body)["nonce"]
+    end
+
+    test "gives each source the caller's limit, and says when there is more", ctx do
+      token = both!(ctx)
+      found = search(token, %{"query" => "instance", "limit" => 2, "include_schemas" => false})
+      exos = Enum.filter(found["results"], &(&1["source"] == "opsmaru_incus"))
+      assert length(exos) == 2 and found["truncated"]
+      refute Enum.any?(exos, &Map.has_key?(&1, "input_schema"))
+      assert %{"truncated" => false} = search(token, %{"query" => "instance list", "limit" => 3})
+    end
+
+    test "asks exOS only for what it can have", ctx do
+      token = both!(ctx)
+
+      for filter <- [%{"cassette" => "macus"}, %{"source" => "macus"}, %{"cassette" => "other"}],
+          do:
+            refute(Map.has_key?(search(token, Map.put(filter, "query", "status")), "unavailable"))
+
+      host = token!(ctx, "host", ["runtime.read"])
+      found = search(host, %{"query" => "status"})
+      assert "macus_runtime_status" in ids(found)
+      refute Map.has_key?(found, "unavailable")
+      assert ExOSRouter.requests(ctx.router) == []
+
+      # Macus's own copy of the Incus operations is not an answer.
+      found = search(token, %{"cassette" => "opsmaru_incus", "query" => "status"})
+      assert found == %{"results" => [], "truncated" => false}
+
+      # A token without instance access hears nothing of an exOS that is away.
+      put_env(Macus.MCP.ExOS, [])
+      refute Map.has_key?(search(host, %{"query" => "status"}), "unavailable")
+    end
+
+    test "says when exOS cannot take the search, and still returns host results", ctx do
+      token = both!(ctx)
+
+      for {arguments, code} <- [
+            {%{}, "invalid_search"},
+            {%{"tags" => ["runtime"]}, "unsupported_filter"},
+            {%{"query" => String.duplicate("status ", 17)}, "invalid_search"},
+            {%{"query" => String.duplicate("s", 257)}, "invalid_search"}
+          ] do
+        assert %{"results" => results, "unavailable" => [reason]} = search(token, arguments)
+        assert %{"source" => "opsmaru_incus", "code" => ^code, "message" => _} = reason
+        assert Enum.all?(results, &(&1["source"] == "macus"))
+      end
+
+      assert %{"results" => [_ | _]} = search(token, %{})
+      # Only the two that exOS itself refuses were sent.
+      assert length(ExOSRouter.requests(ctx.router)) == 2
+    end
+
+    test "returns host results and names exOS when it is away or answers badly", ctx do
+      token = both!(ctx)
+      hit = %{"operation_id" => "incus_instance_list", "description" => 1}
+
+      for {handler, reason} <- [
+            {fn _ -> ExOSIntake.refuse(503, "exos_unavailable", "core is away") end, nil},
+            {fn _ -> ExOSIntake.refuse(503, "catalog_unavailable", "later") end,
+             "catalog_unavailable"},
+            {fn _ -> :close end, nil},
+            {fn _ -> {200, [], "not JSON"} end, "invalid_response"},
+            {fn _ -> {200, [], Jason.encode!(%{results: [hit], truncated: false})} end,
+             "invalid_response"},
+            {:stopped, nil}
+          ] do
+        :ok = stop_supervised(ExOSRouter)
+        if handler != :stopped, do: router!(ctx, handler)
+
+        assert %{"results" => results, "unavailable" => [entry]} =
+                 search(token, %{"query" => "status"})
+
+        assert "macus_runtime_status" in Enum.map(results, & &1["operation_id"])
+        assert %{"code" => "exos_unavailable", "source" => "opsmaru_incus"} = entry
+        assert entry["reason"] == reason
+      end
+
+      refute_received :incus_reached
+    end
+
+    test "does not wait longer than a call for exOS", ctx do
+      put_env(CallLimit, call_ms: 300)
+      :ok = stop_supervised(ExOSRouter)
+      router!(ctx, fn _ -> Process.sleep(:infinity) end)
+
+      token = both!(ctx)
+      started = System.monotonic_time(:millisecond)
+
+      assert %{"unavailable" => [%{"code" => "exos_unavailable", "reason" => "timeout"}]} =
+               search(token, %{"query" => "status"})
+
+      # A search may otherwise wait ten seconds.
+      assert System.monotonic_time(:millisecond) - started < 8_000
+    end
+  end
+
+  describe "a read through exOS" do
+    setup :exos
+
+    test "returns exOS's result for each of the three, submitted once", ctx do
+      test = self()
+
+      ExOSIntake.set(ctx.intake,
+        run: fn operation, input ->
+          send(test, {:ran, operation, input})
+          {:ok, %{"from" => operation, "omitted" => ["environment.DB_PASSWORD"]}}
+        end
+      )
+
+      token = agent!(ctx, "look", false)
+
+      for operation <- @reads do
+        input =
+          if operation == "incus_instance_list", do: %{"limit" => 5}, else: %{"name" => "web"}
+
+        assert execute(token, operation, input) == %{
+                 "cassette" => "opsmaru_incus",
+                 "source" => "opsmaru_incus",
+                 "operation_id" => operation,
+                 "result" => %{"from" => operation, "omitted" => ["environment.DB_PASSWORD"]}
+               }
+
+        expected = Map.put(input, "project", "agents")
+        assert_received {:ran, ^operation, ^expected}
+      end
+
+      assert [_, first, _, second, _, third] = requests(ctx)
+
+      for request <- [first, second, third] do
+        assert {"POST", "/executions"} = {request.method, request.path}
+
+        assert %{"principal" => "agent:look", "api_version" => "1", "scopes" => @submit} =
+                 request.claims
+
+        assert %{"steps" => [%{"contract_version" => "1"}]} = Jason.decode!(request.body)
+      end
+
+      bodies = Enum.map([first, second, third], &Jason.decode!(&1.body))
+      assert bodies |> Enum.uniq_by(& &1["dispatch_id"]) |> length() == 3
+      assert bodies |> Enum.uniq_by(& &1["nonce"]) |> length() == 3
+      refute_received :incus_reached
+    end
+
+    test "is not sent for any other operation, whatever the token may do", ctx do
+      look = agent!(ctx, "look", false)
+      change = agent!(ctx, "change", true)
+      native = Native.openapi()["paths"] |> Map.values() |> hd() |> Map.values() |> hd()
+
+      for token <- [look, change],
+          operation <-
+            ~w(incus_instance_create incus_instance_exec incus_instance_state_update
+               incus_instance_update incus_instance_delete incus_server_get system.sample) ++
+              [native["operationId"]] do
+        assert %{"error" => %{"kind" => "not_found", "dispatched" => false}} =
+                 execute(token, operation, %{"name" => "web"})
+      end
+
+      batch = %{"steps" => [call("incus_instance_list", %{}), call("incus_instance_get", %{})]}
+
+      assert %{"error" => %{"kind" => "not_batchable", "dispatched" => false}} =
+               tool("execute", batch, look)
+
+      assert ExOSRouter.requests(ctx.router) == []
+      refute_received :incus_reached
+    end
+
+    test "is not sent for another target or with a key", ctx do
+      token = agent!(ctx, "look", false)
+
+      for input <- [%{"target_id" => "vz-2"}, %{"target_id" => 1}, %{"idempotency_key" => "k"}] do
+        assert %{"error" => %{"kind" => "invalid_input", "dispatched" => false}} =
+                 execute(token, "incus_instance_list", input)
+      end
+
+      assert ExOSRouter.requests(ctx.router) == []
+      assert %{"result" => _} = execute(token, "incus_instance_list", %{"target_id" => "vz-1"})
+      assert %{input: input} = List.last(ExOSIntake.submissions(ctx.intake))
+      assert input == %{}
+    end
+
+    test "is not submitted when exOS does not offer it to the caller", ctx do
+      ExOSIntake.withdraw(ctx.intake, "incus_instance_list")
+
+      assert %{"error" => %{"kind" => "not_found", "dispatched" => false}} =
+               execute(agent!(ctx, "look", false), "incus_instance_list", %{})
+
+      host = token!(ctx, "host", ["runtime.read"])
+
+      assert %{"error" => %{"kind" => "not_found", "dispatched" => false}} =
+               execute(host, "incus_instance_get", %{"name" => "web"})
+
+      assert [%{path: "/catalog"}] = requests(ctx)
+    end
+
+    test "reports exOS's refusals and failures in exOS's words", ctx do
+      token = agent!(ctx, "look", false)
+
+      for {run, input, kind, stage} <- [
+            {{:ok, %{}}, %{"project" => "private"}, "unavailable", "denied"},
+            {{:ok, %{}}, %{"other" => 1}, "invalid_input", "denied"},
+            {{:error, "not_found"}, %{}, "not_found", "failed"},
+            {{:ok, %{"x" => String.duplicate("x", 262_144)}}, %{}, "result_too_large", "failed"}
+          ] do
+        ExOSIntake.set(ctx.intake, run: fn _, _ -> run end)
+
+        assert %{"operation_error" => %{"error" => error}, "dispatched" => true} =
+                 execute(token, "incus_instance_list", input)
+
+        assert %{"kind" => ^kind, "message" => _, "governance" => governance} = error
+        assert %{"execution_id" => _, "stage" => ^stage, "target_id" => "vz-1"} = governance
+      end
+
+      # Whatever else exOS says reaches the agent, such as the projects.
+      ExOSIntake.set(ctx.intake, projects: ["agents", "lab"])
+
+      assert %{"operation_error" => %{"error" => error}} =
+               execute(token, "incus_instance_list", %{})
+
+      assert %{"kind" => "project_required", "details" => %{"projects" => ["agents", "lab"]}} =
+               error
+    end
+
+    test "whose answer is lost is reported as such and never sent again", ctx do
+      ExOSIntake.set(ctx.intake, answer: :lost, submitted: self())
+      token = agent!(ctx, "look", false)
+
+      assert %{"error" => error} = execute(token, "incus_instance_list", %{})
+      assert %{"kind" => "dispatch_failed", "dispatched" => true} = error
+      assert error["message"] =~ "Call again"
+      assert_received {:submitted, "incus_instance_list"}
+      refute_received {:submitted, _}
+      # Nor the same submission again, which exOS would recognize.
+      assert Enum.count(ExOSRouter.requests(ctx.router), &(&1.path == "/executions")) == 1
+
+      # The agent's next call is a new submission.
+      ExOSIntake.set(ctx.intake, answer: :whole)
+      assert %{"result" => _} = execute(token, "incus_instance_list", %{})
+      assert length(ExOSIntake.submissions(ctx.intake)) == 2
+      refute_received :incus_reached
+    end
+
+    test "that ends later is waited for, and its lost data is not claimed", ctx do
+      ExOSIntake.set(ctx.intake, answer: {:late, 2})
+      token = agent!(ctx, "look", false)
+
+      assert %{"error" => error} = execute(token, "incus_instance_list", %{})
+      assert %{"kind" => "dispatch_failed", "dispatched" => true, "details" => details} = error
+
+      assert %{"code" => "result_not_kept", "execution" => %{"stage" => "succeeded"} = seen} =
+               details
+
+      id = seen["execution_id"]
+
+      assert ["/catalog", "/executions", status, status, status] =
+               Enum.map(requests(ctx), & &1.path)
+
+      assert status == "/executions/" <> id
+      assert List.last(requests(ctx)).claims["scopes"] == ["executions.read"]
+      assert [_] = ExOSIntake.submissions(ctx.intake)
+
+      ExOSIntake.set(ctx.intake, answer: {:late, 1}, run: fn _, _ -> {:error, "unavailable"} end)
+
+      assert %{"operation_error" => %{"error" => %{"kind" => "unavailable"}}} =
+               execute(token, "incus_instance_list", %{})
+    end
+
+    test "that has not ended with the call names its execution", ctx do
+      put_env(CallLimit, call_ms: 1_000)
+      ExOSIntake.set(ctx.intake, answer: {:late, 1_000})
+
+      assert %{"error" => %{"dispatched" => true, "details" => details}} =
+               execute(agent!(ctx, "look", false), "incus_instance_list", %{})
+
+      assert %{"code" => "not_finished", "execution" => %{"stage" => "running"}} = details
+      assert [_] = ExOSIntake.submissions(ctx.intake)
+
+      # Also when the question about its status gets no answer.
+      intake = ExOSIntake.handler(ctx.intake)
+
+      replace_router!(ctx, fn
+        %{path: "/executions/" <> _} -> Process.sleep(:infinity)
+        request -> intake.(request)
+      end)
+
+      token = agent!(ctx, "other", false)
+
+      assert %{"error" => %{"details" => %{"code" => "not_finished", "execution" => _}}} =
+               execute(token, "incus_instance_list", %{})
+    end
+
+    test "survives a failed question about its status, and stops at a refused one", ctx do
+      token = agent!(ctx, "look", false)
+      ExOSIntake.set(ctx.intake, answer: {:late, 0})
+      counter = :counters.new(1, [])
+      intake = ExOSIntake.handler(ctx.intake)
+
+      replace_router!(ctx, fn
+        %{method: "GET", path: "/executions/" <> _} = request ->
+          :counters.add(counter, 1, 1)
+
+          case :counters.get(counter, 1) do
+            1 -> :close
+            # The receipt of another execution says nothing about this one.
+            2 -> {200, [], ~s({"execution_id":"other","stage":"failed"})}
+            _ -> intake.(request)
+          end
+
+        request ->
+          intake.(request)
+      end)
+
+      assert %{"error" => %{"details" => %{"code" => "result_not_kept"}}} =
+               execute(token, "incus_instance_list", %{})
+
+      assert :counters.get(counter, 1) == 3
+
+      replace_router!(ctx, fn
+        %{method: "GET", path: "/executions/" <> _} ->
+          :counters.add(counter, 1, 1)
+          ExOSIntake.refuse(403, "execution_forbidden", "execution access denied")
+
+        request ->
+          intake.(request)
+      end)
+
+      assert %{"error" => %{"details" => %{"code" => "not_finished"}}} =
+               execute(token, "incus_instance_list", %{})
+
+      assert :counters.get(counter, 1) == 4
+      assert length(ExOSIntake.submissions(ctx.intake)) == 2
+    end
+
+    test "says what an answer without an execution proves", ctx do
+      token = agent!(ctx, "look", false)
+
+      for {status, code, kind, dispatched} <- [
+            {400, "project_required", "invalid_input", false},
+            {409, "dispatch_conflict", "not_ready", false},
+            {401, "assertion_expired", "not_ready", false},
+            # exOS checks access again after it ran, and a 503 may follow it too.
+            {403, "execution_forbidden", "dispatch_failed", true},
+            {503, "journal_unavailable", "dispatch_failed", true},
+            {503, "exos_unavailable", "dispatch_failed", true}
+          ] do
+        intake = ExOSIntake.handler(ctx.intake)
+
+        router =
+          replace_router!(ctx, fn
+            %{path: "/executions"} -> ExOSIntake.refuse(status, code, "from exOS")
+            request -> intake.(request)
+          end)
+
+        assert %{"error" => error} = execute(token, "incus_instance_list", %{})
+
+        assert %{"kind" => ^kind, "dispatched" => ^dispatched, "details" => %{"code" => ^code}} =
+                 error
+
+        if not dispatched, do: assert(error["message"] == "from exOS")
+        assert Enum.count(ExOSRouter.requests(router), &(&1.path == "/executions")) == 1
+      end
+    end
+
+    test "is exos_unavailable without exOS, and nothing goes around it", ctx do
+      token = agent!(ctx, "look", false)
+
+      for handler <- [
+            fn _ -> ExOSIntake.refuse(503, "exos_unavailable", "core is away") end,
+            fn _ -> :close end,
+            fn _ -> {200, [], "{}"} end,
+            :stopped,
+            :not_configured
+          ] do
+        :ok = with {:error, :not_found} <- stop_supervised(ExOSRouter), do: :ok
+        if is_function(handler), do: router!(ctx, handler)
+        if handler == :not_configured, do: put_env(Macus.MCP.ExOS, [])
+
+        assert %{"error" => %{"kind" => "not_ready", "dispatched" => false, "details" => details}} =
+                 execute(token, "incus_instance_list", %{})
+
+        assert details["code"] == "exos_unavailable"
+      end
+
+      # Host operations stay local. The runtime itself is not there in a test.
+      both = both!(ctx)
+
+      arguments = %{
+        "cassette" => "macus",
+        "operation_id" => "macus_runtime_status",
+        "input" => %{}
+      }
+
+      assert %{"source" => "macus", "operation_error" => _} = tool("execute", arguments, both)
+      assert %{"results" => [_ | _], "unavailable" => [_]} = search(both, %{"query" => "status"})
+      refute_received :incus_reached
+    end
+
+    test "ends with its token", ctx do
+      token = agent!(ctx, "look", false)
+      assert %{"result" => _} = execute(token, "incus_instance_list", %{})
+      run(ctx, fn -> {:ok, [_]} = AgentClients.remove(ctx.uid, "look") end)
+      Macus.Auth.Bearer.invalidate()
+      assert rpc("tools/list", %{}, token).status == 401
+      assert length(ExOSIntake.submissions(ctx.intake)) == 1
+    end
+  end
+
+  test "an unknown route runs nothing", ctx do
+    # A verifier that needs no store, and a state whose store is gone.
+    put_env(Macus.MCP.Authorization, verifier: {__MODULE__, :verify, []})
+    :ok = stop_supervised({Macus.Repo, Configuration.gateway_dir(ctx.state)})
+    assert Macus.MCP.Route.current() == :unknown
+
+    for answer <- [
+          execute("any", "incus_instance_list", %{}),
+          search("any", %{"query" => "status"})
+        ],
+        do: assert(%{"error" => %{"kind" => "not_ready", "dispatched" => false}} = answer)
+
+    refute_received :incus_reached
+    assert ExOSRouter.requests(ctx.router) == []
+  end
+
+  def verify(_token) do
+    {:ok, %{principal: "owner", owner_key: "k", scopes: ["incus.read"], expires_at: nil}}
+  end
+
+  defp exos(ctx), do: switch!(ctx, "exos")
+
+  # One token that sees both sources, as an agent with host access has.
+  defp both!(ctx), do: token!(ctx, "ci", ["incus.read", "runtime.read"])
+
+  defp agent!(ctx, name, changes) do
+    {:ok, token, _} = run(ctx, fn -> AgentClients.add(ctx.uid, name, changes) end)
+    token
+  end
+
+  defp token!(ctx, principal, scopes) do
+    {:ok, token, _} = run(ctx, fn -> BearerTokens.issue(ctx.uid, principal, scopes) end)
+    token
+  end
+
+  defp switch!(ctx, route) do
+    {:ok, _} = run(ctx, fn -> WorkloadRoutes.change(ctx.uid, route) end)
+    :ok
+  end
+
+  defp run(ctx, fun), do: Store.run(ctx.state, fun)
+
+  defp router!(ctx, handler) do
+    path = Configuration.exos_socket(ctx.state)
+    File.rm(path)
+    start_supervised!({ExOSRouter, path: path, seed: ctx.seed, handler: handler})
+  end
+
+  defp replace_router!(ctx, handler) do
+    :ok = stop_supervised(ExOSRouter)
+    router!(ctx, handler)
+  end
+
+  # The requests with their verified claims and bodies.
+  defp requests(ctx), do: ExOSRouter.verified(ctx.router)
+
+  defp ids(%{"results" => results}), do: ids(results)
+  defp ids(results), do: Enum.map(results, & &1["operation_id"])
+
+  defp search(token, arguments), do: tool("search", arguments, token)
+  defp execute(token, operation, input), do: tool("execute", call(operation, input), token)
+
+  defp call(operation, input),
+    do: %{"cassette" => "opsmaru_incus", "operation_id" => operation, "input" => input}
+
+  defp tools(token) do
+    %{status: 200, body: body} = rpc("tools/list", %{}, token)
+    Map.new(body["result"]["tools"], &{&1["name"], &1})
+  end
+
+  defp tool(name, arguments, token) do
+    params = %{"name" => name, "arguments" => arguments}
+    %{status: 200, body: %{"result" => result}} = rpc("tools/call", params, token, name)
+    answer = result["structuredContent"]
+    failed? = is_map_key(answer, "error") or is_map_key(answer, "operation_error")
+    assert result["isError"] == true == failed?
+    answer
+  end
+
+  defp rpc(method, params, token, name \\ nil) do
+    meta = %{
+      "io.modelcontextprotocol/protocolVersion" => @version,
+      "io.modelcontextprotocol/clientCapabilities" => %{},
+      "io.modelcontextprotocol/clientInfo" => %{"name" => "macus-test", "version" => "1.0.0"}
+    }
+
+    params = Map.put(params, "_meta", meta)
+    body = %{"jsonrpc" => "2.0", "id" => "1", "method" => method, "params" => params}
+
+    headers =
+      [
+        {"mcp-protocol-version", @version},
+        {"mcp-method", method},
+        {"content-type", "application/json"},
+        {"accept", "application/json, text/event-stream"},
+        {"authorization", "Bearer " <> token}
+      ] ++ if(name, do: [{"mcp-name", name}], else: [])
+
+    conn =
+      for {header, value} <- headers,
+          reduce: Plug.Test.conn(:post, "/mcp", Jason.encode!(body)),
+          do: (conn -> Plug.Conn.put_req_header(conn, header, value))
+
+    conn = MacusWeb.Endpoint.call(conn, MacusWeb.Endpoint.init([]))
+    %{status: conn.status, body: Jason.decode!(conn.resp_body)}
+  end
+
+  defp put_env(key, value) do
+    previous = Application.fetch_env(:macus, key)
+    Application.put_env(:macus, key, value)
+
+    on_exit(fn ->
+      case previous do
+        {:ok, value} -> Application.put_env(:macus, key, value)
+        :error -> Application.delete_env(:macus, key)
+      end
+    end)
+  end
+end

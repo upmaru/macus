@@ -7,8 +7,8 @@ defmodule Macus.Store.WorkloadRoutes do
   was issued. So a token from before a change is known as such for ever, and
   a change can only take authority from it.
 
-  Nothing in the server changes the route yet, and only `Macus.ExOS.Agent`
-  reads it.
+  Nothing in the server changes the route yet. `Macus.MCP.Route` reads it to
+  choose the path of a call, and `Macus.ExOS.Agent` before it signs.
 
   Every function runs against the repo the caller selected with
   `Macus.Store.run/2`.

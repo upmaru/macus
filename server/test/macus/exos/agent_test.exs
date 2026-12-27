@@ -47,10 +47,12 @@ defmodule Macus.ExOS.AgentTest do
       "gateways" => [%{"id" => "macus", "keys" => [Key.seed_entry(key)]}]
     }
 
+    intake = start_supervised!({ExOSIntake, submitted: self()})
+
     router =
       start_supervised!(
         {ExOSRouter,
-         path: Configuration.exos_socket(state), seed: seed, handler: ExOSIntake.handler(self())}
+         path: Configuration.exos_socket(state), seed: seed, handler: ExOSIntake.handler(intake)}
       )
 
     %{state: state, uid: uid, client: client, router: router}
@@ -345,9 +347,26 @@ defmodule Macus.ExOS.AgentTest do
   end
 
   defp request(ctx, token, method, path, opts \\ [], operation \\ "incus_instance_list") do
-    body = if method == "POST", do: Jason.encode!(%{"steps" => [%{"operation_id" => operation}]})
-    request = %{method: method, path: path, body: body || ""}
+    request = %{
+      method: method,
+      path: path,
+      body: if(method == "POST", do: body(operation), else: "")
+    }
+
     Agent.request(ctx.client, ctx.state, token, request, opts)
+  end
+
+  defp body(operation) do
+    random = Base.url_encode64(:crypto.strong_rand_bytes(16), padding: false)
+
+    step = %{
+      "step_id" => "1",
+      "operation_id" => operation,
+      "contract_version" => "1",
+      "input" => %{}
+    }
+
+    Jason.encode!(%{"dispatch_id" => random, "nonce" => random, "steps" => [step]})
   end
 
   defp refused(code), do: {:error, %Error{code: code, outcome: :not_sent}}

@@ -1,0 +1,18 @@
+defmodule Macus.MCP.Tools.ExOSSearch do
+  @moduledoc """
+  The `search` tool while agents reach Incus through exOS
+  (`Macus.MCP.ExOS.search/2`). It differs from `Macus.MCP.Tools.Search` in one
+  optional field of its answer, which names exOS when it was not searched.
+  """
+
+  use Macus.MCP.DexTool, tool: :exos_search_tool
+
+  @impl TamaMCP.Tool
+  def call(arguments, context) do
+    case Macus.MCP.Route.current() do
+      :exos -> Macus.MCP.ExOS.search(arguments, context)
+      _ -> Macus.MCP.unavailable()
+    end
+    |> Macus.MCP.DexTool.respond()
+  end
+end
