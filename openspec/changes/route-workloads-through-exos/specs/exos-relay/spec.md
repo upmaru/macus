@@ -232,7 +232,7 @@ On the exOS route Macus SHALL sign, for a caller with a bearer credential on `/m
 - Changes allowed SHALL apply only under "Agreement to changes through exOS". Every other credential with `incus.read` SHALL be look only, whatever else it holds.
 - The principal SHALL be the credential's own, `agent:NAME` for an agent client, and SHALL stay the same when its token is replaced.
 - The target SHALL be the one this Macus runs. Macus SHALL refuse an input whose `target_id` names another target, without sending a request.
-- The owner SHALL be signed as `macus:owner`, only for requests from the control socket or another entry point that authenticates the owner. No bearer credential SHALL be issued with that principal. `approvals.decide`, `policy.read` and `policy.write` SHALL be signed only for the owner.
+- The owner SHALL be signed as `macus:owner`, only for requests from the control socket or another entry point that authenticates the owner. No bearer credential SHALL be issued with that principal. `approvals.decide`, `policy.read` and `policy.write` SHALL be signed only for the owner. So SHALL `journal.read`, which shows the executions of every caller, and only for a view shown to the owner.
 - An operation that exOS does not offer to the caller SHALL be answered as not found, without a submission and without another path. In stage 1 this covers command execution, stop, update, snapshot and delete.
 
 #### Scenario: Look-only agent reads

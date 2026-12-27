@@ -6,6 +6,8 @@ Fixture evidence only. The guest is the real guest helper (`Integration/guest/br
 | --- | --- |
 | `exos.sock` on the flow-controlled relay, half-close | `exosSocketRelaysBinaryAndHalfCloseToTheRouter` |
 | A stalled stream holds up no other stream, status or health | `stalledExosStreamHoldsUpNothingElse` |
+| Private status names `exos.sock`, and health, progress, capabilities and events name no socket | `runtimeRoutesPublishExosReadinessBesideTodaysFields` |
+| No answer of the public `/runtime` or of the runtime operations on `/mcp` names a private socket | every request in `runtime_test.exs` and `dex/runtime_test.exs` |
 | An old appliance, or one with another relay version | `applianceWithoutThisRelayIsIncompatibleAndGetsNoRequest` |
 | Owner-only socket. Failing to create it leaves today's sockets serving | `exosSocketIsPrivateAndOptional` |
 | No router, and a stream from an earlier boot | `exosSocketClosesWithoutAnAnswerWhileNoRouterServes`, `exosStreamOfAnEarlierBootIsRefused` |
@@ -16,7 +18,6 @@ Fixture evidence only. The guest is the real guest helper (`Integration/guest/br
 ## Open
 
 - **The readiness route is a proposal** (design decision 13). exOS serves none, so only the fixture router is ever `ready`.
-- **Private Swift status does not name `exos.sock`.** The server would publish the path. It has to remove it first.
 
 ## For later stages
 

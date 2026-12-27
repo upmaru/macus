@@ -2,7 +2,9 @@ defmodule Macus.Store.BearerToken do
   @moduledoc """
   A Macus bearer credential (`Macus.Auth.Token`): its public 16-hex
   `token_id`, the SHA-256 `verifier` of its secret (never the secret), the
-  principal, scopes, times and its governed state.
+  principal, scopes, times and its governed state. `route_count` is the
+  number of route changes when it was issued (`Macus.Store.WorkloadRoutes`),
+  nil when that is not known.
 
   Graph (`Transitions`): `active` → `revoked` (revoke), `active` → `expired`
   (expire). Records are never deleted.
@@ -27,6 +29,7 @@ defmodule Macus.Store.BearerToken do
     field :expires_at, :utc_datetime
     field :revoked_at, :utc_datetime
     field :last_used_at, :utc_datetime
+    field :route_count, :integer
     field :current_state, :string, default: "active"
     field :lock_version, :integer, default: 0
     timestamps(type: :utc_datetime_usec)
@@ -45,6 +48,7 @@ defmodule Macus.Store.BearerToken do
       :created_at,
       :expires_at,
       :revoked_at,
+      :route_count,
       :current_state
     ])
     |> validate_required([:token_id, :verifier, :principal, :scopes, :created_at])
