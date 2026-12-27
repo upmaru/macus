@@ -28,6 +28,18 @@ defmodule MacusWeb.AccessChannelTest do
 
   defp subscribers, do: map_size(:sys.get_state(Access).subscribers)
 
+  # Monitors the channel and waits until the channel has the monitor. A
+  # monitor is a signal, and signals are ordered only between two processes:
+  # what `Access` sends the channel afterwards can overtake it. The channel
+  # would then exit first, and the monitor would report `:noproc` instead of
+  # the reason. The channel answers this call after it has the monitor.
+  defp monitor_channel(%{channel_pid: channel}) do
+    Process.unlink(channel)
+    ref = Process.monitor(channel)
+    :sys.get_state(channel)
+    {channel, ref}
+  end
+
   # A record as a client receives it: the payload encoded as the
   # serializer does.
   defp encoded(payload), do: Jason.encode!(payload)
@@ -85,9 +97,7 @@ defmodule MacusWeb.AccessChannelTest do
 
   test "the channel closes when the records process restarts, and the client can rejoin" do
     {:ok, _, socket} = subscribe_and_join(live(%{bearer: local()}), "access", %{})
-    channel = socket.channel_pid
-    Process.unlink(channel)
-    ref = Process.monitor(channel)
+    {channel, ref} = monitor_channel(socket)
 
     access = Process.whereis(Access)
     Process.exit(access, :kill)
@@ -107,9 +117,7 @@ defmodule MacusWeb.AccessChannelTest do
 
   test "a subscriber whose socket falls behind has its channel closed and can rejoin" do
     {:ok, _, socket} = subscribe_and_join(live(%{bearer: local()}), "access", %{})
-    channel = socket.channel_pid
-    Process.unlink(channel)
-    ref = Process.monitor(channel)
+    {channel, ref} = monitor_channel(socket)
 
     # This process is the socket here: messages it has not read stand for
     # pushes queued behind a stalled write.
