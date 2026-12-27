@@ -527,8 +527,11 @@ defmodule MacusWeb.MCPExOSTest do
                ended_by_limit(ctx, token, "/executions/")
 
       assert %{"code" => "not_finished", "execution" => %{"stage" => "running"}} = details
+    end
 
-      # Also when the question about its status gets no answer.
+    test "names its execution when no question about its status is answered", ctx do
+      ExOSIntake.set(ctx.intake, answer: {:late, 1_000_000})
+      token = agent!(ctx, "look", false)
       intake = ExOSIntake.handler(ctx.intake)
 
       ctx =
@@ -746,7 +749,7 @@ defmodule MacusWeb.MCPExOSTest do
 
   # A call that its limit ends, after exOS got a request for `path`. The limit
   # covers the whole call, so a machine that is too slow to come that far gets
-  # a longer one.
+  # a longer one. All attempts take 31 seconds, so a test has time for one.
   defp ended_by_limit(ctx, token, path, limit \\ 1_000) do
     put_env(CallLimit, call_ms: limit)
     before = length(requests(ctx))
@@ -756,7 +759,7 @@ defmodule MacusWeb.MCPExOSTest do
 
     cond do
       Enum.any?(paths, &String.starts_with?(&1, path)) -> answer
-      limit < 60_000 -> ended_by_limit(ctx, token, path, limit * 2)
+      limit < 16_000 -> ended_by_limit(ctx, token, path, limit * 2)
       true -> flunk("no request for #{path} within #{limit} ms")
     end
   end
