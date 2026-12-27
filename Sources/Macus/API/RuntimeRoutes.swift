@@ -20,7 +20,7 @@ public struct RuntimeRoutes: Sendable {
       case ("GET", "/runtime/status"): return try HTTPResponse(value: await service.status())
       case ("GET", "/runtime/capabilities"):
         return try HTTPResponse(value: await service.capabilities())
-      case ("GET", "/runtime/health"): return try HTTPResponse(value: await service.health())
+      case ("GET", "/runtime/health"): return try HTTPResponse(value: await service.runtimeHealth())
       case ("GET", "/runtime/config"): return try HTTPResponse(value: await service.config())
       case ("POST", "/runtime/create"):
         return try HTTPResponse(

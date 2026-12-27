@@ -93,9 +93,9 @@ The Swift daemon serves these routes on `runtime.sock`. They are the private bac
 
 | Method | Path | Payload / response |
 | --- | --- | --- |
-| GET | `/runtime/status` | State, socket path, uptime, optional last error and, once a ready guest of the state has been recorded, `upgrade_available` (its appliance or guest payload is older than the installed package's) |
+| GET | `/runtime/status` | State, socket path, uptime, optional last error and, once a ready guest of the state has been recorded, `upgrade_available` (its appliance or guest payload is older than the installed package's). `exos` holds exOS readiness: `state` (`ready`, `starting`, `unavailable` or `incompatible`) and, unless ready, `detail`. It never changes the runtime's own `state` |
 | GET | `/runtime/capabilities` | Host support and live Incus/workload evidence |
-| GET | `/runtime/health` | Live guest protocol, Incus version/extensions and KVM, and guest identity: `guest_contract`, `payload_revision`, `appliance_id`, `incus_package` (full APK version with release, such as `7.0.1-r2`) and `storage` (`backend`; for ZFS also `pool_guid`, `layout`, `phase`). Identity fields are absent from older guests, and a field the guest cannot read is absent; absent means unknown |
+| GET | `/runtime/health` | Live guest protocol, Incus version/extensions and KVM, and guest identity: `guest_contract`, `payload_revision`, `appliance_id`, `incus_package` (full APK version with release, such as `7.0.1-r2`) and `storage` (`backend`; for ZFS also `pool_guid`, `layout`, `phase`). Identity fields are absent from older guests, and a field the guest cannot read is absent; absent means unknown. `exos` is as in status |
 | GET | `/runtime/config` | Complete configuration |
 | GET | `/runtime/progress` | Read-only boot snapshot; not live readiness |
 | POST | `/runtime/create` | Complete configuration; creates verified writable root and persistent data |

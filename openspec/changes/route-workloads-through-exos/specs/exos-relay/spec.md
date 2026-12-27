@@ -31,6 +31,7 @@ The Swift runtime SHALL serve an owner-only Unix socket at `<state-dir>/exos.soc
 Runtime health and status SHALL report exOS readiness separately from VM and server readiness, as `ready`, `starting`, `unavailable` or `incompatible`.
 - Readiness SHALL come from `exos-router`'s readiness route through `exos.sock`, within a bounded deadline.
 - `incompatible` SHALL mean an exOS whose router does not serve the protocol version this Macus requires, and SHALL name `macus runtime upgrade`.
+- `starting` SHALL end after a fixed time from the boot, and SHALL NOT be reported again once exOS was ready in that boot. After that, an exOS that does not answer SHALL be `unavailable`.
 - A degraded exOS MUST NOT make the outer runtime report not running.
 - A degraded exOS MUST NOT block `/runtime` lifecycle operations.
 

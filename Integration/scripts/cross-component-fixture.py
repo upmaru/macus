@@ -191,6 +191,8 @@ class FixtureGuest:
         spec.loader.exec_module(self.bridge)
         self.bridge.INCUS_SOCKET = str(incus_socket)
         self.bridge.relay_ready.set()
+        # Health needs this listener too. The fixture has no router, so nothing connects to it.
+        self.bridge.exos_ready.set()
         self.booted = threading.Event()
         self.accepts = {8443: 0, 8444: 0}
         self.health_outcomes = {}

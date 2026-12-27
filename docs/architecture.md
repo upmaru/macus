@@ -100,13 +100,14 @@ tasks.
 macOS
   ├─ Macus server (Elixir, above) → authenticated runtime.sock requests and incus.sock relay
   ├─ Unix HTTP runtime.sock → runtime actor → main-actor VZ controller
-  └─ Unix stream incus.sock → flow-controlled relay → VZ virtio socket
+  ├─ Unix stream incus.sock → flow-controlled relay → VZ virtio socket
+  └─ Unix stream exos.sock → the same relay (no client yet)
                                               ↓ host CID 2 only
                                        exOS appliance (systemd)
                                          ├─ Incus Unix socket, flow-controlled (vsock 8443)
                                          ├─ read-only health (vsock 8444)
-                                         ├─ exos-router Unix socket, flow-controlled (vsock 8446, unused)
-                                         ├─ read-only inventory of Incus names (vsock 8448, unused)
+                                         ├─ exos-router Unix socket, flow-controlled (vsock 8446)
+                                         ├─ read-only inventory of Incus names (vsock 8448, for upgrades)
                                          ├─ fresh ZFS tama-data/metadata or recognized legacy ext4
                                          └─ Incus workloads and portable artifacts
 ```

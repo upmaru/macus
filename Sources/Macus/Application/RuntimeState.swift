@@ -63,8 +63,10 @@ public struct RuntimeStatus: Codable, Sendable {
   /// Whether the state's recorded guest is older than the installed package's appliance or
   /// payload. Absent until a ready guest of the state has been recorded.
   public var upgradeAvailable: Bool? = nil
+  /// exOS never changes `state`: the runtime can be ready without it.
+  public var exos: ExosStatus? = nil
   public enum CodingKeys: String, CodingKey {
-    case apiVersion, state, incusSocket, lastError, uptimeSeconds, upgradeAvailable
+    case apiVersion, state, incusSocket, lastError, uptimeSeconds, upgradeAvailable, exos
   }
 }
 
@@ -84,11 +86,18 @@ public struct GuestHealth: Codable, Sendable, Equatable {
   /// `incusVersion`, which is Incus's `server_version`.
   public let incusPackage: String?
   public let storage: GuestStorageIdentity?
+  /// Absent from guest helpers that predate the exOS relay. It is the helper's own report, so
+  /// it is not encoded: health and status publish `ExosStatus` instead.
+  public var exos: GuestExos? = nil
+  private enum CodingKeys: String, CodingKey {
+    case protocolVersion, incusVersion, apiExtensions, kvm, flowRelayVersion, guestContract
+    case payloadRevision, applianceId, incusPackage, storage
+  }
   public init(
     protocolVersion: Int = 1, incusVersion: String, apiExtensions: [String], kvm: Bool,
     flowRelayVersion: Int? = FlowRelayProtocol.version, guestContract: Int? = nil,
     payloadRevision: String? = nil, applianceId: String? = nil, incusPackage: String? = nil,
-    storage: GuestStorageIdentity? = nil
+    storage: GuestStorageIdentity? = nil, exos: GuestExos? = nil
   ) {
     self.protocolVersion = protocolVersion
     self.incusVersion = incusVersion
@@ -100,6 +109,7 @@ public struct GuestHealth: Codable, Sendable, Equatable {
     self.applianceId = applianceId
     self.incusPackage = incusPackage
     self.storage = storage
+    self.exos = exos
   }
   /// Whether the guest relays Incus with the protocol this host speaks.
   public var servesFlowRelay: Bool { flowRelayVersion == FlowRelayProtocol.version }
