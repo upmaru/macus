@@ -1,15 +1,23 @@
 defmodule Macus.Store.Migrations.GovernWorkloadRoutes do
   @moduledoc false
   # Replaces the log of route changes with one governed record and its event
-  # table (`Macus.Store.WorkloadRoute`). A log without changes leaves no
-  # record, so the route stays `direct`. A log with changes keeps its route,
-  # its count (now `lock_version`) and its history.
+  # table (`Macus.Store.WorkloadRoute`). No Macus has ever changed the route,
+  # so the log is empty and the route stays `direct`. A log with changes stops
+  # the migration, which then changes nothing.
   use Ecto.Migration
 
   import Macus.Store.Migrations.Events
 
   def up do
-    rename table(:workload_routes), to: table(:workload_route_log)
+    %{rows: [[changes]]} = repo().query!("SELECT COUNT(*) FROM workload_routes")
+
+    if changes > 0 do
+      raise "workload_routes already holds route changes (#{changes}), which no Macus " <>
+              "writes; the table was left as it is"
+    end
+
+    # Its triggers go too, and the next ones reuse a name.
+    drop table(:workload_routes)
 
     create table(:workload_routes) do
       add :key, :string, null: false
@@ -20,33 +28,6 @@ defmodule Macus.Store.Migrations.GovernWorkloadRoutes do
 
     create unique_index(:workload_routes, [:key])
     create_events(:workload_route_events, :workload_routes, :workload_route_id)
-
-    execute """
-    INSERT INTO workload_routes (key, current_state, lock_version, inserted_at, updated_at)
-    SELECT 'agents', (SELECT route FROM workload_route_log ORDER BY id DESC LIMIT 1),
-      COUNT(*), MIN(inserted_at), MAX(inserted_at)
-    FROM workload_route_log HAVING COUNT(*) > 0
-    """
-
-    execute """
-    INSERT INTO workload_route_events
-      (workload_route_id, actor_id, domain, name, metadata, inserted_at, updated_at)
-    SELECT (SELECT id FROM workload_routes), actor_id, 'transitions', name,
-      json_object('changes', json_object('current_state',
-        json_object('from', previous, 'to', route)), 'parameters', json_object()),
-      inserted_at, inserted_at
-    FROM (
-      SELECT * FROM (SELECT 0 AS id, actor_id, 'create' AS name, NULL AS previous,
-        'direct' AS route, inserted_at FROM workload_route_log ORDER BY id LIMIT 1)
-      UNION ALL
-      SELECT id, actor_id, CASE route WHEN 'exos' THEN 'switch' ELSE 'roll_back' END,
-        CASE route WHEN 'exos' THEN 'direct' ELSE 'exos' END, route, inserted_at
-      FROM workload_route_log
-    ) ORDER BY id
-    """
-
-    # Drops the log's triggers too, whose names the next ones reuse.
-    drop table(:workload_route_log)
 
     for {statement, _down} <- Macus.Store.Migrations.append_only("workload_routes", [:delete]) do
       execute statement

@@ -67,6 +67,11 @@ The route of agent requests SHALL be one governed record that is `direct` or `ex
 - **WHEN** a store that never changed its route is migrated
 - **THEN** its route stays `direct` and its count is 0.
 
+#### Scenario: Earlier log with changes
+
+- **WHEN** a store whose earlier log holds route changes is migrated
+- **THEN** the migration fails with an error that says so, the database is unchanged, and the server does not start.
+
 ### Requirement: Collect completed setup runs
 
 The server SHALL collect setup history asynchronously on startup and periodically thereafter from the canonical progress file and preserved pending files. It SHALL import a terminal result once per `run_id` with one creation event in the same transaction. It SHALL treat a missing result as `interrupted` only after acquiring the bootstrap lock and confirming the original writer has exited. The server SHALL keep the current progress file and remove a pending file only after a successful import.

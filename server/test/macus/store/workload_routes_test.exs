@@ -219,34 +219,19 @@ defmodule Macus.Store.WorkloadRoutesTest do
     end)
   end
 
-  test "a store with changes in the earlier log keeps its route, count and history", ctx do
+  test "a store with changes in the earlier log is refused and left as it was", ctx do
     store = StoreFixtures.start!(ctx.state, ctx.uid, migrations: before_governed())
 
     run(ctx, fn ->
-      %Actor{id: actor, key: owner} = Actor.owner(ctx.uid)
-      times = for second <- 1..3, do: DateTime.add(~U[2026-12-27 00:00:00.000000Z], second)
+      Repo.query!(
+        "INSERT INTO workload_routes (route, actor_id, inserted_at) VALUES ('exos', ?, ?)",
+        [Actor.owner(ctx.uid).id, DateTime.utc_now()]
+      )
 
-      for {route, at} <- Enum.zip(["exos", "direct", "exos"], times) do
-        Repo.query!(
-          "INSERT INTO workload_routes (route, actor_id, inserted_at) VALUES (?, ?, ?)",
-          [route, actor, at]
-        )
-      end
-
-      assert {:ok, %{applied: [@governed]}} = migrate(store)
-      assert {WorkloadRoutes.current(), WorkloadRoutes.count()} == {"exos", 3}
-
-      assert history() == [
-               {"create", owner, nil, "direct"},
-               {"switch", owner, "direct", "exos"},
-               {"roll_back", owner, "exos", "direct"},
-               {"switch", owner, "direct", "exos"}
-             ]
-
-      assert Repo.all(from e in WorkloadRoute.Event, order_by: e.id, select: e.inserted_at) ==
-               [hd(times) | times]
-
-      assert WorkloadRoutes.change(ctx.uid, "direct") == {:ok, 4}
+      before = contents()
+      assert {:error, {:migration_failed, @governed, message}} = migrate(store)
+      assert message =~ "workload_routes already holds route changes (1)"
+      assert contents() == before
     end)
   end
 
@@ -276,6 +261,16 @@ defmodule Macus.Store.WorkloadRoutesTest do
 
   defp migrate(store),
     do: Migrator.migrate(%{store | migrations: Migrations.all()}, DateTime.utc_now())
+
+  # The schema, the applied migrations and the earlier log.
+  defp contents do
+    for query <- [
+          "SELECT name, sql FROM sqlite_master ORDER BY name",
+          "SELECT version FROM schema_migrations ORDER BY version",
+          "SELECT * FROM workload_routes"
+        ],
+        do: Repo.query!(query).rows
+  end
 
   # The events as {name, actor, from, to}, oldest first.
   defp history do
