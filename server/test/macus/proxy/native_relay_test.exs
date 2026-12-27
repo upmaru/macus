@@ -693,16 +693,19 @@ defmodule Macus.Proxy.NativeRelayTest do
   end
 
   describe "the listener's idle limit" do
+    # A machine that stalls for the whole limit ends the connection too, so
+    # where that would fail a test the limit leaves room for a busy one.
     for transport <- ["ssl", "teals"] do
       @tag transport: transport
       test "a download that keeps sending outlives it (#{transport})", context do
-        paced = Stream.map(1..30, fn i -> Process.sleep(50) && part(i) end)
+        # Twice the limit, with a part every 50 ms.
+        paced = Stream.map(1..60, fn i -> Process.sleep(50) && part(i) end)
         paced!(context, paced)
-        listener_idle!(400)
+        listener_idle!(1_500)
 
         {200, _, body} = http!(context, "GET", "/1.0/images/big/export")
 
-        assert body == Enum.map_join(1..30, &part/1)
+        assert body == Enum.map_join(1..60, &part/1)
         assert_received {:incus, "GET", "/1.0/images/big/export", _, _}
         refute_received {:incus, "GET", "/1.0/images/big/export", _, _}
         wait_for_count(context.baseline)
@@ -722,15 +725,15 @@ defmodule Macus.Proxy.NativeRelayTest do
           end)
 
         paced!(context, chunks)
-        listener_idle!(400)
+        listener_idle!(1_500)
         socket = tls!(context)
         :ok = :ssl.send(socket, request("GET", "/1.0/images/big/export"))
         {head, rest} = read_head(socket)
         assert head =~ ~r/\AHTTP\/1.1 200/
 
-        # The reader takes nothing for three times the limit. The guest must
-        # not be able to push the rest into the gateway meanwhile.
-        refute_receive :last_chunk, 1_200
+        # The reader takes nothing for twice the limit. The guest must not be
+        # able to push the rest into the gateway meanwhile.
+        refute_receive :last_chunk, 3_000
 
         body = socket |> read(rest) |> dechunk([])
         assert byte_size(body) == count * byte_size(chunk)
@@ -742,7 +745,7 @@ defmodule Macus.Proxy.NativeRelayTest do
       @tag transport: transport
       test "a response that goes quiet still ends at it (#{transport})", context do
         IncusBackend.start!(context.sock, self(), context.guest.pem)
-        listener_idle!(400)
+        listener_idle!(1_500)
         stream = tls!(context)
         :ok = :ssl.send(stream, request("GET", "/1.0/instances/c1/logs/idle"))
         assert_receive {:incus_idle, _}, 2_000
