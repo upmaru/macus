@@ -39,6 +39,11 @@ After the runtime upgrade the server SHALL run on OTP 28.4+ linked to OpenSSL 3.
 - **WHEN** the server starts on a runtime whose `:crypto` lacks `mldsa65`
 - **THEN** it refuses to start with `crypto_not_post_quantum` naming `mldsa65`, and changes nothing in the state.
 
+#### Scenario: Agent calls after the upgrade
+
+- **WHEN** an agent runs `search` and `execute` on the installed release with the new runtime
+- **THEN** both answer as before the upgrade, also for a tool whose input schema has a pattern.
+
 ### Requirement: Post-quantum formats with exOS
 
 Macus SHALL preserve Teals 0.3.0 ML-DSA-65 assertions and signed body trailers, enforce the 20,480-byte assertion value limit and seal provider keys with the X-Wing KEM (ML-KEM-768 + X25519) in the format exOS defines. Macus SHALL NOT fall back to a classical-only signature or seal.
@@ -52,6 +57,28 @@ Macus SHALL preserve Teals 0.3.0 ML-DSA-65 assertions and signed body trailers, 
 
 - **WHEN** exOS publishes a recipient key that is not an X-Wing key
 - **THEN** Macus refuses to seal a provider key to it with `recipient_not_post_quantum` and sends nothing.
+
+### Requirement: Opening content sealed to Macus
+
+Macus SHALL open `exos-seal/1` envelopes with the X-Wing KEM exactly as exOS seals them, and SHALL verify this against a test vector published by exOS.
+- It SHALL check the envelope's size before it decodes it, and SHALL accept only this version, four parts, unpadded base64url and the exact lengths of the encapsulation and the nonce.
+- It SHALL open an envelope only with the context of the record it belongs to.
+- Every failure SHALL give the same error. The error SHALL NOT contain the cause, the envelope, the content or key material.
+
+#### Scenario: Vector of exOS
+
+- **WHEN** Macus opens the envelope in exOS's published vector with that vector's test key and context
+- **THEN** the result equals the vector's plaintext byte for byte.
+
+#### Scenario: Envelope of another record
+
+- **WHEN** an envelope is opened with the context of another content ID or host
+- **THEN** Macus returns the one error and no content.
+
+#### Scenario: Damaged envelope
+
+- **WHEN** one byte of the encapsulation, nonce or ciphertext is changed
+- **THEN** Macus returns the same error as for a wrong context.
 
 ### Requirement: Named classical exceptions
 

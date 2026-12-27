@@ -93,6 +93,17 @@ Design decision 12. Tasks 2.8 to 2.13 come before the switch, and 2.14 belongs t
 
   Retain a redacted record, separate from 2.6 and from the first run.
 
+### The reader key and the owner's view
+
+Design decisions 14 to 17. exOS refuses every operation and search without a reader key, so 2.15 to 2.18 come before any run against a real exOS (2.6, 2.14) and before the switch. 2.19 and 2.20 come before 2.11. Decision 17 has the complete order.
+
+- [ ] 2.15 **Owner decision:** the choices marked in design decision 14 (the key in an owner-only file, agents stop when it is lost) and decision 15 (only waiting previews are opened), and where content is opened (`adopt-post-quantum-crypto` decision 6). Correct the requirements if a choice differs from the recommendation. Verification: strict OpenSpec validation.
+- [ ] 2.16 Guest helper, daemon and server: accept the `reader` object, serve the host-only seed port, report the digest and the reader key ID in health, and deliver the seed over the private socket. Remove `/etc/macus-exos-seed.json`. This needs neither the reader key nor OTP 28. Verification: tests of an equal, changed, malformed, oversized and private-value seed, a peer other than CID 2, a write that is interrupted, exactly one restart of exOS for a change, a new root, and that the gateway answers the route as unknown.
+- [ ] 2.17 Server: make, store, check and load the reader key, together with the signing key. Verification: tests of each file check, a stop at each step of the first creation, a store without the file, an appliance that names an unknown key, and a search of logs, errors and answers for key bytes. No request changes its path.
+- [ ] 2.18 Server and CLI: replace the key, keep retired ones, report a missing one and stop agent requests to exOS meanwhile. Document the loss and the move to another Mac in `docs/server.md`. Verification: tests of every scenario in `exos-relay` “Reader key replacement”, a stop at each step, content of two retired keys, and zero requests to exOS while the key is missing.
+- [ ] 2.19 Server: open the preview of a waiting request for the owner. Verification: tests of every scenario in `exos-relay` “Opening sealed content for the owner” with envelopes sealed as exOS does, removed content, a retired and a missing key, and a search of the database, logs, access log, errors and a forced crash for a marker in the preview.
+- [ ] 2.20 Name `macus:owner` as approver and operator reader in the baseline and the owner grants, and sign the scopes of design decision 16. Verification: tests of the exact signed scopes of each row and of a refusal for every bearer credential. A fixture with exOS's visibility rules shows a waiting request, its preview and its end, and shows no end once the operator reader is taken away.
+
 ## 3. Stage 2: Docker through exos-containers-gateway
 
 - [ ] 3.1 Relay Docker routes from three entry points through `exos.sock` to `exos-containers-gateway`, with `docker.engine` assertions:

@@ -333,6 +333,135 @@ Macus SHALL sign nothing for a token that is revoked, expired or replaced, and S
 - **THEN** its token is refused at once and the owner sees that the withdrawal is outstanding
 - **AND** when exOS is back, Macus withdraws the grants before it signs or relays anything for that name
 
+### Requirement: Seed delivered to the running appliance
+
+Macus SHALL deliver the exOS seed to a running appliance, and SHALL NOT put values of one installation into the shared creation seed.
+- The server SHALL build the complete seed from the host ID, domain, target, signing keys and reader key. It SHALL hold public values only.
+- The daemon SHALL accept it only on its private socket and pass it to a host-only port of the guest helper that admits only host CID 2. The gateway SHALL NOT publish that route.
+- The helper SHALL refuse a seed that exOS would refuse, or that has an unknown field, and SHALL keep the installed one.
+- The helper SHALL do nothing for a seed equal to the installed one. Otherwise it SHALL replace the file atomically and restart exOS once.
+- Health SHALL report the digest of the installed seed and the ID of its reader key. The server SHALL deliver the seed again when they differ from its own.
+
+#### Scenario: Root replaced by an upgrade
+
+- **WHEN** a runtime upgrade starts a new root that has no seed
+- **THEN** Macus delivers the current seed, and exOS seals to the same reader key as before
+
+#### Scenario: Same seed again
+
+- **WHEN** the server restarts and the appliance reports the digest of the current seed
+- **THEN** nothing is delivered and exOS is not restarted
+
+#### Scenario: Private value in a seed
+
+- **WHEN** the helper receives a seed with a private key or any other unknown field
+- **THEN** it refuses the whole seed, keeps the installed one and does not restart exOS
+
+### Requirement: Reader key for sealed content
+
+Macus SHALL hold the private X-Wing key to which exOS seals journal content.
+- It SHALL create the key without the owner's help only when neither its own record nor the appliance names one. The complete private key SHALL be on disk and tested before exOS learns the public key.
+- The private key SHALL be stored in a file with mode 0600 in a directory with mode 0700, both of the owner. Macus SHALL refuse a link, another owner or mode, an oversized file, an unknown field, a wrong length, and parts that do not match each other or the key ID.
+- Neither the key nor any part of its file SHALL appear in a log, an error, an answer or the seed.
+- Creating, replacing or losing the key SHALL NOT change the path of any request.
+- When the key exOS uses is missing or invalid, Macus SHALL say so in its status and SHALL NOT create another by itself. It SHALL send no search and no submission of an agent to exOS until the owner has decided. Host operations and `/runtime` SHALL keep working.
+
+#### Scenario: First key
+
+- **WHEN** a ready appliance first reports an exOS relay, and neither Macus nor the appliance has a reader key
+- **THEN** Macus stores a private key, tests it, delivers its public half, and every path stays as it was
+
+#### Scenario: Stopped before delivery
+
+- **WHEN** the server stops after it stored the private key and before exOS has the public key
+- **THEN** the next start delivers the same key and makes no second one
+
+#### Scenario: Private key deleted
+
+- **WHEN** the private key's file is gone and exOS still seals to its public key
+- **THEN** status reports `reader_key_missing` and says what can no longer be opened
+- **AND** an agent's search returns host operations and says that exOS was not searched, its submission is refused, exOS receives neither, and no new key is made
+
+#### Scenario: Unsafe key file
+
+- **WHEN** the key's file can be read by another user, or is a link
+- **THEN** Macus refuses it as `unsafe` and does not change it
+
+### Requirement: Reader key replacement
+
+The owner SHALL be able to replace the reader key with a command on the control socket. No bearer credential SHALL be able to.
+- Before the change, the command SHALL say that exOS restarts and that requests waiting for approval end, and SHALL ask for confirmation.
+- Macus SHALL keep the replaced private key as retired and SHALL open earlier content with it. It SHALL NOT delete a retired key.
+- When the current private key is missing or invalid, the command SHALL first refuse and say that everything sealed to it can never be opened again, what that includes and what is not affected. It SHALL continue only with a separate explicit option.
+- An interrupted replacement SHALL continue at the next start with the same new key.
+
+#### Scenario: Replaced while the old key exists
+
+- **WHEN** the owner confirms a replacement
+- **THEN** new content is sealed to the new key, and content from before still opens with the retired one
+
+#### Scenario: Replaced after a loss
+
+- **WHEN** the owner runs the command while the current private key is missing
+- **THEN** it changes nothing and explains the permanent loss. With the explicit option it makes and delivers a new key, and agents can use exOS again
+
+#### Scenario: Stopped during a replacement
+
+- **WHEN** the server stops after the appliance installed the new public key and before Macus recorded that
+- **THEN** the next start finds the reported key ID, marks the new key as current and the old one as retired, and makes no third key
+
+### Requirement: Opening sealed content for the owner
+
+Macus SHALL open sealed content only while it answers a request of the owner on the control socket, and in this change only the preview of a request that waits for the owner's decision.
+- It SHALL open nothing for an agent, a bearer credential, `/mcp`, `/live`, the gateway port or an application, and SHALL NOT sign `journal.content.read`.
+- Before it shows a preview, it SHALL check the envelope's digest, open it for its own host ID and the entry's content ID, and compare gateway, target, execution, operation, contract version and expiry with the waiting item. If a check fails, it SHALL show nothing of the preview and SHALL relay no approval for it.
+- A decision SHALL carry the `plan_sha256` of the item whose preview was shown.
+- Opened content SHALL exist only in memory for that one answer. It SHALL NOT be stored, cached or written to a log, access log, error, event, telemetry or crash report.
+- The CLI SHALL escape control characters in a preview and SHALL name the values that exOS left out.
+
+#### Scenario: Owner looks at a waiting create
+
+- **WHEN** the owner shows a create that waits for approval
+- **THEN** the CLI prints its preview, its remaining time and the names of left-out values
+- **AND** the database, every log and every error of Macus contain no value of the preview
+
+#### Scenario: Preview of another request
+
+- **WHEN** exOS answers with an envelope that belongs to another entry, or whose preview names another execution
+- **THEN** the owner sees `content_unreadable`, nothing of the content, and no approval is sent
+
+#### Scenario: Escape sequence in a name
+
+- **WHEN** a preview holds a terminal control sequence
+- **THEN** the CLI prints it escaped, and the terminal does not act on it
+
+#### Scenario: Agent asks for sealed content
+
+- **WHEN** an agent or any other bearer credential tries to read sealed content or a preview
+- **THEN** Macus sends nothing to exOS and opens nothing
+
+### Requirement: The owner's view of executions
+
+The deployment policy that Macus provides SHALL name `macus:owner` as approver for the operations and projects of agents, and as operator reader for this Mac's target. Both entries SHALL be in the baseline and in every version of the owner grants, also when no agent is left.
+- For the list and the feed of executions Macus SHALL sign `approvals.decide` and `journal.read`. For journal entries it SHALL sign `journal.read` alone, and for a preview or a decision `approvals.decide` alone.
+- These requests SHALL come only from the control socket.
+- After a decision Macus SHALL show the stage that exOS reports, with its reason. A recorded approval SHALL NOT be shown as a created instance.
+
+#### Scenario: Outcome after approval
+
+- **WHEN** the owner approves a create and Incus then refuses it
+- **THEN** the owner sees that the approval was recorded and that the create was not carried out, with exOS's reason
+
+#### Scenario: Last agent removed
+
+- **WHEN** the owner removes the only agent, and Macus replaces the owner grants
+- **THEN** the owner still sees that agent's earlier executions and how they ended
+
+#### Scenario: Owner looks after the decision
+
+- **WHEN** the owner lists executions an hour after a create was approved
+- **THEN** the list shows how it ended, although it no longer waits for a decision
+
 ### Requirement: Effective agent access shown
 
 `macus mcp client add` and `list`, and Ready through their JSON output, SHALL show the access an agent has on the current route, not only the scopes of its token.
