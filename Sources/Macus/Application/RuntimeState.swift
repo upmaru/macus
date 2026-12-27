@@ -57,7 +57,9 @@ public struct RuntimeEvent: Codable, Sendable {
 public struct RuntimeStatus: Codable, Sendable {
   public let apiVersion: Int = 1
   public let state: RuntimeState
+  // The server removes both paths from every public answer.
   public let incusSocket: String
+  public let exosSocket: String
   public let lastError: String?
   public let uptimeSeconds: Int
   /// Whether the state's recorded guest is older than the installed package's appliance or
@@ -66,7 +68,8 @@ public struct RuntimeStatus: Codable, Sendable {
   /// exOS never changes `state`: the runtime can be ready without it.
   public var exos: ExosStatus? = nil
   public enum CodingKeys: String, CodingKey {
-    case apiVersion, state, incusSocket, lastError, uptimeSeconds, upgradeAvailable, exos
+    case apiVersion, state, incusSocket, exosSocket, lastError, uptimeSeconds, upgradeAvailable
+    case exos
   }
 }
 
