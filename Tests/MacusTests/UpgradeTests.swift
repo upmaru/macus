@@ -141,12 +141,10 @@ actor FakeInventory: IncusInventory.Source {
     self.script = script
     self.onRead = onRead
   }
-  func awaitIdle(open: @escaping @Sendable () async throws -> GuestStream) async throws {
+  func awaitIdle(_ guest: IncusInventory.Guest) async throws {
     events.append("idle")
   }
-  func read(open: @escaping @Sendable () async throws -> GuestStream) async throws
-    -> IncusInventory
-  {
+  func read(_ guest: IncusInventory.Guest) async throws -> IncusInventory {
     reads += 1
     events.append("read")
     if let onRead { await onRead() }

@@ -12,7 +12,13 @@ public actor RuntimeService {
   private var mutationActive = false { didSet { changed() } }
   private var generation: UInt64 = 0
   private var startingTask: Task<RuntimeStatus, Error>?
-  private var startedAt: Date?
+  private var startedAt: Date? {
+    didSet {
+      exosAnswer = nil
+      exosWasReady = false
+      exosProbe = nil
+    }
+  }
   private let logger = Logger(subsystem: "com.upmaru.macus", category: "runtime")
   private var bootPhase: String? { didSet { changed() } }
   private var bootExpectedReboot = false
@@ -52,6 +58,13 @@ public actor RuntimeService {
   private let eventRefreshInterval: Duration
   private var eventRefresh: Task<Void, Never>?
   static let maximumEventReaders = 8
+  /// What `exos-router` last answered since `startedAt`, and whether it was ever ready since.
+  private var exosAnswer: ExosProbe.Result?
+  private var exosWasReady = false
+  private var exosProbe: Task<ExosProbe.Result, Never>?
+  private let exosProbeTimeout: Duration
+  /// How long after a boot an exOS that has not been ready yet still counts as starting.
+  private let exosStartLimit: Duration
 
   public init(driver: any VirtualMachineDriver, store: StateStore) throws {
     try self.init(driver: driver, store: store, stallLimit: .seconds(300))
@@ -63,11 +76,14 @@ public actor RuntimeService {
     payloadRevision: String = EmbeddedGuestPayload.revision,
     macusPackage: String? = BuildIdentity.current.version,
     volume: any UpgradeVolume = HostVolume(), upgradeHook: UpgradeHook? = nil,
-    inventory: any IncusInventory.Source = RelayInventorySource(),
-    eventRefreshInterval: Duration = .seconds(5)
+    inventory: any IncusInventory.Source = GuestInventorySource(),
+    eventRefreshInterval: Duration = .seconds(5), exosProbeTimeout: Duration = .seconds(1),
+    exosStartLimit: Duration = .seconds(120)
   ) throws {
     self.driver = driver
     self.eventRefreshInterval = eventRefreshInterval
+    self.exosProbeTimeout = exosProbeTimeout
+    self.exosStartLimit = exosStartLimit
     self.store = store
     self.stallLimit = stallLimit
     self.catalog = catalog
@@ -122,6 +138,7 @@ public actor RuntimeService {
 
   public func status() async -> RuntimeStatus {
     await refresh()
+    await refreshExos()
     return snapshot()
   }
   public func capabilities() async -> RuntimeCapabilities {
@@ -140,6 +157,12 @@ public actor RuntimeService {
       throw RuntimeError(.unavailable, lastError ?? "Incus is not ready")
     }
     return guestHealth
+  }
+  /// The guest's health and exOS readiness. exOS never makes an answering guest unhealthy.
+  public func runtimeHealth() async throws -> RuntimeHealth {
+    let guest = try await health()
+    await refreshExos()
+    return RuntimeHealth(guest: guest, exos: exosStatus())
   }
   public func create(_ value: RuntimeConfiguration) async throws -> RuntimeStatus {
     try beginMutation()
@@ -299,7 +322,6 @@ public actor RuntimeService {
     next.applianceManifestPath = staged.manifest.path
     next.seedPath = staged.creationSeed.path
     try next.validate()
-    let open = internalIncusStream()
     var before: IncusInventory?
     var skipped: String?
     // Clients are closed out before the baseline and until the upgrade ends; operations Incus
@@ -309,8 +331,9 @@ public actor RuntimeService {
     if state == .ready, await driver.isRunning() {
       bootPhase = "reading_inventory"
       do {
-        try await inventorySource.awaitIdle(open: open)
-        before = try await inventorySource.read(open: open)
+        let guest = inventoryGuest(guestHealth)
+        try await inventorySource.awaitIdle(guest)
+        before = try await inventorySource.read(guest)
       } catch {
         throw RuntimeError(
           .unavailable,
@@ -401,7 +424,7 @@ public actor RuntimeService {
       try Self.verifyUpgraded(health, poolGuid: storage.poolGuid)
       let after: IncusInventory
       do {
-        after = try await inventorySource.read(open: open)
+        after = try await inventorySource.read(inventoryGuest(health))
       } catch {
         throw RuntimeError(
           .unavailable,
@@ -457,11 +480,12 @@ public actor RuntimeService {
       .unavailable, "Incus on the new root no longer lists \(shown)\(more).")
   }
 
-  /// A stream to the guest's Incus relay port for the daemon's own reads. It does not depend
-  /// on the runtime being ready, so it works while the relay is closed to clients.
-  private func internalIncusStream() -> @Sendable () async throws -> GuestStream {
+  /// Helpers have served the inventory for as long as they have reported their exOS side.
+  private func inventoryGuest(_ health: GuestHealth?) -> IncusInventory.Guest {
     let driver = self.driver
-    return { try await driver.openStream(port: FlowRelayProtocol.port) }
+    return IncusInventory.Guest(servesInventory: health?.exos != nil) {
+      try await driver.openStream(port: $0)
+    }
   }
 
   private static func identity(_ url: URL) throws -> FileIdentity {
@@ -792,6 +816,78 @@ public actor RuntimeService {
     try await openClientStream(port: GuestPortRelay.port, unavailable: "Guest ports are not ready")
   }
 
+  /// Refused for a guest whose helper does not relay to exOS, which leaves the request unsent:
+  /// there is no other path for it.
+  func openExosStream() async throws -> GuestStream {
+    guard guestHealth?.exos?.servesRelay == true else {
+      throw RuntimeError(.unavailable, "exOS is not available")
+    }
+    return try await openClientStream(port: ExosRelay.port, unavailable: "exOS is not available")
+  }
+
+  // MARK: exOS readiness
+
+  /// Asks the router whether exOS is ready. It runs once for all callers waiting at the same
+  /// time and within `exosProbeTimeout`, and it is not asked where the helper already knows
+  /// that nothing answers.
+  private func refreshExos() async {
+    guard state == .ready, !mutationActive, let exos = guestHealth?.exos, exos.servesRelay else {
+      return
+    }
+    guard exos.router == "available" else {
+      exosAnswer = .silent
+      return
+    }
+    let observedGeneration = generation
+    let observedBoot = startedAt
+    let probe: Task<ExosProbe.Result, Never>
+    if let exosProbe {
+      probe = exosProbe
+    } else {
+      let driver = self.driver
+      let timeout = exosProbeTimeout
+      probe = Task {
+        await ExosProbe.run(
+          open: { try await driver.openStream(port: ExosRelay.port) }, timeout: timeout)
+      }
+      exosProbe = probe
+    }
+    let answer = await probe.value
+    if exosProbe == probe { exosProbe = nil }
+    guard state == .ready, generation == observedGeneration, startedAt == observedBoot else {
+      return
+    }
+    exosAnswer = answer
+    if answer == .ready { exosWasReady = true }
+  }
+
+  private func exosStatus() -> ExosStatus {
+    guard state == .ready, let guestHealth else {
+      return state == .starting
+        ? ExosStatus(state: .starting, detail: "The runtime is starting.")
+        : ExosStatus(state: .unavailable, detail: "The runtime is not ready.")
+    }
+    guard guestHealth.exos?.servesRelay == true else {
+      return ExosStatus(
+        state: .incompatible,
+        detail: "This appliance does not relay to exOS. \(Self.upgradeRemedy).")
+    }
+    switch exosAnswer {
+    case .ready: return ExosStatus(state: .ready, detail: nil)
+    case .incompatible:
+      return ExosStatus(
+        state: .incompatible,
+        detail:
+          "exOS does not serve \(ExosProbe.routerProtocol), which this Macus requires. \(Self.upgradeRemedy)."
+      )
+    case .silent, nil:
+      let sinceBoot = startedAt.map { Date().timeIntervalSince($0) } ?? 0
+      return !exosWasReady && sinceBoot < Double(exosStartLimit.components.seconds)
+        ? ExosStatus(state: .starting, detail: "exOS has not answered since the runtime started.")
+        : ExosStatus(state: .unavailable, detail: "exOS does not answer.")
+    }
+  }
+
   private func openClientStream(port: UInt32, unavailable: String) async throws -> GuestStream {
     guard state == .ready else { throw RuntimeError(.unavailable, unavailable) }
     guard !clientsClosed else { throw Self.closedToClients }
@@ -802,8 +898,8 @@ public actor RuntimeService {
       await stream.release()
       throw Self.closedToClients
     }
-    // A port request can outlive the VM generation while its vsock connect is pending.
-    if port == GuestPortRelay.port, state != .ready || generation != openedGeneration {
+    // A request can outlive the VM generation while its vsock connect is pending.
+    if port != FlowRelayProtocol.port, state != .ready || generation != openedGeneration {
       stream.socket.shutdown()
       await stream.release()
       throw RuntimeError(.unavailable, unavailable)
@@ -1204,7 +1300,7 @@ public actor RuntimeService {
     RuntimeStatus(
       state: state, incusSocket: store.paths.incusSocket.path, lastError: lastError,
       uptimeSeconds: startedAt.map { max(0, Int(Date().timeIntervalSince($0))) } ?? 0,
-      upgradeAvailable: upgradeAvailable())
+      upgradeAvailable: upgradeAvailable(), exos: exosStatus())
   }
 
   /// A corrupt or unreadable record is treated as unknown: start then boots and probes.

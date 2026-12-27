@@ -359,6 +359,15 @@ func hostNestingIsSeparateFromEffectiveWorkloadVM(kvm: Bool, nestingEnabled: Boo
     #expect(runtime.output.contains("macus runtime upgrade --dry-run") == (available == true))
   }
 
+  // exOS readiness is new JSON only: no surface uses exOS yet, so the text stays as it was.
+  let plain = StartCapture()
+  let routed = StartCapture()
+  var status: [String: Any] = ["state": "ready", "uptime_seconds": 72]
+  HumanPresentation(streams: plain.streams, environment: [:]).runtime(status, directory: directory)
+  status["exos"] = ["state": "incompatible", "detail": "Run macus runtime upgrade"]
+  HumanPresentation(streams: routed.streams, environment: [:]).runtime(status, directory: directory)
+  #expect(routed.output == plain.output)
+
   let server = try ScriptedGateway { _, path, _ in
     var status = publicStatus(state: "ready")
     status["upgrade_available"] = true

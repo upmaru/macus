@@ -121,7 +121,9 @@ extension BootstrapStore {
       }
     }
     let paths = RuntimePaths(directory: directory)
-    for endpoint in [paths.controlSocket, paths.incusSocket, paths.portsSocket]
+    for endpoint in [
+      paths.controlSocket, paths.incusSocket, paths.exosSocket, paths.portsSocket,
+    ]
     where endpoint.path.utf8.count >= 104 {
       throw RuntimeError(
         .invalidConfiguration,

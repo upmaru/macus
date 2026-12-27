@@ -1,4 +1,3 @@
-import Darwin
 import Foundation
 
 /// Names Incus lists in one project: instances, default-pool volumes, managed networks and
@@ -67,29 +66,60 @@ extension IncusInventory {
 }
 
 extension IncusInventory {
-  /// Reads the inventory through a guest stream opener. Production reads Incus over an
-  /// internal relay stream; tests substitute their own source.
+  /// The guest an upgrade reads, for the daemon's own reads. It does not depend on the runtime
+  /// being ready, so it works while the relays are closed to clients.
+  struct Guest: Sendable {
+    /// Whether the guest helper lists the names itself. Helpers before exOS do not.
+    let servesInventory: Bool
+    let open: @Sendable (_ port: UInt32) async throws -> GuestStream
+  }
+
+  /// Production reads the guest helper and Incus; tests substitute their own source.
   protocol Source: Sendable {
     /// Returns once Incus runs no background task, so a read is not taken mid-change.
-    func awaitIdle(open: @escaping @Sendable () async throws -> GuestStream) async throws
-    func read(open: @escaping @Sendable () async throws -> GuestStream) async throws
-      -> IncusInventory
+    func awaitIdle(_ guest: Guest) async throws
+    func read(_ guest: Guest) async throws -> IncusInventory
   }
 }
 
-extension IncusInventory.Source {
-  func awaitIdle(open: @escaping @Sendable () async throws -> GuestStream) async throws {}
-}
-
-struct RelayInventorySource: IncusInventory.Source {
+/// Names come from the guest helper, which needs neither exOS nor the Incus relay. A guest whose
+/// helper does not list them is an older root about to be replaced: it is read over the Incus
+/// relay, as is whether Incus is still busy, until the relay goes in stage 3.
+struct GuestInventorySource: IncusInventory.Source {
   var timeout = 30
-  func awaitIdle(open: @escaping @Sendable () async throws -> GuestStream) async throws {
-    try await IncusInventory.Reader.awaitIdle(RelayIncusQuery(open: open, timeout: timeout))
+
+  private func incus(_ guest: IncusInventory.Guest) -> RelayIncusQuery {
+    RelayIncusQuery(open: { try await guest.open(FlowRelayProtocol.port) }, timeout: timeout)
   }
-  func read(open: @escaping @Sendable () async throws -> GuestStream) async throws
-    -> IncusInventory
-  {
-    try await IncusInventory.Reader.read(RelayIncusQuery(open: open, timeout: timeout))
+  func awaitIdle(_ guest: IncusInventory.Guest) async throws {
+    try await IncusInventory.Reader.awaitIdle(incus(guest))
+  }
+  func read(_ guest: IncusInventory.Guest) async throws -> IncusInventory {
+    guard guest.servesInventory else { return try await IncusInventory.Reader.read(incus(guest)) }
+    return try await GuestInventory.read(try await guest.open(GuestInventory.port))
+  }
+}
+
+/// The guest helper's read-only inventory endpoint. It accepts this one request.
+enum GuestInventory {
+  static let port: UInt32 = 8448
+  static let path = "/inventory"
+  static let maximum = 16 * 1_048_576
+  /// Longer than the helper gives itself to read Incus (30 s) and to answer (10 s).
+  static let timeout = Duration.seconds(45)
+
+  static func read(_ stream: GuestStream) async throws -> IncusInventory {
+    let (status, body) = try await GuestHelperRequest.get(
+      path, on: stream, timeout: timeout, maximum: maximum, name: "Guest inventory")
+    guard status == 200 else {
+      throw RuntimeError(.unavailable, "The guest helper answered \(status) for the inventory")
+    }
+    let inventory = try JSON.decoder().decode(IncusInventory.self, from: body)
+    guard inventory.schemaVersion == 1 else {
+      throw RuntimeError(
+        .unavailable, "The guest helper lists inventory version \(inventory.schemaVersion)")
+    }
+    return IncusInventory(projects: inventory.projects)
   }
 }
 
@@ -190,50 +220,14 @@ extension IncusInventory {
   }
 }
 
-/// Incus requests over an internal relay stream: a socket pair whose far end the
-/// flow-controlled relay joins to the guest, exactly as it joins an `incus.sock` client.
-/// It works while the relay is closed to clients.
+/// Incus requests over an internal relay stream (`RelayedRequest`).
 struct RelayIncusQuery: IncusInventory.Querying {
   let open: @Sendable () async throws -> GuestStream
   let timeout: Int
 
   func get(_ path: String) async throws -> Data {
-    let stream = try await open()
-    var pair: [Int32] = [-1, -1]
-    guard socketpair(AF_UNIX, SOCK_STREAM, 0, &pair) == 0 else {
-      stream.socket.shutdown()
-      await stream.release()
-      throw RuntimeError(.io, "Cannot create the internal Incus stream")
-    }
-    let local: SocketDescriptor
-    let relaySide: SocketDescriptor
-    do {
-      local = try SocketDescriptor(pair[0])
-      relaySide = try SocketDescriptor(pair[1])
-    } catch {
-      Darwin.close(pair[0])
-      Darwin.close(pair[1])
-      stream.socket.shutdown()
-      await stream.release()
-      throw error
-    }
-    let relay = Task { await FlowControlledRelay.relay(client: relaySide, guest: stream.socket) }
-    let deadline = ContinuousClock.now.advanced(by: .seconds(timeout))
-    let result: Result<LocalHTTPResponse, any Error>
-    do {
-      try local.setNonblocking()
-      result = .success(
-        try await SocketIO.run {
-          try UnixHTTPClient.exchange(on: local, method: "GET", path: path, deadline: deadline)
-        })
-    } catch {
-      result = .failure(error)
-    }
-    local.shutdown()
-    relay.cancel()
-    await relay.value
-    await stream.release()
-    let response = try result.get()
+    let response = try await RelayedRequest.get(
+      path, open: open, deadline: .now.advanced(by: .seconds(timeout)))
     guard response.status == 200 else {
       throw RuntimeError(.unavailable, "Incus answered \(response.status) for \(path)")
     }

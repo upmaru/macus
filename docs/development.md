@@ -596,11 +596,11 @@ The guest bridge serves only a flow-controlled relay on vsock port 8443, and its
 
 Health also reports the guest's identity once Incus is ready. `guest_contract` is a constant in `bridge.py`, raised only when a host can no longer serve an older guest; 1 covers the flow relay. `payload_revision` and `appliance_id` come from `/etc/macus-guest`, which the seed writes beside the payload because the revision is a hash of the payload. `incus_package` is the installed `incus` package as `apk info -v` reports it, read once in the background so health never runs APK. `storage` comes from `/run/tama-storage-backend` and the root's `/etc/tama-storage` record. A field that is missing or malformed is omitted, never guessed.
 
-The bridge also serves the guest side of the planned exOS connection. Nothing on the Mac uses it yet.
+The bridge also serves the guest side of the planned exOS connection. The daemon relays its private `exos.sock` to it and reports exOS readiness. The server and the clients do not use it yet.
 
-- Port 8446 carries the same flow-controlled relay to `/run/exos-router/router.sock`. Each stream dials the socket afresh, so a router that is absent only closes that stream, and one that appears later is used without a restart.
-- Port 8448 answers `GET /inventory` with the project, instance, volume, network and profile names in Incus. It answers any other request with 404 without contacting Incus. If a read fails it answers 503, never a shorter list.
-- Health adds an `exos` object: `relay_version`, `router` (`available` or `unavailable`) and `gateway_keys` (`absent`, `installed`, `invalid` or `failed`). A missing router or key never makes the guest unhealthy. The daemon ignores this object for now.
+- Port 8446 carries the same flow-controlled relay to `/run/exos-router/router.sock`. Each stream dials the socket afresh, so a router that is absent only closes that stream, and one that appears later is used without a restart. The daemon opens this port only for a guest whose health reports the same `relay_version`.
+- Port 8448 answers `GET /inventory` with the project, instance, volume, network and profile names in Incus. It answers any other request with 404 without contacting Incus. If a read fails it answers 503, never a shorter list. Upgrades read these names.
+- Health adds an `exos` object: `relay_version`, `router` (`available` or `unavailable`) and `gateway_keys` (`absent`, `installed`, `invalid` or `failed`). A missing router or key never makes the guest unhealthy. From the first two and the router's own answer the daemon derives `exos.state` in runtime status and health: `ready`, `starting`, `unavailable` or `incompatible`. It asks the router for `GET /ready`, a proposed route that exOS does not serve yet.
 - At start the bridge reads an optional exOS seed document from `/etc/macus-exos-seed.json`. It holds public values only. A valid one is installed as `/var/lib/exos-seed/seed.json`, readable by root. Any other field, such as a private key, makes the whole record invalid. No seed writer creates this record yet.
 
 Like the Incus relay, a failed listener on 8446 or 8448 ends the helper so that it is restarted.
@@ -622,7 +622,7 @@ Execution (`RuntimeService.upgrade`):
 - boots under the `upgrade` operation, with the relay closed and force stop refused until commit;
 - requires a compatible guest reporting the same pool, then commits by recording the guest, writing `backup.json`, and removing the staging directory and the intent.
 
-The inventory check reads Incus through an internal relay stream (a socket pair joined to the guest by the same flow-controlled relay), so it works while the relay is closed to clients:
+The inventory check takes the names from the guest helper on port 8448. A guest without that port, and the wait for running operations, are read from Incus through an internal relay stream (a socket pair joined to the guest by the same flow-controlled relay). Both work while the relay is closed to clients:
 - before the stop, Incus is closed to clients (new streams refused, open ones ended) until the upgrade ends, running task operations are waited for, and a ready runtime's instances, default-pool volumes (without `image` volumes), managed networks and profiles are read per project; failing to read them refuses the upgrade with nothing changed;
 - after readiness, the new root must serve the same reads, and every earlier name must still be listed (new names are allowed);
 - a runtime that was not ready is not booted to take an inventory, so its comparison is skipped and the result says so;

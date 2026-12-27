@@ -41,6 +41,7 @@ public struct RuntimePaths: Sendable {
   public var serialLog: URL { directory.appendingPathComponent("serial.log") }
   public var controlSocket: URL { directory.appendingPathComponent("runtime.sock") }
   public var incusSocket: URL { directory.appendingPathComponent("incus.sock") }
+  public var exosSocket: URL { directory.appendingPathComponent("exos.sock") }
   var portsSocket: URL { directory.appendingPathComponent("ports.sock") }
 
   public func prepare() throws {
@@ -78,7 +79,7 @@ public struct RuntimePaths: Sendable {
     guard chmod(directory.path, 0o700) == 0 else {
       throw RuntimeError(.io, "Cannot secure state directory")
     }
-    for endpoint in [controlSocket, incusSocket, portsSocket] {
+    for endpoint in [controlSocket, incusSocket, exosSocket, portsSocket] {
       guard endpoint.path.utf8.count < 104 else {
         throw RuntimeError(
           .invalidConfiguration,

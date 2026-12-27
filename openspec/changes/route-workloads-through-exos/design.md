@@ -347,6 +347,30 @@ The app must also read the access differently. Today it accepts only the two set
 - *End all agent tokens at the switch.* Rejected: a look-only agent loses nothing the owner has to decide about, and it would only have to be connected again.
 - *Answer reads from the direct path until exOS has them.* Rejected: that is the bypass this change removes.
 
+### 13. What the daemon reads itself
+
+The daemon carries exOS traffic without reading it. For health and upgrades it makes three reads of its own.
+
+**exOS readiness.** The daemon asks the router through the same relay as every other request, when `/runtime/status` or `/runtime/health` is read. The answer is a field of its own, `exos`, with `state` and `detail`. The runtime's `state`, `last_error` and events do not depend on it.
+
+| Seen by the daemon | `exos.state` |
+| --- | --- |
+| The guest helper reports no exOS relay, or another relay version | `incompatible`, naming `macus runtime upgrade` |
+| The router answers without the protocol this Macus requires | `incompatible`, naming `macus runtime upgrade` |
+| No router, no answer within a second, or a `5xx`, in the first two minutes after a boot and before exOS was ready once. Also a runtime that is still starting | `starting` |
+| The same later, or a runtime that is neither starting nor ready | `unavailable` |
+| `200` with the required protocol | `ready` |
+
+An appliance without a router is not asked, so status takes no longer than today. The two minutes only bound how long a silent exOS is called starting. Nothing waits for them.
+
+**Proposed: the readiness route.** exOS has not defined one, and `add-routed-workload-providers` refuses every request without an assertion. The daemon has no signing key, and a check must not add a journal entry every time. The smallest route that works: `exos-router` answers `GET /ready` for the host `localhost`, which is never a provider name or the exOS domain, without admission. It returns `200` with `{"protocol":"exos-router/1"}` while core is reachable and `503` otherwise. It names no host data and no workload. Until exOS serves it, an exOS with a router reports `incompatible`. Confirm it with exOS before stage 1.
+
+**Inventory names.** The upgrade reads them from the guest helper (`GET /inventory`, vsock 8448). A helper that serves them also reports the exOS relay in its health, so that decides, and an error is never answered by trying the other path. An older appliance, which is the one being replaced, is still read through `RelayIncusQuery` until stage 3. After stage 3 such an appliance can only be upgraded without the comparison, or through an earlier Macus.
+
+**Proposed: running operations.** Before the first inventory, an upgrade waits until Incus runs no background operation. The helper returns names only, so this still goes through `RelayIncusQuery`. That relay ends in stage 3. The smallest replacement is one number beside the names, `"running_tasks": 0`, counted by the helper as `RelayIncusQuery` counts today. It has no names, descriptions or IDs of operations. The daemon would repeat the same read until the number is zero. This needs one more sentence in "Upgrade inventory without an Incus bridge" and must land before 4.6. Asking exOS instead was rejected: the check has to work when exOS is the broken part.
+
+**The private socket path.** Swift status does not name `exos.sock` yet. The server removes only `incus_socket` from what it publishes, so another path would become public. Remove it there first.
+
 ## Risks and trade-offs
 
 - **exOS is a single point of management failure.** This is accepted by design. Readiness, the `exos_unavailable` errors and `/runtime` recovery keep it diagnosable and recoverable, and workloads keep running.
