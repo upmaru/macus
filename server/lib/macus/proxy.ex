@@ -24,7 +24,9 @@ defmodule Macus.Proxy do
         max_exchanges: 64,
         recheck_interval: 5_000,
         idle_timeout: 60_000,
-        max_lifetime: 86_400_000
+        max_lifetime: 86_400_000,
+        ping_interval: 8_000,
+        ping_timeout: 120_000
 
   plus `config :macus, :state_dir`. When serving, the running gateway's
   (`Macus.Gateway`) state directory is used, and `owner_uid`, `owner_key`
@@ -54,7 +56,18 @@ defmodule Macus.Proxy do
   shared gateway, which also bounds bodies to 1 GiB per stream and reads at
   most 64 KiB at a time. The guest pings every exec and events WebSocket,
   which counts as movement, so a quiet shell stays open until its lifetime
-  ends. It doesn't ping consoles. Another Incus server admitted by a copy's
+  ends. It doesn't ping consoles.
+
+  The shared gateway pings every WebSocket client itself, each
+  `ping_interval` (its default is 8 s). A client that sends nothing for
+  `ping_timeout` (its default is 120 s, or `idle_timeout` if that is longer)
+  is closed and returns its slot, even while the guest keeps pinging. On a
+  channel the guest doesn't ping, this applies once the client has answered
+  a ping, and each answer restarts `idle_timeout`; a client that never
+  answers there ends at `idle_timeout`. Downloads, uploads, raw upgrades and
+  Docker streams carry no pings.
+
+  Another Incus server admitted by a copy's
   secret alone may take part for 1 hour, whatever `max_lifetime` is.
   Without valid configuration `gateway/0` returns `:error` and every native
   request is refused with 503 before backend access.
@@ -144,7 +157,7 @@ defmodule Macus.Proxy do
 
       limits = limits()
 
-      Gateway.new!(
+      [
         connection: connection,
         host: Macus.Proxy.Host,
         host_config: %{
@@ -162,7 +175,9 @@ defmodule Macus.Proxy do
           Keyword.get_lazy(env, :identity_scope, fn ->
             Macus.Gateway.identity_scope() || :public
           end)
-      )
+      ]
+      |> Keyword.merge(Keyword.take(env, [:ping_interval, :ping_timeout]))
+      |> Gateway.new!()
     else
       _ -> :error
     end

@@ -12,9 +12,9 @@ much of the reference the library covers.
 
 | | |
 | --- | --- |
-| Dependency | `opsmaru_incus` 0.2.11 |
-| Hex outer checksum (`server/mix.lock`) | `80dd6700c100d5421a20c0ee56fb4a877d85269dd6894e9f7cc15447777d0eed` |
-| Package version (loaded) | 0.2.11 |
+| Dependency | `opsmaru_incus` 0.2.13 |
+| Hex outer checksum (`server/mix.lock`) | `086518748973c3b73024b37500fc8714eb5012450f17041fb56fb3f6bb4d0760` |
+| Package version (loaded) | 0.2.13 |
 | Package source | https://github.com/upmaru/opsmaru-incus |
 | Reference | `github.com/lxc/incus/v7` v7.0.1 (`13f3992766142d5087fff2e362cd2e1a75294fe8`) |
 | Evidence records | 12 files under the package's `priv/incus`; every one that pins the Incus reference agrees with `reference.json` |

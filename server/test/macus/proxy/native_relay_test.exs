@@ -514,32 +514,111 @@ defmodule Macus.Proxy.NativeRelayTest do
       wait_for_count(context.baseline)
     end
 
-    # Reproduction of the 2026-11-27 spike's fault 2
-    # (docs/gateway-incident-2026-11-27.md). incusd pings every events
-    # listener every 10 s; the Incus >= 7.5 client treats 30 s without a frame
-    # or ping as a dead connection ("read tcp ...: i/o timeout"), so a quiet
-    # events stream through the gateway ends after 30 s. Pins opsmaru_incus
-    # 0.2.10 and 0.2.11 (upmaru/opsmaru-incus#113): the `# Defect:` assertion
-    # is what a fix must invert.
-    test "backend keepalive pings stop at the gateway; a quiet events stream carries none",
-         context do
+    # The 2026-11-27 spike's fault 2 (docs/gateway-incident-2026-11-27.md):
+    # incusd pings every events listener every 10 s, and the Incus >= 7.5
+    # client treats 30 s without a frame or ping as a dead connection. The
+    # gateway answers those pings itself, and up to opsmaru_incus 0.2.11 the
+    # client got none, so a quiet events stream ended after 30 s
+    # (upmaru/opsmaru-incus#113). Runs at the production intervals.
+    test "a quiet events stream carries the gateway's own pings, not the backend's", context do
+      gateway = Macus.Proxy.gateway()
+
+      # The values docs/server.md states.
+      assert {gateway.ping_interval, gateway.ping_timeout, gateway.idle_timeout} ==
+               {8_000, 120_000, 60_000}
+
       IncusBackend.start!(context.sock, self(), context.guest.pem)
       ws = ws!(context, "/1.0/events?type=keepalive")
       {ws, [{:text, _event}]} = frames(ws, 1)
 
       # The backend pings every 100 ms and the gateway answers each one. The
-      # window covers a full incusd ping interval (10 s) and then some, so
-      # either proposed fix is seen: a forwarded backend ping arrives within
-      # 100 ms, and a gateway ping of its own, at least every 10 s, within the
-      # window.
+      # client gets a ping within incusd's own 10 s interval, and only the
+      # gateway's: forwarded ones would number about a hundred.
       {_ws, received} = frames_for(ws, 10_500)
       assert_received {:incus_pong, "keepalive"}
       assert_received {:incus_pong, "keepalive"}
       assert_received {:incus_pong, "keepalive"}
+      assert received == [{:ping, "keepalive"}]
+    end
 
-      # Defect: over the whole window the client receives nothing at all — no
-      # forwarded ping and no gateway ping of its own.
-      assert received == []
+    # Each test holds one connection of a shell that the backend pings every
+    # 100 ms, so the idle limit alone would never end it.
+    for transport <- ["ssl", "teals"] do
+      @tag transport: transport
+      test "a client that answers the gateway's pings stays connected (#{transport})",
+           context do
+        limit = 600
+        IncusBackend.start!(context.sock, self(), channel_pings: 100)
+        put_proxy(ping_interval: 100, ping_timeout: limit)
+        terminal = ws!(context, "/1.0/operations/shell/websocket?secret=c0")
+
+        # Four times the limit, in which the client sends nothing but pongs.
+        {terminal, pings, others} = answer_pings(terminal, 4 * limit)
+        assert pings >= 4
+        assert others == []
+        refute_received {:incus_channel_closed, "shell", _}
+        assert Admission.count(@admission) == context.baseline + 1
+
+        terminal = send_frame(terminal, {:binary, "ls\r"})
+        {terminal, [{:binary, "ls\r"}]} = frames(terminal, 1)
+
+        # The answers were what kept it open.
+        assert {_, :closed} = until_closed(terminal, limit + 2_000)
+        assert_receive {:incus_channel_closed, "shell", "c0"}, 2_000
+        wait_for_count(context.baseline)
+      end
+
+      @tag transport: transport
+      test "a client that never answers is closed despite the backend's pings (#{transport})",
+           context do
+        limit = 600
+        IncusBackend.start!(context.sock, self(), channel_pings: 100)
+        put_proxy(ping_interval: 100, ping_timeout: limit)
+
+        # The limit runs from the upgrade, so time from before the handshake.
+        started = System.monotonic_time(:millisecond)
+        terminal = ws!(context, "/1.0/operations/shell/websocket?secret=c0")
+
+        # It reads all along, so the gateway's writes never block.
+        assert {terminal, :closed} = until_closed(terminal, limit + 2_000)
+        elapsed = System.monotonic_time(:millisecond) - started
+        assert elapsed >= limit and elapsed < limit + 2_000, "closed after #{elapsed} ms"
+        assert {:ping, "keepalive"} in terminal.frames
+        assert Enum.find(terminal.frames, &match?({:close, _, _}, &1)) == {:close, 1000, ""}
+
+        # The backend was pinging and answered to the end.
+        assert_received {:incus_pong, "c0"}
+        assert_receive {:incus_channel_closed, "shell", "c0"}, 2_000
+        wait_for_count(context.baseline)
+      end
+
+      # incusd doesn't ping consoles, so only the client's answers count there.
+      # The official client reads a console's data connection and never its
+      # control connection.
+      @tag transport: transport
+      test "a quiet console lasts while its client answers, else to the idle limit (#{transport})",
+           context do
+        idle = 600
+        IncusBackend.start!(context.sock, self(), context.guest.pem)
+        put_proxy(idle_timeout: idle, ping_interval: 100)
+
+        data = ws!(context, "/1.0/operations/console/websocket?secret=c0")
+        {data, pings, others} = answer_pings(data, 4 * idle)
+        assert pings >= 4
+        assert others == []
+        refute_received {:incus_channel_closed, "console", _}
+        data = send_frame(data, {:binary, "ls\r"})
+        {data, [{:binary, "ls\r"}]} = frames(data, 1)
+
+        started = System.monotonic_time(:millisecond)
+        control = ws!(context, "/1.0/operations/console/websocket?secret=cc")
+        assert {_, :closed} = until_closed(control, idle + 2_000)
+        elapsed = System.monotonic_time(:millisecond) - started
+        assert elapsed >= idle and elapsed < idle + 2_000, "closed after #{elapsed} ms"
+
+        assert {_, :closed} = until_closed(data, idle + 2_000)
+        wait_for_count(context.baseline)
+      end
     end
 
     # A shell is an exec operation with two WebSockets: the fixture's `c0`
@@ -1436,6 +1515,37 @@ defmodule Macus.Proxy.NativeRelayTest do
         {:error, conn, reason, _} when reason in [:timeout, @timeout] ->
           {%{ws | conn: conn, frames: []}, ws.frames}
       end
+    end
+  end
+
+  # Reads for `ms` and answers every ping at once, as WebSocket libraries do.
+  # Returns how many pings came and every other frame.
+  defp answer_pings(ws, ms) do
+    answer_pings(ws, System.monotonic_time(:millisecond) + ms, 0, [])
+  end
+
+  defp answer_pings(ws, deadline, pings, others) do
+    {ws, received} = next_frames(ws, deadline - System.monotonic_time(:millisecond))
+    {pinged, rest} = Enum.split_with(received, &match?({:ping, _}, &1))
+    ws = Enum.reduce(pinged, ws, fn {:ping, payload}, ws -> send_frame(ws, {:pong, payload}) end)
+    pings = pings + length(pinged)
+    others = others ++ rest
+
+    if System.monotonic_time(:millisecond) >= deadline,
+      do: {ws, pings, others},
+      else: answer_pings(ws, deadline, pings, others)
+  end
+
+  # The frames of one read, or none after `ms`.
+  defp next_frames(ws, ms) do
+    case Mint.WebSocket.recv(ws.conn, 0, max(ms, 0)) do
+      {:ok, conn, responses} ->
+        data = for {:data, _, data} <- responses, into: "", do: data
+        ws = decode(%{ws | conn: conn}, data)
+        {%{ws | frames: []}, ws.frames}
+
+      {:error, conn, reason, _} when reason in [:timeout, @timeout] ->
+        {%{ws | conn: conn, frames: []}, ws.frames}
     end
   end
 

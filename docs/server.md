@@ -332,6 +332,7 @@ Native streams have fixed limits:
 | --- | --- | --- |
 | Concurrent native exchanges | 64 | The next native request is a `503 Gateway is at capacity`. `/runtime` and `/mcp` are not counted. A finished, failed or disconnected exchange frees its slot |
 | Idle stream | 60 seconds without bytes in either direction | The exchange is closed |
+| Silent WebSocket client | About 2 minutes without an answer to the gateway's pings | The connection is closed |
 | Exchange lifetime | 24 hours | The exchange is closed, even if still active |
 | Another Incus server taking part in a copy | 1 hour | Its exchanges close |
 | Body per stream | 1 GiB, read 64 KiB at a time | The request or response fails |
@@ -343,8 +344,16 @@ same limit.
 
 The idle limit doesn't end a quiet shell or event stream, because Incus pings
 the connections of every `incus exec` and event stream, and each ping restarts
-it. Incus doesn't ping consoles, so a quiet `incus console` still closes after
-60 seconds.
+it. Incus doesn't ping consoles, and `incus console` doesn't answer pings on one
+of its two connections, so a quiet `incus console` still closes after 60
+seconds.
+
+The gateway itself pings every WebSocket client (shells, consoles and event
+streams) every 8 seconds. Most WebSocket libraries answer by themselves, as long
+as the client keeps reading. A client that sends nothing for about two minutes
+is closed, even if it is still running. This can happen to a shell whose output
+is held back that long, for example with Ctrl-S or a pager. Downloads, uploads,
+file transfers and Docker streams carry no such pings.
 
 A slow reader holds the guest back rather than making the gateway buffer.
 
@@ -353,11 +362,14 @@ downloads, uploads and event streams that keep moving. Each one holds a slot
 until it ends.
 
 If a client vanishes without closing its connection, for example because it
-lost its network, its shell keeps two slots until macOS notices. TCP keepalive
-should end it after a little over two hours: macOS first waits two hours, then
-sends 6 probes 30 seconds apart. That time is calculated, not tested. To end it
-sooner, remove the client's certificate, which closes its connections within 5
-seconds.
+lost its network, its shells and event streams close after about two minutes and
+free their slots. It can take longer if a message larger than 256 KiB was on its
+way. To end them sooner, remove the client's certificate, which closes its
+connections within 5 seconds.
+
+A quiet Docker stream has no pings. TCP keepalive should end one whose client
+vanished after a little over two hours: macOS first waits two hours, then sends
+6 probes 30 seconds apart. That time is calculated, not tested.
 
 ## Docker Engine API
 
