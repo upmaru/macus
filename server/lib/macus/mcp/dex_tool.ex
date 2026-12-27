@@ -11,8 +11,9 @@ defmodule Macus.MCP.DexTool do
   would only be an outer gate.
 
   `:exos_search_tool` is `search_tool/0` for the exOS route: its description
-  also states what exOS takes, and a result can name the sources that were not
-  searched, under `"unavailable"`.
+  also states what exOS takes and how to ask again when something was left out,
+  and a result can name the sources that were not searched, under
+  `"unavailable"`.
   """
 
   @unavailable %{
@@ -34,7 +35,10 @@ defmodule Macus.MCP.DexTool do
 
   @exos_limits " Incus operations come from exOS, which needs a query of 1 to 16 words and at most " <>
                  "256 bytes, has no tags and returns at most 10 results. Without such a query only " <>
-                 "Macus host operations are found, and unavailable says why."
+                 "Macus host operations are found, and unavailable says why. If truncated is true, " <>
+                 "there are more results: search with a narrower query, a higher limit or " <>
+                 "include_schemas false. If a result has schema_omitted, its schema did not fit: " <>
+                 "search for its operation_id with a lower limit."
 
   defmacro __using__(opts) do
     tool = definition(Keyword.fetch!(opts, :tool))

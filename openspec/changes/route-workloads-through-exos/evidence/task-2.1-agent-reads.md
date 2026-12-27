@@ -12,7 +12,8 @@ The fixture `Macus.TestSupport.ExOSIntake` follows exOS's own documentation, cod
 | A rollback returns to that path | `returns to today's path after a rollback` |
 | The exOS route changes the description of `search`, which states exOS's limits, and one optional field of its answer, and no other part of the tools | `differ only in the search description and one optional field of its answer` |
 | Host results first, exOS's contracts in its order, asked again each time, each source with the caller's limit | the first three tests of `search through exOS` |
-| A search that exOS cannot take, and exOS away, slow or answering badly, still return host results and name exOS | the last three tests of `search through exOS` |
+| A search that exOS cannot take, and exOS away, slow or answering badly, still return host results and name exOS | `says when exOS cannot take the search, and still returns host results`, `returns host results and names exOS when it is away or answers badly`, `does not wait longer than a call for exOS` |
+| The joined answer stays within 64 KiB and 1024 characters for a description, and exOS's results go before the host's | `keeps the limits of an answer when both sources are joined` |
 | Each read is submitted once, with the scopes of the table, a new dispatch ID and exOS's contract version | `returns exOS's result for each of the three, submitted once` |
 | Every other operation is not found and sends nothing, also for a token with changes allowed | `is not sent for any other operation, whatever the token may do` |
 | Another `target_id` opens no stream | `is not sent for another target or with a key` |

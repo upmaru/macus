@@ -180,6 +180,7 @@ Macus MUST NOT buffer a whole request body before forwarding it.
 MCP `search` SHALL return Macus host operations from Macus's own index, together with exOS results from `POST /catalog/search` for the caller's principal and scopes, each labelled with its source.
 - Macus SHALL send every search to exOS when it is made and SHALL NOT cache or index exOS catalog results.
 - Each source SHALL be searched with the caller's result limit, exOS for at most the 10 results that one of its searches returns. Macus SHALL say when there are more.
+- The joined answer SHALL keep the limits of a search on the direct route: 1024 characters for a description and 64 KiB in all. Macus SHALL leave out input schemas first and then results, both from the end, and SHALL mark what it left out. The description of `search` on the exOS route SHALL say how to ask again for it.
 - When exOS cannot take a search, because it has no query, a query beyond exOS's limits or a filter that exOS does not know, Macus SHALL NOT send a changed one. It SHALL return the host results and say that exOS was not searched and why. The description of `search` on the exOS route SHALL state exOS's limits.
 - Results SHALL be ordered with every host result first, then every exOS result, each source keeping its own index's order. Macus SHALL NOT compare or combine relevance scores across sources.
 - Every result SHALL keep its source and operation ID, and `execute` SHALL route by that source.

@@ -29,6 +29,11 @@ defmodule Macus.MCP.ExOS do
   search that it cannot take, or does not answer, still returns the host
   results, with exOS under `"unavailable"`.
 
+  The joined answer keeps the limits of tama-dex, which each source keeps only
+  for itself: 1024 characters for a description and 64 KiB in all. Input schemas
+  are left out first, then results, both from the end, so those of exOS go
+  before those of the host.
+
   ## Configuration
 
   `config :macus, Macus.MCP.ExOS, client: {module, function, args}` names a
@@ -44,6 +49,8 @@ defmodule Macus.MCP.ExOS do
   @reads ["incus_instance_get", "incus_instance_list", "incus_instance_state_get"]
   @search_limit 10
   @default_limit 5
+  @max_description 1024
+  @answer_bytes 64 * 1024
   # A search waits less than a call, since it has local results to return.
   @search_ms 10_000
   # `dispatched: true` alone reads like an uncertain write.
@@ -62,7 +69,9 @@ defmodule Macus.MCP.ExOS do
         host = if arguments["cassette"] == @cassette, do: [], else: found
         truncated = truncated and host != []
 
-        case ask(arguments, context) do
+        arguments
+        |> ask(context)
+        |> case do
           {:ok, results, more} ->
             %{"results" => host ++ results, "truncated" => truncated or more}
 
@@ -72,11 +81,30 @@ defmodule Macus.MCP.ExOS do
           {:unavailable, reason} ->
             %{"results" => host, "truncated" => truncated, "unavailable" => [reason]}
         end
+        |> fit()
 
       error ->
         error
     end
   end
+
+  defp fit(%{"results" => results} = answer) do
+    if results == [] or byte_size(Jason.encode!(answer)) <= @answer_bytes do
+      answer
+    else
+      # The last result that still has its schema, counted from the end.
+      case results |> Enum.reverse() |> Enum.find_index(&is_map_key(&1, "input_schema")) do
+        nil ->
+          fit(%{answer | "results" => Enum.drop(results, -1), "truncated" => true})
+
+        index ->
+          fit(%{answer | "results" => List.update_at(results, -1 - index, &without_schema/1)})
+      end
+    end
+  end
+
+  defp without_schema(result),
+    do: result |> Map.delete("input_schema") |> Map.put("schema_omitted", true)
 
   # The index also holds Macus's own copy of the Incus operations.
   defp host_only(%{"cassette" => cassette} = arguments) when cassette != @cassette, do: arguments
@@ -142,14 +170,16 @@ defmodule Macus.MCP.ExOS do
        )
        when is_binary(description) and is_list(permissions) and is_binary(effects) do
     if Enum.all?(permissions, &is_binary/1) do
+      description = describe(description, hit["usage"])
+
       base = %{
         "cassette" => @cassette,
         "cassette_version" => nil,
         "operation_id" => id,
         "source" => @cassette,
         "summary" => "",
-        "description" => describe(description, hit["usage"]),
-        "description_truncated" => false,
+        "description" => String.slice(description, 0, @max_description),
+        "description_truncated" => String.length(description) > @max_description,
         "tags" => [],
         "scopes" => permissions,
         "destructive" => effects == "destructive",

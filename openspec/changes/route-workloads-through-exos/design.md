@@ -220,7 +220,8 @@ Macus's index holds only its host operations after stage 1, and exOS's index hol
 The two indexes score results independently, so their scores are not comparable. Results are therefore ordered by a fixed rule:
 - each source is searched with the caller's limit, exOS for at most the 10 results it returns;
 - host results come first, then exOS results, each in its own index's order;
-- each result keeps its source and operation ID, and `execute` routes by source.
+- each result keeps its source and operation ID, and `execute` routes by source;
+- the joined answer keeps the limits that each source keeps for itself: 1024 characters for a description and 64 KiB in all. Schemas are left out first, then results, both from the end, so exOS's go before the host's. The answer marks what was left out, and the tool's description on the exOS route says how to ask again.
 
 Host results go first because they are few and always available, and an agent asking about the runtime should not lose them behind workload operations.
 

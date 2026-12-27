@@ -137,7 +137,14 @@ defmodule MacusWeb.MCPExOSTest do
       today = elem(direct, 1)["search"]["description"]
       limits = String.replace_prefix(rest["search"]["description"], today, "")
 
-      for limit <- ["1 to 16 words", "256 bytes", "no tags", "10 results"],
+      for limit <- [
+            "1 to 16 words",
+            "256 bytes",
+            "no tags",
+            "10 results",
+            "If truncated is true",
+            "schema_omitted"
+          ],
           do: assert(limits =~ limit)
 
       assert put_in(rest, ["search", "description"], today) == elem(direct, 1)
@@ -263,6 +270,67 @@ defmodule MacusWeb.MCPExOSTest do
       end
 
       refute_received :incus_reached
+    end
+
+    test "keeps the limits of an answer when both sources are joined", ctx do
+      token = both!(ctx)
+      host = ids(search(token, %{"cassette" => "macus", "query" => "status"}))
+      assert host != []
+
+      hits = fn fields ->
+        for id <- @reads do
+          Map.merge(
+            %{
+              "operation_id" => id,
+              "description" => "reads",
+              "input_schema" => %{"type" => "object"},
+              "permissions" => ["incus.read"],
+              "effects" => "read"
+            },
+            fields
+          )
+        end
+      end
+
+      ask = fn fields ->
+        :ok = stop_supervised(ExOSRouter)
+        answer = Jason.encode!(%{results: hits.(fields), truncated: false})
+        router!(ctx, fn _ -> {200, [], answer} end)
+        found = search(token, %{"query" => "status"})
+        assert byte_size(Jason.encode!(found)) <= 65_536
+        # The host's results are never the ones to go.
+        assert List.starts_with?(host ++ @reads, ids(found))
+        assert List.starts_with?(ids(found), host)
+        {found["truncated"], Enum.drop(found["results"], length(host))}
+      end
+
+      # A description and its usage are one text, cut at 1024 characters.
+      for {usage, cut} <- [{1017, false}, {1018, true}] do
+        assert {false, results} = ask.(%{"usage" => String.duplicate("é", usage)})
+
+        for result <- results do
+          assert String.length(result["description"]) == 1024
+          assert result["description_truncated"] == cut
+        end
+      end
+
+      # Schemas go first, from the end.
+      schema = %{"type" => "object", "description" => String.duplicate("s", 25_000)}
+      assert {false, [first, second, third]} = ask.(%{"input_schema" => schema})
+      assert first["input_schema"] == schema and second["input_schema"] == schema
+      assert third["schema_omitted"] and not Map.has_key?(third, "input_schema")
+
+      # Then results.
+      permissions = ["incus.read", String.duplicate("p", 25_000)]
+      assert {true, [first, second]} = ask.(%{"permissions" => permissions})
+      assert first["schema_omitted"] and second["schema_omitted"]
+
+      # The advice in the tool's description gets a schema that did not fit.
+      :ok = stop_supervised(ExOSRouter)
+      list = Enum.find(hits.(%{"input_schema" => schema}), &(&1["operation_id"] =~ "list"))
+      router!(ctx, fn _ -> {200, [], Jason.encode!(%{results: [list], truncated: false})} end)
+      found = search(token, %{"query" => "incus_instance_list", "limit" => 1})
+      assert List.last(found["results"])["input_schema"] == schema
     end
 
     test "does not wait longer than a call for exOS", ctx do
