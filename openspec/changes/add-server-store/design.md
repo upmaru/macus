@@ -47,6 +47,7 @@ agents ── gateway /mcp, /runtime (no admin routes) ───┘     └─ o
   - **agent client:** `active` → `rotated` (rotate, when a new token replaces it), `active` → `removed`.
   - **model provider:** `pending` → `provisioned` (provision), `provisioned` → `pending` (change, re-seal), `pending` → `failed`, `failed` → `pending` (retry), any → `removed`.
   - **docker engine:** `absent` → `creating` → `ready`, `creating` → `failed`, `ready` → `stopped` → `ready`, `failed` → `creating`.
+  - **workload route:** `direct` → `exos` (switch), `exos` → `direct` (roll_back). One record for the route of all agent requests, created by the owner's first change. Without a record the route is `direct`. Its `lock_version` is the number of route changes that bearer tokens keep (`route-workloads-through-exos`, decision 12). The number of events would not do, since the creation has one too. A database trigger refuses every update in which the lock version does not rise by exactly one with a change of state and stay the same without one.
   - **setup run:** imported once by `run_id` as `ready`, `failed` or `interrupted` with only a creation event. Never create a terminal record for a live run.
 - Each graph's tests assert its full `from`/`to`/`via` list, so adding a transition is a reviewed change.
 - Expiry runs in a periodic server job that transitions due records as `system:macus`; verification also treats a past `expires_at` as invalid, so a late job never extends a token.

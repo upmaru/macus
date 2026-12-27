@@ -1,11 +1,25 @@
 defmodule Macus.Store.WorkloadRoutesTest do
   use ExUnit.Case, async: true
 
+  import Ecto.Query
+
   alias Macus.{Configuration, Repo, Store}
-  alias Macus.Store.{AgentClients, BearerTokens, Migrations, Migrator, WorkloadRoutes}
+
+  alias Macus.Store.{
+    Actor,
+    AgentClients,
+    BearerTokens,
+    Governed,
+    Migrations,
+    Migrator,
+    WorkloadRoute,
+    WorkloadRoutes
+  }
+
   alias Macus.TestSupport.StoreFixtures
 
-  @version 20_261_227_000_001
+  @log 20_261_227_000_001
+  @governed 20_261_227_000_002
 
   setup do
     root = Path.join(System.tmp_dir!(), "macus-routes-#{System.unique_integer([:positive])}")
@@ -28,14 +42,99 @@ defmodule Macus.Store.WorkloadRoutesTest do
       assert WorkloadRoutes.change(ctx.uid, "direct") == {:ok, 2}
       assert {WorkloadRoutes.current(), WorkloadRoutes.count()} == {"direct", 2}
       assert WorkloadRoutes.change(ctx.uid + 1, "exos") == {:error, :no_owner_actor}
+    end)
+  end
 
-      # The count can never fall, so an old token never becomes current again.
-      for statement <- [
-            "DELETE FROM workload_routes",
-            "UPDATE workload_routes SET route = 'exos'"
+  test "the graph is a switch and a rollback, governed with the lock" do
+    assert Governed.graph(WorkloadRoute.Transitions) == [
+             {"direct", "exos", "switch"},
+             {"exos", "direct", "roll_back"}
+           ]
+
+    assert [%{governs: :current_state, lock: :lock_version}] = WorkloadRoute.governors()
+  end
+
+  test "each change writes one event as the owner, a refused one none", ctx do
+    StoreFixtures.start!(ctx.state, ctx.uid)
+
+    run(ctx, fn ->
+      assert history() == []
+      assert {:error, :unchanged} = WorkloadRoutes.change(ctx.uid, "direct")
+      assert {:error, :no_owner_actor} = WorkloadRoutes.change(ctx.uid + 1, "exos")
+      assert {Repo.all(WorkloadRoute), history()} == {[], []}
+
+      {:ok, 1} = WorkloadRoutes.change(ctx.uid, "exos")
+      {:ok, 2} = WorkloadRoutes.change(ctx.uid, "direct")
+      {:error, :unchanged} = WorkloadRoutes.change(ctx.uid, "direct")
+
+      owner = Macus.Auth.owner_key(ctx.uid)
+
+      assert history() == [
+               {"create", owner, nil, "direct"},
+               {"switch", owner, "direct", "exos"},
+               {"roll_back", owner, "exos", "direct"}
+             ]
+    end)
+  end
+
+  test "only a transition raises the count, and nothing lowers it", ctx do
+    StoreFixtures.start!(ctx.state, ctx.uid)
+
+    run(ctx, fn ->
+      {:ok, 1} = WorkloadRoutes.change(ctx.uid, "exos")
+      [record] = Repo.all(WorkloadRoute)
+      owner = Actor.owner(ctx.uid)
+
+      # An ordinary update, and a transition to the state the route has.
+      Repo.update!(Ecto.Changeset.change(record, updated_at: DateTime.utc_now()))
+      assert Governed.transition(record, owner, "switch") == {:error, :invalid_transition}
+      assert {WorkloadRoutes.count(), length(history())} == {1, 2}
+
+      for {statement, message} <- [
+            {"DELETE FROM workload_routes", ~r/workload_routes refuses DELETE/},
+            {"UPDATE workload_routes SET lock_version = 0", ~r/counts every change once/},
+            {"UPDATE workload_routes SET lock_version = 2", ~r/counts every change once/},
+            {"UPDATE workload_routes SET current_state = 'direct'", ~r/counts every change once/},
+            {"DELETE FROM workload_route_events", ~r/workload_route_events refuses DELETE/},
+            {"UPDATE workload_route_events SET name = 'x'",
+             ~r/workload_route_events refuses UPDATE/}
           ] do
-        assert_raise Exqlite.Error, ~r/workload_routes refuses/, fn -> Repo.query!(statement) end
+        assert_raise Exqlite.Error, message, fn -> Repo.query!(statement) end
       end
+
+      assert {WorkloadRoutes.current(), WorkloadRoutes.count()} == {"exos", 1}
+    end)
+  end
+
+  test "of concurrent first changes to one route, one is made and counted", ctx do
+    StoreFixtures.start!(ctx.state, ctx.uid)
+    results = at_once(ctx, fn -> WorkloadRoutes.change(ctx.uid, "exos") end)
+
+    assert Enum.sort(results) == List.duplicate({:error, :unchanged}, 7) ++ [{:ok, 1}]
+
+    run(ctx, fn ->
+      assert [%WorkloadRoute{current_state: "exos", lock_version: 1}] = Repo.all(WorkloadRoute)
+      assert Enum.map(history(), &elem(&1, 0)) == ["create", "switch"]
+    end)
+  end
+
+  test "of concurrent transitions from one state, one commits with its event", ctx do
+    StoreFixtures.start!(ctx.state, ctx.uid)
+
+    {record, owner} =
+      run(ctx, fn ->
+        {:ok, 1} = WorkloadRoutes.change(ctx.uid, "exos")
+        {Repo.one!(WorkloadRoute), Actor.owner(ctx.uid)}
+      end)
+
+    results = at_once(ctx, fn -> Governed.transition(record, owner, "roll_back") end)
+
+    assert Enum.count(results, &match?({:ok, %{lock_version: 2}}, &1)) == 1
+    assert Enum.count(results, &(&1 == {:error, :state_changed})) == 7
+
+    run(ctx, fn ->
+      assert {WorkloadRoutes.current(), WorkloadRoutes.count()} == {"direct", 2}
+      assert Enum.map(history(), &elem(&1, 0)) == ["create", "switch", "roll_back"]
     end)
   end
 
@@ -74,7 +173,7 @@ defmodule Macus.Store.WorkloadRoutesTest do
   end
 
   test "tokens of an upgraded store count as issued before the first switch", ctx do
-    before = Enum.reject(Migrations.all(), fn {version, _} -> version >= @version end)
+    before = Enum.reject(Migrations.all(), fn {version, _} -> version >= @log end)
     store = StoreFixtures.start!(ctx.state, ctx.uid, migrations: before)
     now = DateTime.utc_now()
     id = "0123456789abcdef"
@@ -100,12 +199,54 @@ defmodule Macus.Store.WorkloadRoutesTest do
         [now, now]
       )
 
-      assert {:ok, %{applied: [@version]}} =
+      assert {:ok, %{applied: [@log, @governed]}} =
                Migrator.migrate(%{store | migrations: Migrations.all()}, now)
 
       assert BearerTokens.get(id).route_count == nil
       assert {:ok, 1} = WorkloadRoutes.change(ctx.uid, "exos")
       assert access(id) == :look_only
+    end)
+  end
+
+  test "a store with the earlier log and no change opens on the direct route", ctx do
+    store = StoreFixtures.start!(ctx.state, ctx.uid, migrations: before_governed())
+
+    run(ctx, fn ->
+      assert {:ok, %{applied: [@governed]}} = migrate(store)
+      assert {WorkloadRoutes.current(), WorkloadRoutes.count()} == {"direct", 0}
+      assert {Repo.all(WorkloadRoute), history()} == {[], []}
+      assert WorkloadRoutes.change(ctx.uid, "exos") == {:ok, 1}
+    end)
+  end
+
+  test "a store with changes in the earlier log keeps its route, count and history", ctx do
+    store = StoreFixtures.start!(ctx.state, ctx.uid, migrations: before_governed())
+
+    run(ctx, fn ->
+      %Actor{id: actor, key: owner} = Actor.owner(ctx.uid)
+      times = for second <- 1..3, do: DateTime.add(~U[2026-12-27 00:00:00.000000Z], second)
+
+      for {route, at} <- Enum.zip(["exos", "direct", "exos"], times) do
+        Repo.query!(
+          "INSERT INTO workload_routes (route, actor_id, inserted_at) VALUES (?, ?, ?)",
+          [route, actor, at]
+        )
+      end
+
+      assert {:ok, %{applied: [@governed]}} = migrate(store)
+      assert {WorkloadRoutes.current(), WorkloadRoutes.count()} == {"exos", 3}
+
+      assert history() == [
+               {"create", owner, nil, "direct"},
+               {"switch", owner, "direct", "exos"},
+               {"roll_back", owner, "exos", "direct"},
+               {"switch", owner, "direct", "exos"}
+             ]
+
+      assert Repo.all(from e in WorkloadRoute.Event, order_by: e.id, select: e.inserted_at) ==
+               [hd(times) | times]
+
+      assert WorkloadRoutes.change(ctx.uid, "direct") == {:ok, 4}
     end)
   end
 
@@ -129,6 +270,40 @@ defmodule Macus.Store.WorkloadRoutesTest do
 
   defp access(id) do
     with {:ok, _principal, access} <- WorkloadRoutes.access(id, DateTime.utc_now()), do: access
+  end
+
+  defp before_governed, do: Enum.reject(Migrations.all(), fn {v, _} -> v >= @governed end)
+
+  defp migrate(store),
+    do: Migrator.migrate(%{store | migrations: Migrations.all()}, DateTime.utc_now())
+
+  # The events as {name, actor, from, to}, oldest first.
+  defp history do
+    for event <- Repo.all(from e in WorkloadRoute.Event, order_by: e.id, preload: :actor) do
+      assert %{"current_state" => %{"from" => from, "to" => to}} = event.metadata.changes
+      assert event.metadata.parameters == %{}
+      {event.name, event.actor.key, from, to}
+    end
+  end
+
+  # Runs `fun` in eight processes that start together.
+  defp at_once(ctx, fun) do
+    parent = self()
+
+    tasks =
+      for _ <- 1..8 do
+        Task.async(fn ->
+          send(parent, {:ready, self()})
+
+          receive do
+            :go -> run(ctx, fun)
+          end
+        end)
+      end
+
+    for %Task{pid: pid} <- tasks, do: assert_receive({:ready, ^pid})
+    for %Task{pid: pid} <- tasks, do: send(pid, :go)
+    Task.await_many(tasks, 10_000)
   end
 
   defp run(ctx, fun), do: Store.run(ctx.state, fun)
