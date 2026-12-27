@@ -210,6 +210,11 @@ MCP `search` SHALL return Macus host operations from Macus's own index, together
 - **WHEN** exOS ran a read and its answer does not reach Macus
 - **THEN** the agent gets an error that says that the result was not received, that nothing was changed and that calling again is safe. exOS has one submission, and a new call by the agent is a new submission
 
+#### Scenario: Call ends before the execution
+
+- **WHEN** exOS has accepted a read and the call reaches its time limit before the read has ended, also while Macus itself is held up
+- **THEN** the answer names the execution and says that it had not ended. Only when exOS's acceptance has not reached Macus does the answer name none, and it then says that the read may have run
+
 #### Scenario: Agent creates an instance
 
 - **WHEN** an agent executes the exOS operation that creates an instance

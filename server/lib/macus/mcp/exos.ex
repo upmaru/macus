@@ -21,6 +21,9 @@ defmodule Macus.MCP.ExOS do
   error says so, that nothing was changed, and that calling again is safe. That
   call is a new submission.
 
+  A call that reaches its limit names the execution once exOS has accepted it,
+  whatever Macus was waiting for.
+
   ## Search
 
   exOS is asked for every search and nothing is kept. Host results come
@@ -232,9 +235,22 @@ defmodule Macus.MCP.ExOS do
     # is known about the execution.
     deadline = deadline(limit - min(1_000, div(limit, 10)))
 
-    case CallLimit.run(limit, fn -> forward(operation, input, context, deadline) end) do
+    # The call can still be ended first, for example while Macus waits for its
+    # store. So `forward/5` hands over what it knows as soon as exOS accepted.
+    {caller, ref} = {self(), make_ref()}
+    accepted = &send(caller, {ref, &1})
+    ended = CallLimit.run(limit, fn -> forward(operation, input, context, deadline, accepted) end)
+
+    known =
+      receive do
+        {^ref, answer} -> answer
+      after
+        0 -> unknown("timeout", nil)
+      end
+
+    case ended do
       {:ok, response} -> response
-      :timeout -> unknown("timeout", nil)
+      :timeout -> known
     end
   end
 
@@ -250,7 +266,7 @@ defmodule Macus.MCP.ExOS do
   defp local(arguments, context, index),
     do: Macus.MCP.execute(arguments, context, index, Map.take(Macus.MCP.executors(), [@host]))
 
-  defp forward(operation, input, context, deadline) when operation in @reads do
+  defp forward(operation, input, context, deadline, accepted) when operation in @reads do
     {target, input} = Map.pop(input, "target_id")
 
     with :ok <- without_key(input),
@@ -259,6 +275,7 @@ defmodule Macus.MCP.ExOS do
          {:catalog, {:ok, versions}} <- {:catalog, Executions.versions(session, deadline)},
          {:ok, version} <- Map.fetch(versions, operation),
          {:ok, receipt} <- Executions.submit(session, operation, version, input, deadline) do
+      accepted.(answer(receipt, operation, session))
       session |> Executions.await(receipt, deadline) |> answer(operation, session)
     else
       :error -> not_found()
@@ -270,7 +287,7 @@ defmodule Macus.MCP.ExOS do
     end
   end
 
-  defp forward(_operation, _input, _context, _deadline), do: not_found()
+  defp forward(_operation, _input, _context, _deadline, _accepted), do: not_found()
 
   # exOS refuses both names inside an input. A read cannot be recovered with a
   # key, because exOS does not keep its result.

@@ -520,27 +520,67 @@ defmodule MacusWeb.MCPExOSTest do
     end
 
     test "that has not ended with the call names its execution", ctx do
-      put_env(CallLimit, call_ms: 1_000)
-      ExOSIntake.set(ctx.intake, answer: {:late, 1_000})
+      ExOSIntake.set(ctx.intake, answer: {:late, 1_000_000})
+      token = agent!(ctx, "look", false)
 
       assert %{"error" => %{"dispatched" => true, "details" => details}} =
-               execute(agent!(ctx, "look", false), "incus_instance_list", %{})
+               ended_by_limit(ctx, token, "/executions/")
 
       assert %{"code" => "not_finished", "execution" => %{"stage" => "running"}} = details
-      assert [_] = ExOSIntake.submissions(ctx.intake)
 
       # Also when the question about its status gets no answer.
       intake = ExOSIntake.handler(ctx.intake)
 
-      replace_router!(ctx, fn
-        %{path: "/executions/" <> _} -> Process.sleep(:infinity)
-        request -> intake.(request)
-      end)
-
-      token = agent!(ctx, "other", false)
+      ctx =
+        with_router(ctx, fn
+          %{path: "/executions/" <> _} -> Process.sleep(:infinity)
+          request -> intake.(request)
+        end)
 
       assert %{"error" => %{"details" => %{"code" => "not_finished", "execution" => _}}} =
-               execute(token, "incus_instance_list", %{})
+               ended_by_limit(ctx, token, "/executions/")
+    end
+
+    test "names its execution when the call is ended while Macus is held up", ctx do
+      ExOSIntake.set(ctx.intake, answer: {:late, 1_000_000})
+      token = agent!(ctx, "look", false)
+      intake = ExOSIntake.handler(ctx.intake)
+      test = self()
+
+      # The first question is lost. The next one waits for the store, which
+      # knows no deadline, until the call is ended from outside.
+      ctx =
+        with_router(ctx, fn
+          %{path: "/executions/" <> _} ->
+            hold_store!(ctx, test)
+            :close
+
+          request ->
+            intake.(request)
+        end)
+
+      assert %{"error" => %{"dispatched" => true, "details" => details}} =
+               ended_by_limit(ctx, token, "/executions/")
+
+      release_store!()
+      assert %{"code" => "not_finished", "execution" => %{"execution_id" => id}} = details
+      assert Enum.any?(requests(ctx), &(&1.path == "/executions/" <> id))
+    end
+
+    test "that exOS has not accepted when the call ends claims no execution", ctx do
+      intake = ExOSIntake.handler(ctx.intake)
+
+      ctx =
+        with_router(ctx, fn
+          %{path: "/executions"} -> Process.sleep(:infinity)
+          request -> intake.(request)
+        end)
+
+      assert %{"error" => %{"dispatched" => true, "details" => details, "message" => message}} =
+               ended_by_limit(ctx, agent!(ctx, "look", false), "/executions")
+
+      assert details == %{"code" => "timeout"}
+      assert message =~ "The read may have run. Nothing was changed, and calling again is safe."
     end
 
     test "survives a failed question about its status, and stops at a refused one", ctx do
@@ -704,6 +744,53 @@ defmodule MacusWeb.MCPExOSTest do
 
   defp run(ctx, fun), do: Store.run(ctx.state, fun)
 
+  # A call that its limit ends, after exOS got a request for `path`. The limit
+  # covers the whole call, so a machine that is too slow to come that far gets
+  # a longer one.
+  defp ended_by_limit(ctx, token, path, limit \\ 1_000) do
+    put_env(CallLimit, call_ms: limit)
+    before = length(requests(ctx))
+    answer = execute(token, "incus_instance_list", %{})
+    paths = ctx |> requests() |> Enum.drop(before) |> Enum.map(& &1.path)
+    assert Enum.count(paths, &(&1 == "/executions")) <= 1
+
+    cond do
+      Enum.any?(paths, &String.starts_with?(&1, path)) -> answer
+      limit < 60_000 -> ended_by_limit(ctx, token, path, limit * 2)
+      true -> flunk("no request for #{path} within #{limit} ms")
+    end
+  end
+
+  # Keeps the store's only write lock until `test` releases or ends.
+  defp hold_store!(ctx, test) do
+    caller = self()
+
+    pid =
+      spawn(fn ->
+        ref = Process.monitor(test)
+
+        run(ctx, fn ->
+          Macus.Repo.transaction(fn ->
+            send(caller, :held)
+
+            receive do
+              :release -> :ok
+              {:DOWN, ^ref, _, _, _} -> :ok
+            end
+          end)
+        end)
+      end)
+
+    receive do: (:held -> send(test, {:store_held, pid}))
+  end
+
+  defp release_store! do
+    assert_received {:store_held, pid}
+    ref = Process.monitor(pid)
+    send(pid, :release)
+    assert_receive {:DOWN, ^ref, _, _, _}, 5_000
+  end
+
   defp router!(ctx, handler) do
     path = Configuration.exos_socket(ctx.state)
     File.rm(path)
@@ -714,6 +801,8 @@ defmodule MacusWeb.MCPExOSTest do
     :ok = stop_supervised(ExOSRouter)
     router!(ctx, handler)
   end
+
+  defp with_router(ctx, handler), do: %{ctx | router: replace_router!(ctx, handler)}
 
   # The requests with their verified claims and bodies.
   defp requests(ctx), do: ExOSRouter.verified(ctx.router)

@@ -20,6 +20,7 @@ The fixture `Macus.TestSupport.ExOSIntake` follows exOS's own documentation, cod
 | Denials and failures keep exOS's code and fields | `reports exOS's refusals and failures in exOS's words` |
 | A lost answer is reported as such, with nothing changed and safe to call again. One submission. A new call is a new one | `whose answer is lost is reported as such and never sent again` |
 | An execution that ends later is waited for within the call, and no result is claimed | `that ends later is waited for, and its lost data is not claimed`, `that has not ended with the call names its execution` |
+| An execution that exOS accepted is named even if the call is ended while Macus is held up, and none is claimed that exOS has not accepted | `names its execution when the call is ended while Macus is held up`, `that exOS has not accepted when the call ends claims no execution` |
 | Only the question about the status is repeated | `survives a failed question about its status, and stops at a refused one` |
 | `exos_unavailable` without exOS, no other path to Incus, and host operations still run locally | `is exos_unavailable without exOS, and nothing goes around it` |
 | Without a readable route nothing runs | `an unknown route runs nothing` |
