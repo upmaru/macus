@@ -466,17 +466,20 @@ defmodule Macus.Docker.GatewayDockerTest do
   end
 
   # Sends an ordinary request over the bridge whose engine answers with its
-  # head and then, with `flow`, a line every 100 ms, but never ends. Returns
-  # how long the client's response lasted, in ms, and the response.
+  # head and then, with `flow?`, a line every 100 ms, but never ends. Returns
+  # how long the client's response lasted, in ms, the response, and how many
+  # lines the engine had sent by its end.
   defp endless(served, method, path, flow?) do
     started = System.monotonic_time(:millisecond)
     {socket, %{"s1" => output}} = open_bridged(served, {method, path})
-    flow = if flow?, do: spawn(fn -> flow(output, 1) end)
+    sent = :counters.new(1, [])
+    flow = if flow?, do: spawn(fn -> flow(output, sent, 1) end)
     response = until_last_chunk(socket, "")
+    sent = :counters.get(sent, 1)
     lasted = System.monotonic_time(:millisecond) - started
     if flow, do: Process.exit(flow, :kill)
     refute_received {:incus_channel_pid, "bridge-" <> _, "s1", _}
-    {lasted, response}
+    {lasted, response, sent}
   end
 
   defp until_last_chunk(socket, acc) do
@@ -490,9 +493,10 @@ defmodule Macus.Docker.GatewayDockerTest do
     end
   end
 
-  defp flow(output, n) do
+  defp flow(output, sent, n) do
     lines(output, :ordinary, [n])
-    flow(output, n + 1)
+    :counters.add(sent, 1, 1)
+    flow(output, sent, n + 1)
   end
 
   # Starts a followed log (`:ordinary`), an attached exec (`:raw`) or an
@@ -805,12 +809,16 @@ defmodule Macus.Docker.GatewayDockerTest do
             {"GET", "/containers/c1/logs?follow=1&stdout=1", true, 3_000, 5_000},
             {"POST", "/containers/c1/wait", false, 3_000, 5_000}
           ] do
-        {lasted, response} = endless(served, method, "/v1.57" <> path, flow?)
+        {lasted, response, sent} = endless(served, method, "/v1.57" <> path, flow?)
         assert response =~ ~r/\AHTTP\/1.1 200/, "#{method} #{path}: #{response}"
         assert lasted in from..to, "#{method} #{path} ended after #{lasted} ms"
 
-        # It was still sending when it ended.
-        if flow?, do: assert(response =~ "line #{div(from, 200)}\n")
+        # It was still sending when it ended: all but the last few lines had
+        # arrived. How many the engine sent depends on the machine.
+        if flow? do
+          received = length(Regex.scan(~r/line \d+\n/, response))
+          assert received >= 1 and sent - received <= 3, "#{path}: #{received} of #{sent} lines"
+        end
       end
     end
 
