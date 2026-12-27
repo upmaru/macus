@@ -284,7 +284,7 @@ Macus signs fixed sets for each route and never copies a token's scopes. The `ex
 3. The owner sees the plan and approves or denies it. The decision goes to exOS as `macus:owner` from the control socket, never through `/mcp` or a token.
 4. exOS checks everything again and creates the instance once.
 
-**The time to decide is at most five minutes.** exOS fixes the deadline with the first signed request, and 300 seconds is the longest it accepts. So the signed deadline of a submission must not be the 30 seconds of the MCP call. The call returns earlier and the request keeps waiting.
+**The time to decide is at most five minutes.** exOS fixes the deadline with the first signed request, and 300 seconds is the longest it accepts. So the signed deadline of a submission must not be the 30 seconds of the MCP call. The call returns earlier and the request keeps waiting. A look-only submission has nothing to wait for, so its deadline stays within the call.
 
 **After a lost answer** the agent repeats the call with the same key. Macus then sends the same dispatch, byte for byte, under a new signature, and exOS returns the existing execution. Macus never does this by itself.
 
@@ -367,7 +367,7 @@ An appliance without a router is not asked, so status takes no longer than today
 
 **Proposed: running operations.** Before the first inventory, an upgrade waits until Incus runs no background operation. The helper returns names only, so this still goes through `RelayIncusQuery`. That relay ends in stage 3. The smallest replacement is one number beside the names, `"running_tasks": 0`, counted by the helper as `RelayIncusQuery` counts today. It has no names, descriptions or IDs of operations. The daemon would repeat the same read until the number is zero. This needs one more sentence in "Upgrade inventory without an Incus bridge" and must land before 4.6. Asking exOS instead was rejected: the check has to work when exOS is the broken part.
 
-**The private socket path.** Swift status does not name `exos.sock` yet. The server removes only `incus_socket` from what it publishes, so another path would become public. Remove it there first.
+**The private socket path.** Swift's private status names `exos.sock` as `exos_socket`. The server removes it, like `incus_socket`, from every status that it publishes.
 
 ## Risks and trade-offs
 

@@ -1302,7 +1302,8 @@ public actor RuntimeService {
   }
   private func snapshot() -> RuntimeStatus {
     RuntimeStatus(
-      state: state, incusSocket: store.paths.incusSocket.path, lastError: lastError,
+      state: state, incusSocket: store.paths.incusSocket.path,
+      exosSocket: store.paths.exosSocket.path, lastError: lastError,
       uptimeSeconds: startedAt.map { max(0, Int(Date().timeIntervalSince($0))) } ?? 0,
       upgradeAvailable: upgradeAvailable(), exos: exosStatus())
   }

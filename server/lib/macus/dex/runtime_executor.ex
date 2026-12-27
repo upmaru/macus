@@ -11,8 +11,8 @@ defmodule Macus.Dex.RuntimeExecutor do
   always `<state-dir>/runtime.sock` from trusted configuration and must be
   owner-private (`Macus.Runtime.Client`).
 
-  Reads return the native record (status without the private
-  `incus_socket` path). Lifecycle operations return `%{"status", "state",
+  Reads return the native record (status without the private socket paths,
+  `Macus.Runtime.Status`). Lifecycle operations return `%{"status", "state",
   "runtime", "wait_error"}`: `completed` with the runtime status when the
   runtime replied, or `uncertain` when the request may have been accepted
   but no reply arrived within the bounded wait. Nothing is resent. A native
@@ -34,7 +34,7 @@ defmodule Macus.Dex.RuntimeExecutor do
 
   alias Macus.{Configuration, Runtime}
   alias Macus.Dex.RuntimeDocument
-  alias Macus.Runtime.{Client, Error, Response}
+  alias Macus.Runtime.{Client, Error, Response, Status}
 
   @reads %{
     "macus_runtime_status" => :status,
@@ -161,7 +161,7 @@ defmodule Macus.Dex.RuntimeExecutor do
   defp mutation_result({:ok, %Response{status: status, body: body}}) when status in 200..299 do
     case decode(body) do
       {:ok, runtime} ->
-        runtime = Map.delete(runtime, "incus_socket")
+        runtime = Status.public(runtime)
 
         {:ok,
          %{
@@ -189,7 +189,7 @@ defmodule Macus.Dex.RuntimeExecutor do
 
   defp mutation_result(response), do: failure(response)
 
-  defp project(record, "macus_runtime_status"), do: Map.delete(record, "incus_socket")
+  defp project(record, "macus_runtime_status"), do: Status.public(record)
   defp project(record, _operation_id), do: record
 
   defp failure({:ok, %Response{status: status, body: body}}) do

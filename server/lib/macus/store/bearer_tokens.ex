@@ -14,7 +14,7 @@ defmodule Macus.Store.BearerTokens do
 
   alias Macus.Auth.Token
   alias Macus.Repo
-  alias Macus.Store.{Actor, BearerToken, Governed}
+  alias Macus.Store.{Actor, BearerToken, Governed, WorkloadRoutes}
 
   @max_active 4_096
   @local_principal "macus-local-cli"
@@ -88,6 +88,7 @@ defmodule Macus.Store.BearerTokens do
       scopes: record["scopes"],
       created_at: timestamp(record["created_at"]),
       expires_at: timestamp(record["expires_at"]),
+      route_count: WorkloadRoutes.count(),
       current_state: "active"
     }
     |> BearerToken.changeset()

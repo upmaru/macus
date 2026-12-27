@@ -470,6 +470,7 @@ final class FakeServerProbe: ServerProbe, GatewayTransport, @unchecked Sendable 
 
   private static func project(_ object: inout [String: Any], state: String, url: String) {
     object.removeValue(forKey: "incus_socket")
+    object.removeValue(forKey: "exos_socket")
     let endpoint: [String: Any] = [
       "url": url, "certificate_fingerprint": String(repeating: "0", count: 64),
     ]

@@ -34,8 +34,10 @@ defmodule Macus.ExOS.Client do
   ## Deadlines
 
   `timeout_ms` is the caller's remaining budget and covers everything up to
-  the response headers. The signed deadline is never later. `next/2` takes its
-  own limit for each later part of a response, which may stay open for hours;
+  the response headers. The signed deadline is never later, unless the request
+  has a `lifetime_ms`: exOS may then act on it for that long, up to five
+  minutes, whether or not the caller still waits. `next/2` takes its own limit
+  for each later part of a response, which may stay open for hours;
   `request/4` keeps one deadline for the whole exchange.
   """
 
@@ -92,7 +94,8 @@ defmodule Macus.ExOS.Client do
           required(:method) => String.t(),
           required(:path) => String.t(),
           optional(:headers) => [{String.t(), String.t()}],
-          optional(:body) => body()
+          optional(:body) => body(),
+          optional(:lifetime_ms) => 1..300_000 | nil
         }
 
   defmodule Response do
@@ -199,7 +202,8 @@ defmodule Macus.ExOS.Client do
          path: path,
          host: host(client, api),
          headers: Headers.forward(Map.get(request, :headers, [])),
-         body: body
+         body: body,
+         lifetime_ms: Map.get(request, :lifetime_ms)
        }}
     end
   end
@@ -279,20 +283,22 @@ defmodule Macus.ExOS.Client do
     end
   end
 
-  # Signed after connecting, so the lifetime starts with the request and never
-  # outlasts what is left of the caller's budget. A caller field the signer
-  # does not know fails the request; Macus's own values always win.
+  # Signed after connecting, so the lifetime starts with the request. Without
+  # one of its own it never outlasts what is left of the caller's budget. A
+  # caller field the signer does not know fails the request; Macus's own
+  # values always win.
   @doc false
   def sign(client, caller, request, deadline) do
     with {:ok, remaining} <- remaining(deadline, :not_sent) do
       issued_at = System.os_time(:millisecond)
+      lifetime = request[:lifetime_ms] || min(remaining, @max_lifetime)
 
       claims =
         caller
         |> Map.new(fn {name, value} -> {to_string(name), value} end)
         |> Map.merge(%{
           "audience" => client.audience,
-          "deadline" => issued_at + min(remaining, @max_lifetime),
+          "deadline" => issued_at + lifetime,
           "gateway" => client.gateway,
           "host" => request.host,
           "id" => Base.url_encode64(:crypto.strong_rand_bytes(16), padding: false),

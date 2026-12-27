@@ -290,12 +290,13 @@ defmodule Macus.ExOS.ChannelsTest do
 
     test "stays open while heartbeats are answered", ctx do
       endpoint(ctx)
-      channels = channels(ctx, heartbeat: 30)
+      channels = channels(ctx, heartbeat: 100)
       :ok = Channels.subscribe(channels, @activity, @read)
       assert_receive {:exos_channel, _, @activity, {:joined, nil}}, 2_000
-      refute_receive {:exos_channel, _, _, {:interrupted, _}}, 400
-      # The heartbeats were sent, and were the only messages after the join.
-      assert :sys.get_state(channels).last_ref >= 5
+      # Heartbeats are the only messages after the join. The next one goes out
+      # only when the last was answered.
+      wait_until(fn -> :sys.get_state(channels).last_ref >= 5 end)
+      refute_received {:exos_channel, _, _, {:interrupted, _}}
       assert [_] = logged(:upgrade)
     end
   end
