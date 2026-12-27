@@ -80,7 +80,7 @@ The application SHALL perform runtime actions only by running its own bundled `m
 #### Scenario: Setup
 
 - **WHEN** the owner chooses to set up Macus in an application in Applications and no installation serves the default state
-- **THEN** the application runs its bundled `macus start` and shows its progress, and the registered jobs name the bundled executable
+- **THEN** the application runs its bundled `macus start --without-client` and shows its progress, and the registered jobs name the bundled executable
 
 #### Scenario: Setup without an Incus client
 
@@ -92,9 +92,33 @@ The application SHALL perform runtime actions only by running its own bundled `m
 - **WHEN** the application is quit after setup
 - **THEN** the runtime, the server and the instances keep running
 
+### Requirement: Client tools left to the owner
+
+Every setup plan and every start that the application runs SHALL use `--without-client`: at setup, on a retry, when registering a moved copy and after an update. This SHALL NOT depend on what is on the PATH or on how the runtime was first set up. The application SHALL NOT install, connect or change the Incus or Docker command line clients. After setup it SHALL say that it did not connect the `incus` command and name `macus client setup`. After an update it SHALL say that it left the `incus` and Docker settings as they were and name `macus docker setup` for the case that Docker does not answer.
+
+#### Scenario: Incus client on the PATH
+
+- **WHEN** the owner sets up Macus from the application on a Mac with an `incus` executable on the PATH
+- **THEN** the plan and the start have the same arguments as without one, and no Incus remote is added
+
+#### Scenario: Incus client installed after setup
+
+- **WHEN** the owner installs `incus` after setup and then confirms an update
+- **THEN** the runtime starts again from the new bundle and no Incus remote is added
+
+#### Scenario: Earlier client configuration
+
+- **WHEN** the owner connected `incus` and Docker with `macus client setup` and `macus docker setup` and then confirms an update
+- **THEN** the configuration of both clients is byte for byte the same afterwards, and Docker's recorded choices, engine and containers are kept
+
+#### Scenario: Docker needs a repair after an update
+
+- **WHEN** the Docker engine did not come up after an update, or the new version needs a change to Macus's Docker projects
+- **THEN** the application changes nothing in Docker, and `macus docker setup` repairs it
+
 ### Requirement: Application updates
 
-The application SHALL check a signed update feed over HTTPS and SHALL accept only updates signed with the release's EdDSA key and newer than itself. When its bundled runtime is registered, it MUST NOT install an update without the owner's confirmation, which SHALL state that the runtime and its instances stop. A confirmed update SHALL stop the runtime gracefully and unregister its jobs with the current bundled `macus`, keeping all data, then replace the bundle and start the runtime again with the new bundled `macus`, which registers its jobs for the new revision. The restart SHALL make the same Incus client choice as setup, so a runtime set up without an Incus client restarts without one. An appliance upgrade, when the new runtime requires one, SHALL remain a separate confirmed action.
+The application SHALL check a signed update feed over HTTPS and SHALL accept only updates signed with the release's EdDSA key and newer than itself. When its bundled runtime is registered, it MUST NOT install an update without the owner's confirmation, which SHALL state that the runtime and its instances stop. A confirmed update SHALL stop the runtime gracefully and unregister its jobs with the current bundled `macus`, keeping all data, then replace the bundle and start the runtime again with the new bundled `macus`, which registers its jobs for the new revision. The restart SHALL use `--without-client` as setup does, whatever is on the PATH. An appliance upgrade, when the new runtime requires one, SHALL remain a separate confirmed action.
 
 #### Scenario: Update with a running runtime
 
@@ -103,7 +127,7 @@ The application SHALL check a signed update feed over HTTPS and SHALL accept onl
 
 #### Scenario: Update without an Incus client
 
-- **WHEN** a confirmed update runs on a Mac with no Incus client and no Homebrew, where the runtime was set up without a client
+- **WHEN** a confirmed update runs on a Mac with no Incus client and no Homebrew
 - **THEN** the runtime starts again from the new bundle without a client instead of failing preflight
 
 #### Scenario: Update declined

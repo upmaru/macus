@@ -66,6 +66,7 @@ The flow can be reopened from the Help menu ("Connect an Agent…"), which opens
 `macus start --plan [--json]` reports what `start` would do for a state without doing any of it: whether an appliance must be downloaded and its size, whether one is cached, the CPUs, memory and disk, the state directory, and the stages it would run. Set up shows these figures, so the app hardcodes none of them.
 
 - **It changes nothing.** It takes no lock, writes no file, contacts no Macus service and runs no `incus` command.
+- **The app always asks for it with `--without-client`,** the option that its start uses (decision 3), so the plan shows what Set Up will do.
 - **It fails only where `start`'s host check would:** an unusable state path, an unsupported Mac, a missing entitlement, a missing Incus client with no Homebrew (unless `--without-client`), or incomplete runtime disks. The app shows the error before Set Up.
 - **Cached** means that the unpacked appliance is there with the size in the catalog. Checking its SHA-256 means reading several gigabytes, so `start` does that, and downloads again if it does not match.
 - **For a state that already has a runtime**, the resources are that runtime's own, nothing is downloaded, and the stages that `start` skips are marked.
@@ -82,12 +83,13 @@ The flow can be reopened from the Help menu ("Connect an Agent…"), which opens
 - **A write that fails later**, for example on a full disk, does not stop setup. `start` says so once on stderr and stops writing progress.
 - **No secrets.** The file has stage names, counts, phases and the error messages that `start` prints. It never has the output of a program that `start` runs, a token or a key. Warnings go to stderr as text.
 - **Detached run.** After the owner clicks Set Up, the app creates `STATE/setup/` and starts its bundled `macus start --without-client --progress json --progress-file STATE/setup/progress.jsonl` in a new session (`POSIX_SPAWN_SETSID`), with stdin from `/dev/null` and stdout and stderr appended to `STATE/setup/start.log`. Quitting the app, or the app crashing, sends it no signal and breaks no pipe it writes to.
+- **Always `--without-client`,** whether or not an `incus` command is on the PATH, for setup and Try Again. The restart after an update does the same. Setting up the `incus` command is a separate step that the owner takes with `macus client setup`. `add-app-distribution`, decision 5, has the reasons and what the option means for an existing Incus or Docker setup.
 - **Following it.** The app tails the file, as it tails the access log. On launch it reads the file: a result line shows the result; no result line and a live process matching the header's `pid` and `started_at` means setup is still running and the app follows it; no result line and no such process means the run ended without one (power loss, a kill), shown as interrupted with Try Again.
 - The app never opens `runtime.sock`. The later stages already come from the runtime through `macus start`'s own `GET /runtime/progress` polling, so they reach the file like the others.
 
 ### 4. What the progress shows
 
-- **Steps:** the stages from the plan, in order. Titles and one-sentence explanations are the app's own words ("Download the exOS appliance: a small NixOS-based system with Incus, ZFS and QEMU…"). `client_setup` is marked skipped in the plan when the app passes `--without-client`.
+- **Steps:** the stages from the plan, in order. Titles and one-sentence explanations are the app's own words ("Download the exOS appliance: a small NixOS-based system with Incus, ZFS and QEMU…"). `client_setup` is always marked skipped in the app's plan, because the app always passes `--without-client`.
 - **State:** pending, active (spinner, elapsed time), complete (duration), skipped ("Already done"), failed. `elapsed_seconds` counts from the start of the run, so a stage's duration is the difference between its first and last lines.
 - **A cached appliance.** `start` does not skip acquisition for one. It checks the whole disk again, which takes a while, and then reports `complete` with `detail` `cached`. The app shows "Already done" for that. `skipped` is reported when the runtime already exists.
 - **Detail:** the download's bytes, speed and time left from `completed_bytes`/`total_bytes`; the guest phase during first boot from `detail`, with `readableDetail`'s wording.
