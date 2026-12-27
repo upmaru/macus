@@ -52,7 +52,7 @@ An enrollment success returns `{"project":NAME}` with the newly reserved name. M
 
 The gateway reads each body itself, at most 1 MiB (413 beyond that); no global parser runs on `/runtime`, `/1.0` or `/mcp`. `create` and `PUT config` need a complete schema 1 configuration object with exactly the fields below (`seed_path` optional, shares with `name`, `path` and optional `read_only`); a missing, unknown or mistyped field is a 400 `invalid_configuration` before dispatch, and the original bytes are forwarded so Swift applies its own range, path and state validation. A start budget is forwarded unchanged and the gateway's deadline covers it. Destructive requests need the confirm tokens shown; anything else is a 400 `confirmation_required` before dispatch. Upgrade, backup and staging IDs must have the form `YYYYMMDDTHHMMSSZ-` followed by 8 lowercase hex digits; anything else is a 400 before dispatch. `upgrade` names an upgrade the local client staged inside the state directory, so it is useful only to a client on the same host. `backups/prune` without `confirm` is forwarded as `{"confirm":false}`: Swift removes nothing and its 400 names the backups that depend on that one.
 
-Swift's responses keep their status and JSON bytes, including the error envelope and 409 conflicts. The one change is that a runtime status object (from status, from mutations that answer with one, and the `status` of an upgrade or rollback result) loses the private `incus_socket` path and gains the gateway's public endpoint and separate readiness:
+Swift's responses keep their status and JSON bytes, including the error envelope and 409 conflicts. The one change is that a runtime status object (from status, from mutations that answer with one, and the `status` of an upgrade or rollback result) loses the private `incus_socket` and `exos_socket` paths and gains the gateway's public endpoint and separate readiness:
 
 ```json
 {
@@ -93,7 +93,7 @@ The Swift daemon serves these routes on `runtime.sock`. They are the private bac
 
 | Method | Path | Payload / response |
 | --- | --- | --- |
-| GET | `/runtime/status` | State, socket path, uptime, optional last error and, once a ready guest of the state has been recorded, `upgrade_available` (its appliance or guest payload is older than the installed package's). `exos` holds exOS readiness: `state` (`ready`, `starting`, `unavailable` or `incompatible`) and, unless ready, `detail`. It never changes the runtime's own `state` |
+| GET | `/runtime/status` | State, socket paths, uptime, optional last error and, once a ready guest of the state has been recorded, `upgrade_available` (its appliance or guest payload is older than the installed package's). `exos` holds exOS readiness: `state` (`ready`, `starting`, `unavailable` or `incompatible`) and, unless ready, `detail`. It never changes the runtime's own `state` |
 | GET | `/runtime/capabilities` | Host support and live Incus/workload evidence |
 | GET | `/runtime/health` | Live guest protocol, Incus version/extensions and KVM, and guest identity: `guest_contract`, `payload_revision`, `appliance_id`, `incus_package` (full APK version with release, such as `7.0.1-r2`) and `storage` (`backend`; for ZFS also `pool_guid`, `layout`, `phase`). Identity fields are absent from older guests, and a field the guest cannot read is absent; absent means unknown. `exos` is as in status |
 | GET | `/runtime/config` | Complete configuration |

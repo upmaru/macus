@@ -12,6 +12,7 @@ defmodule Macus.Dex.RuntimeTest do
     "api_version" => 1,
     "state" => "stopped",
     "incus_socket" => "/private/state/incus.sock",
+    "exos_socket" => "/private/state/exos.sock",
     "last_error" => nil,
     "uptime_seconds" => 0
   }
@@ -123,7 +124,7 @@ defmodule Macus.Dex.RuntimeTest do
   end
 
   describe "reads" do
-    test "return the native record, with status omitting the private socket path", ctx do
+    test "return the native record, with status omitting the private socket paths", ctx do
       script(ctx, %{
         {"GET", "/runtime/progress"} =>
           {200,
@@ -142,7 +143,6 @@ defmodule Macus.Dex.RuntimeTest do
 
       assert %{"result" => status} = run!("macus_runtime_status", %{}, ["runtime.read"])
       assert status["state"] == "stopped"
-      refute Map.has_key?(status, "incus_socket")
 
       assert %{"result" => %{"phase" => "incus"}} =
                run!("macus_runtime_progress", %{}, ["runtime.read"])
@@ -205,7 +205,6 @@ defmodule Macus.Dex.RuntimeTest do
         assert %{"result" => result} = run!(operation, input, scopes)
 
         assert %{"status" => "completed", "state" => "stopped", "wait_error" => nil} = result
-        refute Map.has_key?(result["runtime"], "incus_socket")
       end
 
       requests = HTTPFixture.requests(ctx.fixture)
@@ -419,10 +418,16 @@ defmodule Macus.Dex.RuntimeTest do
 
   # Runs through the execute path: tama-dex checks, then the executor.
   defp run(operation, input, scopes) do
-    Macus.MCP.execute(
-      %{"cassette" => "macus", "operation_id" => operation, "input" => input},
-      context(scopes)
-    )
+    result =
+      Macus.MCP.execute(
+        %{"cassette" => "macus", "operation_id" => operation, "input" => input},
+        context(scopes)
+      )
+
+    # No public answer names a private socket.
+    refute Jason.encode!(result) =~ "/private/state/"
+
+    result
   end
 
   defp run!(operation, input, scopes) do

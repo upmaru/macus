@@ -57,7 +57,7 @@ defmodule MacusWeb.Runtime do
   Swift responses keep their status and JSON bytes (errors and 409
   conflicts included), except that a runtime status object, alone or as the
   `status` of an upgrade or rollback result, is projected:
-  the private `incus_socket` path is removed and `server_endpoint`,
+  the private socket paths are removed (`Macus.Runtime.Status`) and `server_endpoint`,
   `incus_endpoint` (the gateway's URL and certificate fingerprint),
   `server_ready` and `runtime_ready` are added. When the Swift service
   cannot be reached, status answers 503 with `server_ready: true` and
@@ -73,7 +73,7 @@ defmodule MacusWeb.Runtime do
 
   import Plug.Conn
 
-  alias Macus.Runtime.{Client, Error, Response}
+  alias Macus.Runtime.{Client, Error, Response, Status}
   alias Macus.Docker.{Compose, Engine}
 
   @body_limit 1_048_576
@@ -619,7 +619,7 @@ defmodule MacusWeb.Runtime do
     endpoint = endpoint()
 
     runtime
-    |> Map.delete("incus_socket")
+    |> Status.public()
     |> Map.merge(%{
       "server_endpoint" => endpoint,
       "incus_endpoint" => endpoint && Map.take(endpoint, ["url", "certificate_fingerprint"]),
