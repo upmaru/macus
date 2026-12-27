@@ -300,6 +300,143 @@ defmodule Macus.ExOS.ChannelsTest do
     end
   end
 
+  describe "entries that exOS removed" do
+    test "before the cursor of a join: the topic says so and starts after them", ctx do
+      for n <- 1..4, do: Hub.publish(@activity, n)
+      Hub.prune(2)
+      endpoint(ctx)
+      channels = channels(ctx)
+      :ok = Channels.subscribe(channels, @activity, [after: 1] ++ @read)
+
+      assert received(4) == [{:gap, 2}, {:joined, 2}, 3, 4]
+      assert joins() == ["?after=1", "?after=2"]
+      assert_recovered_only()
+    end
+
+    test "exactly up to the cursor are not a gap", ctx do
+      for n <- 1..4, do: Hub.publish(@activity, n)
+      Hub.prune(2)
+      endpoint(ctx)
+      channels = channels(ctx)
+      :ok = Channels.subscribe(channels, @activity, [after: 2] ++ @read)
+
+      assert received(4) == [{:joined, 2}, 3, 4]
+      assert joins() == ["?after=2"]
+    end
+
+    test "while joined with a cursor: every subscriber is told before the replay", ctx do
+      endpoint(ctx)
+      channels = channels(ctx)
+      :ok = Channels.subscribe(channels, @activity, @read)
+      assert_receive {:exos_channel, _, @activity, {:joined, nil}}, 2_000
+      Hub.publish(@activity, 1)
+      assert received(1) == [1]
+
+      test = self()
+
+      spawn_link(fn ->
+        :ok = Channels.subscribe(channels, @activity, @read)
+        relay(test)
+      end)
+
+      assert_receive {:other, {:exos_channel, _, @activity, {:joined, 1}}}, 2_000
+
+      Hub.prune(5)
+      Hub.publish(@activity, 6)
+      assert received(6) == [{:gap, 5}, {:joined, 5}, 6]
+      assert_receive {:other, {:exos_channel, _, _, {:event, _, %{"sequence" => 6}}}}, 2_000
+
+      assert {:messages, others} = Process.info(self(), :messages)
+      others = for {:other, {_, _, _, event}} <- others, do: event
+      assert others == [{:gap, 5}, {:joined, 5}]
+
+      assert joins() == ["", "?after=5"]
+      assert_recovered_only()
+    end
+
+    test "while joined without a cursor: the topic has one from then on", ctx do
+      pid = endpoint(ctx)
+      channels = channels(ctx, backoff: 300, backoff_cap: 300)
+      :ok = Channels.subscribe(channels, @activity, @read)
+      assert_receive {:exos_channel, _, @activity, {:joined, nil}}, 2_000
+
+      Hub.prune(5)
+      assert_receive {:exos_channel, _, @activity, {:gap, 5}}, 2_000
+
+      # The connection is lost before the topic is joined again.
+      stop(pid)
+      assert_receive {:exos_channel, _, @activity, {:interrupted, _}}, 5_000
+      flush()
+      Hub.publish(@activity, 6)
+      endpoint(ctx)
+      assert List.last(received(6)) == 6
+      assert joins() == ["", "?after=5"]
+    end
+
+    test "once more during the recovery: it starts over after the later ones", ctx do
+      endpoint(ctx)
+      channels = channels(ctx, backoff: 300, backoff_cap: 300)
+      :ok = Channels.subscribe(channels, @activity, @read)
+      assert_receive {:exos_channel, _, @activity, {:joined, nil}}, 2_000
+      Hub.publish(@activity, 1)
+      assert received(1) == [1]
+
+      Hub.prune(5)
+      assert_receive {:exos_channel, _, @activity, {:gap, 5}}, 2_000
+      for n <- 6..10, do: Hub.publish(@activity, n)
+      Hub.prune(8)
+
+      # Nothing between the two gaps is delivered, and nothing after them is missing.
+      assert received(10) == [{:gap, 8}, {:joined, 8}, 9, 10]
+      assert joins() == ["", "?after=5", "?after=8"]
+      assert_recovered_only()
+    end
+
+    test "after a push of an unknown name: it is delivered and moves the cursor too", ctx do
+      endpoint(ctx)
+      channels = channels(ctx)
+      :ok = Channels.subscribe(channels, @activity, @read)
+      assert_receive {:exos_channel, _, @activity, {:joined, nil}}, 2_000
+
+      Hub.prune(5)
+      assert_receive {:exos_channel, _, @activity, {:joined, 5}}, 2_000
+      send(Hub.channel(@activity), {:push, "unheard_of", %{"sequence" => 7}})
+
+      assert_receive {:exos_channel, _, @activity, {:event, "unheard_of", %{"sequence" => 7}}},
+                     2_000
+
+      send(Hub.channel(@activity), :stop)
+      assert_receive {:exos_channel, _, @activity, {:joined, 7}}, 2_000
+      assert joins() == ["", "?after=5", "?after=7"]
+    end
+
+    test "are not recovered from without a later position", ctx do
+      endpoint(ctx)
+      channels = channels(ctx)
+      :ok = Channels.subscribe(channels, @workloads, scopes: ["workloads.read"])
+      assert_receive {:exos_channel, _, @workloads, {:joined, nil}}, 2_000
+
+      # The fixture's plain refusal names no position.
+      Hub.refuse(:join, ["activity_gap"])
+      :ok = Channels.subscribe(channels, @activity, [after: 1] ++ @read)
+      assert_receive {:exos_channel, _, @activity, {:refused, "activity_gap"}}, 2_000
+
+      for through <- [nil, "9", 3, 2, 0, -1, 9.0, 9_007_199_254_740_992] do
+        :ok = Channels.subscribe(channels, @activity, [after: 3] ++ @read)
+        assert_receive {:exos_channel, _, @activity, {:joined, 3}}, 2_000
+        joins = joins()
+        send(Hub.channel(@activity), {:push, "gap", ExOSChannels.gap(through)})
+        assert_receive {:exos_channel, _, @activity, {:refused, "activity_gap"}}, 2_000
+        refute_receive {:exos_channel, _, @activity, _}, 60
+        assert joins() == joins
+      end
+
+      # The other topic and the connection were never disturbed.
+      refute_received {:exos_channel, _, @workloads, _}
+      assert_recovered_only()
+    end
+  end
+
   describe "a channel" do
     test "is renewed with new assertions and outlives its first deadline", ctx do
       endpoint(ctx)
@@ -503,6 +640,33 @@ defmodule Macus.ExOS.ChannelsTest do
   defp text(text) when byte_size(text) < 126, do: [<<0x81, byte_size(text)>>, text]
 
   defp logged(kind), do: for({^kind, entry} <- Hub.log(), do: entry)
+
+  # Where each join of the activity topic started.
+  defp joins do
+    for %{"path" => "/" <> @activity <> cursor} <- logged(:join), do: cursor
+  end
+
+  # What the topic's subscriber received, in order, up to the event `last`.
+  defp received(last) do
+    receive do
+      {:exos_channel, _, @activity, {:event, _, %{"sequence" => ^last}}} -> [last]
+      {:exos_channel, _, @activity, {:event, _, %{"sequence" => n}}} -> [n | received(last)]
+      {:exos_channel, _, @activity, event} -> [event | received(last)]
+    after
+      5_000 -> flunk("event #{last} did not arrive")
+    end
+  end
+
+  # One upgrade was the only request, so nothing was submitted, and every
+  # assertion was signed for reading and used once.
+  defp assert_recovered_only do
+    assert logged(:request) == [{"GET", "/socket/websocket"}]
+    joins = logged(:join)
+    ids = for %{"id" => id} <- joins, do: id
+    assert ids == Enum.uniq(ids)
+    scopes = for %{"path" => "/" <> @activity <> _} = join <- joins, do: join["scopes"]
+    assert Enum.uniq(scopes) == [["executions.read"]]
+  end
 
   defp sequences do
     receive do

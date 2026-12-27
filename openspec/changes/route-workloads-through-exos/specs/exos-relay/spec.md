@@ -356,6 +356,7 @@ Macus SHALL sign nothing for a token that is revoked, expired or replaced, and S
 - The runtime topic SHALL remain Macus's.
 - Macus SHALL NOT observe Incus itself for `/live`.
 - When exOS becomes unavailable, workload topics SHALL report it and resume by resubscribing, without inventing state.
+- When exOS answers `activity:{target}` with `activity_gap`, at a join or while joined, Macus SHALL discard what it derived from the topic's earlier events and tell the subscriber to do the same. It SHALL then join again after `pruned_through` with a fresh assertion, and start over at another gap. It SHALL submit nothing because of a gap, and SHALL NOT present the outcome of an execution that the replay does not contain.
 
 #### Scenario: Instance list
 
@@ -371,6 +372,11 @@ Macus SHALL sign nothing for a token that is revoked, expired or replaced, and S
 
 - **WHEN** exOS restarts while a client watches an instance
 - **THEN** the topic reports that it is unavailable, then resubscribes and sends a fresh snapshot without replaying invented events
+
+#### Scenario: exOS removed activity that a subscriber missed
+
+- **WHEN** a client watches activity up to sequence 40 and exOS answers `activity_gap` with `pruned_through` 60
+- **THEN** the client is told to discard the earlier activity, the topic continues with the events after 60, and exOS receives no submission
 
 ### Requirement: Host integration driven by exOS
 

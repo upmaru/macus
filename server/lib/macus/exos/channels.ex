@@ -22,11 +22,27 @@ defmodule Macus.ExOS.Channels do
     * `{:interrupted, reason}` when the topic, the socket or an attempt to get
       them failed. What was delivered is no longer current. The client tries
       again by itself;
+    * `{:gap, through}` when exOS removed journal entries that this topic may
+      have missed. Everything derived from its earlier events must be
+      discarded. See "After a gap";
     * `{:refused, code}` when exOS refused the socket or the topic. The topic
       is gone and is not tried again until someone subscribes.
 
   Subscribers of one topic share its join. A subscriber that exits leaves. One
   that must outlive this process monitors it and subscribes to the next.
+
+  ## After a gap
+
+  exOS answers `activity_gap` with `pruned_through`, the last sequence it
+  removed, either to a join or as a `gap` push before it closes the topic. The
+  client then joins again after that sequence, with a new assertion and the
+  usual delay, and `{:joined, through}` follows. exOS replays every execution
+  it still holds from its start. One that the replay does not contain had ended
+  and was removed. Its outcome cannot be read here, and nothing may be
+  submitted again because of it. Another gap starts this over.
+
+  A gap that names no later sequence than the last one delivered cannot be
+  recovered from, and ends the topic as `{:refused, "activity_gap"}`.
 
   ## Assertions
 
@@ -68,6 +84,7 @@ defmodule Macus.ExOS.Channels do
           {:joined, non_neg_integer() | nil}
           | {:event, String.t(), map()}
           | {:interrupted, atom()}
+          | {:gap, pos_integer()}
           | {:refused, String.t()}
 
   @doc """
@@ -542,6 +559,9 @@ defmodule Macus.ExOS.Channels do
           {code, retryable} when retryable or code in @stale ->
             interrupt(state, name, :exos_unavailable)
 
+          {"activity_gap", _} ->
+            gap(state, name, topic, response)
+
           {code, _} ->
             state |> refuse(name, code) |> idle()
         end
@@ -552,6 +572,10 @@ defmodule Macus.ExOS.Channels do
   end
 
   defp reply(state, _kind, _name, _topic, _join_ref, _payload), do: state
+
+  # exOS closes the channel itself after this push.
+  defp deliver(state, name, topic, "gap", %{"error" => %{"code" => "activity_gap"}} = payload),
+    do: gap(state, name, topic, payload)
 
   defp deliver(state, name, topic, event, %{"sequence" => sequence} = payload)
        when is_integer(sequence) do
@@ -565,19 +589,32 @@ defmodule Macus.ExOS.Channels do
   defp deliver(state, name, _topic, event, payload),
     do: publish(state, name, {:event, event, payload})
 
+  # The cursor moves with the gap, so every later join starts after it, also
+  # one on a new connection. It only moves forward, so nothing is replayed twice
+  # and exOS cannot be asked for the same position again.
+  defp gap(state, name, %{cursor: cursor}, %{"error" => %{"pruned_through" => through}})
+       when through in 1..@max_cursor and (cursor == nil or through > cursor) do
+    state |> set_topic(name, cursor: through) |> wait(name) |> publish(name, {:gap, through})
+  end
+
+  defp gap(state, name, _topic, _payload), do: state |> refuse(name, "activity_gap") |> idle()
+
   # The topic was lost while the connection stays. A failed leave may have
   # ended that too, which has already told everyone.
-  defp interrupt(%{link: %{}} = state, name, reason) do
+  defp interrupt(%{link: %{}} = state, name, reason),
+    do: state |> wait(name) |> interrupted(name, reason)
+
+  defp interrupt(state, _name, _reason), do: state
+
+  # Joins the topic again after its delay.
+  defp wait(state, name) do
     topic = state.topics[name]
     delay = backoff(state.timing, topic.delay, topic.since)
 
     state
     |> set_topic(name, status: :waiting, join_ref: nil, since: nil, delay: delay)
     |> topic_timer(name, delay)
-    |> interrupted(name, reason)
   end
-
-  defp interrupt(state, _name, _reason), do: state
 
   defp leave(state, name) do
     case state.topics[name] do
