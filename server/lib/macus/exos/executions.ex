@@ -8,9 +8,11 @@ defmodule Macus.ExOS.Executions do
 
   ## Submitting
 
-  `submit/5` sends one `POST /executions` with a new dispatch ID, once.
-  Nothing here sends it again, whatever happens to the answer. exOS returns a
-  result only in that answer and does not keep it. `await/3` asks
+  `submit/3` sends the `POST /executions` of a dispatch, once. Nothing here
+  sends it again, whatever happens to the answer. A dispatch from `dispatch/2`
+  has an ID that no one has used. The same dispatch and input always make the
+  same bytes (`body/2`), by which exOS knows a repeated request. exOS returns a
+  result only in the first answer and does not keep it. `await/3` asks
   `GET /executions/{id}` until the execution has ended or the deadline is
   reached, so it can learn how an execution ended and never what it returned.
   Asking for the status starts nothing, so a failed question is asked again
@@ -65,6 +67,15 @@ defmodule Macus.ExOS.Executions do
           error: map() | nil
         }
 
+  @typedoc "What a submission has besides its input."
+  @type dispatch :: %{
+          required(:dispatch_id) => String.t(),
+          required(:nonce) => String.t(),
+          required(:operation) => String.t(),
+          required(:contract_version) => String.t(),
+          optional(atom()) => term()
+        }
+
   @doc "The contract version of each operation that the caller may see."
   @spec versions(session(), integer()) ::
           {:ok, %{String.t() => String.t()}} | {:error, failure()}
@@ -102,19 +113,45 @@ defmodule Macus.ExOS.Executions do
     end
   end
 
-  @doc "Submits one operation, once."
-  @spec submit(session(), String.t(), String.t(), map(), integer()) ::
-          {:ok, receipt()} | {:error, failure()}
-  def submit(session, operation, version, input, deadline) do
+  @doc "A dispatch that no one has used."
+  @spec dispatch(String.t(), String.t()) :: dispatch()
+  def dispatch(operation, version),
+    do: %{
+      dispatch_id: random(),
+      nonce: random(),
+      operation: operation,
+      contract_version: version
+    }
+
+  @doc "The body that submits one operation: always the same for the same call."
+  @spec body(dispatch(), map()) :: binary()
+  def body(dispatch, input) do
     step = %{
       "step_id" => "1",
-      "operation_id" => operation,
-      "contract_version" => version,
+      "operation_id" => dispatch.operation,
+      "contract_version" => dispatch.contract_version,
       "input" => input
     }
 
-    body = %{"dispatch_id" => random(), "nonce" => random(), "steps" => [step]}
+    %{"dispatch_id" => dispatch.dispatch_id, "nonce" => dispatch.nonce, "steps" => [step]}
+    |> ordered()
+    |> Jason.encode!()
+  end
 
+  # Elixir gives a map with more than 32 keys no fixed order.
+  defp ordered(%{} = map),
+    do:
+      map
+      |> Enum.sort()
+      |> Enum.map(fn {k, v} -> {k, ordered(v)} end)
+      |> Jason.OrderedObject.new()
+
+  defp ordered(list) when is_list(list), do: Enum.map(list, &ordered/1)
+  defp ordered(value), do: value
+
+  @doc "Submits a body of `body/2`, once."
+  @spec submit(session(), binary(), integer()) :: {:ok, receipt()} | {:error, failure()}
+  def submit(session, body, deadline) do
     with {:ok, status, answer} <- send_request(session, "POST", "/executions", body, deadline) do
       # A failed or denied execution has a receipt too, under an error status.
       with :error <- receipt(answer), do: {:error, status |> failure(answer) |> submitted()}
@@ -187,7 +224,7 @@ defmodule Macus.ExOS.Executions do
       method: method,
       path: path,
       headers: if(body, do: [{"content-type", "application/json"}], else: []),
-      body: if(body, do: Jason.encode!(body), else: "")
+      body: encode(body)
     }
 
     opts = [timeout_ms: max(deadline - now(), 0), target_id: session[:target_id]]
@@ -203,6 +240,10 @@ defmodule Macus.ExOS.Executions do
         {:error, %{code: Atom.to_string(code), outcome: outcome, status: nil, error: %{}}}
     end
   end
+
+  defp encode(nil), do: ""
+  defp encode(body) when is_binary(body), do: body
+  defp encode(body), do: Jason.encode!(body)
 
   defp failure(status, %{"error" => %{"code" => code} = error}) when is_binary(code) do
     if Regex.match?(@code, code),

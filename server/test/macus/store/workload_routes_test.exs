@@ -199,7 +199,7 @@ defmodule Macus.Store.WorkloadRoutesTest do
         [now, now]
       )
 
-      assert {:ok, %{applied: [@log, @governed]}} =
+      assert {:ok, %{applied: [@log, @governed | _later]}} =
                Migrator.migrate(%{store | migrations: Migrations.all()}, now)
 
       assert BearerTokens.get(id).route_count == nil
@@ -212,7 +212,7 @@ defmodule Macus.Store.WorkloadRoutesTest do
     store = StoreFixtures.start!(ctx.state, ctx.uid, migrations: before_governed())
 
     run(ctx, fn ->
-      assert {:ok, %{applied: [@governed]}} = migrate(store)
+      assert {:ok, %{applied: [@governed | _later]}} = migrate(store)
       assert {WorkloadRoutes.current(), WorkloadRoutes.count()} == {"direct", 0}
       assert {Repo.all(WorkloadRoute), history()} == {[], []}
       assert WorkloadRoutes.change(ctx.uid, "exos") == {:ok, 1}

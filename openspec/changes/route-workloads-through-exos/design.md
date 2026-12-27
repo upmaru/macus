@@ -294,6 +294,8 @@ Macus signs fixed sets for each route and never copies a token's scopes. The `ex
 
 **After a lost answer** the agent repeats the call with the same key. Macus then sends the same dispatch, byte for byte, under a new signature, and exOS returns the existing execution. Macus never does this by itself.
 
+**What Macus stores for a key.** One row for the principal, the target and a digest of the key: the operation, its contract version, the dispatch ID, the nonce and a digest of the body. The body itself is not stored, because the input of a create may contain passwords. The repeated call brings the input again, Macus builds the body from it and the row, and the digest tells whether it is the same. For that, the body is always written in one form, with sorted keys. The contract version comes from the row, so a repeated call also finds its execution after exOS changed or withdrew the operation. The row never changes and the database refuses to delete it: without it, a repeated call would be a new request. What became of the request is not in it, because only exOS knows that.
+
 #### Replacing, removing and revoking
 
 - **Same access.** The new token continues under the same principal. Waiting requests stay valid.

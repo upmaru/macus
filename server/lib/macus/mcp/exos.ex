@@ -9,9 +9,9 @@ defmodule Macus.MCP.ExOS do
 
   ## Which operations
 
-  Only the three instance reads of `reads/0` are forwarded. exOS decides
-  whether the caller may run them. Every other operation is `not_found`
-  without a request, and does not appear in a search. Creates are to follow.
+  Only the three instance reads and `incus_instance_create` are forwarded.
+  exOS decides whether the caller may run them. Every other operation is
+  `not_found` without a request, and does not appear in a search.
 
   ## Reads
 
@@ -23,6 +23,21 @@ defmodule Macus.MCP.ExOS do
 
   A call that reaches its limit names the execution once exOS has accepted it,
   whatever Macus was waiting for.
+
+  ## Creates
+
+  A create needs an `idempotency_key` in its input, which a search shows in the
+  operation's schema. Macus binds it to a dispatch before it sends anything
+  (`Macus.Store.WorkloadDispatches`) and takes it out of the input. The same
+  call with the same key sends the same dispatch again, byte for byte, and exOS
+  answers with the execution that it has. So an agent repeats its call after a
+  lost answer and to see how the create ended. Macus never repeats it itself. A
+  changed call under a used key is refused.
+
+  exOS starts a create only after the owner approved it, for which there are up
+  to five minutes. The call does not wait that long: it answers with the
+  execution and its stage, and claims no success. Macus has no way yet for the
+  owner to approve one, because exOS does not say yet what it accepts.
 
   ## Search
 
@@ -44,12 +59,20 @@ defmodule Macus.MCP.ExOS do
   Without it every request here is `exos_unavailable`.
   """
 
-  alias Macus.ExOS.{Client, Executions}
+  alias Macus.ExOS.{Agent, Client, Executions}
   alias Macus.MCP.CallLimit
+  alias Macus.Store
+  alias Macus.Store.WorkloadDispatches
 
   @cassette "opsmaru_incus"
   @host "macus"
   @reads ["incus_instance_get", "incus_instance_list", "incus_instance_state_get"]
+  @create "incus_instance_create"
+  @forwarded [@create | @reads]
+  # exOS names these for a request before its approval, and does not say yet
+  # which of them its intake shows.
+  @waiting ["awaiting_approval", "pending", "recorded"]
+  @max_key 256
   @search_limit 10
   @default_limit 5
   @max_description 1024
@@ -58,10 +81,11 @@ defmodule Macus.MCP.ExOS do
   @search_ms 10_000
   # `dispatched: true` alone reads like an uncertain write.
   @harmless "Nothing was changed, and calling again is safe."
+  @repeat "Repeat this call with the same idempotency_key and input"
 
   @doc "The operations that are forwarded to exOS."
-  @spec reads() :: [String.t()]
-  def reads, do: @reads
+  @spec forwarded() :: [String.t()]
+  def forwarded, do: @forwarded
 
   @doc "The `search` tool on this route."
   @spec search(map(), TamaMCP.Context.t(), GenServer.server()) :: map()
@@ -134,7 +158,7 @@ defmodule Macus.MCP.ExOS do
              {:ok, %{results: hits, truncated: more}} <-
                Executions.search(session, arguments["query"], @search_limit, deadline(limit)) do
           case Enum.split(
-                 for(%{"operation_id" => id} = hit <- hits, id in @reads, do: hit),
+                 for(%{"operation_id" => id} = hit <- hits, id in @forwarded, do: hit),
                  wanted(arguments)
                ) do
             {hits, rest} -> {translate(hits, arguments), more or rest != []}
@@ -191,13 +215,30 @@ defmodule Macus.MCP.ExOS do
         "bounds" => %{}
       }
 
-      if schemas?, do: Map.put(base, "input_schema", schema), else: base
+      if schemas?, do: Map.put(base, "input_schema", keyed(id, schema)), else: base
     else
       :invalid
     end
   end
 
   defp result(_hit, _schemas?), do: :invalid
+
+  # The key is Macus's own field, so exOS's contract does not have it.
+  defp keyed(@create, schema) do
+    key = %{
+      "type" => "string",
+      "minLength" => 1,
+      "maxLength" => @max_key,
+      "description" =>
+        "Your name for this request. Repeat the call with the same key and input to see its state. Use a new key for every other request."
+    }
+
+    schema
+    |> Map.update("properties", %{"idempotency_key" => key}, &Map.put(&1, "idempotency_key", key))
+    |> Map.update("required", ["idempotency_key"], &(&1 ++ ["idempotency_key"]))
+  end
+
+  defp keyed(_operation, schema), do: schema
 
   defp describe(description, usage) when is_binary(usage), do: description <> "\n\n" <> usage
   defp describe(description, _usage), do: description
@@ -245,7 +286,7 @@ defmodule Macus.MCP.ExOS do
       receive do
         {^ref, answer} -> answer
       after
-        0 -> unknown("timeout", nil)
+        0 -> unknown(operation, "timeout", nil)
       end
 
     case ended do
@@ -274,7 +315,8 @@ defmodule Macus.MCP.ExOS do
          session = Map.put(session, :target_id, target),
          {:catalog, {:ok, versions}} <- {:catalog, Executions.versions(session, deadline)},
          {:ok, version} <- Map.fetch(versions, operation),
-         {:ok, receipt} <- Executions.submit(session, operation, version, input, deadline) do
+         body = operation |> Executions.dispatch(version) |> Executions.body(input),
+         {:ok, receipt} <- Executions.submit(session, body, deadline) do
       accepted.(answer(receipt, operation, session))
       session |> Executions.await(receipt, deadline) |> answer(operation, session)
     else
@@ -282,12 +324,122 @@ defmodule Macus.MCP.ExOS do
       {:refused, response} -> response
       # Nothing was submitted, whatever became of the question.
       {:catalog, {:error, failure}} -> not_submitted(%{failure | outcome: :not_sent})
-      {:error, %{outcome: :unknown} = failure} -> unknown(failure.code, nil)
+      {:error, %{outcome: :unknown} = failure} -> unknown(operation, failure.code, nil)
+      {:error, failure} -> not_submitted(failure)
+    end
+  end
+
+  defp forward(@create, input, context, deadline, accepted) do
+    {target, input} = Map.pop(input, "target_id")
+    {key, input} = Map.pop(input, "idempotency_key")
+
+    with {:unread, {:ok, session}} <- {:unread, session(context)},
+         session = Map.put(session, :target_id, target),
+         {:unread, {:ok, principal}} <- {:unread, may_change(session)},
+         :ok <- with_key(key),
+         {:unread, {:ok, found}} <- {:unread, find(session, principal, key)},
+         {:ok, seen, body} <- bind(found, session, principal, key, input, deadline) do
+      case Executions.submit(session, body, deadline) do
+        {:ok, receipt} ->
+          accepted.(answer(receipt, @create, session))
+          session |> Executions.await(receipt, deadline) |> answer(@create, session)
+
+        # A refused repetition says nothing about the first request.
+        {:error, failure} when seen == :bound or failure.outcome == :unknown ->
+          unknown(@create, failure.code, nil)
+
+        {:error, failure} ->
+          not_submitted(failure)
+      end
+    else
+      :error -> not_found()
+      {:refused, answer} -> answer
+      {:unread, {:error, failure}} -> unread(failure)
       {:error, failure} -> not_submitted(failure)
     end
   end
 
   defp forward(_operation, _input, _context, _deadline, _accepted), do: not_found()
+
+  defp with_key(key) when is_binary(key) and byte_size(key) in 1..@max_key, do: :ok
+
+  defp with_key(_key),
+    do:
+      {:refused,
+       error(
+         "invalid_input",
+         "#{@create} needs an idempotency_key of 1 to #{@max_key} bytes. Nothing was run."
+       )}
+
+  defp may_change(session) do
+    with {:error, %{code: code}} <-
+           Agent.changes(session.client, session.state, session.token_id, session.target_id),
+         do: {:error, not_sent(Atom.to_string(code))}
+  end
+
+  defp find(session, principal, key) do
+    target = session.client.target
+
+    case Store.run(session.state, fn -> WorkloadDispatches.find(principal, target, key) end) do
+      {:error, :store_unavailable} -> {:error, not_sent("store_unavailable")}
+      found -> {:ok, found}
+    end
+  end
+
+  # Before the key was looked up, Macus cannot tell whether an earlier call sent
+  # the request.
+  defp unread(%{code: code} = failure) when code in ["not_permitted", "other_target"],
+    do: not_submitted(failure)
+
+  defp unread(%{code: code}) do
+    message =
+      "This call was not sent. An earlier call with this idempotency_key may have been. #{@repeat} shortly to find out."
+
+    error("not_ready", message, %{"code" => "exos_unavailable", "reason" => code})
+  end
+
+  # A key that is bound keeps its contract version, so the bytes stay the same
+  # when exOS offers a new one.
+  defp bind(%{} = dispatch, _session, _principal, _key, input, _deadline),
+    do: same(:bound, dispatch, input)
+
+  defp bind(nil, session, principal, key, input, deadline) do
+    with {:catalog, {:ok, versions}} <- {:catalog, Executions.versions(session, deadline)},
+         {:ok, version} <- Map.fetch(versions, @create) do
+      dispatch = Executions.dispatch(@create, version)
+      digest = dispatch |> Executions.body(input) |> WorkloadDispatches.sha256()
+      dispatch = Map.put(dispatch, :body_sha256, digest)
+      target = session.client.target
+
+      # Another call with this key may have been faster.
+      bound =
+        Store.run(session.state, fn ->
+          WorkloadDispatches.bind(principal, target, key, dispatch)
+        end)
+
+      case bound do
+        {:error, _} -> {:error, not_sent("store_unavailable")}
+        {seen, dispatch} -> same(seen, dispatch, input)
+      end
+    else
+      :error -> :error
+      {:catalog, {:error, failure}} -> {:error, %{failure | outcome: :not_sent}}
+    end
+  end
+
+  defp same(seen, dispatch, input) do
+    body = Executions.body(dispatch, input)
+
+    if WorkloadDispatches.sha256(body) == dispatch.body_sha256,
+      do: {:ok, seen, body},
+      else:
+        {:refused,
+         error(
+           "invalid_input",
+           "This idempotency_key belongs to another request, so this one was not sent. Use a new key for it.",
+           %{"code" => "idempotency_key_used"}
+         )}
+  end
 
   # exOS refuses both names inside an input. A read cannot be recovered with a
   # key, because exOS does not keep its result.
@@ -297,12 +449,21 @@ defmodule Macus.MCP.ExOS do
       else: :ok
   end
 
+  defp answer(%{stage: "succeeded"} = receipt, @create, session) do
+    # Only the first answer has the result.
+    result =
+      receipt.result ||
+        %{"message" => "The instance was created. Read it with incus_instance_get."}
+
+    created(result, receipt, session)
+  end
+
   defp answer(%{stage: "succeeded", result: %{} = result}, operation, _session),
     do: operation |> fields() |> Map.put("result", result)
 
   # Ended later than exOS answered, so the result was never sent.
-  defp answer(%{stage: "succeeded"} = receipt, _operation, session),
-    do: unknown("result_not_kept", governance(receipt, session))
+  defp answer(%{stage: "succeeded"} = receipt, operation, session),
+    do: unknown(operation, "result_not_kept", governance(receipt, session))
 
   defp answer(%{stage: stage} = receipt, operation, session)
        when stage in ["denied", "failed", "indeterminate", "not_submitted"] do
@@ -312,7 +473,8 @@ defmodule Macus.MCP.ExOS do
     operation_error =
       %{
         "kind" => code,
-        "message" => said(error) || ended(stage),
+        "message" =>
+          if(stage == "indeterminate", do: nil, else: said(error)) || ended(stage, operation),
         "governance" => governance(receipt, session)
       }
       |> with_details(error)
@@ -323,12 +485,38 @@ defmodule Macus.MCP.ExOS do
   end
 
   # Still running at the end of the call, or in a stage Macus does not know.
-  defp answer(receipt, _operation, session),
-    do: unknown("not_finished", governance(receipt, session))
+  defp answer(receipt, @create, session),
+    do: created(%{"message" => pending(receipt.stage)}, receipt, session)
 
-  defp ended("denied"), do: "exOS did not allow this. Nothing was read."
-  defp ended("not_submitted"), do: "exOS did not start this. Nothing was read."
-  defp ended(_stage), do: "exOS could not complete the read. " <> @harmless
+  defp answer(receipt, operation, session),
+    do: unknown(operation, "not_finished", governance(receipt, session))
+
+  defp created(result, receipt, session),
+    do:
+      @create
+      |> fields()
+      |> Map.put("result", Map.put(result, "governance", governance(receipt, session)))
+
+  defp pending(stage) when stage in @waiting,
+    do:
+      "Nothing has been created yet. The owner has to approve this first, within five minutes of the first call. #{@repeat} to see its state."
+
+  # Also every stage that this version of Macus does not know.
+  defp pending(_stage),
+    do:
+      "The instance may have been created, and Macus does not know how this ended. #{@repeat} to see its state."
+
+  defp ended("denied", @create), do: "exOS did not allow this. Nothing was created."
+  defp ended("not_submitted", @create), do: "exOS did not start this. Nothing was created."
+  defp ended("failed", @create), do: "exOS could not create the instance."
+
+  defp ended("indeterminate", @create),
+    do:
+      "It is not known whether the instance was created. Look for it with incus_instance_list before you ask for it again."
+
+  defp ended("denied", _read), do: "exOS did not allow this. Nothing was read."
+  defp ended("not_submitted", _read), do: "exOS did not start this. Nothing was read."
+  defp ended(_stage, _read), do: "exOS could not complete the read. " <> @harmless
 
   defp fields(operation),
     do: %{"cassette" => @cassette, "operation_id" => operation, "source" => @cassette}
@@ -363,7 +551,15 @@ defmodule Macus.MCP.ExOS do
 
   defp not_found, do: error("not_found", "No such operation is available to this caller.")
 
-  defp unknown(code, governance) do
+  defp unknown(@create, code, _governance) do
+    message =
+      "It is not known whether exOS has this request. #{@repeat} to find out. It creates at most one instance."
+
+    error = error("dispatch_failed", message, %{"code" => code})
+    put_in(error, ["error", "dispatched"], true)
+  end
+
+  defp unknown(_read, code, governance) do
     message =
       case code do
         "result_not_kept" ->

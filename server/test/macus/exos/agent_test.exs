@@ -363,7 +363,7 @@ defmodule Macus.ExOS.AgentTest do
       "step_id" => "1",
       "operation_id" => operation,
       "contract_version" => "1",
-      "input" => %{}
+      "input" => if(operation == "incus_instance_create", do: %{"project" => "agents"}, else: %{})
     }
 
     Jason.encode!(%{"dispatch_id" => random, "nonce" => random, "steps" => [step]})

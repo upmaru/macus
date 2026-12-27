@@ -86,6 +86,19 @@ defmodule Macus.ExOS.Agent do
     end
   end
 
+  @doc """
+  The principal of the holder of the token `token_id`, if it may ask for
+  changes at exOS now. `request/5` asks the store again before it signs.
+  """
+  @spec changes(Client.t(), Configuration.t(), String.t(), term()) ::
+          {:ok, String.t()} | {:error, Error.t()}
+  def changes(client, state, token_id, target_id) do
+    with :ok <- target(client, target_id),
+         {:ok, principal, access} <- access(state, token_id) do
+      if access == :changes, do: {:ok, principal}, else: refuse(:not_permitted)
+    end
+  end
+
   defp target(_client, nil), do: :ok
   defp target(%{target: target}, target), do: :ok
   defp target(_client, _other), do: refuse(:other_target)

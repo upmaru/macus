@@ -21,7 +21,14 @@ defmodule Macus.TestSupport.ExOSIntake do
   have, nor in which field the first names the projects. Here they are failed
   executions, with the projects in `projects`. Macus must not depend on either.
 
-  `submitted`, a process, is told of every new execution whose operation ran.
+  A create follows the requirement "Governed writes at the intake" at commit
+  `2907257894ef03ae7efde2b8863ea046ab02ebda`, which exOS has specified and not
+  built: it needs all four scopes and a project, and
+  waits for `decide/2`, which stands for the owner. exOS does not say yet how a
+  decision reaches it, nor which stage a waiting execution shows. That stage is
+  the option `:waiting`, by default the name in its design, `"awaiting_approval"`.
+
+  `submitted`, a process, is told of every new execution that was not denied.
   """
 
   use Agent
@@ -50,6 +57,8 @@ defmodule Macus.TestSupport.ExOSIntake do
       end,
       projects: ["agents"],
       answer: :whole,
+      waiting: "awaiting_approval",
+      created: [],
       offered: contracts(),
       executions: %{},
       submissions: []
@@ -64,6 +73,34 @@ defmodule Macus.TestSupport.ExOSIntake do
   @doc "Removes an operation from the catalog and from execution."
   def withdraw(intake, operation),
     do: Agent.update(intake, &%{&1 | offered: Map.delete(&1.offered, operation)})
+
+  @doc """
+  Ends every create that waits: the owner's `:approve` or `:deny`, or
+  `:expire`, or after an approval `:fail` and `:lose`, an unknown outcome.
+  """
+  def decide(intake, decision) do
+    Agent.update(intake, fn state ->
+      waiting = for {key, %{waits: true} = execution} <- state.executions, do: {key, execution}
+
+      Enum.reduce(waiting, state, fn {key, execution}, state ->
+        state = put_in(state.executions[key], Map.merge(execution, decided(decision)))
+
+        if decision == :approve,
+          do: %{state | created: [execution.input | state.created]},
+          else: state
+      end)
+    end)
+  end
+
+  defp decided(:approve), do: %{waits: false, stage: "succeeded", code: "ok"}
+  defp decided(:deny), do: %{waits: false, stage: "denied", code: "approval_denied"}
+  defp decided(:expire), do: %{waits: false, stage: "not_submitted", code: "deadline_exceeded"}
+
+  defp decided(:fail), do: %{waits: false, stage: "failed", code: "native"}
+  defp decided(:lose), do: %{waits: false, stage: "indeterminate", code: "outcome_unknown"}
+
+  @doc "The input of every create that Incus got, oldest first."
+  def created(intake), do: Agent.get(intake, &Enum.reverse(&1.created))
 
   @doc "Every new execution, oldest first."
   def submissions(intake), do: Agent.get(intake, &Enum.reverse(&1.submissions))
@@ -151,7 +188,8 @@ defmodule Macus.TestSupport.ExOSIntake do
   defp submit(intake, claims, body) do
     with {:ok, dispatch, step} <- parse(Jason.decode!(body)),
          {_, "1"} <- {:api, claims["api_version"]},
-         {_, []} <- {:scopes, @intake -- claims["scopes"]} do
+         {_, []} <- {:scopes, @intake -- claims["scopes"]},
+         :ok <- project(Agent.get(intake, & &1), claims, step) do
       key = {claims["gateway"], dispatch}
 
       case Agent.get(intake, & &1.executions[key]) do
@@ -167,6 +205,28 @@ defmodule Macus.TestSupport.ExOSIntake do
 
       :error ->
         refuse(400, "invalid_submission", "expected one execution step")
+
+      # exOS does not say which status and code this has.
+      :project_refused ->
+        refuse(404, "operation_not_available", "operation is not available")
+
+      {:project_required, projects} ->
+        error = %{code: "project_required", message: "name one of the projects"}
+
+        json(400, %{error: Map.merge(error, %{retryable: false, projects: projects, more: false})})
+    end
+  end
+
+  # The project of a write is never chosen for the caller.
+  defp project(state, claims, %{"operation_id" => id, "input" => input}) do
+    contract = state.offered[id]
+
+    cond do
+      contract == nil or contract.effects != "destructive" -> :ok
+      ["executions.mutate" | contract.permissions] -- claims["scopes"] != [] -> :ok
+      not is_map_key(input, "project") -> {:project_required, state.projects}
+      input["project"] in state.projects -> :ok
+      true -> :project_refused
     end
   end
 
@@ -195,6 +255,7 @@ defmodule Macus.TestSupport.ExOSIntake do
         target: claims["target"],
         deadline: claims["deadline"],
         step_id: step["step_id"],
+        input: step["input"],
         digest: :crypto.hash(:sha256, body),
         questions: 0
       })
@@ -251,7 +312,7 @@ defmodule Macus.TestSupport.ExOSIntake do
         denied("approval_required")
 
       contract.effects == "destructive" ->
-        %{stage: "succeeded", code: "ok", result: %{}}
+        %{stage: state.waiting, code: nil, waits: true}
 
       true ->
         read(state, id, input)

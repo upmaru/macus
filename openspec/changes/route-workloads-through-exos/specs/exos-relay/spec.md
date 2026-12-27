@@ -189,6 +189,8 @@ MCP `search` SHALL return Macus host operations from Macus's own index, together
 - `execute` of a Macus host operation SHALL run locally.
 - Macus SHALL NOT index, describe or execute Incus or Docker operations itself.
 - Macus MUST NOT retry an execution whose request reached exOS. When the caller repeats a call with the same idempotency key, Macus SHALL send the same dispatch to recover the existing execution, and a changed call under that key SHALL be refused.
+- A create SHALL need an idempotency key of 1 to 256 bytes, which `search` SHALL show in the operation's input schema and which Macus SHALL NOT send to exOS. Macus SHALL store the dispatch for the caller's principal, the target and the key before it sends anything, and SHALL send nothing if it cannot. It SHALL NOT store the input or the key.
+- Macus SHALL say that a create was not sent only when no request for its key can have reached exOS. After a lost or refused answer to a repeated call it SHALL say that the outcome is not known, and that the same call finds it out.
 
 #### Scenario: Search across both sources
 
@@ -229,6 +231,21 @@ MCP `search` SHALL return Macus host operations from Macus's own index, together
 
 - **WHEN** the answer to a create is lost, the server restarts and the agent repeats the call with the same idempotency key
 - **THEN** the agent gets the original execution and its current state, and Incus receives at most one create
+
+#### Scenario: Key used for another request
+
+- **WHEN** an agent uses the idempotency key of an earlier create with another input
+- **THEN** Macus refuses the call and sends nothing, and the earlier create is unchanged
+
+#### Scenario: Create that cannot be remembered
+
+- **WHEN** Macus cannot store the dispatch of a new create
+- **THEN** exOS receives no submission, and the answer says that nothing was sent
+
+#### Scenario: Repeated create refused
+
+- **WHEN** exOS accepted a create, and refuses or does not answer the same call later
+- **THEN** the answer says that the outcome is not known, and does not say that nothing was created
 
 #### Scenario: Host operation while exOS is down
 
