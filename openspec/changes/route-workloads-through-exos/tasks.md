@@ -18,7 +18,7 @@ The exOS side is `add-routed-workload-providers` in upmaru/exos, building on upm
 
   Fixture-guest tests for stalled streams, half-close and an old appliance.
 
-  The code and tests are in place ([evidence](evidence/task-1.2-host-relay.md)). Open: exOS agrees to the readiness route proposed in design decision 13 and serves it.
+  The code and tests are in place ([evidence](evidence/task-1.2-host-relay.md)). exOS serves the [readiness route](https://github.com/upmaru/exos/blob/2907257894ef03ae7efde2b8863ea046ab02ebda/docs/router.md#readiness) of design decision 13. Open: a run on a real appliance with a real router.
 - [ ] 1.3 Spike: is the root CA key in the login Keychain reachable from the headless server launchd job? Can the job bind `127.0.0.1:443` and `[::1]:443` unprivileged on macOS 26? Record the results in the design.
 - [ ] 1.4 Server:
   - the gateway signing key and signer conforming to `gateway-assertions`, tested against ExOS's shared vectors,
