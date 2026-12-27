@@ -10,6 +10,10 @@ incusd 7.0.1, host `incus` CLI 7.5.1). Evidence: the spike's
 Both faults are in opsmaru_incus. Macus makes the first more likely. Neither
 depends on the Docker work.
 
+**Status on 2026-12-27:** opsmaru_incus 0.2.13 fixes fault 2, and Macus locks
+that version. Fault 1 (upmaru/opsmaru-incus#112) is unchanged in 0.2.13. The
+rest of this page describes the state when it was written.
+
 ## Fault 1: a slow trust answer becomes `403 unauthorized` or `revoked`
 
 ### What happened
@@ -80,7 +84,7 @@ them apart needs timing around the callback, proposed below.
 `server/test/macus/proxy/gateway_incident_test.exs` drives opsmaru's
 `Policy` and `Lease` with Macus's real host policy and trust store. A
 pass-through host delays Macus's answer the way a slow filesystem does. These
-tests pass on 0.2.10 and 0.2.11 and pin the defect:
+tests pass on 0.2.10 to 0.2.13 and pin the defect:
 
 - a trusted certificate whose lookup overruns gets `403`, `:unauthorized`,
   `:not_sent` after the budget;
@@ -194,8 +198,12 @@ relay is parked waiting for an `ack`.
 quiet events stream carries none": the fixture incusd pings its events
 listener every 100 ms. Through the production listener the gateway answers
 every ping, and the client receives no frame at all in 10.5 s, longer than
-the 10 s ping interval either proposed fix must meet. It passes on 0.2.10
-and 0.2.11 and pins the defect.
+the 10 s ping interval either proposed fix must meet. It passed on 0.2.10
+and 0.2.11 and pinned the defect.
+
+Since 0.2.13 the gateway pings its clients itself. The test is now "a quiet
+events stream carries the gateway's own pings, not the backend's". Others check
+that a client that answers stays connected and that a silent one is closed.
 
 ### Proposed fix
 

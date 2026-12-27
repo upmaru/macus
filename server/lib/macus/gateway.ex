@@ -270,8 +270,10 @@ defmodule Macus.Gateway do
   defp exists?(path), do: match?({:ok, _}, File.lstat(path))
 
   # TCP keepalive ends the connection of a client that vanished without
-  # closing it. A quiet shell needs that: Incus's pings keep it active and
-  # nothing is sent to the client. Accepted sockets take over these options:
+  # closing it. A quiet Docker stream needs that: it may stay silent for 24
+  # hours and nothing is sent to the client. The shared gateway finds a
+  # vanished WebSocket client sooner, with its own pings (`Macus.Proxy`).
+  # Accepted sockets take over these options:
   # a probe every 30 s, and the end after 6 without an answer. They don't
   # take over an idle time (`TCP_KEEPALIVE`), so the first probe follows
   # after the system's default of 2 hours. OTP 27 has no names for the
