@@ -53,8 +53,8 @@ defmodule Macus.Store.WorkloadRoutes do
 
   It is `:none` on the direct route, for a token that is not active or has
   expired, and for one without `incus.read`. Changes need all of these: the
-  scope `incus.write`, an active agent client and the current count. A token without a count is from before the
-  first switch.
+  scope `incus.write`, an active agent client and the current count. A token
+  without a count is from before the first switch.
   """
   @spec access(String.t(), DateTime.t()) :: {:ok, String.t(), access()} | :none
   def access(token_id, now) do

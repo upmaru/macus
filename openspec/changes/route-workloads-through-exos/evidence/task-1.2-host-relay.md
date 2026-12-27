@@ -1,6 +1,6 @@
 # Task 1.2: the daemon's exOS side
 
-Fixture evidence only. The guest is the real guest helper (`Integration/guest/bridge.py`) with Unix sockets in place of vsock, over a fixture Incus and a fixture router. No appliance, VM, exOS process or real Incus took part. No surface uses `exos.sock`. Task 1.2 stays open because of the points below.
+Fixture evidence only. The guest is the real guest helper (`Integration/guest/bridge.py`) with Unix sockets in place of vsock, over a fixture Incus and a fixture router. No appliance, VM, exOS process or real Incus took part. No surface uses `exos.sock`. Task 1.2 stays open because of the point below.
 
 | Part of the task | Tests (`Tests/MacusTests/ExosRelayTests.swift`) |
 | --- | --- |

@@ -57,9 +57,9 @@ defmodule MacusWeb.Runtime do
   Swift responses keep their status and JSON bytes (errors and 409
   conflicts included), except that a runtime status object, alone or as the
   `status` of an upgrade or rollback result, is projected:
-  the private socket paths are removed (`Macus.Runtime.Status`) and `server_endpoint`,
-  `incus_endpoint` (the gateway's URL and certificate fingerprint),
-  `server_ready` and `runtime_ready` are added. When the Swift service
+  the private socket paths are removed (`Macus.Runtime.Status`) and
+  `server_endpoint`, `incus_endpoint` (the gateway's URL and certificate
+  fingerprint), `server_ready` and `runtime_ready` are added. When the Swift service
   cannot be reached, status answers 503 with `server_ready: true` and
   `runtime_ready: false`, so the gateway's own availability stays
   distinguishable from the runtime's. The caller's connection stays open for
