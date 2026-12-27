@@ -189,8 +189,10 @@ MCP `search` SHALL return Macus host operations from Macus's own index, together
 - `execute` of a Macus host operation SHALL run locally.
 - Macus SHALL NOT index, describe or execute Incus or Docker operations itself.
 - Macus MUST NOT retry an execution whose request reached exOS. When the caller repeats a call with the same idempotency key, Macus SHALL send the same dispatch to recover the existing execution, and a changed call under that key SHALL be refused.
-- A create SHALL need an idempotency key of 1 to 256 bytes, which `search` SHALL show in the operation's input schema and which Macus SHALL NOT send to exOS. Macus SHALL store the dispatch for the caller's principal, the target and the key before it sends anything, and SHALL send nothing if it cannot. It SHALL NOT store the input or the key.
-- Macus SHALL say that a create was not sent only when no request for its key can have reached exOS. After a lost or refused answer to a repeated call it SHALL say that the outcome is not known, and that the same call finds it out.
+- A create SHALL need an idempotency key of 1 to 256 bytes, which `search` SHALL show in the operation's input schema and which Macus SHALL NOT send to exOS. Macus SHALL store the dispatch for the caller's principal, the target and the key before it sends anything, and SHALL send nothing if it cannot. It SHALL NOT store the input or the key. A digest of the input that it stores SHALL be keyed with a secret that is outside the database and that only the owner can read.
+- When that secret is missing or another one, a repeated call SHALL send nothing and SHALL say that the outcome is not known. It SHALL NOT become a new request or be called a changed one.
+- When a call sent nothing, or exOS refused its first submission, Macus SHALL say so of that call only, and that another call with the key may have been sent. After a lost or refused answer to a repeated call it SHALL say that the outcome is not known, and that the same call finds it out.
+- When exOS asks for a project, Macus SHALL say that the call with a project needs a new key.
 
 #### Scenario: Search across both sources
 
@@ -240,7 +242,13 @@ MCP `search` SHALL return Macus host operations from Macus's own index, together
 #### Scenario: Create that cannot be remembered
 
 - **WHEN** Macus cannot store the dispatch of a new create
-- **THEN** exOS receives no submission, and the answer says that nothing was sent
+- **THEN** exOS receives no submission, and the answer says that this call was not sent and that another one with the key may have been
+
+#### Scenario: Secret of the digests lost
+
+- **WHEN** the secret is deleted or replaced after a create, and the agent repeats the call, also with another input
+- **THEN** exOS receives nothing, and the answer says that it is not known whether the instance was created
+- **AND** a create with a new key works
 
 #### Scenario: Repeated create refused
 

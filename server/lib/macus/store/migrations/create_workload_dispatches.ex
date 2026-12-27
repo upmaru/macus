@@ -13,7 +13,8 @@ defmodule Macus.Store.Migrations.CreateWorkloadDispatches do
       add :contract_version, :string, null: false
       add :dispatch_id, :string, null: false
       add :nonce, :string, null: false
-      add :body_sha256, :string, null: false
+      add :body_hmac, :string, null: false
+      add :secret_id, :string, null: false
       timestamps type: :utc_datetime_usec, updated_at: false
     end
 

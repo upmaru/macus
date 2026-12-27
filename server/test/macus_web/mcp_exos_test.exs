@@ -10,13 +10,14 @@ defmodule MacusWeb.MCPExOSTest do
   alias Macus.{Configuration, Store}
   alias Macus.ExOS.{Client, Key}
   alias Macus.MCP.{CallLimit, IncusHost}
-  alias Macus.Store.{AgentClients, BearerTokens, WorkloadRoutes}
+  alias Macus.Store.{AgentClients, BearerTokens, DispatchSecret, WorkloadRoutes}
   alias Macus.TestSupport.{AuthFixtures, DexFixtures, ExOSIntake, ExOSRouter, StoreFixtures}
   alias Opsmaru.Incus.Operations.{Composite, Native}
 
   @version "2026-07-28"
   @reads ~w(incus_instance_get incus_instance_list incus_instance_state_get)
   @create "incus_instance_create"
+  @unsent "Another call with this idempotency_key may have been. Repeat this call"
   @submit ~w(executions.read executions.submit incus.read)
 
   setup_all do
@@ -842,6 +843,16 @@ defmodule MacusWeb.MCPExOSTest do
       assert details ==
                %{"code" => "project_required", "projects" => ["agents", "lab"], "more" => false}
 
+      assert error["message"] ==
+               "name one of the projects. This idempotency_key stays bound to this call, so use a new one for a changed call."
+
+      # The same call again gets the same answer, and with a project it needs
+      # the new key.
+      assert %{"error" => ^error} = execute(ctx.token, @create, input)
+      named = Map.put(input, "project", "lab")
+      assert %{"error" => %{"details" => used}} = execute(ctx.token, @create, named)
+      assert used == %{"code" => "idempotency_key_used"}
+
       input = Map.merge(input, %{"project" => "lab", "idempotency_key" => "build-2"})
       assert {_id, "awaiting_approval"} = stage(execute(ctx.token, @create, input))
     end
@@ -966,8 +977,10 @@ defmodule MacusWeb.MCPExOSTest do
       :ok = stop_supervised(ExOSRouter)
       new = Map.put(ctx.keyed, "idempotency_key", "build-2")
 
-      assert %{"error" => %{"kind" => "not_ready", "dispatched" => false}} =
+      assert %{"error" => %{"kind" => "not_ready", "dispatched" => false} = error} =
                execute(ctx.token, @create, new)
+
+      assert error["message"] =~ @unsent
     end
 
     test "that Macus cannot look up is not claimed never to have been sent", ctx do
@@ -978,7 +991,7 @@ defmodule MacusWeb.MCPExOSTest do
 
       assert %{"error" => error} = execute(ctx.token, @create, ctx.keyed)
       assert %{"kind" => "not_ready", "dispatched" => false, "message" => message} = error
-      assert message =~ "This call was not sent. An earlier call with this idempotency_key may"
+      assert message =~ @unsent
       assert length(requests(ctx)) == sent
 
       Application.put_env(:macus, Macus.MCP.ExOS, client)
@@ -1012,6 +1025,21 @@ defmodule MacusWeb.MCPExOSTest do
       assert ExOSRouter.requests(ctx.router) == []
     end
 
+    test "that exOS refuses at first does not deny another call with its key", ctx do
+      intake = ExOSIntake.handler(ctx.intake)
+
+      with_router(ctx, fn
+        %{path: "/executions"} -> ExOSIntake.refuse(429, "limit_exceeded", "too many requests")
+        request -> intake.(request)
+      end)
+
+      assert %{"error" => %{"kind" => "not_ready", "dispatched" => false} = error} =
+               execute(ctx.token, @create, ctx.keyed)
+
+      assert error["message"] =~ "exOS did not accept this call: too many requests. " <> @unsent
+      assert error["details"]["code"] == "limit_exceeded"
+    end
+
     test "is not sent when Macus cannot remember it", ctx do
       run(ctx, fn ->
         Macus.Repo.query!("""
@@ -1020,10 +1048,69 @@ defmodule MacusWeb.MCPExOSTest do
         """)
       end)
 
-      assert %{"error" => %{"kind" => "not_ready", "dispatched" => false}} =
+      assert %{"error" => %{"kind" => "not_ready", "dispatched" => false} = error} =
                execute(ctx.token, @create, ctx.keyed)
 
+      # Another call can have stored and sent it since the key was looked up.
+      assert error["message"] =~ @unsent
+      assert error["details"]["reason"] == "store_unavailable"
       assert ExOSIntake.submissions(ctx.intake) == []
+    end
+
+    test "is not known when the secret of its digest is gone or another one", ctx do
+      {id, _} = stage(execute(ctx.token, @create, ctx.keyed))
+      sent = length(requests(ctx))
+      path = DispatchSecret.path(ctx.state)
+      secret = File.read!(path)
+
+      for change <- [
+            fn -> File.rm!(path) end,
+            fn -> File.write!(path, :crypto.strong_rand_bytes(32)) end
+          ],
+          input <- [ctx.keyed, Map.put(ctx.keyed, "name", "db")] do
+        change.()
+        assert %{"error" => error} = execute(ctx.token, @create, input)
+        assert %{"kind" => "dispatch_failed", "dispatched" => true} = error
+        assert error["details"] == %{"code" => "dispatch_secret_changed"}
+        assert error["message"] =~ "It is not known whether the instance was created."
+      end
+
+      assert length(requests(ctx)) == sent
+
+      # A new key works with the new secret, and the old one with its own.
+      new = Map.put(ctx.keyed, "idempotency_key", "build-2")
+      assert {_id, "awaiting_approval"} = stage(execute(ctx.token, @create, new))
+      File.write!(path, secret)
+      assert {^id, "awaiting_approval"} = stage(execute(ctx.token, @create, ctx.keyed))
+    end
+
+    test "is not sent while others can reach the secret, or it is damaged", ctx do
+      {id, _} = stage(execute(ctx.token, @create, ctx.keyed))
+      sent = length(requests(ctx))
+      path = DispatchSecret.path(ctx.state)
+      secret = File.read!(path)
+
+      for {break, repair, reason} <- [
+            {fn -> File.chmod!(path, 0o644) end, fn -> File.chmod!(path, 0o600) end, "unsafe"},
+            {fn -> File.write!(path, "short") end, fn -> File.write!(path, secret) end, "invalid"}
+          ] do
+        break.()
+
+        for key <- ["build-1", "build-2"] do
+          input = Map.put(ctx.keyed, "idempotency_key", key)
+
+          assert %{"error" => %{"dispatched" => false} = error} =
+                   execute(ctx.token, @create, input)
+
+          assert error["message"] =~ @unsent
+          assert error["details"]["reason"] == "dispatch_secret_" <> reason
+        end
+
+        repair.()
+      end
+
+      assert length(requests(ctx)) == sent
+      assert {^id, "awaiting_approval"} = stage(execute(ctx.token, @create, ctx.keyed))
     end
 
     test "leaves neither its input nor its key in the store", ctx do
@@ -1040,6 +1127,14 @@ defmodule MacusWeb.MCPExOSTest do
       run(ctx, fn ->
         assert %{rows: [row]} = Macus.Repo.query!("SELECT * FROM workload_dispatches")
         assert "agent:change" in row
+
+        # The body cannot be tried out with what the row holds.
+        body = Enum.find_value(requests(ctx), &(&1.path == "/executions" && &1.body))
+        plain = :crypto.hash(:sha256, body)
+        refute Base.encode16(plain, case: :lower) in row
+        refute File.read!(DispatchSecret.path(ctx.state)) in row
+        {:ok, key} = DispatchSecret.fetch(ctx.state, ctx.uid)
+        assert DispatchSecret.digest(key, body) in row
       end)
 
       for file <- Path.wildcard(Path.join(Configuration.gateway_dir(ctx.state), "macus.db*")),

@@ -62,7 +62,7 @@ defmodule Macus.MCP.ExOS do
   alias Macus.ExOS.{Agent, Client, Executions}
   alias Macus.MCP.CallLimit
   alias Macus.Store
-  alias Macus.Store.WorkloadDispatches
+  alias Macus.Store.{DispatchSecret, WorkloadDispatches}
 
   @cassette "opsmaru_incus"
   @host "macus"
@@ -230,7 +230,7 @@ defmodule Macus.MCP.ExOS do
       "minLength" => 1,
       "maxLength" => @max_key,
       "description" =>
-        "Your name for this request. Repeat the call with the same key and input to see its state. Use a new key for every other request."
+        "Your name for this request. Repeat the call with the same key and input to see its state. Use a new key for every other request. Put no secret in it, and derive it from none."
     }
 
     schema
@@ -337,25 +337,35 @@ defmodule Macus.MCP.ExOS do
          session = Map.put(session, :target_id, target),
          {:unread, {:ok, principal}} <- {:unread, may_change(session)},
          :ok <- with_key(key),
+         {:unread, {:ok, secret}} <- {:unread, secret(session)},
          {:unread, {:ok, found}} <- {:unread, find(session, principal, key)},
+         session = Map.put(session, :secret, secret),
          {:ok, seen, body} <- bind(found, session, principal, key, input, deadline) do
       case Executions.submit(session, body, deadline) do
         {:ok, receipt} ->
           accepted.(answer(receipt, @create, session))
           session |> Executions.await(receipt, deadline) |> answer(@create, session)
 
+        # exOS makes no execution of a write without a project, so none can
+        # exist for these bytes.
+        {:error, %{outcome: :refused, code: "project_required"} = failure}
+        when not is_map_key(input, "project") ->
+          needs_new_key(failure)
+
         # A refused repetition says nothing about the first request.
         {:error, failure} when seen == :bound or failure.outcome == :unknown ->
           unknown(@create, failure.code, nil)
 
+        {:error, %{outcome: :refused, status: 400} = failure} ->
+          needs_new_key(failure)
+
         {:error, failure} ->
-          not_submitted(failure)
+          unsent(failure)
       end
     else
       :error -> not_found()
       {:refused, answer} -> answer
-      {:unread, {:error, failure}} -> unread(failure)
-      {:error, failure} -> not_submitted(failure)
+      {:unread, {:error, failure}} -> unsent(failure)
     end
   end
 
@@ -377,6 +387,11 @@ defmodule Macus.MCP.ExOS do
          do: {:error, not_sent(Atom.to_string(code))}
   end
 
+  defp secret(session) do
+    with {:error, reason} <- DispatchSecret.fetch(session.state, session.uid),
+         do: {:error, not_sent("dispatch_secret_#{reason}")}
+  end
+
   defp find(session, principal, key) do
     target = session.client.target
 
@@ -386,29 +401,51 @@ defmodule Macus.MCP.ExOS do
     end
   end
 
-  # Before the key was looked up, Macus cannot tell whether an earlier call sent
-  # the request.
-  defp unread(%{code: code} = failure) when code in ["not_permitted", "other_target"],
+  # The changed call is another request, and the key stays bound to this one.
+  defp needs_new_key(failure) do
+    failure
+    |> not_submitted()
+    |> update_in(
+      ["error", "message"],
+      &(sentence(&1) <>
+          " This idempotency_key stays bound to this call, so use a new one for a changed call.")
+    )
+  end
+
+  # Of one call only. Another call with the same key can have sent the request
+  # before, or at the same time.
+  defp unsent(%{code: code} = failure) when code in ["not_permitted", "other_target"],
     do: not_submitted(failure)
 
-  defp unread(%{code: code}) do
-    message =
-      "This call was not sent. An earlier call with this idempotency_key may have been. #{@repeat} shortly to find out."
+  defp unsent(%{outcome: :refused} = failure),
+    do:
+      unsent(
+        sentence("exOS did not accept this call: #{said(failure.error) || failure.code}"),
+        others(failure.error),
+        failure.code
+      )
 
-    error("not_ready", message, %{"code" => "exos_unavailable", "reason" => code})
+  defp unsent(%{code: code}),
+    do: unsent("This call was not sent.", %{"reason" => code}, "exos_unavailable")
+
+  defp unsent(what, details, code) do
+    message =
+      "#{what} Another call with this idempotency_key may have been. #{@repeat} shortly to find out."
+
+    error("not_ready", message, Map.put(details, "code", code))
   end
 
   # A key that is bound keeps its contract version, so the bytes stay the same
   # when exOS offers a new one.
-  defp bind(%{} = dispatch, _session, _principal, _key, input, _deadline),
-    do: same(:bound, dispatch, input)
+  defp bind(%{} = dispatch, session, _principal, _key, input, _deadline),
+    do: same(:bound, dispatch, session.secret, input)
 
   defp bind(nil, session, principal, key, input, deadline) do
     with {:catalog, {:ok, versions}} <- {:catalog, Executions.versions(session, deadline)},
          {:ok, version} <- Map.fetch(versions, @create) do
       dispatch = Executions.dispatch(@create, version)
-      digest = dispatch |> Executions.body(input) |> WorkloadDispatches.sha256()
-      dispatch = Map.put(dispatch, :body_sha256, digest)
+      digest = DispatchSecret.digest(session.secret, Executions.body(dispatch, input))
+      dispatch = Map.merge(dispatch, %{body_hmac: digest, secret_id: session.secret.id})
       target = session.client.target
 
       # Another call with this key may have been faster.
@@ -418,19 +455,30 @@ defmodule Macus.MCP.ExOS do
         end)
 
       case bound do
-        {:error, _} -> {:error, not_sent("store_unavailable")}
-        {seen, dispatch} -> same(seen, dispatch, input)
+        {:error, _} -> {:unread, {:error, not_sent("store_unavailable")}}
+        {seen, dispatch} -> same(seen, dispatch, session.secret, input)
       end
     else
       :error -> :error
-      {:catalog, {:error, failure}} -> {:error, %{failure | outcome: :not_sent}}
+      {:catalog, {:error, failure}} -> {:unread, {:error, %{failure | outcome: :not_sent}}}
     end
   end
 
-  defp same(seen, dispatch, input) do
+  # With another secret nothing can be said about this call.
+  defp same(_seen, %{secret_id: id}, %{id: other}, _input) when id != other do
+    message =
+      "Macus can no longer tell whether this is the request that it has for this idempotency_key, so it sent nothing. " <>
+        "It is not known whether the instance was created. " <>
+        "Look for it with incus_instance_list before you ask for it again with a new key."
+
+    error = error("dispatch_failed", message, %{"code" => "dispatch_secret_changed"})
+    {:refused, put_in(error, ["error", "dispatched"], true)}
+  end
+
+  defp same(seen, dispatch, secret, input) do
     body = Executions.body(dispatch, input)
 
-    if WorkloadDispatches.sha256(body) == dispatch.body_sha256,
+    if DispatchSecret.digest(secret, body) == dispatch.body_hmac,
       do: {:ok, seen, body},
       else:
         {:refused,
@@ -593,6 +641,9 @@ defmodule Macus.MCP.ExOS do
 
   defp said(_error), do: nil
 
+  # exOS ends some of its messages with a period.
+  defp sentence(text), do: String.trim_trailing(text, ".") <> "."
+
   defp others(error), do: Map.drop(error, ["code", "message", "retryable"])
 
   defp with_details(operation_error, error) do
@@ -608,9 +659,9 @@ defmodule Macus.MCP.ExOS do
   defp session(context) do
     with %{"token_id" => token_id} when is_binary(token_id) <- context.claims || %{},
          true <- "incus.read" in (context.scopes || []) do
-      with {:ok, state, _uid} <- Macus.Auth.owner(),
+      with {:ok, state, uid} <- Macus.Auth.owner(),
            {:ok, %Client{} = client} <- client() do
-        {:ok, %{client: client, state: state, token_id: token_id}}
+        {:ok, %{client: client, state: state, uid: uid, token_id: token_id}}
       else
         _ -> {:error, not_sent("exos_unavailable")}
       end

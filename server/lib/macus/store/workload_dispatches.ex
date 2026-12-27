@@ -7,10 +7,16 @@ defmodule Macus.Store.WorkloadDispatches do
   A key belongs to a principal and a target. The binding is committed before
   anything is sent. It holds what is needed to build the same bytes again from
   a repeated call, and a digest to tell a changed call. It does not hold the
-  input, which may contain passwords, nor the key itself.
+  input, which may contain passwords, and its digest is keyed
+  (`Macus.Store.DispatchSecret`).
 
-  A binding is kept for as long as the store, because without it a repeated
-  call would be a new request.
+  The key is stored as a plain digest, so an agent's key can be guessed from a
+  copy of the database. That is accepted, because the lookup must work without
+  the secret: if a lost secret also hid which keys are bound, a repeated call
+  would look like a new request. `search` tells agents to put no secret in a key.
+
+  A binding is never deleted, because without it a repeated call would be a new
+  request.
 
   Every function runs against the repo the caller selected with
   `Macus.Store.run/2`.
@@ -61,7 +67,5 @@ defmodule Macus.Store.WorkloadDispatches do
       {:error, :not_stored}
   end
 
-  @doc "The digest under which a body is remembered."
-  @spec sha256(binary()) :: String.t()
-  def sha256(bytes), do: :sha256 |> :crypto.hash(bytes) |> Base.encode16(case: :lower)
+  defp sha256(bytes), do: :sha256 |> :crypto.hash(bytes) |> Base.encode16(case: :lower)
 end

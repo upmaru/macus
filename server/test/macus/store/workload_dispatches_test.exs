@@ -73,7 +73,8 @@ defmodule Macus.Store.WorkloadDispatchesTest do
       nonce: "n",
       operation: "incus_instance_create",
       contract_version: "1",
-      body_sha256: WorkloadDispatches.sha256("body")
+      body_hmac: "digest",
+      secret_id: "secret"
     }
 
   defp run(ctx, fun), do: Store.run(ctx.state, fun)

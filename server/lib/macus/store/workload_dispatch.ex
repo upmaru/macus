@@ -18,7 +18,8 @@ defmodule Macus.Store.WorkloadDispatch do
     field :contract_version, :string
     field :dispatch_id, :string
     field :nonce, :string
-    field :body_sha256, :string
+    field :body_hmac, :string
+    field :secret_id, :string
     timestamps(type: :utc_datetime_usec, updated_at: false)
   end
 
