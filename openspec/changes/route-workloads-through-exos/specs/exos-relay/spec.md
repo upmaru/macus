@@ -144,23 +144,35 @@ Macus SHALL keep no Incus or Docker client trust store. Enrollment tokens and ce
 - **WHEN** exOS revokes a certificate that has an open exec stream
 - **THEN** exOS closes the stream, and Macus propagates the close to the client
 
-### Requirement: Streamed bodies with a digest trailer
+### Requirement: Streamed bodies with a signed end record
 
 Macus MUST NOT buffer a whole request body before forwarding it.
 - A body that fits within the inline bound SHALL have its digest bound in the assertion.
-- A larger or streamed body SHALL be forwarded with chunked framing as it arrives, with a SHA-256 computed in flight. Macus SHALL then send the signed trailers defined by `gateway-assertions`.
-- A client body that ends early, exceeds its declared length or is interrupted SHALL end the upstream stream without valid trailers.
-- exOS and its providers SHALL stage such a body and commit it only when the trailers verify and match. A mismatch SHALL leave no change behind.
+- A larger or streamed body SHALL be forwarded with chunked framing as it arrives, with a SHA-256 computed in flight. Macus SHALL then end the body with the signed end record defined by `gateway-assertions`.
+- A client body that ends early, exceeds its declared length or is interrupted SHALL end the upstream stream without an end record.
+- exOS and its providers SHALL stage such a body and commit it only after the end record verifies and matches. A mismatch SHALL leave no change behind.
+- After sending any part of a body, Macus SHALL report a missing response, a `502` or a `504` as an unknown outcome and SHALL NOT send the upload again.
+- Until signed streamed uploads have been verified through the packaged exOS router and a verifying provider, Macus SHALL refuse a larger or streamed body on an exOS route before sending any of it, and SHALL NOT switch Docker or native Incus to exOS.
 
 #### Scenario: Image import
 
 - **WHEN** a client pushes a 2 GiB image to `/1.0/images` on `incus.macus.internal`
-- **THEN** Macus streams it without holding more than its relay window, sends matching trailers at the end, and the image is committed only after exOS verifies them
+- **THEN** Macus streams it without holding more than its relay window, sends a matching end record, and the image is committed only after exOS verifies them
 
 #### Scenario: Client disconnects mid-upload
 
 - **WHEN** a Docker build context upload stops halfway
-- **THEN** Macus ends the upstream stream without valid trailers, and no build or image results from the partial body
+- **THEN** Macus ends the upstream stream without an end record, and no build or image results from the partial body
+
+#### Scenario: Reply lost after an upload
+
+- **WHEN** a provider commits an uploaded image and its reply is lost, so that the router answers `502`
+- **THEN** Macus reports that the outcome is unknown and does not send the image again
+
+#### Scenario: Large upload before verification
+
+- **WHEN** a request with a 5 MiB body is sent on an exOS route before streamed uploads have been verified
+- **THEN** Macus refuses it, and exOS receives nothing
 
 ### Requirement: Workload operations through exOS
 
