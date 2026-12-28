@@ -425,7 +425,7 @@ def exos_checkpoint_key():
     try:
         status = subprocess.run(
             ['systemctl', 'show', EXOS_KEY_UNIT, '-p', 'ExecMainStatus', '--value'], check=True,
-            timeout=2, **dict(QUIET, stdout=subprocess.PIPE)).stdout.decode().strip()
+            timeout=EXOS_PROBE_TIMEOUT, **dict(QUIET, stdout=subprocess.PIPE)).stdout.decode().strip()
     except (OSError, ValueError, subprocess.SubprocessError):
         status = ''
     return {'state': 'damaged' if status == EXOS_KEY_DAMAGED else 'absent'}
@@ -453,13 +453,23 @@ def restart_exos():
         raise subprocess.SubprocessError('systemctl did not run') from None
 
 
+def restart_with_seed(description):
+    """The restart that EXOS_RESTART_PENDING announces. The mark stays if it fails."""
+    exos_seed_state['value'] = dict(description, state='pending')
+    restart_exos()
+    os.unlink(EXOS_RESTART_PENDING)
+    exos_seed_state['value'] = description
+
+
 def retry_exos_state():
     """Tries once more after a refusal that can pass. exOS does not run then, so this stops
-    nothing."""
+    nothing. If the state is ready now and exOS still does not start, the seed stays `pending`
+    and the Mac sends it again."""
     with exos_seed_lock:
-        if (exos_state().get('reason') in EXOS_RETRIED_REFUSALS and os.path.lexists(EXOS_SEED)
-                and not os.path.lexists(EXOS_RESTART_PENDING)):
-            restart_exos()
+        seed = exos_seed_state['value']
+        if exos_state().get('reason') in EXOS_RETRIED_REFUSALS and seed['state'] == 'installed':
+            os.close(os.open(EXOS_RESTART_PENDING, os.O_CREAT | os.O_WRONLY, 0o600))
+            restart_with_seed(seed)
 
 
 def watch_exos_state(sleep=time.sleep):
@@ -491,10 +501,7 @@ def install_exos_seed(data):
                 if not pending:
                     os.unlink(EXOS_RESTART_PENDING)
                 raise
-        exos_seed_state['value'] = dict(description, state='pending')
-        restart_exos()
-        os.unlink(EXOS_RESTART_PENDING)
-        exos_seed_state['value'] = description
+        restart_with_seed(description)
         return description
 
 

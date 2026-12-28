@@ -866,6 +866,8 @@ class ExosStateTests(ExosSeedTests):
         elif command[1] == 'is-active':
             code = 0 if self.active else 3
         elif command[1] == 'show':
+            # Health waits for this, and the Mac gives all of health two seconds.
+            self.assertLessEqual(timeout, 0.5)
             output = self.key_status.encode() + b'\n'
         elif command[1] == 'reset-failed':
             code = 1
@@ -1107,6 +1109,7 @@ class ExosStateTests(ExosSeedTests):
         self.assertEqual(self.calls, [])
         self.deliver(self.seed())
         self.pending.touch()
+        self.assertEqual(self.reload()['state'], 'pending')
         self.calls.clear()
         self.watch(2)
         self.assertEqual(self.calls, [])
@@ -1115,9 +1118,24 @@ class ExosStateTests(ExosSeedTests):
         self.refuse('no_space')
         self.deliver(self.seed())
         self.calls.clear()
-        self.restart = lambda: 1
-        self.assertEqual(self.watch(3), 'TAMA_EXOS_RETRY_FAILED: CalledProcessError\n' * 3)
-        self.assertEqual(self.restarts, 3)
+        with mock.patch.object(bridge, 'exos_state', side_effect=ValueError):
+            self.assertEqual(self.watch(3), 'TAMA_EXOS_RETRY_FAILED: ValueError\n' * 3)
+
+    def test_exos_that_does_not_start_after_a_retry_is_left_to_the_mac(self):
+        self.refuse('no_space')
+        seed = self.seed()
+        self.deliver(seed)
+        # Now there is room, and exOS does not start for another reason.
+        self.step, self.active = self.ready, False
+        self.calls.clear()
+        self.assertEqual(self.watch(3), 'TAMA_EXOS_RETRY_FAILED: CalledProcessError\n')
+        self.assertEqual((self.restarts, self.health()['state']), (1, 'ready'))
+        # The Mac sends it again for this state, also after the helper has restarted.
+        self.assertEqual(self.reported()['state'], 'pending')
+        self.assertEqual(self.reload()['state'], 'pending')
+        self.active = True
+        self.assertEqual(self.deliver(seed)[1]['state'], 'installed')
+        self.assertEqual(self.restarts, 2)
 
     def test_only_such_an_image_gets_the_thread(self):
         for present in (True, False):
