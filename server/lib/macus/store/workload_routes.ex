@@ -154,6 +154,30 @@ defmodule Macus.Store.WorkloadRoutes do
     access
   end
 
+  @doc """
+  What the owner is told about `token` of an agent client: the path it can
+  reach instances on, whether it can make or ask for changes there, and
+  whether changes that the token was issued for need the owner's agreement
+  again. The path is that of `path/1`.
+  """
+  @spec shown(BearerToken.t()) :: %{
+          route: String.t(),
+          changes: boolean(),
+          agreement_needed: boolean()
+        }
+  def shown(token) do
+    write? = "incus.write" in token.scopes
+
+    case path(token) do
+      "exos" ->
+        changes? = changes?(token)
+        %{route: "exos", changes: changes?, agreement_needed: write? and not changes?}
+
+      route ->
+        %{route: route, changes: write? and route == "direct", agreement_needed: false}
+    end
+  end
+
   defp changes?(token) do
     "incus.write" in token.scopes and token.route_count == count() and
       Repo.exists?(

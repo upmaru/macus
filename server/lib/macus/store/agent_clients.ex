@@ -28,7 +28,16 @@ defmodule Macus.Store.AgentClients do
   import Ecto.Query
 
   alias Macus.Repo
-  alias Macus.Store.{Actor, AgentClient, AgentGrants, BearerTokens, Governed, WorkloadRoutes}
+
+  alias Macus.Store.{
+    Actor,
+    AgentClient,
+    AgentGrants,
+    AgentProjects,
+    BearerTokens,
+    Governed,
+    WorkloadRoutes
+  }
 
   @look_only ~w(runtime.read incus.read)
   @changes @look_only ++ ~w(incus.write incus.exec)
@@ -217,6 +226,39 @@ defmodule Macus.Store.AgentClients do
       "expires_at" => token["expires_at"],
       "last_used_at" => token["last_used_at"]
     }
+  end
+
+  @doc """
+  `to_map/1` with the access that the client has on the current route, for
+  `macus mcp client add` and `list`. `allow_changes` is then whether changes
+  are possible now. While agents use exOS it also says in which projects,
+  whether exOS still has to confirm the end of an earlier access, and whether
+  exOS answers, which `exos_answers?` finds out only then.
+  """
+  @spec shown([AgentClient.t()], (-> boolean())) :: [map()]
+  def shown(clients, exos_answers?) do
+    exos =
+      if clients != [] and WorkloadRoutes.current() == "exos",
+        do: %{"projects" => AgentProjects.list(), "exos_answers" => exos_answers?.()}
+
+    for %{bearer_token: token} = client <- clients do
+      access = WorkloadRoutes.shown(token)
+
+      shown =
+        Map.merge(to_map(client), %{
+          "allow_changes" => access.changes,
+          "workload_route" => access.route,
+          "agreement_needed" => access.agreement_needed
+        })
+
+      if exos && access.route == "exos" do
+        shown
+        |> Map.merge(exos)
+        |> Map.put("withdrawal_outstanding", AgentGrants.outstanding?(token.principal))
+      else
+        shown
+      end
+    end
   end
 
   @doc "Whether `name` can name a client."

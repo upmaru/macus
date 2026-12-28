@@ -522,6 +522,8 @@ The deployment policy that Macus provides SHALL name `macus:owner` as approver f
 - After the switch it SHALL say which projects the agent can see, which changes it can ask for, that the owner approves each one and for how long, and which of today's operations are unavailable. It SHALL NOT say that Macus does not ask, or that the agent can look at everything.
 - It SHALL say when changes need the owner's agreement again, when a withdrawal is outstanding, when exOS does not answer, and when a rollback ended the access. For the first and the last it SHALL give the command to run.
 - In the JSON output, `allow_changes` SHALL be `true` only when changes are possible on the current route. `client` SHALL also have `workload_route` (`direct`, `exos` or `none`) and `agreement_needed` (a boolean).
+- While agents use exOS, `client` SHALL also have `projects`, `withdrawal_outstanding` and `exos_answers`. To learn whether exOS answers, Macus SHALL read the policy for the owner who asks, and SHALL send nothing on the direct route.
+- `macus mcp client projects` SHALL show the agent projects, and name them when names are given.
 - The switch SHALL be refused while `macus` or the pinned app would still show the earlier texts.
 
 #### Scenario: Before the switch

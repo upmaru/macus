@@ -20,6 +20,10 @@ final class ControlServerFixture: @unchecked Sendable {
   private var clients: [[String: Any]] = []
   private var engine: [String: Any]?
   private var socket: ScriptedSocket!
+  /// The path agents use, as the server would report it.
+  private var route = "direct"
+  private var projects: [String] = []
+  private var access: [String: [String: Any]] = [:]
   /// Runs once a trust token is recorded, before the response carries it to the client.
   var trustTokenIssued: (@Sendable () -> Void)?
   /// Answers a request instead of the store when it returns a response. Empty data closes the
@@ -58,6 +62,14 @@ final class ControlServerFixture: @unchecked Sendable {
     lock.lock()
     defer { lock.unlock() }
     return clients
+  }
+
+  /// Reports `route` for every client, with other fields for single ones.
+  func setRoute(_ route: String, _ access: [String: [String: Any]] = [:]) {
+    lock.lock()
+    self.route = route
+    self.access = access
+    lock.unlock()
   }
 
   /// Sets the Docker engine record `GET /control/docker` returns.
@@ -226,6 +238,11 @@ final class ControlServerFixture: @unchecked Sendable {
         return mustJSON(404, errorObject(code: "not_found", message: "No such record"))
       }
       return mustJSON(200, ["removed": ended])
+    case ("GET", ["control", "agent-projects"]):
+      return mustJSON(200, ["projects": projects])
+    case ("POST", ["control", "agent-projects"]):
+      projects = (request["projects"] as? [String] ?? []).sorted()
+      return mustJSON(200, ["projects": projects])
     case ("GET", ["control", "docker"]):
       return mustJSON(200, ["engine": engine.map { $0 as Any } ?? NSNull()])
     default:
@@ -239,6 +256,14 @@ final class ControlServerFixture: @unchecked Sendable {
     var client = record
     for key in ["scopes", "created_at", "expires_at", "last_used_at"] { client[key] = token[key] }
     client["token_state"] = token["state"]
+    client["workload_route"] = route
+    client["agreement_needed"] = false
+    if route == "exos" {
+      client["projects"] = ["agents", "builds"]
+      client["withdrawal_outstanding"] = false
+      client["exos_answers"] = true
+    }
+    client.merge(access[record["name"] as? String ?? ""] ?? [:]) { $1 }
     return client
   }
 

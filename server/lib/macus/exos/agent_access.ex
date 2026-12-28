@@ -59,6 +59,7 @@ defmodule Macus.ExOS.AgentAccess do
   @agreement_ms 20_000
   @request_ms 5_000
   @verify_ms 300_000
+  @shown_ms 2_000
 
   @typedoc """
   Why exOS does not have the grants: nothing left this Mac, exOS refused with
@@ -117,6 +118,25 @@ defmodule Macus.ExOS.AgentAccess do
   @doc "Compares with exOS soon, after something changed. Does nothing without the process."
   @spec kick(Configuration.t()) :: :ok
   def kick(state), do: GenServer.cast(name(state), :check)
+
+  @doc """
+  Whether exOS answers now, for the owner who asks what agents can do. It
+  reads the policy, and a refusal is an answer too.
+  """
+  @spec exos_answers?({module(), atom(), list()} | nil) :: boolean()
+  def exos_answers?(client \\ Application.get_env(:macus, Macus.MCP.ExOS, [])[:client]) do
+    with {module, function, args} <- client,
+         {:ok, %Client{} = client} <- apply(module, function, args) do
+      case Policy.read(client, @shown_ms) do
+        {:ok, _policy} -> true
+        {:error, {outcome, _code}} -> outcome == :refused
+      end
+    else
+      _ -> false
+    end
+  catch
+    _, _ -> false
+  end
 
   @impl true
   def init(opts) do

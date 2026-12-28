@@ -52,6 +52,14 @@ private struct ClientFixture {
     return try #require(object["client"] as? [String: Any])
   }
 
+  /// Every client as `list --json` reports it, by name.
+  func listed() async throws -> [String: [String: Any]] {
+    let output = await cli("list", "--json").output
+    let clients = try #require(
+      try jsonObject(Data(output.utf8))["clients"] as? [[String: Any]])
+    return Dictionary(uniqueKeysWithValues: clients.map { ($0["name"] as? String ?? "", $0) })
+  }
+
   /// The IDs of the client's tokens that still work.
   func valid(_ name: String) -> [String] {
     server.bearerTokens.filter {
@@ -412,4 +420,178 @@ private func id(_ token: String) -> String { String(token.split(separator: ".")[
     state.path + "/claude.token", clients.path + "/claude.txt", clients.path + "/Claude.token",
     clients.path + "/a/claude.token", "/private/tmp/clients/claude.token",
   ] { #expect(name(other) == nil, "\(other)") }
+}
+
+// Task 2.12 of route-workloads-through-exos: the access an agent has on the current route.
+
+private func withoutTimes(_ text: String) -> String {
+  text.replacing(/[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:.]+Z/, with: "TIME")
+}
+
+@Test func beforeASwitchTheTextIsTodaysAndTheJSONHasTwoMoreFields() async throws {
+  let fixture = try ClientFixture()
+  defer { fixture.remove() }
+  let state = fixture.state.path
+  func setup(_ name: String) -> String {
+    "\(name) mcp add \(name == "claude" ? "--scope user " : "")macus -- macus mcp --state-dir \(state) --token-file \(state)/clients/\(name).token"
+  }
+
+  // Recorded from the command as it was before this change.
+  #expect(
+    withoutTimes(await fixture.cli("add", "claude", "--allow-changes").output) == """
+      Agent client added
+        Name: claude
+        Access: Changes allowed
+        Expires: TIME
+        Token file: \(state)/clients/claude.token
+
+        This agent can create, change and stop your containers and virtual machines and run
+        commands in them. Macus does not ask you before each step.
+
+      Next steps
+        \(setup("claude"))
+
+      """)
+  _ = await fixture.cli("add", "codex")
+  #expect(
+    withoutTimes(await fixture.cli("add", "codex").output) == """
+      Agent client has a new token
+        Name: codex
+        Access: Look only
+        Expires: TIME
+        Token file: \(state)/clients/codex.token
+
+        The earlier token is revoked. An agent that is already set up uses the new one.
+
+      Next steps
+        \(setup("codex"))
+
+      """)
+  #expect(
+    withoutTimes(await fixture.cli("list").output) == """
+      Agent clients
+
+      claude
+        Access: Changes allowed
+        Scopes: runtime.read incus.read incus.write incus.exec
+        Token: Active
+        Expires: TIME
+        Last used: Never
+
+      codex
+        Access: Look only
+        Scopes: runtime.read incus.read
+        Token: Active
+        Expires: TIME
+        Last used: Never
+
+      """)
+
+  let today: Set = [
+    "name", "allow_changes", "scopes", "token_id", "token_state", "created_at", "expires_at",
+    "last_used_at", "token_file",
+  ]
+  let added = try await fixture.add("claude")
+  #expect(
+    Set(added.keys)
+      == today.union(["command", "bridge", "workload_route", "agreement_needed"]))
+  for client in try await fixture.listed().values {
+    #expect(
+      Set(client.keys) == today.union(["in_token_file", "workload_route", "agreement_needed"]))
+    #expect(client["workload_route"] as? String == "direct")
+    #expect(client["agreement_needed"] as? Bool == false)
+  }
+  #expect(!(await fixture.cli("--help").output.contains("projects")))
+}
+
+@Test func afterASwitchTheAccessThroughExOSIsShown() async throws {
+  let fixture = try ClientFixture()
+  defer { fixture.remove() }
+  let look = """
+      This agent can look at the instances in these projects: agents, builds.
+      It can change nothing. It can see the names of their settings, but not a password stored
+      there.
+
+    """
+  let ask = """
+      This agent can ask to create instances in these projects: agents, builds.
+      You approve each one, within 5 minutes. It cannot change, stop or delete instances or run
+      commands in them.
+
+    """
+  fixture.server.setRoute("exos")
+  let added = await fixture.cli("add", "claude", "--allow-changes").output
+  #expect(added.contains("  Access: Changes with approval\n"))
+  #expect(added.contains("\n\n" + ask + "\nNext steps\n"))
+  #expect(!added.contains("does not ask you"))
+  let codex = await fixture.cli("add", "codex").output
+  #expect(codex.contains("  Access: Look only\n") && codex.contains("\n\n" + look))
+  let list = await fixture.cli("list").output
+  #expect(list.contains(look) && list.contains(ask))
+  #expect(!list.contains("again") && !list.contains("does not answer"))
+
+  let client = try #require(try await fixture.listed()["claude"])
+  #expect(client["workload_route"] as? String == "exos")
+  #expect(client["allow_changes"] as? Bool == true)
+  #expect(client["projects"] as? [String] == ["agents", "builds"])
+  #expect(client["withdrawal_outstanding"] as? Bool == false)
+  #expect(client["exos_answers"] as? Bool == true)
+}
+
+@Test func whatTheOwnerHasToKnowAfterARouteChangeIsShown() async throws {
+  let fixture = try ClientFixture()
+  defer { fixture.remove() }
+  for name in ["claude", "codex", "old"] { _ = try await fixture.add(name, "--allow-changes") }
+  let again = "  macus --state-dir \(fixture.state.path) mcp client add"
+
+  let silent: [String: Any] = ["exos_answers": false]
+  fixture.server.setRoute(
+    "exos",
+    [
+      "claude": silent.merging(["allow_changes": false, "agreement_needed": true]) { $1 },
+      "codex": silent.merging(["allow_changes": false, "withdrawal_outstanding": true]) { $1 },
+      "old": silent.merging(["allow_changes": false, "token_state": "expired"]) { $1 },
+    ])
+  let list = await fixture.cli("list").output
+  let entries = list.components(separatedBy: "\n\n")
+  let claude = try #require(entries.first { $0.hasPrefix("claude\n") })
+  #expect(claude.contains("Access: Look only") && claude.contains("can look at the instances"))
+  #expect(
+    claude.hasSuffix("  Changes need your agreement again:\n\(again) claude --allow-changes"))
+  let codex = try #require(entries.first { $0.hasPrefix("codex\n") })
+  #expect(codex.contains("exOS has not confirmed yet that this agent's earlier access ended."))
+  #expect(!codex.contains("can look at the instances"))
+  let old = try #require(entries.first { $0.hasPrefix("old\n") })
+  #expect(old.contains("Token: Expired") && !old.contains("This agent can"))
+  // Said once for all agents.
+  #expect(list.components(separatedBy: "exOS does not answer.").count == 2)
+  #expect(list.hasSuffix("Agents cannot use instances until it does.\n"))
+  #expect(try await fixture.listed()["claude"]?["agreement_needed"] as? Bool == true)
+
+  fixture.server.setRoute("none", ["claude": ["allow_changes": false]])
+  let ended = await fixture.cli("list").output
+  #expect(
+    ended.contains(
+      "  Connect this agent again to give it access:\n\(again) claude\n"))
+  #expect(ended.contains("Access: No access to instances") && !ended.contains("Look only"))
+  #expect(try await fixture.listed()["claude"]?["workload_route"] as? String == "none")
+
+  // An answer that this version does not know is not shown as something else.
+  fixture.server.setRoute("elsewhere")
+  let unknown = await fixture.cli("list")
+  #expect(unknown.status == 1 && unknown.output.isEmpty)
+}
+
+@Test func theOwnerNamesTheProjectsOfAgents() async throws {
+  let fixture = try ClientFixture()
+  defer { fixture.remove() }
+  #expect(
+    await fixture.cli("projects").output == "Projects for agents\n  None are named.\n")
+  #expect(
+    await fixture.cli("projects", "builds", "agents").output
+      == "Projects for agents\n  agents\n  builds\n")
+  let shown = await fixture.cli("projects", "--json")
+  #expect(try jsonObject(Data(shown.output.utf8))["projects"] as? [String] == ["agents", "builds"])
+  #expect(fixture.server.requests().map(\.method) == ["GET", "POST", "GET"])
+  #expect(await fixture.cli("projects", "agents", "--allow-changes").status == 2)
 }
