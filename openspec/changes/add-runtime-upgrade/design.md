@@ -91,6 +91,8 @@ Any failed check in steps 1 to 3 exports the pool and refuses with `stage=failed
 
 Both sides use full package versions from the catalog's `qualifiedPackages["incus"]` and the recorded `incusPackage`. Compare the dotted upstream version numerically for Alpine APK versions (`7.0.1-r2`) and exOS Nix packages (`7.7.0` or `7.0.2-unstable-2026-11-27`). With the same upstream version, compare the numeric release suffixes of two APK packages. For other differing package identifiers at the same upstream version, refuse the upgrade because their database order is unknown. Reversibility requires exact package string equality. Kernel and ZFS changes alone are reversible because the pool's feature flags are never upgraded.
 
+**Exception: the state of exOS.** With the same Incus package, an upgrade is also migrating if the new image raises a state version of exOS, and refused if it lowers one. A rollback without a data copy then needs the same state versions too. [`keep-exos-state-on-data-disk`](../keep-exos-state-on-data-disk/design.md#8-the-version-of-the-state) decides this. It is not built yet, and no image has state versions today.
+
 **Nothing to upgrade.** A state is current only when its catalog ID equals the installed entry's and its recorded payload revision equals `EmbeddedGuestPayload.revision`. A matching catalog ID with an older or unknown payload revision is still upgraded, because the guest scripts come from the seed.
 
 The command prints the class and what will be copied before it stops the runtime. `--dry-run` prints the same and changes nothing.

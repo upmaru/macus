@@ -13,7 +13,7 @@ No agent uses exOS yet, so nothing has been lost. This has to work before the fi
 - **One place on the data disk for everything that exOS must keep.** The journal, the state of each provider and the signing key get their own ZFS datasets in the pool `tama-data`, beside the Incus database and the workloads. They have reserved room and a limit.
 - **exOS never runs on the root disk.** If its datasets are not mounted, exOS does not start and Macus says why. Incus and the workloads keep running.
 - **The appliance makes the signing key** before exOS starts, if there is none, and never replaces one. The guest helper reports the public half in its health.
-- **An upgrade also looks at the version of the exOS state.** If the new image would convert that state, Macus copies the data disk first, as it does for a new Incus. An older exOS never gets the converted state.
+- **An upgrade also looks at the version of the exOS state.** If the new image would convert that state, Macus copies the data disk first, as it does for a new Incus. The new versions are recorded before the new exOS can start, so an older exOS never gets the converted state.
 - **Fixed user IDs** for exOS and its providers, so that a new root cannot give the files of one to another.
 
 The work is split over three repositories. This change holds the plan and the tasks for Macus. The [design](design.md#9-which-repository-does-what) names the tasks that upmaru/exos and upmaru/macus-appliance would get.
@@ -30,7 +30,7 @@ The work is split over three repositories. This change holds the plan and the ta
 ### Modified Capabilities
 
 - `linux-appliance`: where the exOS state is, who can read it, the signing key, and what health reports.
-- `runtime-lifecycle`: the version of the exOS state in upgrade and rollback.
+- `runtime-lifecycle`: the version of the exOS state in upgrade and rollback. Two requirements of the active change `add-runtime-upgrade` get this exception in their own text.
 
 ## Impact
 

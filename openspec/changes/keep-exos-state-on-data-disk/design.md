@@ -40,9 +40,17 @@ The paths stay as exOS and its providers know them, so their services need no ne
 
 The layout stays `zfs-v1`. An older root imports the pool, mounts `metadata` and leaves the rest alone. With a new layout name it would refuse the disk, and a rollback would be impossible.
 
-**The image says which directories there are**, in `/etc/macus-exos-state`: one line for each with its name, numeric user ID and state version. The image build writes it from the enabled providers, so a new one cannot be forgotten. `storage.sh` accepts only `exos` and names that exOS allows for a provider, and builds the paths itself.
+**The image says which directories there are**, in `/etc/macus-exos-state`: one line for each with its name, numeric user ID and state version. The image build writes it from the enabled providers, so a new one cannot be forgotten. `storage.sh` accepts three kinds of names and builds the paths itself:
 
-When a later image has no longer some provider, its dataset stays and is not mounted. Macus never destroys one of these datasets. Only a confirmed runtime reset does, together with the whole disk.
+| Name | How often | Mounted at | Number |
+| --- | --- | --- | --- |
+| `exos` | Exactly once | `/var/lib/exos` | That of `exos` |
+| `keys` | Exactly once | `/var/lib/tama-exos` | 0, for root |
+| `exos-` and the ID of a provider | Once for each enabled provider | `/var/lib/` and the name | That of the provider |
+
+It refuses the whole file, before it changes anything, if `exos` or `keys` is missing, a name appears twice, or a line has any other name or number.
+
+When a later image has no longer some provider, its dataset stays and is not mounted, and its name and version stay on record (decisions 3 and 8). Macus never destroys one of these datasets. Only a confirmed runtime reset does, together with the whole disk.
 
 **Alternatives considered:**
 - *Directories in `metadata`.* Rejected: they would lie inside the directory of Incus, share its reserved 1 GiB, and a full journal could stop Incus.
@@ -65,17 +73,23 @@ The cost: the upgrade does not test exOS before it commits. It never made exOS a
 
 ### 3. Lost state is not made new
 
-The pool remembers which datasets were created, in a ZFS property of `tama-data/exos`.
+The pool remembers which datasets were created and which state version each of them has. This **record of the pool** is a ZFS property of `tama-data` itself, outside `tama-data/exos`. So it is still there when the exOS datasets are gone. A name is never removed from it.
 
 | The step finds | What it does |
 | --- | --- |
-| No `tama-data/exos`, on a new or on an existing pool | Creates it. This is the first start with such an image |
-| A provider that the property does not name | Creates its dataset, then adds the name |
-| A dataset that the property does not name yet | Continues an interrupted creation |
-| A name in the property without its dataset | Refuses with `state_missing` and creates nothing |
+| No record and no `tama-data/exos`, on a new or on an existing pool | Creates the datasets. This is the first start with such an image |
+| A provider that the record does not name | Creates its dataset, then adds the name |
+| An empty dataset that the record does not name yet | Continues an interrupted creation |
+| A dataset with files that the record does not name | Refuses with `state_unsafe` |
+| A name in the record without its dataset, or a record without `tama-data/exos` | Refuses with `state_missing` and creates nothing |
+| A record that it cannot read | Refuses with `state_unsafe` |
+| A higher version in the record than in the image | Refuses with `state_newer` |
+| A lower version in the record than in the image | Raises the version in the record, then goes on |
 | A dataset with another mount point or owner than expected | Refuses with `state_unsafe` |
 
-A problem with one provider stops only that provider. A problem with `exos` or `keys` stops all of exOS.
+The record is written before a dataset is mounted for use, and so before exOS or a provider can change anything in it.
+
+A problem with one provider stops only that provider. A problem with `exos`, `keys` or the record as a whole stops all of exOS.
 
 ### 4. Who may read what
 
@@ -112,8 +126,9 @@ As decision 18 says, a missing key is made also when the journal has entries. Th
 
 The helper adds to the `exos` part of its health:
 
-- `state`: `ready`, `absent` (this image has no such step, or no seed has arrived) or `refused` with a reason: `unsupported_storage`, `no_space`, `state_missing`, `state_unsafe`, `root_state_present`, `mount_failed`;
-- `state_versions`: the names and versions from `/etc/macus-exos-state`, once the datasets are mounted;
+- `state`: `ready`, `absent` (this image has no such step, or no seed has arrived) or `refused` with a reason: `unsupported_storage`, `no_space`, `state_missing`, `state_unsafe`, `state_newer`, `root_state_present`, `mount_failed`;
+- `image_versions`: the names and versions from `/etc/macus-exos-state`, from the start and also without a seed;
+- `state_versions`: the names and versions in the record of the pool, once the step has read it. Providers that the image no longer has are in it too;
 - `checkpoint_key`: `present` with the raw public key in base64url, `absent` or `damaged`.
 
 The key appears only while `state` is `ready`. The helper never opens the private file. None of this decides whether the guest is healthy.
@@ -124,13 +139,15 @@ Macus turns each reason into a sentence in the exOS part of `macus runtime statu
 
 | Case | What happens |
 | --- | --- |
-| **First start** | Storage and Incus start as today. The Mac sends the seed. The datasets and the key are made, then exOS starts with an empty journal. The server pins the key and saves its first checkpoint (task 2.22) |
+| **First start** | Storage and Incus start as today. The Mac records the versions and sends the seed. The datasets and the key are made, then exOS starts with an empty journal. The server pins the key and saves its first checkpoint (task 2.22) |
 | **First upgrade to such an image** | The same, on the existing pool. What exOS wrote on the old root stays in the backup of that root. It is not moved |
 | **Later upgrade** | The new root finds the datasets, the same key and the same numbers. The journal goes on, and the next check is `verified` |
 | **Upgrade that fails before its commit** | exOS never started on the new root. The old root continues with the same state |
 | **Rollback without a data copy** | Only the root goes back. Journal, key and provider state stay as they are, and the check is `verified` |
 | **Rollback with the data copy** | The whole disk goes back to one moment, so exOS, the providers, Incus and the workloads fit together. The journal is older than the saved checkpoint: `rolled_back`, until the owner accepts it. The key is the same. If the copy is from before the first key, another one is made and the result is `wrong_key` |
 | **Rollback to an image from before this change** | That root ignores the datasets. They are there again after the next upgrade. That image does not run the router, so Macus reports exOS as unavailable |
+| **The Mac stops between the record and the seed, or before exOS has converted its state** | The record already has the new versions. A rollback uses the data copy, although the old state may still be there. That is the safe side |
+| **The exOS datasets are gone, the pool is not** | `state_missing`. The record of the pool still names them, so there is no empty journal and no new key |
 | **Workloads fill the pool** | exOS and the providers still have their reserved room |
 | **exOS reaches its limit** | exOS removes old sealed content and then refuses new work with `storage_low`. Reads still work. Incus is not affected |
 | **A provider cannot write an outcome** | It counts the loss and reports a gap when it can write again. Routed changes are refused with `storage_low` once exOS task 2.8 is built |
@@ -150,7 +167,21 @@ Macus turns each reason into a sentence in the exOS part of `macus runtime statu
 
 An image can bring a newer exOS that converts its database at the first start. Today Macus would call that upgrade reversible if Incus is the same, and would make no copy. After a rollback the older exOS would open the converted database. exOS [allows that on purpose today](https://github.com/upmaru/exos/blob/cc6299f7d6a942cc35093171534ee4e95de10c69/lib/exos/repo.ex). A provider refuses its files instead, and [cannot convert older ones either](https://github.com/upmaru/exos/blob/cc6299f7d6a942cc35093171534ee4e95de10c69/providers/sdk/lib/exos/provider/database.ex).
 
-So exOS and each provider get a state version: a whole number that rises whenever a database changes. The catalog names the versions of an image. The daemon records the versions of the state **with the data disk**, beside the ID of the pool, and not with the root. The root can go back while the data stay. The helper reports versions only after the datasets are mounted, so an upgraded appliance keeps the old record until exOS is about to start.
+So exOS, the key file and each provider get a state version: a whole number that rises whenever a database changes. The catalog names the versions of an image. The daemon keeps a **record of the Mac** with the versions of the state. It belongs to the data disk, is in the record that has the ID of the pool, and does not go back with the root.
+
+**The record is written before exOS may touch the state, never after.** A version that the guest reports later would be too late: exOS may have converted its database, and the Mac stops before it hears of it. A rollback would then put an older exOS on newer data. So the order is fixed:
+
+1. On a new root nothing of exOS starts without the seed (decision 2).
+2. Before the daemon sends a seed, it compares the versions that the image reports with those in the catalog. If they differ, it sends no seed.
+3. It then raises the record of the Mac to the versions of the image, and syncs it to disk. If that fails, it sends no seed.
+4. Only then does it send the seed.
+5. In the guest, the storage step raises the record of the pool before it mounts anything for use (decision 3).
+
+So each record says "this version *may* have changed the data". It can be too high, and then a rollback uses a data copy that it did not need. It cannot be too low. If the two differ, the daemon takes the higher version for each name.
+
+The record of the pool is the second guard, and it goes wherever the data goes. If a root with older versions ever meets newer data, its storage step refuses with `state_newer` and nothing of exOS starts.
+
+**A version only rises, and a name stays.** When an upgrade drops a provider, its dataset stays, and so do its name and version in both records. A later rollback finds them there. Only a restored data copy brings back earlier records: a backup keeps the record of the Mac that belongs to its copy, and both return in one step of the rollback journal.
 
 For each name that both the data disk and the new image have:
 
@@ -160,13 +191,21 @@ For each name that both the data disk and the new image have:
 | A higher version | Migrating: the data disk is copied before the new root starts |
 | A lower version | Refused, before anything stops |
 
-A name that only one of them has changes nothing. A recorded version that cannot be read counts as unknown, and the upgrade as migrating.
+A name that only one of them has changes nothing. This is the only exception to the rule of `add-runtime-upgrade` that an unchanged Incus package means no copy, and this change corrects that requirement too.
 
-A rollback restores only the root if the versions are the same as well as the Incus package. Otherwise it needs a data copy with these versions, by the rules that exist. An image from before this change has no versions and does not touch the datasets, so it can always get its root back alone, if the Incus package allows it.
+A record of the Mac that cannot be read counts as unknown, and the upgrade as migrating. The same holds for one that was lost and is written again for a data disk that is not new: it must not look like "no exOS state yet". The daemon marks it as unknown on disk before it sends a seed. It is known again when the guest has reported the record of the pool. A record that an earlier Macus wrote has no versions, and that is right, because that Macus never sent a seed to such an image.
+
+A rollback restores only the root if the Incus package is the same and, for each name in the image of that root, the record of the Mac has the same version. Otherwise it needs a data copy that matches, by the rules that exist, or it is refused.
+
+- A name that the record does not have is no obstacle: the record is written first, so there is no such state yet.
+- A name that only the record has is no obstacle either: the old root leaves that dataset alone.
+- An unknown record never allows the root alone.
+- A backup's own copy always matches its root, also with an unknown record, because it was made after that root stopped. The copy of a later backup needs a known record.
+- An image from before this change has no versions and does not touch the datasets. It can get its root back alone, if the Incus package allows it.
 
 *Owner choice:* **the copy covers the whole data disk.** On APFS it takes almost no time and at first no space. The cost comes with a rollback after a change of exOS alone: it also takes back what workloads wrote since the upgrade, and it asks for `--discard-data-since-upgrade` as today. The alternative is to put back only the exOS part. Workloads would keep their data, but the journal would then miss the requests that made instances which still exist, and Macus would have a second kind of rollback to test. A third way is no copy at all. After a rollback exOS would then stay off until the owner upgrades again.
 
-**A second guard in exOS.** exOS itself should refuse a database that a later version has converted. That covers disks that were exchanged by hand. It changes a [decision that exOS has made and tested](https://github.com/upmaru/exos/blob/cc6299f7d6a942cc35093171534ee4e95de10c69/openspec/changes/adopt-eventful-state-machines/design.md), so it has to be decided there.
+**A guard in exOS itself.** It should refuse a database that a later version has converted. The record of the pool already stops most of these cases. This guard also works when somebody forgot to raise a state version. It changes a [decision that exOS has made and tested](https://github.com/upmaru/exos/blob/cc6299f7d6a942cc35093171534ee4e95de10c69/openspec/changes/adopt-eventful-state-machines/design.md), so it has to be decided there.
 
 ### 9. Which repository does what
 
@@ -181,7 +220,7 @@ A rollback restores only the root if the versions are the same as well as the In
 | ID | Task | Verification |
 | --- | --- | --- |
 | X1 | Add the key step to `nix/modules/exos.nix`, as an option, with the program that makes, checks and publishes the key (decision 5) | Tests for each row of the table, a stop after each step, two starts at once, and a search of output and logs for the key. The NixOS service test restarts exOS and gets a checkpoint with the same key |
-| X2 | Give exOS and each provider package a state version that the Nix build can read | A test that fails if a migration or a schema changes and the version does not |
+| X2 | Give exOS, the key file and each provider package a state version that the Nix build can read | A test that fails if a migration or a schema changes and the version does not |
 | X3 | Convert the files of the provider SDK from each released version to the next, in one transaction. Today another version stops the provider | A test with files of the earlier version: receipts, outcomes and their numbering are kept. A stop in the middle leaves the earlier version |
 | X4 | Refuse a database that a later exOS has converted, before any change. This reverses part of task 1.3 of `adopt-eventful-state-machines` | The present test "is not refused" becomes a refusal, with an unchanged file |
 | X5 | Add a user ID option to `services.exos.providers.<id>`. The module refuses a second definition of the user, so the image cannot set the number from outside | The provider test in CI checks the numbers and that two providers cannot have the same one |
@@ -194,8 +233,8 @@ X1, X2 and X5 are needed for the image. X3 and X4 are needed before the first re
 | ID | Task | Verification |
 | --- | --- | --- |
 | A1 | Add `tama-exos-state.service`, the conditions, the order, the mount assertions and one target for all of exOS. Turn on the seed file, the key and the router, which the image does not have today. Document them in the image contract | A2 and A3 |
-| A2 | Check the image in CI without starting it: every unit with a state directory named `exos` or `exos-*` is in `/etc/macus-exos-state` with a fixed number, requires the state step, and has the assertion for its directory. Incus and the bridge do not require it. The build report has the versions. No key is in the image | The CI job fails for a fixture with one of these missing |
-| A3 | Start the units in a NixOS test in CI (on x86-64, as exOS does for its own), with a second disk, real ZFS and the guest scripts of a pinned Macus commit: first start, restart, a second root with other users on the same disk, a full pool, a missing dataset and a stop with export | The test itself. It covers what the shell fixtures of Macus only imitate |
+| A2 | Check the image in CI without starting it: `/etc/macus-exos-state` has `exos`, `keys` with the number 0, and one line for every unit with a state directory named `exos-*`, each with a fixed number and the version of its package. Each of these units, and the key step for `/var/lib/tama-exos`, requires the state step, and has the assertion for its directory. Incus and the bridge do not require it. The build report has the versions. No key is in the image | The CI job fails for a fixture with one of these missing |
+| A3 | Start the units in a NixOS test in CI (on x86-64, as exOS does for its own), with a second disk, real ZFS and the guest scripts of a pinned Macus commit: first start, restart, a second root with other users on the same disk, a full pool, a missing dataset, a missing `tama-data/exos`, a root with lower versions and a stop with export | The test itself. It covers what the shell fixtures of Macus only imitate |
 
 Order: Macus 1.x and 2.x can come first, because no image calls them yet. Then X1, X2 and X5, then A1 to A3, then a new image, its entry in the catalog and the hardware test.
 

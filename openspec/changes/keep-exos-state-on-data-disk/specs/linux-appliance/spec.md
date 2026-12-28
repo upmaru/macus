@@ -48,12 +48,22 @@ The appliance SHALL keep the state of exOS, the state of each enabled provider a
 
 ### Requirement: Lost exOS state is reported
 
-The appliance SHALL record in the pool which of these datasets it has created. It SHALL create a dataset only if that record does not name it. If a recorded dataset is missing, or a dataset has an unexpected mount point or owner, it SHALL refuse and change nothing. A missing, foreign or empty data disk SHALL NOT lead to new exOS state for an existing root.
+The appliance SHALL record in the pool which of these datasets it has created and the state version of each. The record SHALL be kept outside the exOS datasets, so that it remains when all of them are lost. A name SHALL NOT be removed from it. The appliance SHALL create a dataset only if the record does not name it. If a recorded dataset is missing, the record cannot be read, or a dataset has an unexpected mount point or owner, it SHALL refuse and change nothing. It SHALL raise a recorded version before exOS or a provider can use the dataset, and SHALL refuse if a recorded version is higher than the one of the image. A missing, foreign or empty data disk SHALL NOT lead to new exOS state for an existing root.
 
 #### Scenario: Dataset is gone
 
 - **WHEN** the record names the dataset of exOS and the pool does not have it
 - **THEN** no dataset and no key is created, exOS stays off and health gives the reason `state_missing`
+
+#### Scenario: All exOS datasets are gone
+
+- **WHEN** the pool has its record but no dataset of exOS, its providers or the key any more
+- **THEN** nothing is created, exOS stays off and health gives the reason `state_missing`, also if Macus has not pinned a key yet
+
+#### Scenario: Older image on newer state
+
+- **WHEN** the record has a higher version of exOS than the image
+- **THEN** nothing is mounted for exOS or changed, exOS stays off and health gives the reason `state_newer`
 
 #### Scenario: Interrupted creation
 
@@ -72,7 +82,17 @@ The appliance SHALL record in the pool which of these datasets it has created. I
 
 ### Requirement: Access to the exOS state
 
-Each of these datasets SHALL be readable only by the one service it belongs to, and the directory of the signing key only by root. The image SHALL give exOS and each provider a fixed numeric user ID, SHALL NOT use a number again for another name, and SHALL list the names, numbers and state versions of the image in `/etc/macus-exos-state`. The private key SHALL reach exOS only as a credential of its own service.
+Each of these datasets SHALL be readable only by the one service it belongs to, and the directory of the signing key only by root. The image SHALL give exOS and each provider a fixed numeric user ID, SHALL NOT use a number again for another name, and SHALL list the names, numbers and state versions of the image in `/etc/macus-exos-state`. That list SHALL have `exos`, `keys` for the directory of the signing key with the number of root, and each enabled provider, each exactly once. The storage step SHALL create and mount exactly these, and SHALL refuse the whole list if `exos` or `keys` is missing or a line has another name. The private key SHALL reach exOS only as a credential of its own service.
+
+#### Scenario: Directory of the key
+
+- **WHEN** the state step runs with a list that has `exos`, `keys` and one provider
+- **THEN** the dataset `keys` is mounted at `/var/lib/tama-exos` for root only, before the key step runs
+
+#### Scenario: List without the key directory
+
+- **WHEN** the list has no line for `keys`
+- **THEN** the step refuses before it changes anything, and exOS stays off
 
 #### Scenario: New root with other users
 
@@ -115,12 +135,17 @@ Before exOS starts, the appliance SHALL make an ML-DSA-65 signing key if there i
 
 ### Requirement: exOS state in guest health
 
-The guest helper SHALL report in the exOS part of its health whether the exOS state is ready, the reason if it is refused, the state versions of the image, and the raw public half of the signing key. It SHALL report the key only while the state is ready, and SHALL NOT read the private key. A problem with any of these SHALL NOT make the guest unhealthy.
+The guest helper SHALL report in the exOS part of its health whether the exOS state is ready, the reason if it is refused, the state versions of the image, the state versions in the record of the pool, and the raw public half of the signing key. It SHALL report the key only while the state is ready, and SHALL NOT read the private key. A problem with any of these SHALL NOT make the guest unhealthy.
 
 #### Scenario: Ready
 
 - **WHEN** the datasets are mounted and the key was checked in this boot
-- **THEN** health has the state `ready`, the versions and the public key
+- **THEN** health has the state `ready`, both lists of versions and the public key
+
+#### Scenario: Before the first seed
+
+- **WHEN** a new root runs and has no seed
+- **THEN** health already has the versions of the image, and nothing of exOS has started
 
 #### Scenario: Refused for lack of space
 
