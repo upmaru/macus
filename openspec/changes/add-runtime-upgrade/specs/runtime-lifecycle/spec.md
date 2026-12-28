@@ -43,12 +43,17 @@ The runtime SHALL provide an explicit upgrade that replaces the root disk with t
 
 ### Requirement: Upgrade classes and Incus direction
 
-Upgrade SHALL compare the target appliance's full Incus package version with the state's recorded Incus package. It SHALL compare the upstream version numerically across Alpine APK and exOS Nix versions. For two APK packages at the same upstream version, it SHALL use the numeric package revision. For other unequal package versions at the same upstream version, it SHALL refuse to infer an upgrade direction. The recorded package SHALL be the full installed version last reported by a ready guest of the state or, when none was reported, the pinned Incus package of the state's catalog entry when the installed package knows that entry and it is a prebuilt appliance verified against its package manifest at first boot. The Incus server version alone MUST NOT be used, and a state with neither source SHALL be treated as unknown. When the two are exactly equal, the data disk SHALL NOT be copied. When the target is newer or the earlier version is unknown, the data disk SHALL be copied before the new root first boots. When the target is older, or the direction cannot be determined, upgrade MUST be refused. The class and its consequences SHALL be stated before the runtime is stopped.
+Upgrade SHALL compare the target appliance's full Incus package version with the state's recorded Incus package. It SHALL compare the upstream version numerically across Alpine APK and exOS Nix versions. For two APK packages at the same upstream version, it SHALL use the numeric package revision. For other unequal package versions at the same upstream version, it SHALL refuse to infer an upgrade direction. The recorded package SHALL be the full installed version last reported by a ready guest of the state or, when none was reported, the pinned Incus package of the state's catalog entry when the installed package knows that entry and it is a prebuilt appliance verified against its package manifest at first boot. The Incus server version alone MUST NOT be used, and a state with neither source SHALL be treated as unknown. When the two are exactly equal, the data disk SHALL NOT be copied, unless the target raises a state version of exOS (requirement “Version of the exOS state in upgrades” of the change `keep-exos-state-on-data-disk`), which SHALL make the upgrade migrating. When the target is newer or the earlier version is unknown, the data disk SHALL be copied before the new root first boots. When the target is older, or the direction cannot be determined, upgrade MUST be refused. The class and its consequences SHALL be stated before the runtime is stopped.
 
 #### Scenario: Same Incus package
 
-- **WHEN** only guest scripts, kernel or other packages differ
+- **WHEN** only guest scripts, kernel or other packages differ, and no state version of exOS rises
 - **THEN** the data disk is not copied and the previous root is kept
+
+#### Scenario: Same Incus package with a newer exOS state
+
+- **WHEN** the Incus packages are equal and the target raises a state version of exOS
+- **THEN** the upgrade is migrating, and the data disk is copied before the new root first boots
 
 #### Scenario: Newer Incus package
 
@@ -97,7 +102,7 @@ Upgrade SHALL compare the target appliance's full Incus package version with the
 
 ### Requirement: Upgrade safety copies and rollback
 
-Upgrade SHALL keep the previous root disk, firmware store, seed and configuration, and any data disk copy, in a private backup inside the state directory. It SHALL record durable intent, including the identity of every file it will move, before moving any disk. If the new root does not reach verified readiness, or the operation is interrupted before it commits at any step, the runtime SHALL be restored to its previous disks and configuration before any other mutation is accepted, and the failure SHALL be reported with its code. An unreadable intent record MUST preserve all files and require explicit recovery. Backups MUST NOT be removed automatically, including by runtime reset. An explicit rollback SHALL restore a named backup. Each backup SHALL record the Incus package of its root, which may be unknown, its pool identity, and whether it holds a data disk copy and when that copy was taken; a backup's own data disk copy is at its root's package and pool. Rollback MUST NOT boot a restored root against a data disk at a different Incus package or holding a different pool. It SHALL restore the root alone only when the root's package is known and equals the current data's recorded package and its pool equals the current pool; otherwise it SHALL restore the backup's own data disk copy, or, when the backup has none and its root's package is known, the earliest later backup's data disk copy recorded at that package and pool, and SHALL be refused unchanged when neither exists. Restoring a data disk copy SHALL require a separate confirmation that data written since that copy was taken is discarded.
+Upgrade SHALL keep the previous root disk, firmware store, seed and configuration, and any data disk copy, in a private backup inside the state directory. It SHALL record durable intent, including the identity of every file it will move, before moving any disk. If the new root does not reach verified readiness, or the operation is interrupted before it commits at any step, the runtime SHALL be restored to its previous disks and configuration before any other mutation is accepted, and the failure SHALL be reported with its code. An unreadable intent record MUST preserve all files and require explicit recovery. Backups MUST NOT be removed automatically, including by runtime reset. An explicit rollback SHALL restore a named backup. Each backup SHALL record the Incus package of its root, which may be unknown, its pool identity, and whether it holds a data disk copy and when that copy was taken; a backup's own data disk copy is at its root's package and pool. Rollback MUST NOT boot a restored root against a data disk at a different Incus package or holding a different pool. It SHALL restore the root alone only when the root's package is known and equals the current data's recorded package, its pool equals the current pool, and the exOS state versions allow it (requirement “Rollback of the exOS state” of the change `keep-exos-state-on-data-disk`); otherwise it SHALL restore the backup's own data disk copy, or, when the backup has none and its root's package is known, the earliest later backup's data disk copy recorded at that package and pool and matching those state versions, and SHALL be refused unchanged when neither exists. Restoring a data disk copy SHALL require a separate confirmation that data written since that copy was taken is discarded.
 
 #### Scenario: New root fails to become ready
 
@@ -146,7 +151,7 @@ Upgrade SHALL keep the previous root disk, firmware store, seed and configuratio
 
 #### Scenario: Root-only rollback
 
-- **WHEN** the selected root's Incus package is known and equals the current data's recorded package
+- **WHEN** the selected root's Incus package is known and equals the current data's recorded package, the pool is the same, and the exOS state versions allow it
 - **THEN** only the root, firmware store, seed and configuration are restored and the data disk is kept
 
 #### Scenario: No space for a copy
