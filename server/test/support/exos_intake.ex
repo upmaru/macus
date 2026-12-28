@@ -21,7 +21,15 @@ defmodule Macus.TestSupport.ExOSIntake do
   have, nor in which field the first names the projects. Here they are failed
   executions, with the projects in `projects`. Macus must not depend on either.
 
-  `submitted`, a process, is told of every new execution whose operation ran.
+  A create, the stages and their reasons, and the look-up of a repeated
+  submission follow the change `add-governed-incus-providers` at commit
+  `cbb10b881e890306541b27796ce31bcc45aa7dfd`, which exOS has specified and not
+  built: the requirements "Governed writes at the intake", "Durable governed
+  execution" and "Governed outcomes". A create needs all four scopes and a project, and waits for
+  `decide/2`, which stands for the owner's decision. The option `:waiting` is
+  the stage that it shows meanwhile, `"awaiting_approval"` by default.
+
+  `submitted`, a process, is told of every new execution that was not denied.
   """
 
   use Agent
@@ -31,12 +39,14 @@ defmodule Macus.TestSupport.ExOSIntake do
   @reads ~w(incus_instance_get incus_instance_list incus_instance_state_get)
   @result_limit 256 * 1024
   @response_limit 65_536
+  @create "incus_instance_create"
   @intake ~w(executions.read executions.submit)
 
   @doc """
   Options: `:submitted`; `:run`, the provider, a function of the operation
   and input that returns `{:ok, result}`, `{:error, code}` or `{:error, code,
-  fields}`; `:projects`, those the policy allows (`["agents"]`); `:answer`:
+  fields}`; `:projects`, those the policy allows (`["agents"]`); `:readable`,
+  whether callers may read their executions (`true`); `:answer`:
 
     * `:whole`, the receipt with its result;
     * `:lost`, no answer after the operation ran;
@@ -49,7 +59,10 @@ defmodule Macus.TestSupport.ExOSIntake do
         {:ok, %{"items" => [], "count" => 0, "truncated" => false}}
       end,
       projects: ["agents"],
+      readable: true,
       answer: :whole,
+      waiting: "awaiting_approval",
+      created: [],
       offered: contracts(),
       executions: %{},
       submissions: []
@@ -64,6 +77,35 @@ defmodule Macus.TestSupport.ExOSIntake do
   @doc "Removes an operation from the catalog and from execution."
   def withdraw(intake, operation),
     do: Agent.update(intake, &%{&1 | offered: Map.delete(&1.offered, operation)})
+
+  @doc """
+  Ends every create that waits: the owner's `:approve` or `:deny`, or
+  `{:withhold, reason}`, or after an approval `:fail` and `:lose`, an unknown
+  outcome.
+  """
+  def decide(intake, decision) do
+    Agent.update(intake, fn state ->
+      waiting = for {key, %{waits: true} = execution} <- state.executions, do: {key, execution}
+
+      Enum.reduce(waiting, state, fn {key, execution}, state ->
+        state = put_in(state.executions[key], Map.merge(execution, decided(decision)))
+
+        if decision == :approve,
+          do: %{state | created: [execution.input | state.created]},
+          else: state
+      end)
+    end)
+  end
+
+  defp decided(:approve), do: %{waits: false, stage: "succeeded", code: "ok"}
+  defp decided(:deny), do: decided({:withhold, "approval_denied"})
+  defp decided({:withhold, reason}), do: %{waits: false, stage: "not_submitted", reason: reason}
+
+  defp decided(:fail), do: %{waits: false, stage: "failed", code: "native"}
+  defp decided(:lose), do: %{waits: false, stage: "indeterminate", code: "outcome_unknown"}
+
+  @doc "The input of every create that Incus got, oldest first."
+  def created(intake), do: Agent.get(intake, &Enum.reverse(&1.created))
 
   @doc "Every new execution, oldest first."
   def submissions(intake), do: Agent.get(intake, &Enum.reverse(&1.submissions))
@@ -148,27 +190,71 @@ defmodule Macus.TestSupport.ExOSIntake do
 
   # The intake
 
+  # The dispatch ID is looked up before the scopes and everything after them.
   defp submit(intake, claims, body) do
+    state = Agent.get(intake, & &1)
+
     with {:ok, dispatch, step} <- parse(Jason.decode!(body)),
-         {_, "1"} <- {:api, claims["api_version"]},
-         {_, []} <- {:scopes, @intake -- claims["scopes"]} do
+         {_, "1"} <- {:api, claims["api_version"]} do
       key = {claims["gateway"], dispatch}
 
-      case Agent.get(intake, & &1.executions[key]) do
-        nil -> create(intake, claims, key, step, body)
-        execution -> recover(execution, claims, body)
+      case state.executions[key] do
+        nil ->
+          with [] <- @intake -- claims["scopes"],
+               :ok <- write(state, claims, step) do
+            create(intake, claims, key, step, body)
+          else
+            {:refused, answer} -> answer
+            _missing -> forbidden()
+          end
+
+        execution ->
+          recover(execution, state, claims, body)
       end
     else
       {:api, _} ->
         refuse(400, "unsupported_execution_api", "unsupported version or enrollment mode")
 
-      {:scopes, _} ->
-        refuse(403, "execution_forbidden", "execution access denied")
-
       :error ->
         refuse(400, "invalid_submission", "expected one execution step")
     end
   end
+
+  # The same answer for everything that a write may lack. Its project is never
+  # chosen for the caller.
+  defp write(state, claims, %{"operation_id" => @create, "input" => input} = step) do
+    contract = state.offered[@create]
+
+    cond do
+      contract == nil or contract.contract_version != step["contract_version"] ->
+        :forbidden
+
+      ["executions.mutate" | contract.permissions] -- claims["scopes"] != [] ->
+        :forbidden
+
+      not is_map_key(input, "project") ->
+        error = %{code: "project_required", message: "name one of the projects", retryable: false}
+
+        {:refused,
+         json(400, %{error: Map.merge(error, %{projects: state.projects, more: false})})}
+
+      input["project"] not in state.projects ->
+        :forbidden
+
+      Map.keys(input) -- Map.keys(contract.input_schema["properties"]) != [] ->
+        {:refused, refuse(400, "invalid_input", "the input does not fit the contract")}
+
+      true ->
+        :ok
+    end
+  end
+
+  # An operation that does not exist gets that answer too.
+  defp write(state, _claims, %{"operation_id" => id}),
+    do: if(is_map_key(state.offered, id), do: :ok, else: :forbidden)
+
+  @doc "exOS's one answer to a caller who may not do this. Nothing is recorded."
+  def forbidden, do: json(403, %{error: %{code: "execution_forbidden", retryable: false}})
 
   defp parse(%{"dispatch_id" => dispatch, "nonce" => nonce, "steps" => [step]} = body)
        when map_size(body) == 3 and map_size(step) == 4 do
@@ -195,6 +281,7 @@ defmodule Macus.TestSupport.ExOSIntake do
         target: claims["target"],
         deadline: claims["deadline"],
         step_id: step["step_id"],
+        input: step["input"],
         digest: :crypto.hash(:sha256, body),
         questions: 0
       })
@@ -207,26 +294,45 @@ defmodule Macus.TestSupport.ExOSIntake do
       input: step["input"]
     }
 
-    Agent.update(intake, fn state ->
-      state = put_in(state.executions[key], Map.delete(execution, :result))
-      if ran?, do: %{state | submissions: [submission | state.submissions]}, else: state
-    end)
+    # One step with its own look-up, as in exOS: of concurrent submissions with
+    # one dispatch ID the first is recorded, and the others find it.
+    recorded =
+      Agent.get_and_update(intake, fn state ->
+        case state.executions[key] do
+          nil ->
+            state = put_in(state.executions[key], Map.delete(execution, :result))
+            submissions = if ran?, do: [submission | state.submissions], else: state.submissions
+            {:new, %{state | submissions: submissions}}
 
-    if ran? and state.submitted, do: send(state.submitted, {:submitted, step["operation_id"]})
+          earlier ->
+            {earlier, state}
+        end
+      end)
 
-    case state.answer do
-      :whole -> receipt(execution)
-      :lost -> :close
-      {:late, _} when ran? -> receipt(running(execution))
-      {:late, _} -> receipt(execution)
+    if recorded == :new and ran? and state.submitted,
+      do: send(state.submitted, {:submitted, step["operation_id"]})
+
+    case {recorded, state.answer} do
+      {:new, :whole} -> receipt(execution)
+      {:new, :lost} -> :close
+      {:new, {:late, _}} when ran? -> receipt(running(execution))
+      {:new, {:late, _}} -> receipt(execution)
+      {earlier, _} -> recover(earlier, state, claims, body)
     end
   end
 
-  defp recover(execution, claims, body) do
-    if execution.principal == claims["principal"] and execution.target == claims["target"] and
-         execution.digest == :crypto.hash(:sha256, body),
-       do: receipt(execution),
-       else: refuse(409, "dispatch_conflict", "dispatch ID is unavailable")
+  defp recover(execution, state, claims, body) do
+    cond do
+      execution.principal != claims["principal"] or execution.target != claims["target"] or
+          execution.digest != :crypto.hash(:sha256, body) ->
+        refuse(409, "dispatch_conflict", "dispatch ID is unavailable")
+
+      not state.readable or "executions.read" not in claims["scopes"] ->
+        json(403, %{error: %{code: "execution_not_readable", retryable: false}})
+
+      true ->
+        receipt(execution)
+    end
   end
 
   defp decide(state, claims, %{
@@ -246,12 +352,9 @@ defmodule Macus.TestSupport.ExOSIntake do
       Map.keys(input) -- Map.keys(contract.input_schema["properties"]) != [] ->
         denied("invalid_input")
 
-      # `executions.mutate` stands for a dispatch that has its approval.
-      contract.effects == "destructive" and "executions.mutate" not in claims["scopes"] ->
-        denied("approval_required")
-
-      contract.effects == "destructive" ->
-        %{stage: "succeeded", code: "ok", result: %{}}
+      # `write/3` has checked it.
+      id == @create ->
+        %{stage: state.waiting, code: nil, waits: true, write: true}
 
       true ->
         read(state, id, input)
@@ -302,7 +405,7 @@ defmodule Macus.TestSupport.ExOSIntake do
 
     cond do
       "executions.read" not in claims["scopes"] ->
-        refuse(403, "execution_forbidden", "execution access denied")
+        forbidden()
 
       is_nil(execution) or elem(execution, 0).principal != claims["principal"] ->
         refuse(404, "execution_not_found", "execution not found")
@@ -326,9 +429,11 @@ defmodule Macus.TestSupport.ExOSIntake do
       stage: execution.stage,
       deadline: execution.deadline,
       journal_sequence: 7,
-      steps: [%{step_id: execution.step_id, stage: execution.stage}],
+      steps: [Map.merge(%{step_id: execution.step_id, stage: execution.stage}, reason(execution))],
       correlation_id: execution.id
     }
+
+    body = Map.merge(body, reason(execution))
 
     body =
       case execution do
@@ -346,12 +451,17 @@ defmodule Macus.TestSupport.ExOSIntake do
           )
       end
 
-    json(status || status(execution.code), body)
+    # A write that is recorded answers 202, whatever became of it.
+    status = status || if(execution[:write], do: 202, else: status(execution.code))
+    json(status, body)
   end
+
+  # Beside the stage, and only there where nothing was submitted.
+  defp reason(%{stage: "not_submitted", reason: reason}), do: %{reason: reason}
+  defp reason(_execution), do: %{}
 
   defp status(code) when code in [nil, "ok"], do: 202
   defp status("invalid_input"), do: 400
-  defp status("approval_required"), do: 403
   defp status(code) when code in ["unavailable", "not_found"], do: 404
   defp status("limit_exceeded"), do: 429
   defp status("reader_key_unavailable"), do: 503
@@ -382,7 +492,7 @@ defmodule Macus.TestSupport.ExOSIntake do
     incus =
       for {_path, item} <- Composite.openapi()["paths"],
           {_method, %{"operationId" => id} = op} <- item,
-          id in ["incus_instance_create" | @reads],
+          id in [@create | @reads],
           into: %{} do
         effects = if id in @reads, do: "read_only", else: "destructive"
         schema = op["requestBody"]["content"]["application/json"]["schema"]

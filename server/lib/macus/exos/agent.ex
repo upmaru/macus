@@ -37,6 +37,8 @@ defmodule Macus.ExOS.Agent do
   @owner "macus:owner"
   @api_version "1"
   @decision_ms 300_000
+  # What exOS allows a clock to differ, by default.
+  @skew_ms 30_000
   @receipts ["executions.read"]
   @execution ~r/\A\/executions\/[A-Za-z0-9_-]{1,128}(\/events)?\z/
   @topic ~r/\Aexecutions:[A-Za-z0-9_-]{1,128}\z/
@@ -44,6 +46,15 @@ defmodule Macus.ExOS.Agent do
   @doc "The owner's principal at exOS, which no bearer credential can have."
   @spec owner_principal() :: String.t()
   def owner_principal, do: @owner
+
+  @doc """
+  The latest time at which exOS can accept a change that is signed within the
+  next `timeout_ms`. exOS takes an assertion for 30 seconds after its deadline,
+  and its clock can be as much behind this one before it refuses them all.
+  """
+  @spec accepted_until(non_neg_integer()) :: DateTime.t()
+  def accepted_until(timeout_ms),
+    do: DateTime.add(DateTime.utc_now(), timeout_ms + @decision_ms + 2 * @skew_ms, :millisecond)
 
   @doc """
   Sends one request to exOS core for the holder of the token `token_id`, once
@@ -83,6 +94,19 @@ defmodule Macus.ExOS.Agent do
     else
       false -> refuse(:not_permitted)
       error -> error
+    end
+  end
+
+  @doc """
+  The principal of the holder of the token `token_id`, if it may ask for
+  changes at exOS now. `request/5` asks the store again before it signs.
+  """
+  @spec changes(Client.t(), Configuration.t(), String.t(), term()) ::
+          {:ok, String.t()} | {:error, Error.t()}
+  def changes(client, state, token_id, target_id) do
+    with :ok <- target(client, target_id),
+         {:ok, principal, access} <- access(state, token_id) do
+      if access == :changes, do: {:ok, principal}, else: refuse(:not_permitted)
     end
   end
 

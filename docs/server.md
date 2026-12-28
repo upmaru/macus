@@ -494,4 +494,5 @@ request's method, path (without its query string) and status, never
 authorization headers or bodies, and any logged parameter whose name contains
 `token`, `secret`, `password` or `key` appears as `[FILTERED]`.
 When sharing diagnostics, include `endpoint.json` and `gateway.json` freely,
-but never the token files, `gateway.key` or an operator key.
+but never the token files, `gateway.key`, `dispatch-digest.key` or an operator
+key.

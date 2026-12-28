@@ -8,9 +8,11 @@ defmodule Macus.ExOS.Executions do
 
   ## Submitting
 
-  `submit/5` sends one `POST /executions` with a new dispatch ID, once.
-  Nothing here sends it again, whatever happens to the answer. exOS returns a
-  result only in that answer and does not keep it. `await/3` asks
+  `submit/3` sends the `POST /executions` of a dispatch, once. Nothing here
+  sends it again, whatever happens to the answer. A dispatch from `dispatch/2`
+  has an ID that no one has used. The same dispatch and input always make the
+  same bytes (`body/2`), by which exOS knows a repeated request. exOS returns a
+  result only in the first answer and does not keep it. `await/3` asks
   `GET /executions/{id}` until the execution has ended or the deadline is
   reached, so it can learn how an execution ended and never what it returned.
   Asking for the status starts nothing, so a failed question is asked again
@@ -24,9 +26,17 @@ defmodule Macus.ExOS.Executions do
     * `:refused`: exOS answered that it does not take it (status 4xx);
     * `:unknown`: exOS may have acted on it. This includes every 5xx answer
       without an execution, because it does not say when exOS stopped. It also
-      includes `execution_forbidden` and `execution_not_found` as the answer to
-      a submission. exOS checks the caller's access again before it releases a
-      result, so they can follow an execution that ran.
+      includes `execution_not_readable` and `execution_not_found` as the answer
+      to a submission: the execution exists, and this caller may not read it.
+
+  `execution_forbidden` as the answer to a submission says that exOS has
+  recorded nothing under its dispatch ID. An earlier delivery of the same
+  dispatch can still arrive until its own signed deadline has passed.
+
+  ## Why nothing was submitted
+
+  A receipt with the stage `not_submitted` has a `reason` beside it, one of
+  `reasons/0`. Another one is left out, since its meaning is not known.
   """
 
   alias Macus.ExOS.{Agent, Client, Error}
@@ -35,7 +45,9 @@ defmodule Macus.ExOS.Executions do
   @open ["recorded", "running"]
   @first_pause_ms 100
   @longest_pause_ms 2_000
-  @after_running ["execution_forbidden", "execution_not_found"]
+  @unreadable ["execution_not_readable", "execution_not_found"]
+  @reasons ~w(approval_denied expired not_permitted plan_refused provider_refused
+              provider_unavailable limit_exceeded refusal_limit restarted)
   @id ~r/\A[A-Za-z0-9_-]{1,128}\z/
   @code ~r/\A[a-z][a-z0-9_]{0,63}\z/
 
@@ -57,12 +69,22 @@ defmodule Macus.ExOS.Executions do
           error: map()
         }
 
-  @typedoc "exOS's receipt: its `result` and `error` are nil when it has none."
+  @typedoc "exOS's receipt: all but its ID and stage are nil when it has none."
   @type receipt :: %{
           id: String.t(),
           stage: String.t(),
+          reason: String.t() | nil,
           result: map() | nil,
           error: map() | nil
+        }
+
+  @typedoc "What a submission has besides its input."
+  @type dispatch :: %{
+          required(:dispatch_id) => String.t(),
+          required(:nonce) => String.t(),
+          required(:operation) => String.t(),
+          required(:contract_version) => String.t(),
+          optional(atom()) => term()
         }
 
   @doc "The contract version of each operation that the caller may see."
@@ -102,26 +124,52 @@ defmodule Macus.ExOS.Executions do
     end
   end
 
-  @doc "Submits one operation, once."
-  @spec submit(session(), String.t(), String.t(), map(), integer()) ::
-          {:ok, receipt()} | {:error, failure()}
-  def submit(session, operation, version, input, deadline) do
+  @doc "A dispatch that no one has used."
+  @spec dispatch(String.t(), String.t()) :: dispatch()
+  def dispatch(operation, version),
+    do: %{
+      dispatch_id: random(),
+      nonce: random(),
+      operation: operation,
+      contract_version: version
+    }
+
+  @doc "The body that submits one operation: always the same for the same call."
+  @spec body(dispatch(), map()) :: binary()
+  def body(dispatch, input) do
     step = %{
       "step_id" => "1",
-      "operation_id" => operation,
-      "contract_version" => version,
+      "operation_id" => dispatch.operation,
+      "contract_version" => dispatch.contract_version,
       "input" => input
     }
 
-    body = %{"dispatch_id" => random(), "nonce" => random(), "steps" => [step]}
+    %{"dispatch_id" => dispatch.dispatch_id, "nonce" => dispatch.nonce, "steps" => [step]}
+    |> ordered()
+    |> Jason.encode!()
+  end
 
+  # Elixir gives a map with more than 32 keys no fixed order.
+  defp ordered(%{} = map),
+    do:
+      map
+      |> Enum.sort()
+      |> Enum.map(fn {k, v} -> {k, ordered(v)} end)
+      |> Jason.OrderedObject.new()
+
+  defp ordered(list) when is_list(list), do: Enum.map(list, &ordered/1)
+  defp ordered(value), do: value
+
+  @doc "Submits a body of `body/2`, once."
+  @spec submit(session(), binary(), integer()) :: {:ok, receipt()} | {:error, failure()}
+  def submit(session, body, deadline) do
     with {:ok, status, answer} <- send_request(session, "POST", "/executions", body, deadline) do
       # A failed or denied execution has a receipt too, under an error status.
       with :error <- receipt(answer), do: {:error, status |> failure(answer) |> submitted()}
     end
   end
 
-  defp submitted(%{code: code} = failure) when code in @after_running,
+  defp submitted(%{code: code} = failure) when code in @unreadable,
     do: %{failure | outcome: :unknown}
 
   defp submitted(failure), do: failure
@@ -166,11 +214,20 @@ defmodule Macus.ExOS.Executions do
 
     if Regex.match?(@id, id) and Regex.match?(@code, stage) and
          (is_nil(result) or is_map(result)) and (is_nil(error) or is_map(error)),
-       do: {:ok, %{id: id, stage: stage, result: result, error: error}},
+       do: {:ok, %{id: id, stage: stage, reason: reason(body), result: result, error: error}},
        else: :error
   end
 
   defp receipt(_body), do: :error
+
+  defp reason(%{"stage" => "not_submitted", "reason" => reason}) when reason in @reasons,
+    do: reason
+
+  defp reason(_body), do: nil
+
+  @doc "Why a governed write can end as `not_submitted`."
+  @spec reasons() :: [String.t()]
+  def reasons, do: @reasons
 
   defp get(session, path, deadline), do: exchange(session, "GET", path, nil, deadline)
 
@@ -187,7 +244,7 @@ defmodule Macus.ExOS.Executions do
       method: method,
       path: path,
       headers: if(body, do: [{"content-type", "application/json"}], else: []),
-      body: if(body, do: Jason.encode!(body), else: "")
+      body: encode(body)
     }
 
     opts = [timeout_ms: max(deadline - now(), 0), target_id: session[:target_id]]
@@ -203,6 +260,10 @@ defmodule Macus.ExOS.Executions do
         {:error, %{code: Atom.to_string(code), outcome: outcome, status: nil, error: %{}}}
     end
   end
+
+  defp encode(nil), do: ""
+  defp encode(body) when is_binary(body), do: body
+  defp encode(body), do: Jason.encode!(body)
 
   defp failure(status, %{"error" => %{"code" => code} = error}) when is_binary(code) do
     if Regex.match?(@code, code),
