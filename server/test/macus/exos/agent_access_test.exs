@@ -652,6 +652,35 @@ defmodule Macus.ExOS.AgentAccessTest do
       assert %{"workload_route" => "direct", "allow_changes" => true} = shown(ctx)["new"]
     end
 
+    test "of a token whose time is over is no access, before the store marks it", ctx do
+      expire = fn name ->
+        past = DateTime.utc_now() |> DateTime.add(-60) |> DateTime.truncate(:second)
+
+        run(ctx, fn ->
+          [client] = Enum.filter(AgentClients.list(), &(&1.name == name))
+          Repo.update!(Ecto.Changeset.change(client.bearer_token, expires_at: past))
+          assert client.bearer_token.current_state == "active"
+        end)
+      end
+
+      state = &Map.take(&1, ~w(allow_changes agreement_needed token_state))
+
+      # On the direct route the answer stays today's.
+      add!(ctx, "early", true)
+      expire.("early")
+      today = %{"allow_changes" => true, "agreement_needed" => false, "token_state" => "active"}
+      assert state.(shown(ctx)["early"]) == today
+
+      switch!(ctx, "exos")
+      add!(ctx, "claude", true)
+      settled!(ctx)
+      assert state.(shown(ctx)["claude"]) == today
+      expire.("claude")
+      over = %{"allow_changes" => false, "agreement_needed" => false, "token_state" => "expired"}
+      assert state.(shown(ctx)["claude"]) == over
+      assert state.(shown(ctx)["early"]) == over
+    end
+
     test "says that exOS does not answer and that a withdrawal is outstanding", ctx do
       switch!(ctx, "exos")
       add!(ctx, "claude", true)

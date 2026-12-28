@@ -560,9 +560,11 @@ private func withoutTimes(_ text: String) -> String {
     claude.hasSuffix("  Changes need your agreement again:\n\(again) claude --allow-changes"))
   let codex = try #require(entries.first { $0.hasPrefix("codex\n") })
   #expect(codex.contains("exOS has not confirmed yet that this agent's earlier access ended."))
+  #expect(codex.contains("Access: No access to instances") && !codex.contains("Look only"))
   #expect(!codex.contains("can look at the instances"))
   let old = try #require(entries.first { $0.hasPrefix("old\n") })
   #expect(old.contains("Token: Expired") && !old.contains("This agent can"))
+  #expect(old.contains("Access: No access to instances") && !old.contains("Look only"))
   // Said once for all agents.
   #expect(list.components(separatedBy: "exOS does not answer.").count == 2)
   #expect(list.hasSuffix("Agents cannot use instances until it does.\n"))

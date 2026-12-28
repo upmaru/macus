@@ -455,6 +455,8 @@ extension HumanPresentation {
   private func access(_ client: MCPClient) -> String {
     switch client.route {
     case .direct: client.allowChanges ? "Changes allowed" : "Look only"
+    case .exos(let access) where access.withdrawalOutstanding || client.tokenState != "active":
+      "No access to instances"
     case .exos: client.allowChanges ? "Changes with approval" : "Look only"
     case .ended: "No access to instances"
     }

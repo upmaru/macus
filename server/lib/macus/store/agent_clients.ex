@@ -242,7 +242,7 @@ defmodule Macus.Store.AgentClients do
         do: %{"projects" => AgentProjects.list(), "exos_answers" => exos_answers?.()}
 
     for %{bearer_token: token} = client <- clients do
-      access = WorkloadRoutes.shown(token)
+      access = WorkloadRoutes.shown(token, DateTime.utc_now())
 
       shown =
         Map.merge(to_map(client), %{
@@ -255,6 +255,10 @@ defmodule Macus.Store.AgentClients do
         shown
         |> Map.merge(exos)
         |> Map.put("withdrawal_outstanding", AgentGrants.outstanding?(token.principal))
+        |> Map.update!(
+          "token_state",
+          &if(&1 == "active" and not access.valid, do: "expired", else: &1)
+        )
       else
         shown
       end

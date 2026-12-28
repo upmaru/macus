@@ -9,7 +9,8 @@ Recorded on 28 December 2026 with fixtures and an isolated store. No VM, no inst
 | Before a switch | Today's text, byte for byte. The expected text also matched the command from before this change | `beforeASwitchTheTextIsTodaysAndTheJSONHasTwoMoreFields` |
 | Through exOS, look only or changes | The agent projects, what the agent can do or ask for, and the approval within 5 minutes | `afterASwitchTheAccessThroughExOSIsShown` |
 | Changes not agreed again | Look only, and the command | `whatTheOwnerHasToKnowAfterARouteChangeIsShown` |
-| exOS has not confirmed the end of an earlier access | The agent cannot use instances until it does | the same test |
+| exOS has not confirmed the end of an earlier access | No access to instances until it does | the same test |
+| The token's time is over | No access to instances, also before the store marks it as expired | the same test, and `of a token whose time is over is no access, before the store marks it` |
 | exOS does not answer | Said once for all agents | the same test |
 | From before a rollback | No access to instances, and the command | the same test |
 
