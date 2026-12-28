@@ -518,12 +518,12 @@ The deployment policy that Macus provides SHALL name `macus:owner` as approver f
 
 Macus SHALL keep the last journal checkpoint that it verified in its own store on the Mac, and SHALL tell the owner when exOS's journal does not continue it.
 - While exOS is ready the server SHALL ask for a checkpoint after its own start and then every 15 minutes. It SHALL read all entries from the saved checkpoint, or from the first entry if there is none, through the new one.
-- It SHALL replace the saved checkpoint only after it verified the host ID, the signature with the pinned key and every link. Otherwise it SHALL keep the saved one and report `rolled_back`, `diverged`, `incomplete` or `wrong_key`.
+- It SHALL replace the saved checkpoint only after it verified the host ID, the signature with the pinned key and every link. Otherwise it SHALL keep the saved one and report `rolled_back`, `diverged`, `incomplete` or `wrong_key`. It SHALL check the key first and report `wrong_key` alone when the key is not the pinned one, whatever the sequence is.
 - It SHALL sign these requests as `macus:owner` with `journal.read` alone. It SHALL NOT read sealed content for them, and SHALL NOT store, log or show the entries.
 - A failed check SHALL be shown in `macus runtime status` and `macus doctor`, with the reason, the sequence and time of the saved checkpoint and the command to accept another state. It SHALL NOT stop agents, change a grant or change the route.
 - When exOS has been ready for an hour without a verified checkpoint, Macus SHALL say so and since when. An exOS that does not answer SHALL NOT be reported as an altered journal.
 - Macus SHALL accept another state only when the owner confirms it on the control socket, and only if the chain that exOS has then verifies from its first entry. It SHALL keep the replaced checkpoint with the time and the owner. It SHALL NOT accept one by itself, also not after a rollback of the runtime.
-- The appliance SHALL make a signing key when it starts without one, also when the journal already has entries. It SHALL NOT replace one that exists, and SHALL keep the private half. Macus SHALL take the public half from the guest helper over the private channel, and SHALL pin it only when it has neither a pinned key nor a checkpoint for this host ID. Another key SHALL be pinned only with the owner's confirmation.
+- The appliance SHALL make a signing key when it starts without one, also when the journal already has entries. It SHALL NOT replace one that exists, and SHALL keep the private half. Macus SHALL take the public half from the guest helper over the private channel, and SHALL pin it only when it has neither a pinned key nor a checkpoint for this host ID. Another key SHALL be pinned only with the owner's confirmation, which SHALL accept the key and the state of the journal together, after Macus showed both.
 - The policy that Macus provides SHALL name `macus:owner` as operator reader for the host ID too, and SHALL give it no content grant.
 
 #### Scenario: History continues
@@ -566,6 +566,12 @@ Macus SHALL keep the last journal checkpoint that it verified in its own store o
 
 - **WHEN** the key is gone and the appliance makes another one for the same journal
 - **THEN** Macus warns with `wrong_key`, and after the owner confirms the new key the checks continue
+
+#### Scenario: Restored data without the key
+
+- **WHEN** restored data is older than the signing key, so the appliance makes another key and the journal ends before the saved checkpoint
+- **THEN** Macus warns with `wrong_key` only
+- **AND** one confirmation, which shows both keys and both sequences, pins the new key and accepts the restored state, and no `rolled_back` follows
 
 #### Scenario: Checkpoints withheld
 

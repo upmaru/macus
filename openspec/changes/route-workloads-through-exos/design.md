@@ -579,6 +579,8 @@ Each request adds entries to the journal, so 15 minutes is a compromise. Entries
 | `incomplete` | Entries between the two are missing or not shown |
 | `wrong_key` | The checkpoint does not verify with the pinned key, or the appliance reports another key |
 
+Macus checks the key first. With another key it reports only `wrong_key`, because a checkpoint that the pinned key did not sign says nothing reliable about the sequence.
+
 An exOS that does not answer is not a failed check. But an exOS that never gives a checkpoint must not stay unnoticed. So when it has been ready for an hour without a successful check, Macus says that and since when.
 
 **What a verified journal does not prove.** A compromised exOS can still write false entries or leave some out. Programs that run as the owner on the Mac can change the saved checkpoint. The check only shows that history which Macus has seen was not changed later.
@@ -596,7 +598,7 @@ An exOS that does not answer is not a failed check. But an exOS that never gives
 - It checks the chain that exOS has now from its first entry. If that fails, it accepts nothing.
 - Then it saves the new checkpoint. The replaced one stays in the store, with the time and the owner who accepted it, as state changes through Eventful.
 - Macus never accepts by itself, also not after its own `macus runtime upgrade --rollback`. That command says that the warning will come and names this one.
-- For `wrong_key` it also shows the ID of both keys, and pins the new one only with this confirmation.
+- For `wrong_key` it also shows the ID of both keys, and pins the new one only with this confirmation. The same confirmation accepts the state of the journal, so restored data that is older than the key needs one step and not two.
 
 #### The key that signs checkpoints
 
