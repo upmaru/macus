@@ -67,7 +67,7 @@ The host SHALL raise its record to the state versions of the running image, dura
 
 ### Requirement: Rollback of the exOS state
 
-A rollback SHALL restore only the root if the Incus package is equal and, for each name in the image of that root, the record of the data disk has the same version or does not have the name. With an unknown record it SHALL NOT restore only the root of an image that has state versions. Otherwise it SHALL need a data copy that matches both, or be refused. The backup's own data copy matches its root by construction, and a later backup's copy matches only if its record is known. A data copy SHALL be restored as a whole, so that Incus, the workloads, exOS, its providers and the signing key are from the same moment. A backup SHALL keep the record of the state versions of its data copy and the state versions of the image of its root. An upgrade that fails before its commit SHALL leave the exOS state unchanged. Rollback and reset SHALL say that Macus will report the journal as changed, if they restore older data or delete the state, and name the command to accept it.
+A rollback SHALL restore only the root if the Incus package is equal and, for each name in the image of that root, the record of the data disk has the same version or does not have the name. With an unknown record it SHALL NOT restore only the root of an image that has state versions. Otherwise it SHALL need a data copy that matches both, or be refused. The backup's own data copy matches its root by construction, and for a root whose image has state versions, a later backup's copy matches only if its record is known. A data copy SHALL be restored as a whole, so that Incus, the workloads, exOS, its providers and the signing key are from the same moment. A backup SHALL keep the record of the state versions of its data copy and the state versions of the image of its root. An upgrade that fails before its commit SHALL leave the exOS state unchanged. Rollback and reset SHALL say that Macus will report the journal as changed, if they restore older data or delete the state, and name the command to accept it.
 
 #### Scenario: Rollback with the same versions
 
@@ -83,6 +83,11 @@ A rollback SHALL restore only the root if the Incus package is equal and, for ea
 
 - **WHEN** the record is unknown and the image of the selected root has state versions
 - **THEN** the rollback uses a data copy that matches or is refused, and never the root alone
+
+#### Scenario: Unknown record and a root from before this change
+
+- **WHEN** the record is unknown, the image of the selected root has no state versions, and its Incus package and pool are the ones of the data disk
+- **THEN** the root is restored alone, and the exOS datasets are neither mounted nor changed
 
 #### Scenario: Rollback across a converted state
 

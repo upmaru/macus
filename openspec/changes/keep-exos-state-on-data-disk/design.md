@@ -193,14 +193,14 @@ For each name that both the data disk and the new image have:
 
 A name that only one of them has changes nothing. This is the only exception to the rule of `add-runtime-upgrade` that an unchanged Incus package means no copy, and this change corrects that requirement too.
 
-A record of the Mac that cannot be read counts as unknown, and the upgrade as migrating. The same holds for one that was lost and is written again for a data disk that is not new: it must not look like "no exOS state yet". The daemon marks it as unknown on disk before it sends a seed. It is known again when the guest has reported the record of the pool. A record that an earlier Macus wrote has no versions, and that is right, because that Macus never sent a seed to such an image.
+A record of the Mac that cannot be read counts as unknown. So does one that was lost and is written again for a data disk that is not new: it must not look like "no exOS state yet". The table does not apply then, and the upgrade is migrating, whatever versions the new image has. The list below says what an unknown record means for a rollback. The daemon marks it as unknown on disk before it sends a seed. It is known again when the guest has reported the record of the pool. A record that an earlier Macus wrote has no versions, and that is right, because that Macus never sent a seed to such an image.
 
 A rollback restores only the root if the Incus package is the same and, for each name in the image of that root, the record of the Mac has the same version. Otherwise it needs a data copy that matches, by the rules that exist, or it is refused.
 
 - A name that the record does not have is no obstacle: the record is written first, so there is no such state yet.
 - A name that only the record has is no obstacle either: the old root leaves that dataset alone.
-- An unknown record never allows the root alone.
-- A backup's own copy always matches its root, also with an unknown record, because it was made after that root stopped. The copy of a later backup needs a known record.
+- For a root whose image has state versions, an unknown record never allows the root alone. A root from before this change follows the last point of this list.
+- A backup's own copy always matches its root, also with an unknown record, because it was made after that root stopped. For a root whose image has state versions, the copy of a later backup needs a known record.
 - An image from before this change has no versions and does not touch the datasets. It can get its root back alone, if the Incus package allows it.
 
 *Owner choice:* **the copy covers the whole data disk.** On APFS it takes almost no time and at first no space. The cost comes with a rollback after a change of exOS alone: it also takes back what workloads wrote since the upgrade, and it asks for `--discard-data-since-upgrade` as today. The alternative is to put back only the exOS part. Workloads would keep their data, but the journal would then miss the requests that made instances which still exist, and Macus would have a second kind of rollback to test. A third way is no copy at all. After a rollback exOS would then stay off until the owner upgrades again.
