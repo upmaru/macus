@@ -533,18 +533,18 @@ Macus SHALL keep the last journal checkpoint that it verified in its own store o
 
 #### Scenario: Earlier entry changed
 
-- **WHEN** an entry before the saved checkpoint was changed and the chain after it was calculated and signed again
+- **WHEN** an entry before the saved checkpoint was changed and the chain after it was calculated again and signed with the pinned key
 - **THEN** Macus keeps the saved checkpoint and warns with `diverged`, and agents keep working
 
 #### Scenario: Older data restored
 
-- **WHEN** a runtime rollback restores data in which the journal ends before the saved checkpoint
+- **WHEN** a runtime rollback restores data with the pinned key in which the journal ends before the saved checkpoint
 - **THEN** Macus warns with `rolled_back` until the owner accepts the restored state
 - **AND** after that the checks continue from the accepted checkpoint, and the replaced one is still in the store
 
 #### Scenario: Restored journal grows past the saved checkpoint
 
-- **WHEN** the owner did not accept a restored state and its journal later passes the saved sequence
+- **WHEN** the owner did not accept a restored state and its journal, still signed with the pinned key, later passes the saved sequence
 - **THEN** Macus warns with `diverged` and does not take the later checkpoint for a continuation
 
 #### Scenario: Entry not shown
