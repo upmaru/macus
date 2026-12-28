@@ -112,10 +112,13 @@ defmodule MacusWeb.LiveSocketTest do
   defp live(context, opts), do: LiveClient.connect(context.port, context.pin, opts)
 
   # A Phoenix Channels exchange: the heartbeat is answered, and a topic that
-  # does not exist is refused by the socket, not the gateway.
+  # does not exist is refused by the socket, not the gateway. The activity topic
+  # does not exist either while agents use the direct route.
   defp assert_channels!(ws) do
     {ws, "ok", %{}} = LiveClient.call(ws, "phoenix", "heartbeat")
-    {ws, "error", %{"reason" => "unmatched topic"}} = LiveClient.call(ws, "nothing", "phx_join")
+    {ws, "error", unmatched} = LiveClient.call(ws, "nothing", "phx_join")
+    assert unmatched == %{"reason" => "unmatched topic"}
+    {ws, "error", ^unmatched} = LiveClient.call(ws, "activity:vz-1", "phx_join")
     ws
   end
 

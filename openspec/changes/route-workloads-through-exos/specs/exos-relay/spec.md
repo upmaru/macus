@@ -542,7 +542,14 @@ The deployment policy that Macus provides SHALL name `macus:owner` as approver f
 - The runtime topic SHALL remain Macus's.
 - Macus SHALL NOT observe Incus itself for `/live`.
 - When exOS becomes unavailable, workload topics SHALL report it and resume by resubscribing, without inventing state.
-- When exOS answers `activity:{target}` with `activity_gap`, at a join or while joined, Macus SHALL discard what it derived from the topic's earlier events and tell the subscriber to do the same. It SHALL then join again after `pruned_through` with a fresh assertion, and start over at another gap. It SHALL submit nothing because of a gap, and SHALL NOT present the outcome of an execution that the replay does not contain.
+- When exOS answers `activity:{target}` with `activity_gap`, at a join or while joined, Macus SHALL discard what it derived from the topic's earlier events and tell the subscriber to do the same. It SHALL then read a new snapshot and join again after the sequence that the snapshot names, and start over at another gap. It SHALL submit nothing because of a gap, and SHALL NOT present an outcome for an execution that the new snapshot does not contain.
+- The view of `activity:{target}` SHALL start from the snapshot of `GET /executions`:
+  - Macus SHALL read every page with a fresh assertion, and SHALL show nothing before the last page is read and the topic is joined.
+  - It SHALL join exclusively after the sequence that the snapshot names, and SHALL show no later transition twice. It MAY leave one out only when a newer snapshot already shows a later stage of the same execution.
+  - On `snapshot_expired` it SHALL discard the pages and start again from the first, a bounded number of times before it reports the topic as unavailable and waits.
+  - It SHALL replace the view with a new snapshot at least once in the lifetime of an assertion, because exOS does not announce changed grants.
+- `activity:{target}` SHALL exist only while agents use exOS. On the direct route Macus SHALL answer a join as it does for a topic that does not exist, and SHALL send nothing to exOS.
+- When the caller's credential is revoked or expires, or agents go back to the direct route, Macus SHALL end the topic and its join at exOS within the bound for active streams.
 
 #### Scenario: Instance list
 
@@ -562,7 +569,22 @@ The deployment policy that Macus provides SHALL name `macus:owner` as approver f
 #### Scenario: exOS removed activity that a subscriber missed
 
 - **WHEN** a client watches activity up to sequence 40 and exOS answers `activity_gap` with `pruned_through` 60
-- **THEN** the client is told to discard the earlier activity, the topic continues with the events after 60, and exOS receives no submission
+- **THEN** the client is told to discard the earlier activity, Macus reads a new snapshot, the topic continues with the events after the sequence of that snapshot, and exOS receives no submission
+
+#### Scenario: Activity while the snapshot is read
+
+- **WHEN** an execution ends after exOS has answered the first page of the snapshot and before Macus has joined the topic
+- **THEN** the snapshot shows it as running, and its end arrives once as an event
+
+#### Scenario: Snapshot expired
+
+- **WHEN** exOS answers `snapshot_expired` to the second page
+- **THEN** Macus discards the first page and starts again, and the client never sees the discarded page
+
+#### Scenario: Activity on the direct route
+
+- **WHEN** a client joins `activity:{target}` while agents use the direct route
+- **THEN** the join is answered as for a topic that does not exist, and exOS receives no request
 
 ### Requirement: Host integration driven by exOS
 
