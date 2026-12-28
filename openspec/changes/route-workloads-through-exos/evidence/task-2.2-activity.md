@@ -19,7 +19,7 @@ Two things go beyond the text of the task:
 - The view is read again every two minutes. exOS does not announce that a caller may see less or more, and [advises this](https://github.com/upmaru/exos/blob/91e7f0c000a3b5566ed22e5a76ca8636f7495862/docs/execution-intake.md). A new snapshot can already hold a stage whose event is still on its way. That event is then not shown, and a stage between two others can be skipped.
 - The token and the route are checked every four seconds while the topic is joined, because a join is renewed without asking the store. The topic ends within the 5 seconds that hold for every stream.
 
-A caller who has no execution yet and no `read_own` gets `execution_forbidden` from exOS. The topic then says so and asks again, at most every 30 seconds, so the first execution of a new agent can show that late.
+A caller who has no execution yet and no `read_own` gets `execution_forbidden` from exOS at commit `91e7f0c`. The topic then says so and asks again, waiting at most 30 seconds, so the first execution of a new agent can show that late. From exOS's [task 2.17](https://github.com/upmaru/exos/blob/91e7f0c000a3b5566ed22e5a76ca8636f7495862/openspec/changes/add-governed-incus-providers/tasks.md) on, a caller that the policy names gets an empty list instead. The topic then shows an empty view at once, and the first execution arrives as an event. Every other caller still gets `execution_forbidden`.
 
 ## Tests
 

@@ -376,6 +376,10 @@ defmodule MacusWeb.ActivityChannelTest do
       {_, _} = join!(agent!(ctx, "claude"))
       assert_push "unavailable", %{"reason" => "execution_forbidden"}, 2_000
       assert_push "upsert", %{"complete" => true, "executions" => []}, 2_000
+      # The caller's first execution continues the empty view.
+      commit(1, "a", "running")
+      assert transitions(1) == [{1, "a", "running"}]
+      assert joins() == ["?after=0"]
       assert_nothing_submitted()
     end
   end

@@ -30,8 +30,8 @@ defmodule MacusWeb.ActivityChannel do
     * `unavailable`: `%{"reason" => reason}`. The view held so far must be
       discarded. `activity_gap` says that exOS removed entries which the view
       may have missed, `exos_unavailable` that exOS does not answer, and
-      `execution_forbidden` that the caller has nothing to see yet. It is asked
-      again by itself.
+      `execution_forbidden` that exOS lets the caller read nothing now, which
+      can also be a caller without executions. It is asked again by itself.
 
   The first view after `unavailable` or `pending` is pushed as `upsert` with
   every execution and `"complete" => true`: it replaces the view. An execution
