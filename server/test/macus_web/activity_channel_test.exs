@@ -208,7 +208,6 @@ defmodule MacusWeb.ActivityChannelTest do
 
   test "nothing is shown while the topic is not joined, whatever a snapshot says", ctx do
     switch!(ctx, "exos")
-    configure(refresh_ms: 100)
     commit(1, "a", "running")
     # The join is refused for now, and snapshots are answered.
     Hub.refuse(:join, List.duplicate("keys_unavailable", 5))
@@ -225,9 +224,10 @@ defmodule MacusWeb.ActivityChannelTest do
     assert_push "unavailable", %{"reason" => "exos_unavailable"}, 2_000
     assert_push event, payload, 5_000
     assert {"upsert", %{"complete" => true, "sequence" => 1}} = {event, payload}
-    # More than one snapshot was read before the topic was joined again.
+    # One snapshot, read after the topic was joined again.
     assert Hub.refusal(:join) == :ok
-    assert length(logged(:snapshot)) >= asked + 2
+    assert length(logged(:snapshot)) == asked + 1
+    assert [{:snapshot, _}, {:join, _} | _] = reads()
     assert_nothing_submitted()
   end
 
@@ -384,7 +384,7 @@ defmodule MacusWeb.ActivityChannelTest do
     end
   end
 
-  test "a restart of exOS shows, and the topic goes on after its last event", ctx do
+  test "a restart of exOS shows, and the topic goes on from a new snapshot", ctx do
     switch!(ctx, "exos")
     commit(1, "a", "running")
     {_, _} = join!(agent!(ctx, "claude"))
@@ -397,11 +397,125 @@ defmodule MacusWeb.ActivityChannelTest do
     commit(3, "a", "succeeded")
     endpoint(ctx)
 
-    assert_push "upsert", %{"complete" => true, "sequence" => 2, "executions" => shown}, 5_000
-    assert stages(shown) == [{"a", "indeterminate"}]
-    assert transitions(1) == [{3, "a", "succeeded"}]
+    assert_push "upsert", %{"complete" => true, "sequence" => 3, "executions" => shown}, 5_000
+    assert stages(shown) == [{"a", "succeeded"}]
+    # What the join replayed is in the snapshot, so it is not shown again.
+    commit(4, "b", "recorded")
+    assert transitions(1) == [{4, "b", "recorded"}]
     assert joins() == ["?after=1", "?after=2"]
     assert_nothing_submitted()
+  end
+
+  describe "after an interruption" do
+    test "an execution that exOS stopped showing meanwhile does not come back", ctx do
+      switch!(ctx, "exos")
+      commit(1, "a", "running")
+      commit(2, "b", "running")
+      {_, _} = join!(agent!(ctx, "claude"))
+      assert_push "upsert", %{"complete" => true, "sequence" => 2}, 2_000
+
+      stop(ctx.endpoint)
+      assert_push "unavailable", %{"reason" => "exos_unavailable"}, 5_000
+      Hub.forget("a")
+      endpoint(ctx)
+
+      # The first thing shown is the new snapshot, not the view held before.
+      assert_push event, payload, 5_000
+      assert {"upsert", %{"complete" => true, "executions" => shown}} = {event, payload}
+      assert stages(shown) == [{"b", "running"}]
+      refute_push _, _, 50
+      assert_nothing_submitted()
+    end
+
+    test "an event during the new snapshot is shown once, and nothing before it", ctx do
+      switch!(ctx, "exos")
+      Hub.page(1)
+      commit(1, "a", "running")
+      commit(2, "b", "running")
+      {_, _} = join!(agent!(ctx, "claude"))
+      assert_push "upsert", %{"complete" => true, "sequence" => 2}, 2_000
+
+      # Both pages are as of sequence 2, and `b` moves on after each of them.
+      test = self()
+
+      Hub.answered([
+        fn ->
+          commit(3, "b", "indeterminate")
+          Process.sleep(100)
+          send(test, :first_page)
+        end,
+        fn ->
+          commit(4, "b", "succeeded")
+          Process.sleep(100)
+        end
+      ])
+
+      send(Hub.channel(@topic), :stop)
+      assert_push "unavailable", %{"reason" => "exos_unavailable"}, 2_000
+      assert_receive :first_page, 2_000
+      refute_push _, _, 50
+
+      assert_push event, payload, 2_000
+      assert {"upsert", %{"complete" => true, "sequence" => 4} = view} = {event, payload}
+      assert stages(view["executions"]) == [{"a", "running"}, {"b", "succeeded"}]
+      commit(5, "c", "recorded")
+      assert transitions(1) == [{5, "c", "recorded"}]
+      assert joins() == ["?after=2", "?after=2"]
+      assert_nothing_submitted()
+    end
+
+    test "another one during the new snapshot starts it over", ctx do
+      switch!(ctx, "exos")
+      Hub.page(1)
+      commit(1, "a", "running")
+      commit(2, "b", "running")
+      {_, _} = join!(agent!(ctx, "claude"))
+      assert_push "upsert", %{"complete" => true, "sequence" => 2}, 2_000
+
+      # The topic is lost again after the first page, which still had `a`.
+      Hub.answered([
+        fn ->
+          commit(3, "b", "succeeded")
+          Hub.forget("a")
+          send(Hub.channel(@topic), :stop)
+        end
+      ])
+
+      send(Hub.channel(@topic), :stop)
+      assert_push "unavailable", %{"reason" => "exos_unavailable"}, 2_000
+      assert_push event, payload, 5_000
+      assert {"upsert", %{"complete" => true, "sequence" => 3} = view} = {event, payload}
+      assert stages(view["executions"]) == [{"b", "succeeded"}]
+      refute_push _, _, 50
+      assert length(joins()) == 3
+      assert_nothing_submitted()
+    end
+
+    test "during a refresh: what was read before it is not shown", ctx do
+      switch!(ctx, "exos")
+      configure(refresh_ms: 100)
+      commit(1, "a", "running")
+      commit(2, "b", "running")
+
+      # The first snapshot is answered as usual. The topic is lost while the
+      # refresh is read, whose answer still has `a`.
+      Hub.answered([
+        fn -> :ok end,
+        fn ->
+          Hub.forget("a")
+          send(Hub.channel(@topic), :stop)
+          Process.sleep(100)
+        end
+      ])
+
+      {_, _} = join!(agent!(ctx, "claude"))
+      assert_push "upsert", %{"complete" => true, "sequence" => 2}, 2_000
+      assert_push "unavailable", %{"reason" => "exos_unavailable"}, 2_000
+      assert_push event, payload, 5_000
+      assert {"upsert", %{"complete" => true, "executions" => shown}} = {event, payload}
+      assert stages(shown) == [{"b", "running"}]
+      assert_nothing_submitted()
+    end
   end
 
   describe "access" do
@@ -530,6 +644,10 @@ defmodule MacusWeb.ActivityChannelTest do
 
   defp logged(kind), do: for({^kind, entry} <- Hub.log(), do: entry)
   defp requests, do: logged(:request)
+  # The snapshots and joins, latest first.
+  defp reads,
+    do: for({k, _} = entry when k in [:snapshot, :join] <- Enum.reverse(Hub.log()), do: entry)
+
   defp joins, do: for(%{"path" => "/" <> @topic <> cursor} <- logged(:join), do: cursor)
 
   # Only reads and upgrades reached exOS, each under an assertion used once.

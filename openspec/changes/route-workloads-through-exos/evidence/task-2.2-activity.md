@@ -11,6 +11,7 @@ The contract is exOS's [Read a snapshot](https://github.com/upmaru/exos/blob/91e
 - `Macus.ExOS.Agent` allows `GET /executions` with `executions.read`, for the caller's own principal.
 - `Macus.ExOS.Executions.snapshot/2` reads every page, each with a fresh assertion. After `snapshot_expired` it starts again, at most three times in all.
 - `Macus.Live.Activity` holds one view for each token. It joins exclusively after the snapshot's sequence and shows nothing before the answer to that join. After a gap it tells the subscriber `activity_gap`, discards the view and starts again.
+- After a lost connection it discards the view and whatever it was reading. It reads a new snapshot only when exOS has joined the topic again, and shows nothing before that. Events that arrive meanwhile are kept, and applied if they come after the snapshot's sequence.
 - `Macus.ExOS.Channels` ends a topic at a gap, so nothing can go on without a new snapshot.
 - `MacusWeb.ActivityChannel` is the topic on `/live`.
 
@@ -34,6 +35,9 @@ A caller who has no execution yet and no `read_own` gets `execution_forbidden` f
 | Another caller's executions | "never has an execution of another caller" |
 | A grant that shows less | "is replaced now and then" |
 | exOS stops and starts again | "a restart of exOS shows" |
+| An execution that exOS stops showing during the outage | "that exOS stopped showing meanwhile does not come back" |
+| Events while the snapshot after an outage is read | "an event during the new snapshot is shown once" |
+| Another interruption while that snapshot, or a refresh, is read | "another one during the new snapshot", "during a refresh" |
 | The direct route, other tokens and targets, a certificate alone | "access" |
 | A revoked token and the way back to the direct route | "ends with the route and with the token" |
 

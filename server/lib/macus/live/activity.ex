@@ -24,17 +24,24 @@ defmodule Macus.Live.Activity do
      once. The view is current, and shown, from the answer to the join.
   3. Each event is applied and shown by itself.
 
-  Every two minutes a new snapshot replaces the view, with the events received
-  since it was asked for applied to it. exOS does not announce that a caller
-  may see less or more than before, so only this shows it. It also drops the
-  executions that ended long ago.
+  Every two minutes a new snapshot replaces the view. The events after its
+  sequence that were received since it was asked for are applied to it. exOS
+  does not announce that a caller may see less or more than before, so only this
+  shows it. It also drops the executions that ended long ago.
 
-  When the connection is lost the view is `exos_unavailable` until exOS has
-  joined the topic again, after the last event. When exOS has removed entries
-  that the view may have missed, the source fails with `activity_gap`. Its
-  subscribers are told, the view is discarded, and the observer starts again
-  from step 1 after its backoff. Another gap does the same. Any other failure
-  is handled in the same way, with exOS's code as the reason.
+  When the connection is lost the view is discarded and the topic is
+  `exos_unavailable`. exOS may have stopped showing something meanwhile, so the
+  old view never comes back. `Macus.ExOS.Channels` joins the topic again after
+  the last event, and only then is a new snapshot read. It holds everything
+  committed before it, and the events after its sequence arrive on the joined
+  topic, so none is lost. Until it is read they are kept and nothing is shown.
+  Another interruption discards what was read and kept, and starts this over.
+
+  When exOS has removed entries that the view may have missed, the source fails
+  with `activity_gap`. Its subscribers are told, the view is discarded, and the
+  observer starts again from step 1 after its backoff. Another gap does the
+  same. Any other failure is handled in the same way, with exOS's code as the
+  reason.
 
   Every request here only reads. Nothing is submitted, whatever was missed.
 
@@ -111,7 +118,9 @@ defmodule Macus.Live.Activity do
           session: session,
           claims: caller |> Map.take([:scopes, :api_version]) |> Map.to_list(),
           channels: channels,
-          joined: false,
+          subscribed: false,
+          # What is shown, or is shown from the answer to the first join. `nil`
+          # until a snapshot is read, also after an interruption.
           view: nil,
           task: nil,
           # The transitions received while a snapshot is read, latest first.
@@ -140,7 +149,7 @@ defmodule Macus.Live.Activity do
   end
 
   def handle_info({:timeout, timer, :refresh}, %{refresh: timer} = state),
-    do: {:noreply, read(state)}
+    do: {:noreply, read(%{state | refresh: nil})}
 
   def handle_info({ref, result}, %{task: %Task{ref: ref}} = state) do
     Process.demonitor(ref, [:flush])
@@ -162,8 +171,8 @@ defmodule Macus.Live.Activity do
 
   @impl true
   def terminate(state) do
-    if state.task, do: Task.shutdown(state.task, :brutal_kill)
-    for timer <- [state.check, state.refresh], timer, do: :erlang.cancel_timer(timer)
+    state = discard(state)
+    :erlang.cancel_timer(state.check)
     # It may be waiting for exOS, and its socket closes with it.
     Process.unlink(state.channels)
     Process.exit(state.channels, :kill)
@@ -181,33 +190,47 @@ defmodule Macus.Live.Activity do
     %{state | task: task, since: []}
   end
 
-  defp replace(%{view: held} = state, snapshot) do
+  # Neither the view nor a snapshot that is being read may be shown any more.
+  defp discard(state) do
+    if state.task, do: Task.shutdown(state.task, :brutal_kill)
+    if state.refresh, do: :erlang.cancel_timer(state.refresh)
+    %{state | view: nil, task: nil, since: [], refresh: nil}
+  end
+
+  defp replace(state, snapshot) do
     view = %{
       sequence: snapshot.sequence,
       executions: Map.new(snapshot.executions, &{&1.id, &1})
     }
 
     view = state.since |> Enum.reverse() |> Enum.reduce(view, &apply_event/2)
-    refresh = timer(:refresh, setting(:refresh_ms))
-    state = %{state | view: view, since: [], refresh: refresh}
+    state = %{state | view: view, since: []}
 
-    if held == nil do
+    # A read is discarded when the topic is lost, so it is joined here.
+    if state.subscribed do
+      current(state)
+    else
       :ok =
         Channels.subscribe(state.channels, state.topic, [after: view.sequence] ++ state.claims)
 
-      {:noreply, state}
-    else
-      show(state)
+      {:noreply, %{state | subscribed: true}}
     end
   end
 
-  defp relay({:joined, _cursor}, state), do: show(%{state | joined: true})
+  # The view is current from here on, until the next snapshot replaces it.
+  defp current(state) do
+    state = %{state | refresh: timer(:refresh, setting(:refresh_ms))}
+    {:value, state.view, state}
+  end
+
+  defp relay({:joined, _cursor}, %{view: nil} = state), do: {:noreply, read(state)}
+  defp relay({:joined, _cursor}, state), do: current(state)
 
   defp relay({:event, "execution", payload}, state) do
     case Executions.event(payload) do
       {:ok, event} ->
         since = if state.task, do: [event | state.since], else: []
-        show(%{state | view: apply_event(event, state.view), since: since})
+        show(%{state | since: since}, event)
 
       :error ->
         {:error, "invalid_response", state}
@@ -219,19 +242,24 @@ defmodule Macus.Live.Activity do
   defp relay({:event, _name, _payload}, state), do: {:noreply, state}
 
   defp relay({:interrupted, _reason}, state),
-    do: {:unavailable, "exos_unavailable", %{state | joined: false}}
+    do: {:unavailable, "exos_unavailable", discard(state)}
 
   defp relay({:gap, _through}, state), do: {:error, "activity_gap", state}
   defp relay({:refused, code}, state), do: {:error, code, state}
+
+  # Without a view the event waits for the snapshot that is being read.
+  defp show(%{view: nil} = state, _event), do: {:noreply, state}
+
+  defp show(state, event) do
+    view = apply_event(event, state.view)
+    {:value, view, %{state | view: view}}
+  end
 
   # A new snapshot can already hold what an event reports.
   defp apply_event(%{sequence: sequence} = event, %{sequence: held} = view) when sequence > held,
     do: %{sequence: sequence, executions: Map.put(view.executions, event.id, event)}
 
   defp apply_event(_event, view), do: view
-
-  defp show(%{joined: true} = state), do: {:value, state.view, state}
-  defp show(state), do: {:noreply, state}
 
   defp timer(name, ms), do: :erlang.start_timer(ms, self(), name)
 

@@ -548,6 +548,7 @@ The deployment policy that Macus provides SHALL name `macus:owner` as approver f
   - It SHALL join exclusively after the sequence that the snapshot names, and SHALL show no later transition twice. It MAY leave one out only when a newer snapshot already shows a later stage of the same execution.
   - On `snapshot_expired` it SHALL discard the pages and start again from the first, a bounded number of times before it reports the topic as unavailable and waits.
   - It SHALL replace the view with a new snapshot at least once in the lifetime of an assertion, because exOS does not announce changed grants.
+  - When the topic or its connection is lost, Macus SHALL discard the view and any page already read, and tell the subscriber that exOS is unavailable. It SHALL show nothing until exOS has joined the topic again and a snapshot asked for after that join is complete. It SHALL then show that snapshot with the events after its sequence, and SHALL NOT show the discarded view again.
 - `activity:{target}` SHALL exist only while agents use exOS. On the direct route Macus SHALL answer a join as it does for a topic that does not exist, and SHALL send nothing to exOS.
 - When the caller's credential is revoked or expires, or agents go back to the direct route, Macus SHALL end the topic and its join at exOS within the bound for active streams.
 
@@ -580,6 +581,11 @@ The deployment policy that Macus provides SHALL name `macus:owner` as approver f
 
 - **WHEN** exOS answers `snapshot_expired` to the second page
 - **THEN** Macus discards the first page and starts again, and the client never sees the discarded page
+
+#### Scenario: Access withdrawn during an interruption
+
+- **WHEN** exOS stops showing a caller one of its executions while the connection of `activity:{target}` is lost
+- **THEN** the view after the interruption does not contain that execution at any time
 
 #### Scenario: Activity on the direct route
 
