@@ -49,6 +49,13 @@ defmodule Macus.Runtime do
   def prune_backup(client, payload, opts \\ []),
     do: json(client, "POST", "/runtime/backups/prune", payload, opts)
 
+  @doc """
+  Gives the appliance its exOS seed, as built by `Macus.ExOS.Seed`. The
+  appliance does nothing if it has this seed, and otherwise restarts exOS.
+  """
+  def deliver_exos_seed(client, seed, opts \\ []) when is_binary(seed),
+    do: Client.request(client, "PUT", "/exos/seed", seed, opts)
+
   defp json(client, method, path, payload, opts) do
     case Jason.encode(payload) do
       {:ok, body} ->

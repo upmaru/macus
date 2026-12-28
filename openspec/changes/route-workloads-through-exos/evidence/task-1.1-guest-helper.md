@@ -15,7 +15,7 @@ The helper is `Integration/guest/bridge.py`, which the seed delivers. The base i
 ## Choices to confirm
 
 - **Inventory port and request.** The specs ask for a distinct fixed port and name none. This uses vsock 8448 and `GET /inventory HTTP/1.1` without a body, because 8447 is planned for the model relay.
-- **Seed record.** The guest reads one exOS seed document (version 1) from `/etc/macus-exos-seed.json` and installs it as `/var/lib/exos-seed/seed.json`, the example path of exOS's `services.exos.seedFile`. The optional `reader` key is refused for now, because this task covers gateway keys only.
+- **Seed record.** Replaced by [task 2.16](task-2.16-seed-delivery.md). The guest reads one exOS seed document (version 1) from `/etc/macus-exos-seed.json` and installs it as `/var/lib/exos-seed/seed.json`, the example path of exOS's `services.exos.seedFile`. The optional `reader` key is refused for now, because this task covers gateway keys only.
 
 ## Open
 

@@ -1,4 +1,4 @@
-"""The guest helper's exOS side: relay, health, inventory and the seed's gateway keys.
+"""The guest helper's exOS side: relay, health, inventory and the seed.
 
 exos-router does not exist yet. A plain Unix socket stands in for it, and socket pairs stand
 in for vsock, so nothing here is evidence about a real router or a guest.
@@ -7,9 +7,11 @@ import base64
 import contextlib
 import copy
 import errno
+import hashlib
 import http.server
 import io
 import json
+import os
 from pathlib import Path
 import socket
 import socketserver
@@ -19,13 +21,13 @@ import sys
 import tempfile
 import threading
 import time
+import types
 import unittest
 from unittest import mock
 
 import test_bridge
 
 bridge = test_bridge.bridge
-VECTOR = Path(__file__).resolve().parents[2] / 'server/test/fixtures/gateway-assertion-v1.json'
 
 
 class ExosCase(unittest.TestCase):
@@ -227,11 +229,11 @@ class ExosHealthTests(ExosCase):
         return self.request(bridge.health, b'GET /health HTTP/1.1\r\nHost: guest\r\n\r\n')
 
     def test_a_guest_without_a_router_is_as_healthy_as_before(self):
-        with mock.patch.dict(bridge.exos_seed_state, {'value': 'absent'}):
+        with mock.patch.dict(bridge.exos_seed_state, {'value': {'state': 'absent'}}):
             code, body = self.health()
         self.assertEqual(code, 200)
         self.assertEqual(body.pop('exos'), {'relay_version': 1, 'router': 'unavailable',
-                                            'gateway_keys': 'absent'})
+                                            'seed': {'state': 'absent'}})
         self.assertEqual(body, {'protocol_version': 1, 'flow_relay_version': 1,
                                 'guest_contract': 1})
 
@@ -253,7 +255,7 @@ from unittest import mock
 spec = importlib.util.spec_from_file_location("bridge", {str(test_bridge.BRIDGE)!r})
 b = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(b)
-b.EXOS_SEED_RECORD = "/nonexistent/record"
+b.EXOS_SEED = "/nonexistent/seed.json"
 b.watch_incus_package = lambda: None
 b.host_peer = lambda peer: True
 busy = threading.Event()
@@ -280,7 +282,7 @@ with mock.patch.object(b.socket, "AF_VSOCK", 40, create=True), mock.patch.object
         return subprocess.run([sys.executable, '-c', script], capture_output=True, timeout=10)
 
     def test_a_failed_listener_ends_the_helper_even_with_an_active_stream(self):
-        for port in (bridge.EXOS_RELAY_PORT, bridge.INVENTORY_PORT, 8444):
+        for port in (bridge.EXOS_RELAY_PORT, bridge.INVENTORY_PORT, bridge.EXOS_SEED_PORT, 8444):
             for failure, message in (('bind', b'bind refused'), ('accept', b'accept failed')):
                 with self.subTest(port=port, failure=failure):
                     result = self.run_main(port, failure)
@@ -452,53 +454,254 @@ class InventoryTests(ExosCase):
         self.assertEqual(self.request(bridge.inventory, self.READ)[0], 200)
 
 
+def encoded(raw):
+    return base64.urlsafe_b64encode(raw).rstrip(b'=').decode()
+
+
+# The contract's public test vector.
+VECTOR = Path(__file__).resolve().parents[2] / 'server/test/fixtures/gateway-assertion-v1.json'
+
+
 class ExosSeedTests(ExosCase):
+    """The seed port over a stand-in for systemctl that records its calls. No systemd and no
+    exOS take part."""
+
     def setUp(self):
         super().setUp()
-        self.record = self.root / 'record.json'
         self.installed = self.root / 'exos-seed' / 'seed.json'
-        self.patch('EXOS_SEED_RECORD', str(self.record))
+        self.pending = self.root / 'restart-pending'
         self.patch('EXOS_SEED', str(self.installed))
-        state = mock.patch.dict(bridge.exos_seed_state, {'value': 'absent'})
+        self.patch('EXOS_RESTART_PENDING', str(self.pending))
+        self.calls = []
+        self.restart = lambda: 0
+        self.patch('subprocess', types.SimpleNamespace(**{**vars(subprocess), 'run': self.systemctl}))
+        state = mock.patch.dict(bridge.exos_seed_state, {'value': {'state': 'absent'}})
         state.start()
         self.addCleanup(state.stop)
-        # The seed of the vector exOS and Macus share, with its public test key.
-        self.seed = json.loads(VECTOR.read_text())['seed']
 
-    def install(self, record):
-        if record is not None:
-            self.record.write_bytes(record if isinstance(record, bytes)
-                                    else json.dumps(record).encode())
+    def systemctl(self, command, check, timeout, **_):
+        self.calls.append(command)
+        code = self.restart() if command[1] == 'restart' else 1
+        if check and code:
+            raise subprocess.CalledProcessError(code, command)
+
+    @property
+    def restarts(self):
+        return self.calls.count(['systemctl', 'restart', 'exos.service'])
+
+    def seed(self, reader=None):
+        """Public values made for this test. The signing key is random bytes of its size."""
+        gateway = {'id': 'macus', 'keys': [{'key_id': 'k1', 'public_key': encoded(os.urandom(1952))}]}
+        seed = {'version': 1, 'host_id': 'host-1', 'domain': 'macus.internal',
+                'targets': ['host-1'], 'gateways': [gateway]}
+        if reader is not None:
+            seed['reader'] = {'alg': 'X-Wing', 'public_key': encoded(reader)}
+        return seed
+
+    def reader(self):
+        # Zeros are below the modulus, so this has the form of a key. Nobody has the private one.
+        return bytes(1152) + os.urandom(32) + (9).to_bytes(32, 'little')
+
+    def deliver(self, seed, head=b'PUT /seed HTTP/1.1\r\nHost: guest\r\n'):
+        body = seed if isinstance(seed, bytes) else json.dumps(seed).encode()
         with contextlib.redirect_stdout(io.StringIO()) as log:
-            bridge.install_exos_seed()
-        return bridge.exos_health()['gateway_keys'], log.getvalue()
+            answer = self.request(
+                bridge.exos_seed, head + b'Content-Length: %d\r\n\r\n' % len(body) + body)
+        self.log = log.getvalue()
+        return answer
 
-    def test_installs_the_shared_seed_for_root_only(self):
-        self.assertEqual(self.install(self.seed), ('installed', ''))
-        self.assertEqual(json.loads(self.installed.read_text()), self.seed)
+    def reported(self):
+        return bridge.exos_health()['seed']
+
+    def reload(self):
+        """What a helper that starts now reports."""
+        with contextlib.redirect_stdout(io.StringIO()) as log:
+            bridge.load_exos_seed()
+        self.log = log.getvalue()
+        return self.reported()
+
+    def expected(self, seed, reader=None):
+        result = {'state': 'installed',
+                  'sha256': hashlib.sha256(json.dumps(seed).encode()).hexdigest()}
+        if reader is not None:
+            result['reader_key_id'] = hashlib.sha256(reader).hexdigest()
+        return result
+
+    def test_installs_a_seed_for_root_only_and_restarts_exos_once(self):
+        reader = self.reader()
+        seed = self.seed(reader)
+        self.assertEqual(self.reload(), {'state': 'absent'})
+        self.assertEqual(self.deliver(seed), (200, self.expected(seed, reader)))
+        self.assertEqual(self.log, 'TAMA_EXOS_SEED_INSTALLED\n')
+        self.assertEqual(self.installed.read_bytes(), json.dumps(seed).encode())
         self.assertEqual(stat.S_IMODE(self.installed.stat().st_mode), 0o600)
         self.assertEqual(stat.S_IMODE(self.installed.parent.stat().st_mode), 0o700)
-        self.assertEqual([path.name for path in self.installed.parent.iterdir()], ['seed.json'])
+        self.assertEqual(os.listdir(self.installed.parent), ['seed.json'])
+        # The unit may have failed too often to be started without the reset.
+        self.assertEqual(self.calls, [['systemctl', 'reset-failed', 'exos.service'],
+                                      ['systemctl', 'restart', 'exos.service']])
+        self.assertFalse(self.pending.exists())
+        self.assertEqual(self.reported(), self.expected(seed, reader))
+        self.assertEqual(self.reload(), self.expected(seed, reader))
 
-    def test_installs_two_keys_during_a_rotation(self):
-        keys = self.seed['gateways'][0]['keys']
-        keys.append(dict(keys[0], key_id='next', not_before=1, not_after=2))
-        self.assertEqual(self.install(self.seed)[0], 'installed')
-        self.assertEqual(json.loads(self.installed.read_text()), self.seed)
+    def test_the_file_is_complete_and_its_restart_noted_before_exos_restarts(self):
+        seed = self.seed()
 
-    def test_an_older_seed_installs_nothing(self):
-        self.assertEqual(self.install(None), ('absent', ''))
-        self.assertFalse(self.installed.parent.exists())
+        def restart():
+            self.assertEqual(json.loads(self.installed.read_text()), seed)
+            self.assertTrue(self.pending.exists())
+            # Not reported as installed while exOS still has the earlier copy.
+            self.assertEqual(self.reported(), dict(self.expected(seed), state='pending'))
+            return 0
+        self.restart = restart
+        self.assertEqual(self.deliver(seed)[0], 200)
+        self.assertEqual(self.restarts, 1)
 
-    def test_a_malformed_record_installs_nothing_and_is_not_logged(self):
+    def test_an_equal_seed_changes_nothing(self):
+        seed = self.seed(self.reader())
+        self.deliver(seed)
+        before = self.installed.stat()
+        self.calls.clear()
+        code, answer = self.deliver(seed)
+        self.assertEqual((code, answer['state'], self.log), (200, 'unchanged', ''))
+        self.assertEqual(answer['sha256'], self.reported()['sha256'])
+        # Also after the helper itself has restarted.
+        self.reload()
+        self.assertEqual(self.deliver(seed)[1]['state'], 'unchanged')
+        after = self.installed.stat()
+        self.assertEqual((before.st_ino, before.st_mtime_ns), (after.st_ino, after.st_mtime_ns))
+        self.assertEqual(self.calls, [])
+
+    def test_a_changed_seed_replaces_the_file_with_one_restart_each(self):
+        first, second = self.reader(), self.reader()
+        seed = self.seed(first)
+        self.deliver(seed)
+        seed['reader']['public_key'] = encoded(second)
+        self.assertEqual(self.deliver(seed), (200, self.expected(seed, second)))
+        # A rotation holds two signing keys for a while.
+        keys = seed['gateways'][0]['keys']
+        keys.append({'key_id': 'k2', 'public_key': encoded(os.urandom(1952)),
+                     'not_before': 1, 'not_after': 2})
+        self.assertEqual(self.deliver(seed)[0], 200)
+        self.assertEqual(json.loads(self.installed.read_text()), seed)
+        self.assertEqual(self.restarts, 3)
+
+    def test_the_same_change_sent_twice_at_once_restarts_exos_once(self):
+        seed = self.seed()
+        entered, leave = threading.Event(), threading.Event()
+
+        def restart():
+            entered.set()
+            return 0 if leave.wait(5) else 1
+        self.restart = restart
+        results = []
+        workers = [threading.Thread(target=lambda: results.append(
+            bridge.install_exos_seed(json.dumps(seed).encode())['state'])) for _ in range(2)]
+        for worker in workers:
+            worker.start()
+        self.assertTrue(entered.wait(5))
+        time.sleep(0.1)
+        leave.set()
+        for worker in workers:
+            worker.join(5)
+        self.assertEqual(sorted(results), ['installed', 'unchanged'])
+        self.assertEqual(self.restarts, 1)
+
+    def test_a_new_root_has_no_seed_until_one_is_sent(self):
+        seed = self.seed(self.reader())
+        self.deliver(seed)
+        # The upgrade's new root: neither the file nor the state of the earlier helper.
+        self.installed.unlink()
+        self.installed.parent.rmdir()
+        self.assertEqual(self.reload(), {'state': 'absent'})
+        self.assertEqual(self.deliver(seed)[1]['state'], 'installed')
+        self.assertEqual(self.restarts, 2)
+
+    def test_a_failed_restart_is_reported_and_tried_again_with_the_same_seed(self):
+        first, seed = self.seed(), self.seed()
+        self.deliver(first)
+
+        def missing():
+            raise FileNotFoundError('systemctl')
+
+        def late():
+            raise subprocess.TimeoutExpired('systemctl', 1)
+        for restart in (lambda: 1, missing, late):
+            self.restart = restart
+            self.assertEqual(self.deliver(seed), (503, {'error': 'exos_not_restarted'}))
+            self.assertRegex(self.log, r'\ATAMA_EXOS_SEED_REFUSED: exos_not_restarted [A-Za-z]+\n\Z')
+            # The Mac sends it again for this state, also after the helper has restarted.
+            pending = dict(self.expected(seed), state='pending')
+            self.assertEqual(self.reported(), pending)
+            self.assertEqual(self.reload(), pending)
+        self.restart = lambda: 0
+        self.assertEqual(self.deliver(seed), (200, self.expected(seed)))
+        self.assertEqual(self.deliver(seed)[1]['state'], 'unchanged')
+
+    def test_an_interrupted_write_keeps_the_installed_seed(self):
+        first, seed = self.seed(), self.seed()
+        self.deliver(first)
+        self.calls.clear()
+        for name in ('replace', 'fsync'):
+            with self.subTest(name), \
+                    mock.patch.object(bridge.os, name, side_effect=OSError(errno.ENOSPC, 'full')):
+                self.assertEqual(self.deliver(seed), (503, {'error': 'seed_not_installed'}))
+            self.assertEqual(self.installed.read_bytes(), json.dumps(first).encode())
+            self.assertEqual(os.listdir(self.installed.parent), ['seed.json'])
+            self.assertFalse(self.pending.exists())
+            self.assertEqual(self.reported(), self.expected(first))
+        self.assertEqual(self.calls, [])
+
+    def test_a_helper_killed_at_any_step_leaves_a_whole_seed_and_sends_the_rest_again(self):
+        """Each step is reached in a process of its own, which then ends without cleaning up."""
+        first, seed = (json.dumps(self.seed()).encode() for _ in range(2))
+        steps = {'write': (first, 1), 'rename': (first, 1), 'restart': (seed, 1), 'clear': (seed, 1)}
+        for step, (left, restarts) in steps.items():
+            with self.subTest(step):
+                with contextlib.suppress(FileNotFoundError):
+                    self.pending.unlink()
+                self.deliver(first)
+                script = f'''
+import importlib.util, os, sys
+spec = importlib.util.spec_from_file_location("bridge", {str(test_bridge.BRIDGE)!r})
+b = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(b)
+b.EXOS_SEED, b.EXOS_RESTART_PENDING = {str(self.installed)!r}, {str(self.pending)!r}
+end = lambda *_: os._exit(7)
+b.restart_exos = end if {step!r} == "restart" else lambda: None
+if {step!r} == "write": b.os.fsync = end
+if {step!r} == "rename": b.os.replace = end
+if {step!r} == "clear": b.os.unlink = end
+b.install_exos_seed(sys.stdin.buffer.read())
+'''
+                self.assertEqual(subprocess.run([sys.executable, '-c', script], input=seed,
+                                                timeout=10).returncode, 7)
+                self.assertEqual(self.installed.read_bytes(), left)
+                self.assertEqual(self.reload(), dict(bridge.describe_exos_seed(left), state='pending'))
+                # What the write left behind is gone.
+                self.assertEqual(os.listdir(self.installed.parent), ['seed.json'])
+                self.calls.clear()
+                self.assertEqual(self.deliver(seed)[1]['state'], 'installed')
+                self.assertEqual((self.installed.read_bytes(), self.restarts), (seed, restarts))
+
+    def test_a_refused_seed_keeps_the_installed_one_and_is_not_logged(self):
+        good = self.seed(self.reader())
+        self.deliver(good)
+        self.calls.clear()
+
         def changed(change):
-            seed = copy.deepcopy(self.seed)
+            seed = copy.deepcopy(good)
             change(seed, seed['gateways'][0], seed['gateways'][0]['keys'][0])
             return seed
-        key = self.seed['gateways'][0]['keys'][0]['public_key']
-        records = {
-            'empty': b'', 'not json': b'{"SECRET', 'not utf-8': b'\xff\xfe\xfd', 'list': [],
-            'deep': b'[' * 60000, 'large': b' ' * 70000 + json.dumps(self.seed).encode(),
+        key = good['gateways'][0]['keys'][0]['public_key']
+        text = json.dumps(good)
+        low = [(value + extra).to_bytes(32, 'little') for value in bridge.X25519_LOW_ORDER
+               for extra in (0, 1 << 255)]
+        seeds = {
+            'empty': b'', 'not json': b'{"SECRET', 'not ascii': b'\xff\xfe\xfd', 'list': [],
+            # Python would read this, and exOS would not.
+            'utf-16': text.encode('utf-16'),
+            'deep': b'[' * 60000,
             'version': changed(lambda s, g, k: s.update(version=2)),
             'boolean version': changed(lambda s, g, k: s.update(version=True)),
             'host': changed(lambda s, g, k: s.update(host_id='SECRET host')),
@@ -518,37 +721,116 @@ class ExosSeedTests(ExosCase):
             'private key': changed(lambda s, g, k: k.update(private_key='SECRET')),
             'gateway field': changed(lambda s, g, k: g.update(seed='SECRET')),
             'seed field': changed(lambda s, g, k: s.update(note='SECRET')),
+            'private reader key': changed(lambda s, g, k: s['reader'].update(x25519='SECRET')),
+            # Hidden from a reader that keeps the last of two equal names.
+            'repeated field': text.replace('"host_id"', '"host_id": "SECRET", "host_id"', 1).encode(),
+            'reader null': changed(lambda s, g, k: s.update(reader=None)),
+            'reader text': changed(lambda s, g, k: s.update(reader='SECRET')),
+            'reader without algorithm': changed(lambda s, g, k: s['reader'].pop('alg')),
+            'reader algorithm': changed(lambda s, g, k: s['reader'].update(alg='ML-KEM-768')),
         }
         # Well encoded, but the size of a private seed, of a private key, or off by one.
         for size in (32, 4032, 1951, 1953):
-            encoded = base64.urlsafe_b64encode(bytes(size)).rstrip(b'=').decode()
-            records[f'{size} bytes'] = changed(lambda s, g, k: k.update(public_key=encoded))
-        for name, record in records.items():
+            seeds[f'{size} bytes'] = changed(
+                lambda s, g, k: k.update(public_key=encoded(bytes(size))))
+        readers = {f'low order {number}': bytes(1184) + point for number, point in enumerate(low)}
+        for size in (32, 1184, 1215, 1217, 2432):
+            readers[f'{size} reader bytes'] = bytes(size)
+        point = (9).to_bytes(32, 'little')
+        readers['first number too large'] = b'\x01\x0d' + bytes(1182) + point
+        readers['last number too large'] = bytes(1150) + b'\x10\xd0' + bytes(32) + point
+        for name, raw in readers.items():
+            seeds[name] = changed(lambda s, g, k: s['reader'].update(public_key=encoded(raw)))
+        for name, seed in seeds.items():
             with self.subTest(name):
-                state, log = self.install(record)
-                self.assertEqual(state, 'invalid')
-                self.assertRegex(log, r'\ATAMA_EXOS_SEED_INVALID: [A-Za-z]+\n\Z')
-                self.assertFalse(self.installed.parent.exists())
+                self.assertEqual(self.deliver(seed), (400, {'error': 'invalid_seed'}))
+                self.assertRegex(self.log, r'\ATAMA_EXOS_SEED_REFUSED: invalid_seed [A-Za-z]+\n\Z')
+        self.assertEqual(self.installed.read_bytes(), text.encode())
+        self.assertEqual(self.reported()['state'], 'installed')
+        self.assertEqual((self.calls, self.pending.exists()), ([], False))
 
-    def test_a_failed_write_is_reported_and_leaves_no_partial_file(self):
-        with mock.patch.object(bridge.os, 'replace', side_effect=OSError(errno.ENOSPC, 'full')):
-            self.assertEqual(self.install(self.seed), ('failed', 'TAMA_EXOS_SEED_FAILED: OSError\n'))
-        self.assertEqual(list(self.installed.parent.iterdir()), [])
+    def test_the_seed_of_the_contract_is_accepted(self):
+        self.assertEqual(self.deliver(json.loads(VECTOR.read_text())['seed'])[0], 200)
 
-    def test_no_record_can_stop_the_helper(self):
-        """`main` starts its listeners whatever the record holds."""
-        for record in (None, b'\xff', self.seed):
-            with self.subTest(record=type(record)), \
+    def test_the_largest_numbers_of_a_reader_key_are_accepted(self):
+        reader = b'\x00\x0d\xd0' * 384 + bytes(32) + (9).to_bytes(32, 'little')
+        self.assertEqual(self.deliver(self.seed(reader))[0], 200)
+
+    def test_an_oversized_or_unfinished_seed_installs_nothing(self):
+        head = b'PUT /seed HTTP/1.1\r\nContent-Length: %d\r\n\r\n'
+        self.assertEqual(self.request(bridge.exos_seed, head % (bridge.EXOS_SEED_LIMIT + 1)),
+                         (413, {'error': 'seed_too_large'}))
+        seed = json.dumps(self.seed()).encode()
+        # A valid seed of exactly the limit is taken.
+        self.assertEqual(self.deliver(seed.ljust(bridge.EXOS_SEED_LIMIT))[0], 200)
+        self.installed.unlink()
+        self.calls.clear()
+        # The connection ends one byte early, so there is no answer either.
+        self.assertEqual(self.request(bridge.exos_seed, head % len(seed) + seed[:-1]), (None, None))
+        self.assertFalse(self.installed.exists())
+        self.assertEqual(self.calls, [])
+
+    def test_every_other_request_is_refused(self):
+        seed = json.dumps(self.seed()).encode()
+        length = b'Content-Length: %d\r\n' % len(seed)
+        for head in (
+            b'GET /seed HTTP/1.1\r\n' + length, b'POST /seed HTTP/1.1\r\n' + length,
+            b'PUT /seed HTTP/1.0\r\n' + length, b'PUT /seed/ HTTP/1.1\r\n' + length,
+            b'PUT /seed?a=1 HTTP/1.1\r\n' + length, b'PUT /health HTTP/1.1\r\n' + length,
+            b'PUT /seed HTTP/1.1\r\n', b'PUT /seed HTTP/1.1\r\n' + length + length,
+            b'PUT /seed HTTP/1.1\r\nContent-Length: +%d\r\n' % len(seed),
+            b'PUT /seed HTTP/1.1\r\nContent-Length: %d\r\n' % (len(seed) - 1),
+            b'PUT /seed HTTP/1.1\r\nTransfer-Encoding: chunked\r\n' + length,
+        ):
+            with self.subTest(head[:60]):
+                self.assertEqual(self.request(bridge.exos_seed, head + b'\r\n' + seed),
+                                 (404, {'error': 'unknown seed route'}))
+        self.assertFalse(self.installed.parent.exists())
+        self.assertEqual(self.calls, [])
+
+    def test_only_the_host_can_send_one(self):
+        self.assertEqual(bridge.EXOS_SEED_PORT, 8449)
+        seed = json.dumps(self.seed()).encode()
+        request = b'PUT /seed HTTP/1.1\r\nContent-Length: %d\r\n\r\n' % len(seed) + seed
+        guests = [self.pair() for _ in range(4)]
+        for guest, _ in guests:
+            guest.sendall(request)
+        # A nested instance, the hypervisor, the guest itself and a wildcard.
+        accepted = [(end, (cid, 9)) for (_, end), cid in zip(guests, (3, 0, 1, 0xffffffff))]
+        with self.serve(bridge.EXOS_SEED_PORT, bridge.exos_seed, accepted):
+            for guest, _ in guests:
+                with contextlib.suppress(ConnectionResetError):
+                    self.assertEqual(guest.recv(1), b'')
+        self.assertFalse(self.installed.parent.exists())
+        host, vsock = self.pair()
+        host.sendall(request)
+        with contextlib.redirect_stdout(io.StringIO()), \
+                self.serve(bridge.EXOS_SEED_PORT, bridge.exos_seed, [(vsock, (2, 9))]):
+            self.assertTrue(test_bridge.read_all(host).startswith(b'HTTP/1.1 200'))
+        self.assertEqual(self.installed.read_bytes(), seed)
+
+    def test_a_damaged_installed_seed_is_reported_and_replaced(self):
+        self.installed.parent.mkdir(mode=0o700)
+        self.installed.write_bytes(b'{"SECRET')
+        self.assertEqual(self.reload(), {'state': 'invalid'})
+        self.assertRegex(self.log, r'\ATAMA_EXOS_SEED_INVALID: [A-Za-z]+\n\Z')
+        self.assertEqual(self.deliver(self.seed())[1]['state'], 'installed')
+
+    def test_nothing_installed_can_stop_the_helper(self):
+        """`main` starts its listeners whatever the installed file holds."""
+        for content in (None, b'\xff', json.dumps(self.seed()).encode()):
+            with self.subTest(content=type(content)), \
                     mock.patch.object(bridge.threading, 'Thread') as threads, \
                     mock.patch.object(bridge, 'run_or_exit') as health, \
                     contextlib.redirect_stdout(io.StringIO()):
-                if record is not None:
-                    self.install(record)
+                if content is not None:
+                    self.installed.parent.mkdir(mode=0o700, exist_ok=True)
+                    self.installed.write_bytes(content)
                 bridge.main()
                 health.assert_called_once_with(8444, bridge.health)
                 served = {call.kwargs['args'][0] for call in threads.call_args_list
                           if 'args' in call.kwargs}
-                self.assertEqual(served, {8443, 8445, 8446, 8448})
+                self.assertEqual(served, {8443, 8445, 8446, 8448, 8449})
 
 
 if __name__ == '__main__':
