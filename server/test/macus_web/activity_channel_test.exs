@@ -544,37 +544,17 @@ defmodule MacusWeb.ActivityChannelTest do
       assert Observers.count(Activity) == 0
     end
 
-    test "ends with the route and with the token", ctx do
-      switch!(ctx, "exos")
-      configure(check_ms: 50)
+    # Each in its own test: after a change back to exOS the observer of a token
+    # that is still valid rightly asks again within its grace period.
+    test "ends with the route", ctx do
+      ends(ctx, fn _token -> switch!(ctx, "direct") end)
+    end
 
-      ends = [
-        fn _token -> switch!(ctx, "direct") end,
-        fn token ->
-          {:ok, id, _} = Macus.Auth.Token.parse(token)
-          {:ok, _, false} = run(ctx, fn -> BearerTokens.revoke(ctx.uid, id) end)
-        end
-      ]
-
-      for fun <- ends do
-        if run(ctx, &WorkloadRoutes.current/0) == "direct", do: switch!(ctx, "exos")
-        token = token!(ctx, "ci", ["incus.read"])
-        {_, socket} = join!(token)
-        monitor = Process.monitor(socket.channel_pid)
-        Process.unlink(socket.channel_pid)
-        assert_push "upsert", %{"complete" => true}, 2_000
-        exos = Hub.channel(@topic)
-        exos = Process.monitor(exos)
-
-        fun.(token)
-        assert_push "unavailable", %{"reason" => "not_permitted"}, 2_000
-        assert_receive {:DOWN, ^monitor, :process, _, :normal}, 2_000
-        # The join at exOS ends too, and nothing is asked after that.
-        assert_receive {:DOWN, ^exos, :process, _, _}, 5_000
-        asked = length(requests())
-        Process.sleep(300)
-        assert length(requests()) == asked
-      end
+    test "ends with the token", ctx do
+      ends(ctx, fn token ->
+        {:ok, id, _} = Macus.Auth.Token.parse(token)
+        {:ok, _, false} = run(ctx, fn -> BearerTokens.revoke(ctx.uid, id) end)
+      end)
     end
 
     test "takes no message from the client", ctx do
@@ -591,6 +571,27 @@ defmodule MacusWeb.ActivityChannelTest do
   defp join!(token) do
     {:ok, reply, socket} = subscribe_and_join(live(token), @topic, %{})
     {reply, socket}
+  end
+
+  # `fun` withdraws the access of a joined token.
+  defp ends(ctx, fun) do
+    switch!(ctx, "exos")
+    configure(check_ms: 50)
+    token = token!(ctx, "ci", ["incus.read"])
+    {_, socket} = join!(token)
+    monitor = Process.monitor(socket.channel_pid)
+    Process.unlink(socket.channel_pid)
+    assert_push "upsert", %{"complete" => true}, 2_000
+    exos = Process.monitor(Hub.channel(@topic))
+
+    fun.(token)
+    assert_push "unavailable", %{"reason" => "not_permitted"}, 2_000
+    assert_receive {:DOWN, ^monitor, :process, _, :normal}, 2_000
+    # The join at exOS ends too, and nothing is asked after that.
+    assert_receive {:DOWN, ^exos, :process, _, _}, 5_000
+    asked = length(requests())
+    Process.sleep(300)
+    assert length(requests()) == asked
   end
 
   defp refused(token, topic) do

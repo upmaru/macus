@@ -39,7 +39,7 @@ A caller who has no execution yet and no `read_own` gets `execution_forbidden` f
 | Events while the snapshot after an outage is read | "an event during the new snapshot is shown once" |
 | Another interruption while that snapshot, or a refresh, is read | "another one during the new snapshot", "during a refresh" |
 | The direct route, other tokens and targets, a certificate alone | "access" |
-| A revoked token and the way back to the direct route | "ends with the route and with the token" |
+| A revoked token and the way back to the direct route | "ends with the route", "ends with the token" |
 
 `server/test/macus/exos/snapshot_test.exs` has the answers that are not pages of one snapshot. `server/test/macus_web/live_socket_test.exs` compares the topic with one that does not exist, over a real socket on the direct route. `server/test/macus_web/live_traffic_test.exs` sends client events to the joined topic, like to every other channel: each is refused, and exOS receives nothing.
 
