@@ -624,8 +624,8 @@ The first pin trusts the appliance at that moment. Macus has just started it fro
 | Where | What | Today |
 | --- | --- | --- |
 | exOS | *Owner choice:* a reader whom the policy names in `operator_readers` **for the host ID** can read `GET /journal/checkpoint` and every entry of the journal, the host's own included | Only the host configuration can allow it. [A reader whom only the policy names](https://github.com/upmaru/exos/blob/94ac48f52ed40a37d4423834c69d8ade8a753931/lib/exos/journal/visibility.ex) sees the entries of the target and not those of the host. The checkpoint alone would not be enough: a chain with gaps cannot be verified |
-| exOS image | It makes the key and gives exOS its path | Nothing makes one |
-| exOS image and Macus's guest scripts | The exOS state (`/var/lib/exos`) and the key are on the data disk | They would be on the root disk, which every runtime upgrade replaces. The journal would be lost, and each upgrade would look like an attack |
+| exOS image | It makes the key and gives exOS its path | Nothing makes one. Planned in [`keep-exos-state-on-data-disk`](../keep-exos-state-on-data-disk/design.md) |
+| exOS image and Macus's guest scripts | The exOS state (`/var/lib/exos`) and the key are on the data disk | They would be on the root disk, which every runtime upgrade replaces. The journal would be lost, and each upgrade would look like an attack. Planned in [`keep-exos-state-on-data-disk`](../keep-exos-state-on-data-disk/design.md) |
 
 *Owner choice:* **the switch waits for the first verified checkpoint**, and so for every row of this table. That can delay the switch. The reason: the first checkpoint protects only what comes after it, and the pinned key can be trusted because no agent has used the appliance yet. Both hold only if the checkpoint comes before the agents.
 
