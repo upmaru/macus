@@ -496,7 +496,7 @@ Macus SHALL open sealed content only while it answers a request of the owner on 
 
 The deployment policy that Macus provides SHALL name `macus:owner` as approver for the operations and projects of agents, and as operator reader for this Mac's target. Both entries SHALL be in the baseline and in every version of the owner grants, also when no agent is left.
 - For the list and the feed of executions Macus SHALL sign `approvals.decide` and `journal.read`. For journal entries it SHALL sign `journal.read` alone, and for a preview or a decision `approvals.decide` alone.
-- These requests SHALL come only from the control socket.
+- These requests SHALL come only from the control socket. The one exception is the check of the journal ("Journal checkpoints kept by Macus"), whose answers Macus SHALL NOT show to anyone.
 - After a decision Macus SHALL show the stage that exOS reports, with its reason. A recorded approval SHALL NOT be shown as a created instance.
 
 #### Scenario: Outcome after approval
@@ -513,6 +513,54 @@ The deployment policy that Macus provides SHALL name `macus:owner` as approver f
 
 - **WHEN** the owner lists executions an hour after a create was approved
 - **THEN** the list shows how it ended, although it no longer waits for a decision
+
+### Requirement: Journal checkpoints kept by Macus
+
+Macus SHALL keep the last journal checkpoint that it verified in its own store on the Mac, and SHALL tell the owner when exOS's journal does not continue it.
+- While exOS is ready the server SHALL ask for a checkpoint after its own start and then every 15 minutes. It SHALL read all entries from the saved checkpoint, or from the first entry if there is none, through the new one.
+- It SHALL replace the saved checkpoint only after it verified the host ID, the signature with the pinned key and every link. Otherwise it SHALL keep the saved one and report `rolled_back`, `diverged`, `incomplete` or `wrong_key`.
+- It SHALL sign these requests as `macus:owner` with `journal.read` alone. It SHALL NOT read sealed content for them, and SHALL NOT store, log or show the entries.
+- A failed check SHALL be shown in `macus runtime status` and `macus doctor`, with the reason, the sequence and time of the saved checkpoint and the command to accept another state. It SHALL NOT stop agents, change a grant or change the route.
+- When exOS has been ready for an hour without a verified checkpoint, Macus SHALL say so and since when. An exOS that does not answer SHALL NOT be reported as an altered journal.
+- Macus SHALL accept another state only when the owner confirms it on the control socket, and only if the chain that exOS has then verifies from its first entry. It SHALL keep the replaced checkpoint with the time and the owner. It SHALL NOT accept one by itself, also not after a rollback of the runtime.
+- The appliance SHALL make the signing key, only for an empty journal, and SHALL keep the private half. Macus SHALL take the public half from the guest helper over the private channel, and SHALL pin it only when it has neither a pinned key nor a checkpoint for this host ID. Another key SHALL be pinned only with the owner's confirmation.
+- The policy that Macus provides SHALL name `macus:owner` as operator reader for the host ID too, and SHALL give it no content grant.
+
+#### Scenario: History continues
+
+- **WHEN** exOS has recorded 40 entries since the saved checkpoint and all of them link to it
+- **THEN** Macus saves the new checkpoint and shows no warning
+
+#### Scenario: Earlier entry changed
+
+- **WHEN** an entry before the saved checkpoint was changed and the chain after it was calculated and signed again
+- **THEN** Macus keeps the saved checkpoint and warns with `diverged`, and agents keep working
+
+#### Scenario: Older data restored
+
+- **WHEN** a runtime rollback restores data in which the journal ends before the saved checkpoint
+- **THEN** Macus warns with `rolled_back` until the owner accepts the restored state
+- **AND** after that the checks continue from the accepted checkpoint, and the replaced one is still in the store
+
+#### Scenario: Restored journal grows past the saved checkpoint
+
+- **WHEN** the owner did not accept a restored state and its journal later passes the saved sequence
+- **THEN** Macus warns with `diverged` and does not take the later checkpoint for a continuation
+
+#### Scenario: Entry not shown
+
+- **WHEN** exOS leaves one entry out of its answer or says that entries were removed
+- **THEN** the result is `incomplete` and the saved checkpoint stays
+
+#### Scenario: Another signing key
+
+- **WHEN** the appliance reports a key other than the pinned one, and signs a correct chain with it
+- **THEN** Macus warns with `wrong_key` and does not pin it without the owner's confirmation
+
+#### Scenario: Checkpoints withheld
+
+- **WHEN** exOS is ready and answers agents but refuses every checkpoint for an hour
+- **THEN** Macus says since when the journal could not be checked
 
 ### Requirement: Effective agent access shown
 
@@ -643,13 +691,18 @@ Each stage:
 - SHALL pass fixture tests.
 - SHALL pass explicit opt-in hardware acceptance on isolated state before the old path for that surface is removed.
 
-A failed stage SHALL preserve Incus data and the previous configuration. Rollback SHALL NOT grant agents direct access. A switch or rollback SHALL cover all agents at once and SHALL let running agent requests end, or end them, before the other path accepts any. After a rollback of stage 1 a token issued before it SHALL reach no workload operation on either path until the owner connects that agent again. Fixture results SHALL NOT count as hardware acceptance. A result of the first run on the direct path SHALL NOT count for stage 1, nor the reverse.
+A failed stage SHALL preserve Incus data and the previous configuration. Rollback SHALL NOT grant agents direct access. A switch or rollback SHALL cover all agents at once and SHALL let running agent requests end, or end them, before the other path accepts any. After a rollback of stage 1 a token issued before it SHALL reach no workload operation on either path until the owner connects that agent again. Fixture results SHALL NOT count as hardware acceptance. A result of the first run on the direct path SHALL NOT count for stage 1, nor the reverse. The switch of stage 1 SHALL be refused until Macus has saved a first verified journal checkpoint.
 
 #### Scenario: Stage 1 create and recovery
 
 - **WHEN** the agent receives a pending execution ID, the owner approves its exact create plan with `start: true` and the gateway loses the outcome after submission
 - **THEN** the gateway recovers status by target and execution ID, with one native create, a running container in `/live` and a workload DNS answer
 - **AND** agent exec, stop and delete attempts against the create-only provider and direct writes through legacy paths are refused before any native mutation
+
+#### Scenario: Switch without a checkpoint
+
+- **WHEN** the owner starts the switch of stage 1 and Macus has no verified journal checkpoint
+- **THEN** the switch is refused with that reason, and agents stay on the direct path
 
 #### Scenario: Stage 1 rolled back
 

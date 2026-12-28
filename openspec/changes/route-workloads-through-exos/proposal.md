@@ -36,6 +36,7 @@ The owner decided on 2026-12-11 that Macus authenticates and exOS executes. Macu
 - Macus authenticates each caller and signs each forwarded request under [`gateway-assertions`](https://github.com/upmaru/exos/blob/1d98bd03672414f60565202e32fd5b4c78c03cba/openspec/changes/define-gateway-assertions/specs/gateway-assertions/spec.md).
 - The public key goes into the appliance seed.
 - Macus also makes the reader key to which exOS seals its journal, keeps the private half on the Mac, and delivers both public keys to the running appliance. It opens only the preview of a request that waits for the owner (design decisions 14 and 15).
+- Macus keeps the last signed checkpoint of the exOS journal that it verified, and warns the owner when the journal does not continue it (design decision 18).
 - For the native Incus and Docker names, the assertion also carries the TLS client certificate's fingerprint. exOS then decides trust and enrollment, and Macus keeps no Incus or Docker trust store.
 - Large bodies stream without buffering. Macus hashes them as they pass and ends them with the signed end record defined by `gateway-assertions`. exOS and its providers commit only on a match.
 

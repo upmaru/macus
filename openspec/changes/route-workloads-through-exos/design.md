@@ -529,6 +529,7 @@ Macus signs these scopes as `macus:owner`, only for a request on the control soc
 | `POST /executions/{id}/approvals` | `approvals.decide` | Whether the decision was recorded |
 | `GET /policy` | `policy.read` | The active policy |
 | `PUT /policy/owner-grants` | `policy.write` | |
+| `GET /journal`, `GET /journal/checkpoint` for the host ID, by the server itself | `journal.read` | Nothing. It only checks the history (decision 18) |
 | Anything else | Nothing is sent | |
 
 - `journal.content.read` is never signed in this change.
@@ -547,8 +548,86 @@ Macus signs these scopes as `macus:owner`, only for a request on the control soc
 | F. Opening previews (2.19) | D, and the approval plan of exOS accepted | H |
 | G. The owner in the policy (2.20) | The approval plan of exOS accepted, and 2.10, which writes the owner grants | H |
 | H. The owner's decisions (2.11) | F, G | 2.6, 2.14 and the switch |
+| I. Journal checkpoints (2.22) | E, G, the exOS state on the data disk, and three changes in exOS (decision 18) | The switch. 2.14 tests it |
 
 **What does not wait:** creates with fixtures (2.1), the rest of 2.10, 2.12, and `/live` with fixtures (2.2). E can start now, beside A and B. No step switches a path. Only the switch itself does, after 2.6 and 2.14.
+
+### 18. Checkpoints of the journal
+
+**Status: proposed. The owner accepts the choices marked *Owner choice* by merging the pull request that adds this decision.**
+
+The journal says what agents asked for and what was done. It lies in the appliance, so whoever controls the appliance could rewrite it. exOS chains its entries by hash and [signs a checkpoint](https://github.com/upmaru/exos/blob/94ac48f52ed40a37d4423834c69d8ade8a753931/openspec/changes/add-execution-journal/design.md#4-make-the-journal-tamper-evident): the host ID, the latest sequence and the hash there. That protects nothing unless somebody outside keeps the last checkpoint. exOS gives this task to Macus (task 6.1 of its `add-execution-journal`), and until now no task here covered it.
+
+#### What Macus checks
+
+Every 15 minutes while exOS is ready, and once after the server starts, the server:
+
+1. asks for a new checkpoint;
+2. reads all entries after its saved checkpoint, up to the new one. The first time it starts at the first entry;
+3. checks the host ID, the signature, and every link from the saved hash to the new one;
+4. saves the new checkpoint in its own store on the Mac, and only if all of this holds.
+
+It keeps the checkpoint and not the entries. It reads their metadata, never sealed content, and shows and logs none of it.
+
+Each request adds entries to the journal, so 15 minutes is a compromise. Entries that disappear before the next check are not noticed.
+
+| Result | Meaning |
+| --- | --- |
+| `verified` | The history up to the new checkpoint continues the saved one |
+| `rolled_back` | exOS names an earlier sequence than the saved one |
+| `diverged` | The saved entry, or a link after it, has another hash |
+| `incomplete` | Entries between the two are missing or not shown |
+| `wrong_key` | The checkpoint does not verify with the pinned key, or the appliance reports another key |
+
+An exOS that does not answer is not a failed check. But an exOS that never gives a checkpoint must not stay unnoticed. So when it has been ready for an hour without a successful check, Macus says that and since when.
+
+**What a verified journal does not prove.** A compromised exOS can still write false entries or leave some out. Programs that run as the owner on the Mac can change the saved checkpoint. The check only shows that history which Macus has seen was not changed later.
+
+#### When a check fails
+
+*Owner choice:* **Macus only warns. Agents keep working.** The warning stands in `macus runtime status` and `macus doctor`, with the reason, the sequence and time of the saved checkpoint, and the command below.
+
+- The saved checkpoint stays. No later check replaces it, also not one that exOS signs correctly.
+- The reason to warn only: a rollback of the runtime that restores older data gives the same result as an attack. Stopping agents would add little, because exOS still decides each request by its policy, and the owner can remove agents or roll back.
+
+**Accepting an older state.** `macus exos journal accept` is for an owner who restored one:
+
+- It shows the saved checkpoint, what exOS has now and the reason, and says that changes to the history before this moment can no longer be noticed. It needs a confirmation, and `--json` needs an explicit option instead.
+- It checks the chain that exOS has now from its first entry. If that fails, it accepts nothing.
+- Then it saves the new checkpoint. The replaced one stays in the store, with the time and the owner who accepted it, as state changes through Eventful.
+- Macus never accepts by itself, also not after its own `macus runtime upgrade --rollback`. That command says that the warning will come and names this one.
+- For `wrong_key` it also shows the ID of both keys, and pins the new one only with this confirmation.
+
+#### The key that signs checkpoints
+
+exOS signs with an ML-DSA-65 host key that [somebody must provision](https://github.com/upmaru/exos/blob/94ac48f52ed40a37d4423834c69d8ade8a753931/openspec/changes/add-execution-journal/implementation.md). Without one it gives no checkpoint. No image does this today.
+
+*Owner choice:* **the appliance makes the key, and Macus pins its public half.**
+
+1. The exOS image makes the key at the first start, before exOS, and only if the journal is empty and there is no key. If the key of an existing journal is gone, it makes none.
+2. The private half stays beside the journal and never leaves the appliance. It is on the data disk, so an upgrade or a restore moves both together.
+3. The guest helper reports the raw public key in its health, over the private channel that admits only the Mac.
+4. The server pins it when it has no pin and no checkpoint for this host ID. From then on another key is `wrong_key`, never a new pin.
+
+The first pin trusts the appliance at that moment. Macus has just started it from a verified image, and no agent uses it yet.
+
+**Alternatives considered:**
+- *Macus makes the key and sends it with the seed.* Rejected: the seed has public values only (decision 14), and the Mac would then hold a key that can sign a false history.
+- *Take the public key from exOS's own answers.* Rejected: whoever replaces exOS could replace the key in the same step.
+- *Sign checkpoints with the gateway's key.* Rejected: that key proves what Macus asked for, not what exOS recorded.
+- *Stop agents when a check fails.* Rejected above.
+
+#### What has to exist first
+
+| Where | What | Today |
+| --- | --- | --- |
+| exOS | *Owner choice:* a reader whom the policy names in `operator_readers` **for the host ID** can read `GET /journal/checkpoint` and every entry of the journal, the host's own included | Only the host configuration can allow it. [A reader whom only the policy names](https://github.com/upmaru/exos/blob/94ac48f52ed40a37d4423834c69d8ade8a753931/lib/exos/journal/visibility.ex) sees the entries of the target and not those of the host. The checkpoint alone would not be enough: a chain with gaps cannot be verified |
+| exOS image | It makes the key and gives exOS its path | Nothing makes one |
+| exOS image and Macus's guest scripts | The exOS state (`/var/lib/exos`) and the key are on the data disk | They would be on the root disk, which every runtime upgrade replaces. The journal would be lost, and each upgrade would look like an attack |
+
+`macus:owner` is therefore named in `operator_readers` twice, for the target and for the host ID, in the baseline and in the owner grants (decision 16). It gets no content grant.
+
+**Not in this change:** agreeing that exOS removes old entries. exOS removes none without a signed acknowledgement from Macus, so the journal keeps all of them until a later change. If exOS says that entries were removed, the result is `incomplete`.
 
 ## Risks and trade-offs
 
@@ -558,6 +637,7 @@ Macus signs these scopes as `macus:owner`, only for a request on the control soc
 - **Leaf pinning by Incus.** Rotation breaks pins. Leaves are long-lived, rotated only explicitly, and doctor reports pins that no longer match.
 - **Name constraints cannot exclude the apex.** The SNI split covers it. Clients that ignore name constraints get only the SNI protection.
 - **A lost reader key** makes the sealed part of the journal unreadable for good. Macus reports it, never hides it with a new key, and keeps retired keys (decision 14).
+- **A warning nobody reads.** A failed check of the journal does not stop agents (decision 18). An owner who never looks at the status does not learn of it.
 - **Cross-repository ordering.** Each stage depends on exOS work landing first. Stages are gated by exOS readiness reporting a protocol version, so an older appliance reports `incompatible` instead of failing obscurely.
 
 ## Migration
