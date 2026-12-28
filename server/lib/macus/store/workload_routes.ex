@@ -2,10 +2,11 @@ defmodule Macus.Store.WorkloadRoutes do
   @moduledoc """
   Which route agent requests take, and what a bearer token may do on it.
 
-  A state starts on the `direct` route. Every change is counted, a switch to
-  exOS and a rollback alike, and a bearer token keeps the count at which it
-  was issued. So a token from before a change is known as such for ever, and
-  a change can only take authority from it.
+  A state starts on the `direct` route. The route is one governed record
+  (`Macus.Store.WorkloadRoute`), and its lock version counts the changes, a
+  switch to exOS and a rollback alike. A bearer token keeps the count at
+  which it was issued. So a token from before a change is known as such for
+  ever, and a change can only take authority from it.
 
   Nothing in the server changes the route yet. `Macus.MCP.Route` reads it to
   choose the path of a call, and `Macus.ExOS.Agent` before it signs.
@@ -17,34 +18,53 @@ defmodule Macus.Store.WorkloadRoutes do
   import Ecto.Query
 
   alias Macus.Repo
-  alias Macus.Store.{Actor, AgentClient, BearerToken, WorkloadRoute}
+  alias Macus.Store.{Actor, AgentClient, BearerToken, Governed, WorkloadRoute}
 
   @type access :: :look_only | :changes
 
   @doc "The number of route changes so far."
   @spec count() :: non_neg_integer()
-  def count, do: Repo.aggregate(WorkloadRoute, :count)
+  def count, do: (record() || %WorkloadRoute{}).lock_version
 
   @doc "The current route."
   @spec current() :: String.t()
-  def current do
-    Repo.one(from r in WorkloadRoute, order_by: [desc: r.id], limit: 1, select: r.route) ||
-      "direct"
-  end
+  def current, do: (record() || %WorkloadRoute{}).current_state
 
-  @doc "Records a change to `route` as the owner of `uid`. Returns the new count."
+  @doc """
+  Changes the route to `route` as the owner of `uid`. Returns the new count.
+
+  The store runs one write transaction at a time, so of two changes to the
+  same route at once the later one is `:unchanged`.
+  """
   @spec change(non_neg_integer(), String.t()) ::
-          {:ok, pos_integer()} | {:error, :unchanged | :no_owner_actor}
+          {:ok, pos_integer()} | {:error, :unchanged | :no_owner_actor | term()}
   def change(uid, route) when route in ["exos", "direct"] do
     Repo.transaction(fn ->
-      with %Actor{id: actor} <- Actor.owner(uid) || {:error, :no_owner_actor},
-           true <- current() != route || {:error, :unchanged} do
-        Repo.insert!(%WorkloadRoute{route: route, actor_id: actor})
-        count()
+      with %Actor{} = owner <- Actor.owner(uid) || {:error, :no_owner_actor},
+           true <- current() != route || {:error, :unchanged},
+           {:ok, record} <- ensure(owner),
+           {:ok, changed} <- Governed.transition(record, owner, event(route)) do
+        changed.lock_version
       else
         {:error, reason} -> Repo.rollback(reason)
       end
     end)
+  end
+
+  defp event("exos"), do: "switch"
+  defp event("direct"), do: "roll_back"
+
+  defp record, do: Repo.get_by(WorkloadRoute, key: "agents")
+
+  defp ensure(owner) do
+    with nil <- record(),
+         {:ok, record} <- Repo.insert(%WorkloadRoute{}),
+         {:ok, _event} <- Governed.created(WorkloadRoute.Event, record, owner, "create") do
+      {:ok, record}
+    else
+      %WorkloadRoute{} = record -> {:ok, record}
+      error -> error
+    end
   end
 
   @doc """

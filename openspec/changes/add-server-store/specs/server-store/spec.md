@@ -48,6 +48,30 @@ Every server record with a lifecycle SHALL have a `current_state` governed by an
 - **WHEN** a caller tries to move a `revoked` token to `active`
 - **THEN** the transition is refused and nothing is written.
 
+### Requirement: Governed workload route
+
+The route of agent requests SHALL be one governed record that is `direct` or `exos`, and `direct` while no record exists. Only a switch (`direct` to `exos`) and a rollback (`exos` to `direct`) SHALL change it, each with an event by the owner actor. Its lock version SHALL be the number of route changes. A change to the route it already has SHALL write nothing and SHALL NOT raise the count, and the database SHALL refuse to lower it.
+
+#### Scenario: Switch and roll back
+
+- **WHEN** the owner switches the route to `exos` and rolls it back
+- **THEN** the route is `direct`, the count is 2, and the events are the creation, the switch and the rollback, all by the owner actor.
+
+#### Scenario: Two switches at once
+
+- **WHEN** two switches to `exos` run at once
+- **THEN** one commits, the count is 1, and the other writes nothing.
+
+#### Scenario: Store from before this record
+
+- **WHEN** a store that never changed its route is migrated
+- **THEN** its route stays `direct` and its count is 0.
+
+#### Scenario: Earlier log with changes
+
+- **WHEN** a store whose earlier log holds route changes is migrated
+- **THEN** the migration fails with an error that says so, the database is unchanged, and the server does not start.
+
 ### Requirement: Collect completed setup runs
 
 The server SHALL collect setup history asynchronously on startup and periodically thereafter from the canonical progress file and preserved pending files. It SHALL import a terminal result once per `run_id` with one creation event in the same transaction. It SHALL treat a missing result as `interrupted` only after acquiring the bootstrap lock and confirming the original writer has exited. The server SHALL keep the current progress file and remove a pending file only after a successful import.
