@@ -1,7 +1,8 @@
 defmodule Macus.Store.Migrations.CreateWorkloadDispatches do
   @moduledoc false
   # The dispatch of each change that an agent asked exOS for
-  # (`Macus.Store.WorkloadDispatches`). It is written once and never changed.
+  # (`Macus.Store.WorkloadDispatches`), and each time it was sent. Both are
+  # written once and never changed.
   use Ecto.Migration
 
   def change do
@@ -21,7 +22,16 @@ defmodule Macus.Store.Migrations.CreateWorkloadDispatches do
     create unique_index(:workload_dispatches, [:principal, :target, :key_sha256])
     create unique_index(:workload_dispatches, [:dispatch_id])
 
-    for {up, down} <- Macus.Store.Migrations.append_only("workload_dispatches") do
+    create table(:workload_deliveries) do
+      add :workload_dispatch_id, references(:workload_dispatches), null: false
+      add :accepted_until, :utc_datetime_usec, null: false
+      timestamps type: :utc_datetime_usec, updated_at: false
+    end
+
+    create index(:workload_deliveries, [:workload_dispatch_id])
+
+    for table <- ["workload_dispatches", "workload_deliveries"],
+        {up, down} <- Macus.Store.Migrations.append_only(table) do
       execute up, down
     end
   end

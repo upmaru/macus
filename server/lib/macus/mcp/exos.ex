@@ -37,7 +37,11 @@ defmodule Macus.MCP.ExOS do
   exOS starts a create only after the owner approved it, for which there are up
   to five minutes. The call does not wait that long: it answers with the
   execution and its stage, and claims no success. Macus has no way yet for the
-  owner to approve one, because exOS does not say yet what it accepts.
+  owner to approve one.
+
+  A create that exOS did not submit has a reason, and each reason its own text.
+  If exOS refuses a create, Macus says that nothing was created only when no
+  other delivery of it can still be accepted.
 
   ## Search
 
@@ -69,9 +73,8 @@ defmodule Macus.MCP.ExOS do
   @reads ["incus_instance_get", "incus_instance_list", "incus_instance_state_get"]
   @create "incus_instance_create"
   @forwarded [@create | @reads]
-  # exOS names these for a request before its approval, and does not say yet
-  # which of them its intake shows.
-  @waiting ["awaiting_approval", "pending", "recorded"]
+  # A write never ends as `denied`, so that says nothing about a create.
+  @ended ["failed", "indeterminate", "not_submitted"]
   @max_key 256
   @search_limit 10
   @default_limit 5
@@ -82,6 +85,7 @@ defmodule Macus.MCP.ExOS do
   # `dispatched: true` alone reads like an uncertain write.
   @harmless "Nothing was changed, and calling again is safe."
   @repeat "Repeat this call with the same idempotency_key and input"
+  @new_key "Another try needs a new idempotency_key."
 
   @doc "The operations that are forwarded to exOS."
   @spec forwarded() :: [String.t()]
@@ -340,7 +344,8 @@ defmodule Macus.MCP.ExOS do
          {:unread, {:ok, secret}} <- {:unread, secret(session)},
          {:unread, {:ok, found}} <- {:unread, find(session, principal, key)},
          session = Map.put(session, :secret, secret),
-         {:ok, seen, body} <- bind(found, session, principal, key, input, deadline) do
+         {:ok, seen, dispatch, body} <- bind(found, session, principal, key, input, deadline),
+         {:unread, {:ok, delivery}} <- {:unread, deliver(session, dispatch, deadline)} do
       case Executions.submit(session, body, deadline) do
         {:ok, receipt} ->
           accepted.(answer(receipt, @create, session))
@@ -352,7 +357,14 @@ defmodule Macus.MCP.ExOS do
         when not is_map_key(input, "project") ->
           needs_new_key(failure)
 
-        # A refused repetition says nothing about the first request.
+        # exOS has recorded nothing under this dispatch.
+        {:error, %{outcome: :refused, code: "execution_forbidden"} = failure} ->
+          forbidden(failure, settled?(session, delivery))
+
+        {:error, %{code: "execution_not_readable"} = failure} ->
+          unreadable(failure)
+
+        # Any other refused repetition says nothing about the first request.
         {:error, failure} when seen == :bound or failure.outcome == :unknown ->
           unknown(@create, failure.code, nil)
 
@@ -400,6 +412,50 @@ defmodule Macus.MCP.ExOS do
       found -> {:ok, found}
     end
   end
+
+  # Written before the request is sent, so that no later call overlooks it.
+  defp deliver(session, dispatch, deadline) do
+    until = Agent.accepted_until(max(deadline - System.monotonic_time(:millisecond), 0))
+
+    with {:error, _} <-
+           Store.run(session.state, fn -> WorkloadDispatches.deliver(dispatch, until) end),
+         do: {:error, not_sent("store_unavailable")}
+  end
+
+  # A store that cannot tell leaves it open.
+  defp settled?(session, delivery),
+    do: Store.run(session.state, fn -> WorkloadDispatches.settled?(delivery) end) == true
+
+  defp forbidden(failure, true),
+    do:
+      error(
+        "not_found",
+        "exOS does not allow this, and does not say why. Nothing was created. A changed call needs a new idempotency_key.",
+        Map.put(others(failure.error), "code", failure.code)
+      )
+
+  defp forbidden(failure, false) do
+    message =
+      "exOS does not allow this call, but another one with this idempotency_key may still reach it. " <>
+        "It is not known yet whether an instance is created. #{@repeat} in some minutes to find out."
+
+    dispatched(message, failure.code)
+  end
+
+  defp unreadable(failure),
+    do:
+      dispatched(
+        "exOS has this request, but this caller may no longer read how it ended. " <>
+          "It is not known whether the instance was created. " <>
+          "Ask the owner before you ask for it again with a new key.",
+        failure.code
+      )
+
+  defp dispatched(message, code),
+    do:
+      "dispatch_failed"
+      |> error(message, %{"code" => code})
+      |> put_in(["error", "dispatched"], true)
 
   # The changed call is another request, and the key stays bound to this one.
   defp needs_new_key(failure) do
@@ -471,15 +527,14 @@ defmodule Macus.MCP.ExOS do
         "It is not known whether the instance was created. " <>
         "Look for it with incus_instance_list before you ask for it again with a new key."
 
-    error = error("dispatch_failed", message, %{"code" => "dispatch_secret_changed"})
-    {:refused, put_in(error, ["error", "dispatched"], true)}
+    {:refused, dispatched(message, "dispatch_secret_changed")}
   end
 
   defp same(seen, dispatch, secret, input) do
     body = Executions.body(dispatch, input)
 
     if DispatchSecret.digest(secret, body) == dispatch.body_hmac,
-      do: {:ok, seen, body},
+      do: {:ok, seen, dispatch, body},
       else:
         {:refused,
          error(
@@ -513,23 +568,14 @@ defmodule Macus.MCP.ExOS do
   defp answer(%{stage: "succeeded"} = receipt, operation, session),
     do: unknown(operation, "result_not_kept", governance(receipt, session))
 
+  # The stage and its reason say more about the instance than exOS's words.
+  defp answer(%{stage: stage} = receipt, @create, session) when stage in @ended,
+    do: failed(ended(receipt, @create), receipt, @create, session)
+
   defp answer(%{stage: stage} = receipt, operation, session)
-       when stage in ["denied", "failed", "indeterminate", "not_submitted"] do
-    code = Executions.error_code(receipt) || stage
-    error = receipt.error || %{}
-
-    operation_error =
-      %{
-        "kind" => code,
-        "message" =>
-          if(stage == "indeterminate", do: nil, else: said(error)) || ended(stage, operation),
-        "governance" => governance(receipt, session)
-      }
-      |> with_details(error)
-
-    operation
-    |> fields()
-    |> Map.merge(%{"operation_error" => %{"error" => operation_error}, "dispatched" => true})
+       when operation != @create and stage in ["denied" | @ended] do
+    message = if stage != "indeterminate", do: said(receipt.error || %{})
+    failed(message || ended(receipt, operation), receipt, operation, session)
   end
 
   # Still running at the end of the call, or in a stage Macus does not know.
@@ -539,42 +585,80 @@ defmodule Macus.MCP.ExOS do
   defp answer(receipt, operation, session),
     do: unknown(operation, "not_finished", governance(receipt, session))
 
+  defp failed(message, receipt, operation, session) do
+    kind = Executions.error_code(receipt) || receipt.stage
+
+    error =
+      %{"kind" => kind, "message" => message, "governance" => governance(receipt, session)}
+      |> with_details(receipt.error || %{})
+
+    operation
+    |> fields()
+    |> Map.merge(%{"operation_error" => %{"error" => error}, "dispatched" => true})
+  end
+
   defp created(result, receipt, session),
     do:
       @create
       |> fields()
       |> Map.put("result", Map.put(result, "governance", governance(receipt, session)))
 
-  defp pending(stage) when stage in @waiting,
+  defp pending("recorded"),
+    do:
+      "Nothing has been created yet. exOS prepares this and then asks the owner to approve it. #{@repeat} to see its state."
+
+  defp pending("awaiting_approval"),
     do:
       "Nothing has been created yet. The owner has to approve this first, within five minutes of the first call. #{@repeat} to see its state."
 
-  # Also every stage that this version of Macus does not know.
+  # `running`, and every stage that this version of Macus does not know.
   defp pending(_stage),
     do:
       "The instance may have been created, and Macus does not know how this ended. #{@repeat} to see its state."
 
-  defp ended("denied", @create), do: "exOS did not allow this. Nothing was created."
-  defp ended("not_submitted", @create), do: "exOS did not start this. Nothing was created."
-  defp ended("failed", @create), do: "exOS could not create the instance."
+  defp ended(%{stage: "not_submitted", reason: reason}, @create),
+    do: "#{why(reason)} Nothing was created. #{@new_key}"
 
-  defp ended("indeterminate", @create),
+  defp ended(%{stage: "failed"}, @create),
+    do:
+      "The create failed. Look with incus_instance_list whether it left an instance before you ask for it again."
+
+  defp ended(%{stage: "indeterminate"}, @create),
     do:
       "It is not known whether the instance was created. Look for it with incus_instance_list before you ask for it again."
 
-  defp ended("denied", _read), do: "exOS did not allow this. Nothing was read."
-  defp ended("not_submitted", _read), do: "exOS did not start this. Nothing was read."
-  defp ended(_stage, _read), do: "exOS could not complete the read. " <> @harmless
+  defp ended(%{stage: "denied"}, _read), do: "exOS did not allow this. Nothing was read."
+  defp ended(%{stage: "not_submitted"}, _read), do: "exOS did not start this. Nothing was read."
+  defp ended(_receipt, _read), do: "exOS could not complete the read. " <> @harmless
+
+  # One text for each reason of `Macus.ExOS.Executions.reasons/0`.
+  defp why("approval_denied"),
+    do: "The owner refused this, so ask for it again only if they agree."
+
+  defp why("expired"), do: "This was not approved and started in time."
+  defp why("not_permitted"), do: "exOS does not allow this, and does not say why."
+
+  defp why("plan_refused"),
+    do: "exOS cannot plan this, for example because the image does not exist."
+
+  defp why("provider_refused"), do: "It was refused before it had any effect."
+  defp why("provider_unavailable"), do: "exOS could not reach Incus."
+  defp why("limit_exceeded"), do: "Too many requests of this caller wait for an approval."
+  defp why("refusal_limit"), do: "exOS holds too much content of this caller's refused requests."
+  defp why("restarted"), do: "exOS restarted before this was started."
+  defp why(nil), do: "exOS did not start this."
 
   defp fields(operation),
     do: %{"cassette" => @cassette, "operation_id" => operation, "source" => @cassette}
 
   defp governance(receipt, session) do
-    %{
+    governance = %{
       "execution_id" => receipt.id,
       "stage" => receipt.stage,
       "target_id" => session.client.target
     }
+
+    if receipt.reason, do: Map.put(governance, "reason", receipt.reason), else: governance
   end
 
   defp not_submitted(%{code: "other_target"}),
@@ -582,6 +666,14 @@ defmodule Macus.MCP.ExOS do
       error("invalid_input", "This Macus does not run the target in target_id. Nothing was run.")
 
   defp not_submitted(%{code: "not_permitted"}), do: not_found()
+
+  defp not_submitted(%{outcome: :refused, code: "execution_forbidden" = code}),
+    do:
+      error(
+        "not_found",
+        "exOS does not allow this, and does not say why. Nothing was run.",
+        %{"code" => code}
+      )
 
   # exOS's own refusal of this submission.
   defp not_submitted(%{outcome: :refused, code: code, status: status, error: error}) do
@@ -599,13 +691,12 @@ defmodule Macus.MCP.ExOS do
 
   defp not_found, do: error("not_found", "No such operation is available to this caller.")
 
-  defp unknown(@create, code, _governance) do
-    message =
-      "It is not known whether exOS has this request. #{@repeat} to find out. It creates at most one instance."
-
-    error = error("dispatch_failed", message, %{"code" => code})
-    put_in(error, ["error", "dispatched"], true)
-  end
+  defp unknown(@create, code, _governance),
+    do:
+      dispatched(
+        "It is not known whether exOS has this request. #{@repeat} to find out. It creates at most one instance.",
+        code
+      )
 
   defp unknown(_read, code, governance) do
     message =
@@ -616,7 +707,7 @@ defmodule Macus.MCP.ExOS do
         "not_finished" ->
           "The read had not ended when the call did, and exOS keeps no results."
 
-        code when code in ["execution_forbidden", "execution_not_found"] ->
+        code when code in ["execution_not_readable", "execution_not_found"] ->
           "exOS does not give this caller the result. The read may have run."
 
         _ ->

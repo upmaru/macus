@@ -26,9 +26,17 @@ defmodule Macus.ExOS.Executions do
     * `:refused`: exOS answered that it does not take it (status 4xx);
     * `:unknown`: exOS may have acted on it. This includes every 5xx answer
       without an execution, because it does not say when exOS stopped. It also
-      includes `execution_forbidden` and `execution_not_found` as the answer to
-      a submission. exOS checks the caller's access again before it releases a
-      result, so they can follow an execution that ran.
+      includes `execution_not_readable` and `execution_not_found` as the answer
+      to a submission: the execution exists, and this caller may not read it.
+
+  `execution_forbidden` as the answer to a submission says that exOS has
+  recorded nothing under its dispatch ID. An earlier delivery of the same
+  dispatch can still arrive until its own signed deadline has passed.
+
+  ## Why nothing was submitted
+
+  A receipt with the stage `not_submitted` has a `reason` beside it, one of
+  `reasons/0`. Another one is left out, since its meaning is not known.
   """
 
   alias Macus.ExOS.{Agent, Client, Error}
@@ -37,7 +45,9 @@ defmodule Macus.ExOS.Executions do
   @open ["recorded", "running"]
   @first_pause_ms 100
   @longest_pause_ms 2_000
-  @after_running ["execution_forbidden", "execution_not_found"]
+  @unreadable ["execution_not_readable", "execution_not_found"]
+  @reasons ~w(approval_denied expired not_permitted plan_refused provider_refused
+              provider_unavailable limit_exceeded refusal_limit restarted)
   @id ~r/\A[A-Za-z0-9_-]{1,128}\z/
   @code ~r/\A[a-z][a-z0-9_]{0,63}\z/
 
@@ -59,10 +69,11 @@ defmodule Macus.ExOS.Executions do
           error: map()
         }
 
-  @typedoc "exOS's receipt: its `result` and `error` are nil when it has none."
+  @typedoc "exOS's receipt: all but its ID and stage are nil when it has none."
   @type receipt :: %{
           id: String.t(),
           stage: String.t(),
+          reason: String.t() | nil,
           result: map() | nil,
           error: map() | nil
         }
@@ -158,7 +169,7 @@ defmodule Macus.ExOS.Executions do
     end
   end
 
-  defp submitted(%{code: code} = failure) when code in @after_running,
+  defp submitted(%{code: code} = failure) when code in @unreadable,
     do: %{failure | outcome: :unknown}
 
   defp submitted(failure), do: failure
@@ -203,11 +214,20 @@ defmodule Macus.ExOS.Executions do
 
     if Regex.match?(@id, id) and Regex.match?(@code, stage) and
          (is_nil(result) or is_map(result)) and (is_nil(error) or is_map(error)),
-       do: {:ok, %{id: id, stage: stage, result: result, error: error}},
+       do: {:ok, %{id: id, stage: stage, reason: reason(body), result: result, error: error}},
        else: :error
   end
 
   defp receipt(_body), do: :error
+
+  defp reason(%{"stage" => "not_submitted", "reason" => reason}) when reason in @reasons,
+    do: reason
+
+  defp reason(_body), do: nil
+
+  @doc "Why a governed write can end as `not_submitted`."
+  @spec reasons() :: [String.t()]
+  def reasons, do: @reasons
 
   defp get(session, path, deadline), do: exchange(session, "GET", path, nil, deadline)
 

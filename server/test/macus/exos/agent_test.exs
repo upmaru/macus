@@ -261,7 +261,7 @@ defmodule Macus.ExOS.AgentTest do
     for token <- [before, agent!(ctx, "look", false), token!(ctx, "ci", @every_scope)] do
       for operation <- ~w(incus_instance_create incus_instance_exec incus_instance_state_update
                           incus_instance_update incus_instance_delete) do
-        assert {operation, 404} == {operation, submit(ctx, token, operation)}
+        assert {operation, 403} == {operation, submit(ctx, token, operation)}
       end
 
       assert submit(ctx, token, "incus_instance_list") == 202
@@ -272,7 +272,7 @@ defmodule Macus.ExOS.AgentTest do
     after_switch = agent!(ctx, "after", true)
     assert submit(ctx, after_switch, "incus_instance_create") == 202
     assert_received {:submitted, "incus_instance_create"}
-    assert submit(ctx, after_switch, "incus_instance_exec") == 404
+    assert submit(ctx, after_switch, "incus_instance_exec") == 403
   end
 
   test "only a submission that can wait for the owner outlives the call", ctx do

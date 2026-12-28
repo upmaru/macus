@@ -191,7 +191,10 @@ MCP `search` SHALL return Macus host operations from Macus's own index, together
 - Macus MUST NOT retry an execution whose request reached exOS. When the caller repeats a call with the same idempotency key, Macus SHALL send the same dispatch to recover the existing execution, and a changed call under that key SHALL be refused.
 - A create SHALL need an idempotency key of 1 to 256 bytes, which `search` SHALL show in the operation's input schema and which Macus SHALL NOT send to exOS. Macus SHALL store the dispatch for the caller's principal, the target and the key before it sends anything, and SHALL send nothing if it cannot. It SHALL NOT store the input or the key. A digest of the input that it stores SHALL be keyed with a secret that is outside the database and that only the owner can read.
 - When that secret is missing or another one, a repeated call SHALL send nothing and SHALL say that the outcome is not known. It SHALL NOT become a new request or be called a changed one.
-- When a call sent nothing, or exOS refused its first submission, Macus SHALL say so of that call only, and that another call with the key may have been sent. After a lost or refused answer to a repeated call it SHALL say that the outcome is not known, and that the same call finds it out.
+- When a call sent nothing, or exOS refused its first submission, Macus SHALL say so of that call only, and that another call with the key may have been sent. After a lost or refused answer to a repeated call it SHALL say that the outcome is not known, and that the same call finds it out. The two answers below are the exceptions.
+- After `execution_forbidden` to a create, Macus SHALL say that nothing was created only if every other delivery of the same dispatch is past the time until which exOS can accept it. Until then it SHALL say that the outcome is not known yet. Macus SHALL store that time before each delivery, and SHALL send nothing if it cannot.
+- After `execution_not_readable` to a create, Macus SHALL say that exOS has the request and that it is not known whether the instance was created.
+- When a create ends as `not_submitted`, Macus SHALL say that nothing was created and give exOS's reason with a text of its own for each reason. For a stage or a reason that it does not know, it SHALL NOT guess.
 - When exOS asks for a project, Macus SHALL say that the call with a project needs a new key.
 
 #### Scenario: Search across both sources
@@ -238,6 +241,16 @@ MCP `search` SHALL return Macus host operations from Macus's own index, together
 
 - **WHEN** an agent uses the idempotency key of an earlier create with another input
 - **THEN** Macus refuses the call and sends nothing, and the earlier create is unchanged
+
+#### Scenario: Create that exOS does not allow
+
+- **WHEN** the first delivery of a create is lost on its way, exOS then stops allowing the create, and the agent repeats the call
+- **THEN** the answer says that the outcome is not known yet. The same call after the signed deadlines of all earlier deliveries, and the allowance for the clocks, says that nothing was created
+
+#### Scenario: Create that the owner refuses
+
+- **WHEN** the owner denies a create that waits, and the agent repeats the call
+- **THEN** the answer has the stage `not_submitted` and the reason `approval_denied`, and says that nothing was created and that another try needs a new idempotency key
 
 #### Scenario: Create that cannot be remembered
 

@@ -55,13 +55,38 @@ defmodule Macus.Store.WorkloadDispatchesTest do
     assert run(ctx, fn -> Repo.aggregate(WorkloadDispatch, :count) end) == 1
   end
 
-  test "the database refuses to change or delete a binding", ctx do
+  test "a delivery is settled once no other one of its dispatch can be accepted", ctx do
     run(ctx, fn ->
-      {:new, _} = WorkloadDispatches.bind("agent:a", "vz-1", "k", dispatch("1"))
+      {:new, one} = WorkloadDispatches.bind("agent:a", "vz-1", "k", dispatch("1"))
+      {:new, two} = WorkloadDispatches.bind("agent:a", "vz-1", "l", dispatch("2"))
+      now = DateTime.utc_now()
+
+      deliver = fn dispatch, seconds ->
+        {:ok, delivery} = WorkloadDispatches.deliver(dispatch, DateTime.add(now, seconds))
+        delivery
+      end
+
+      first = deliver.(one, -10)
+      assert WorkloadDispatches.settled?(first)
+      second = deliver.(one, 300)
+      assert WorkloadDispatches.settled?(second)
+      # The second can still be accepted after exOS refused the first.
+      refute WorkloadDispatches.settled?(first)
+      refute one |> deliver.(300) |> WorkloadDispatches.settled?()
+      assert two |> deliver.(300) |> WorkloadDispatches.settled?()
+    end)
+  end
+
+  test "the database refuses to change or delete a binding or a delivery", ctx do
+    run(ctx, fn ->
+      {:new, dispatch} = WorkloadDispatches.bind("agent:a", "vz-1", "k", dispatch("1"))
+      {:ok, _} = WorkloadDispatches.deliver(dispatch, DateTime.utc_now())
 
       for {statement, message} <- [
             {"UPDATE workload_dispatches SET dispatch_id = 'x'", ~r/refuses UPDATE/},
-            {"DELETE FROM workload_dispatches", ~r/refuses DELETE/}
+            {"DELETE FROM workload_dispatches", ~r/refuses DELETE/},
+            {"UPDATE workload_deliveries SET accepted_until = 'x'", ~r/refuses UPDATE/},
+            {"DELETE FROM workload_deliveries", ~r/refuses DELETE/}
           ],
           do: assert_raise(Exqlite.Error, message, fn -> Repo.query!(statement) end)
     end)

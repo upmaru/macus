@@ -8,7 +8,7 @@ defmodule MacusWeb.MCPExOSTest do
   use ExUnit.Case, async: false
 
   alias Macus.{Configuration, Store}
-  alias Macus.ExOS.{Client, Key}
+  alias Macus.ExOS.{Client, Executions, Key}
   alias Macus.MCP.{CallLimit, IncusHost}
   alias Macus.Store.{AgentClients, BearerTokens, DispatchSecret, WorkloadRoutes}
   alias Macus.TestSupport.{AuthFixtures, DexFixtures, ExOSIntake, ExOSRouter, StoreFixtures}
@@ -617,7 +617,7 @@ defmodule MacusWeb.MCPExOSTest do
       replace_router!(ctx, fn
         %{method: "GET", path: "/executions/" <> _} ->
           :counters.add(counter, 1, 1)
-          ExOSIntake.refuse(403, "execution_forbidden", "execution access denied")
+          ExOSIntake.forbidden()
 
         request ->
           intake.(request)
@@ -638,7 +638,7 @@ defmodule MacusWeb.MCPExOSTest do
             {409, "dispatch_conflict", "not_ready", false},
             {401, "assertion_expired", "not_ready", false},
             # exOS checks access again after it ran, and a 503 may follow it too.
-            {403, "execution_forbidden", "dispatch_failed", true},
+            {403, "execution_not_readable", "dispatch_failed", true},
             {503, "journal_unavailable", "dispatch_failed", true},
             {503, "exos_unavailable", "dispatch_failed", true}
           ] do
@@ -860,10 +860,13 @@ defmodule MacusWeb.MCPExOSTest do
     test "claims neither an instance nor its absence at any other stage", ctx do
       for {stage, text} <- [
             {"recorded", "Nothing has been created yet."},
-            {"pending", "Nothing has been created yet."},
+            {"awaiting_approval", "The owner has to approve this first"},
             {"running", "The instance may have been created"},
+            # exOS has given these names up, and gives a write no `denied`.
+            {"pending", "The instance may have been created"},
             {"accepted", "The instance may have been created"},
             {"completed", "The instance may have been created"},
+            {"denied", "The instance may have been created"},
             {"new_in_exos", "The instance may have been created"}
           ] do
         ExOSIntake.set(ctx.intake, waiting: stage)
@@ -876,17 +879,148 @@ defmodule MacusWeb.MCPExOSTest do
       end
     end
 
-    test "in a project that exOS does not allow is refused and makes no execution", ctx do
+    test "that exOS does not allow created nothing, and its key stays bound", ctx do
       input = Map.put(ctx.keyed, "project", "default")
-      assert %{"error" => %{"dispatched" => false}} = execute(ctx.token, @create, input)
+      assert %{"error" => error} = execute(ctx.token, @create, input)
+      assert %{"kind" => "not_found", "dispatched" => false} = error
+      assert error["details"] == %{"code" => "execution_forbidden"}
+
+      assert error["message"] ==
+               "exOS does not allow this, and does not say why. Nothing was created. A changed call needs a new idempotency_key."
+
       assert ExOSIntake.submissions(ctx.intake) == []
+      new = Map.put(ctx.keyed, "idempotency_key", "build-2")
+      assert {_id, "awaiting_approval"} = stage(execute(ctx.token, @create, new))
     end
 
-    test "that exOS ends without an instance says what is known", ctx do
+    test "that exOS stops allowing is open until no earlier call can reach it", ctx do
+      # The first call is lost on its way, so exOS has nothing.
+      intake = ExOSIntake.handler(ctx.intake)
+
+      with_router(ctx, fn
+        %{path: "/executions"} -> :close
+        request -> intake.(request)
+      end)
+
+      assert %{"error" => %{"dispatched" => true}} = execute(ctx.token, @create, ctx.keyed)
+      ctx = with_router(ctx, intake)
+      ExOSIntake.set(ctx.intake, projects: ["lab"])
+
+      for _ <- 1..2 do
+        assert %{"error" => error} = execute(ctx.token, @create, ctx.keyed)
+        assert %{"kind" => "dispatch_failed", "dispatched" => true} = error
+        assert error["details"] == %{"code" => "execution_forbidden"}
+        assert error["message"] =~ "It is not known yet whether an instance is created."
+        refute error["message"] =~ "Nothing was created"
+      end
+
+      # exOS may take each for five minutes, and a minute more for the clocks.
+      run(ctx, fn ->
+        assert [_, _, _] = deliveries = Macus.Repo.all(Macus.Store.WorkloadDelivery)
+
+        for %{accepted_until: until, inserted_at: sent} <- deliveries,
+            do: assert(DateTime.diff(until, sent) in 360..420)
+      end)
+
+      later!(ctx)
+      assert %{"error" => error} = execute(ctx.token, @create, ctx.keyed)
+      assert %{"kind" => "not_found", "dispatched" => false, "message" => message} = error
+      assert message =~ "Nothing was created."
+
+      # Nothing was tried again meanwhile.
+      assert ExOSIntake.submissions(ctx.intake) == []
+      paths = for %{path: "/executions"} <- requests(ctx), do: 1
+      assert length(paths) == 3
+    end
+
+    for lost <- [:table, :store] do
+      test "that exOS does not allow stays open without the #{lost} that could tell", ctx do
+        intake = ExOSIntake.handler(ctx.intake)
+        test = self()
+
+        with_router(ctx, fn
+          %{path: "/executions"} ->
+            send(test, {:asked, self()})
+            assert_receive :answer, 10_000
+            ExOSIntake.forbidden()
+
+          request ->
+            intake.(request)
+        end)
+
+        call = Task.async(fn -> execute(ctx.token, @create, ctx.keyed) end)
+        assert_receive {:asked, router}, 10_000
+
+        case unquote(lost) do
+          :table -> run(ctx, fn -> Macus.Repo.query!("DROP TABLE workload_deliveries") end)
+          :store -> :ok = stop_supervised({Macus.Repo, Configuration.gateway_dir(ctx.state)})
+        end
+
+        send(router, :answer)
+        assert %{"error" => error} = Task.await(call, 20_000)
+        assert %{"kind" => "dispatch_failed", "dispatched" => true} = error
+        refute error["message"] =~ "Nothing was created"
+      end
+    end
+
+    test "that this caller may no longer read is not claimed either way", ctx do
+      {_id, _} = stage(execute(ctx.token, @create, ctx.keyed))
+      ExOSIntake.decide(ctx.intake, :approve)
+      ExOSIntake.set(ctx.intake, readable: false)
+      later!(ctx)
+
+      assert %{"error" => error} = execute(ctx.token, @create, ctx.keyed)
+      assert %{"kind" => "dispatch_failed", "dispatched" => true} = error
+      assert error["details"] == %{"code" => "execution_not_readable"}
+      assert error["message"] =~ "exOS has this request"
+      assert error["message"] =~ "It is not known whether the instance was created."
+      assert length(ExOSIntake.submissions(ctx.intake)) == 1
+    end
+
+    test "that was not submitted says why, and that nothing was created", ctx do
+      texts =
+        for reason <- Executions.reasons() do
+          input = Map.put(ctx.keyed, "idempotency_key", reason)
+          {id, _} = stage(execute(ctx.token, @create, input))
+          ExOSIntake.decide(ctx.intake, {:withhold, reason})
+
+          assert %{"operation_error" => %{"error" => error}, "dispatched" => true} =
+                   execute(ctx.token, @create, input)
+
+          assert error["kind"] == "not_submitted"
+
+          assert error["governance"] == %{
+                   "execution_id" => id,
+                   "stage" => "not_submitted",
+                   "reason" => reason,
+                   "target_id" => "vz-1"
+                 }
+
+          assert [_, _] =
+                   String.split(
+                     error["message"],
+                     " Nothing was created. Another try needs a new idempotency_key."
+                   )
+
+          error["message"]
+        end
+
+      assert length(texts) == 9
+      assert texts == Enum.uniq(texts)
+
+      # A reason that Macus does not know changes nothing about the instance.
+      {_id, _} = stage(execute(ctx.token, @create, ctx.keyed))
+      ExOSIntake.decide(ctx.intake, {:withhold, "new_in_exos"})
+      assert %{"operation_error" => %{"error" => error}} = execute(ctx.token, @create, ctx.keyed)
+      assert error["message"] =~ "exOS did not start this. Nothing was created."
+      refute Map.has_key?(error["governance"], "reason")
+      assert ExOSIntake.created(ctx.intake) == []
+    end
+
+    test "that the owner refuses, fails or loses says what is known", ctx do
       for {decision, kind, text} <- [
-            {:deny, "approval_denied", "exOS did not allow this. Nothing was created."},
-            {:expire, "deadline_exceeded", "exOS did not start this. Nothing was created."},
-            {:fail, "native", "exOS could not create the instance."},
+            {:deny, "not_submitted", "The owner refused this"},
+            {:fail, "native", "whether it left an instance"},
             {:lose, "outcome_unknown", "It is not known whether the instance was created."}
           ] do
         input = Map.put(ctx.keyed, "idempotency_key", "#{decision}")
@@ -898,6 +1032,7 @@ defmodule MacusWeb.MCPExOSTest do
 
         assert %{"kind" => ^kind, "governance" => %{"execution_id" => ^id}} = error
         assert error["message"] =~ text
+        assert error["message"] =~ "Nothing was created." == (decision == :deny)
       end
 
       assert ExOSIntake.created(ctx.intake) == []
@@ -1041,20 +1176,24 @@ defmodule MacusWeb.MCPExOSTest do
     end
 
     test "is not sent when Macus cannot remember it", ctx do
-      run(ctx, fn ->
-        Macus.Repo.query!("""
-        CREATE TRIGGER full BEFORE INSERT ON workload_dispatches
-        BEGIN SELECT RAISE(ABORT, 'full'); END
-        """)
-      end)
+      for table <- ["workload_deliveries", "workload_dispatches"] do
+        run(ctx, fn ->
+          Macus.Repo.query!("""
+          CREATE TRIGGER full_#{table} BEFORE INSERT ON #{table}
+          BEGIN SELECT RAISE(ABORT, 'full'); END
+          """)
+        end)
 
-      assert %{"error" => %{"kind" => "not_ready", "dispatched" => false} = error} =
-               execute(ctx.token, @create, ctx.keyed)
+        input = Map.put(ctx.keyed, "idempotency_key", table)
+        assert %{"error" => error} = execute(ctx.token, @create, input)
+        assert %{"kind" => "not_ready", "dispatched" => false} = error
 
-      # Another call can have stored and sent it since the key was looked up.
-      assert error["message"] =~ @unsent
-      assert error["details"]["reason"] == "store_unavailable"
-      assert ExOSIntake.submissions(ctx.intake) == []
+        # Another call can have stored and sent it since the key was looked up.
+        assert error["message"] =~ @unsent
+        assert error["details"]["reason"] == "store_unavailable"
+      end
+
+      refute Enum.any?(requests(ctx), &(&1.path == "/executions"))
     end
 
     test "is not known when the secret of its digest is gone or another one", ctx do
@@ -1140,6 +1279,15 @@ defmodule MacusWeb.MCPExOSTest do
       for file <- Path.wildcard(Path.join(Configuration.gateway_dir(ctx.state), "macus.db*")),
           do: refute(File.read!(file) =~ secret)
     end
+  end
+
+  # As if every delivery so far had been made ten minutes ago.
+  defp later!(ctx) do
+    run(ctx, fn ->
+      Macus.Repo.query!("DROP TRIGGER workload_deliveries_no_update")
+      past = DateTime.add(DateTime.utc_now(), -600)
+      Macus.Repo.update_all(Macus.Store.WorkloadDelivery, set: [accepted_until: past])
+    end)
   end
 
   test "an unknown route runs nothing", ctx do
