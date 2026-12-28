@@ -9,6 +9,8 @@ IDs with X and A are tasks of upmaru/exos and upmaru/macus-appliance. [Design de
 - [x] 0.1 **Owner decision:** the choices in design decisions 5, 7 and 8: a damaged key, the reserved room and the limit, ext4, and the copy of the whole disk. Verification: strict OpenSpec validation after the answers are recorded in the design and the requirements agree with them.
   - Decided by the merge of [upmaru/macus pull request 172](https://github.com/upmaru/macus/pull/172), with every choice as proposed.
 - [ ] 0.2 Agree X1 to X5 with upmaru/exos and A1 to A3 with upmaru/macus-appliance. X4 reverses a decision there. Verification: a link here to the change in each repository.
+  - exOS: [`add-host-state-contract`, upmaru/exos pull request 116](https://github.com/upmaru/exos/pull/116), proposed. It plans X1, X2, X4 and X5, and names X3 as later work. X4 is a choice for the owner there.
+  - Open: the change in upmaru/macus-appliance.
 
 ## 1. Guest storage
 

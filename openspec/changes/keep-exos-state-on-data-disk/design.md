@@ -226,7 +226,7 @@ A rollback restores only the root if the Incus package is the same and, for each
 | X5 | Add a user ID option to `services.exos.providers.<id>`. The module refuses a second definition of the user, so the image cannot set the number from outside | The provider test in CI checks the numbers and that two providers cannot have the same one |
 | X6 | Keep staged uploads apart from receipts and outcomes, with a limit of their own. They do not have to survive an upgrade. Needed before stage 2, where Docker sends large ones | A test that a full upload area still lets an outcome be written |
 
-X1, X2 and X5 are needed for the image. X3 and X4 are needed before the first release that changes a schema while real state exists.
+X1, X2 and X5 are needed for the image. X4 is needed before the first release that real state depends on, because the older version is the one that refuses. A check that comes one release later cannot protect a host that goes back to the first. X3 is needed before the first release that changes a schema while real state exists.
 
 **Tasks that would follow in upmaru/macus-appliance.**
 
@@ -243,7 +243,7 @@ Order: Macus 1.x and 2.x can come first, because no image calls them yet. Then X
 - **Must survive:** receipts and outcomes. Without the receipts exOS has to treat open steps as unknown. Without the outcomes the journal misses results. Both are in the provider's directory and covered by decisions 1 to 4 and by X3.
 - **Must stay together with exOS.** exOS acknowledges outcomes by their number, and a lost file starts again at 1. All of them are on one disk and go back together.
 - **Does not have to survive:** staged uploads and crash dumps.
-- **The client certificate of `exos-incus`.** Incus remembers it on the data disk. If its key were on the root, each upgrade would break the access and leave an old entry in the trust store. So it belongs into `/var/lib/tama-exos`, for root only. No task says who makes it. It has to be decided before task 2.6 of `route-workloads-through-exos`.
+- **The client certificate of `exos-incus`.** Incus remembers it on the data disk. If its key were on the root, each upgrade would break the access and leave an old entry in the trust store. So it belongs into `/var/lib/tama-exos`, for root only. exOS [proposes](https://github.com/upmaru/exos/pull/116) that the deployment makes it, in one step inside the guest as root. What is still open is listed in task 2.6 of [`route-workloads-through-exos`](../route-workloads-through-exos/tasks.md).
 
 ## Risks
 
