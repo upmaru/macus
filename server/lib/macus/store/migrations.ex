@@ -14,7 +14,8 @@ defmodule Macus.Store.Migrations do
     {20_261_226_000_001, Macus.Store.Migrations.CreateAgentClients},
     {20_261_227_000_001, Macus.Store.Migrations.CreateWorkloadRoutes},
     {20_261_227_000_002, Macus.Store.Migrations.GovernWorkloadRoutes},
-    {20_261_228_000_001, Macus.Store.Migrations.CreateWorkloadDispatches}
+    {20_261_228_000_001, Macus.Store.Migrations.CreateWorkloadDispatches},
+    {20_261_228_000_002, Macus.Store.Migrations.CreateAgentGrants}
   ]
 
   @doc "Every migration this build knows."

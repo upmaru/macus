@@ -28,6 +28,7 @@ defmodule Macus.ExOS.AgentTest do
     {:ok, state} = Configuration.new(root)
     uid = File.lstat!(root).uid
     StoreFixtures.start!(state, uid)
+    StoreFixtures.projects!(state, uid)
     {:ok, key} = Key.create(state, uid)
 
     {:ok, client} =
@@ -208,7 +209,10 @@ defmodule Macus.ExOS.AgentTest do
                  refused(:not_permitted)
       end
 
+      # The new token may only look, and exOS still has the grant for changes.
+      assert request(ctx, current, "GET", "/catalog") == refused(:not_permitted)
       assert length(ExOSRouter.requests(ctx.router)) == sent
+      StoreFixtures.withdrawn!(ctx.state)
       assert {:ok, _} = request(ctx, current, "GET", "/catalog")
     end
 
@@ -372,6 +376,9 @@ defmodule Macus.ExOS.AgentTest do
   defp refused(code), do: {:error, %Error{code: code, outcome: :not_sent}}
 
   defp agent!(ctx, name, changes, opts \\ []) do
+    if changes and run(ctx, &WorkloadRoutes.current/0) == "exos",
+      do: StoreFixtures.agreed!(ctx.state, ctx.uid, name)
+
     run(ctx, fn ->
       {:ok, _token, client} = AgentClients.add(ctx.uid, name, changes, opts)
       client.bearer_token.token_id

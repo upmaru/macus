@@ -1,0 +1,178 @@
+defmodule Macus.ExOS.OwnerGrants do
+  @moduledoc """
+  The `owner_grants` document of exOS's policy (`exos-policy/1`): what of it
+  belongs to an agent, and the next one.
+
+  ## Whose entries they are
+
+  The entries Macus writes for an agent have the ID `macus:ACCESS:NAME:N`.
+  They exist exactly while the store has the grant (`Macus.Store.AgentGrant`).
+  Everything else in the document stays as it is, except that an agent whose
+  access ends is taken out of every entry.
+
+  ## What an entry allows
+
+  exOS takes an owner grant only if it fits inside one grant of the baseline,
+  which the provisioner wrote. So Macus writes one entry for each baseline
+  grant that covers the operations and projects, narrowed to this agent, this
+  target, those operations and the agent projects.
+
+    * `look`: nothing else. The baseline grant must have no limits, because
+      exOS uses no grant with limits for a read.
+    * `changes`: the images, profiles, networks, limits and so on of the
+      baseline grant, and `"approval": "always"`.
+
+  Entries that exOS has in force are not written again from a newer baseline,
+  so a wider baseline gives no agent more than the owner agreed to.
+  """
+
+  alias Macus.ExOS.Agent
+  alias Macus.Store.AgentGrant
+
+  @prefix "macus:"
+
+  @doc "Whether `policy` has all that `grant` stands for, and the baseline still allows it."
+  @spec in_force?(map(), AgentGrant.t()) :: boolean()
+  def in_force?(policy, grant) do
+    ids = for %{"id" => id} <- grants(policy.document), entry_of?(id, grant), do: id
+    ids != [] and not Enum.any?(ids, &(&1 in policy.not_permitted))
+  end
+
+  @doc """
+  Whether anything in `document` belongs to `grant`. For one whose agent loses
+  its access that is each entry that names the agent.
+  """
+  @spec has?(map() | nil, AgentGrant.t()) :: boolean()
+  def has?(document, grant) do
+    Enum.any?(grants(document), fn
+      %{"id" => @prefix <> _ = id} -> entry_of?(id, grant)
+      %{"principals" => names} -> ending?(grant) and grant.principal in names
+    end)
+  end
+
+  defp ending?(grant), do: grant.current_state == "withdrawing"
+
+  @doc """
+  The grants that `policy` should have for the `open` grants of the store:
+  `{entries, unmet}`. `unmet` are the requested ones that no baseline
+  grant allows. They are not in the entries.
+  """
+  @spec next(map(), [AgentGrant.t()], String.t(), String.t()) ::
+          {[map()], [AgentGrant.t()]}
+  def next(policy, open, gateway, target) do
+    active = Enum.filter(open, &(&1.current_state == "active"))
+    ending = for grant <- open, ending?(grant), do: grant.principal
+
+    kept =
+      for entry <- grants(policy.document),
+          entry = keep(entry, active, ending),
+          do: entry
+
+    requested = Enum.filter(open, &(&1.current_state == "requested"))
+    built = Enum.map(requested, &{&1, build(&1, policy.baseline, gateway, target)})
+    unmet = for {grant, []} <- built, do: grant
+    {kept ++ Enum.flat_map(built, &elem(&1, 1)), unmet}
+  end
+
+  defp keep(%{"id" => @prefix <> _ = id} = entry, active, _ending),
+    do: if(Enum.any?(active, &entry_of?(id, &1)), do: entry)
+
+  defp keep(%{"principals" => principals} = entry, _active, ending) do
+    case Enum.reject(principals, &(&1 in ending)) do
+      [] -> nil
+      ^principals -> entry
+      rest -> %{entry | "principals" => rest}
+    end
+  end
+
+  defp entry_of?(id, grant), do: String.starts_with?(id, id(grant))
+
+  # A client's name has no colon, so no name can be the start of another.
+  defp id(%{access: access, principal: "agent:" <> name}), do: "#{@prefix}#{access}:#{name}:"
+
+  # Nothing, unless together the entries cover every operation in every project.
+  defp build(grant, baseline, gateway, target) do
+    entries =
+      for {bound, index} <- Enum.with_index(baseline["grants"] || []),
+          names?(bound, grant.principal, gateway) and target in bound["targets"],
+          entry = narrow(grant, bound, target),
+          entry["operations"] != [] and entry["projects"] != [],
+          do: Map.put(entry, "id", id(grant) <> Integer.to_string(index))
+
+    covered = for e <- entries, o <- e["operations"], p <- e["projects"], do: {o, p}
+    needed = for o <- grant.operations, p <- grant.projects, do: {o, p}
+    if needed != [] and needed -- covered == [], do: entries, else: []
+  end
+
+  defp names?(bound, principal, gateway) do
+    principal in (bound["principals"] || []) or
+      Enum.any?(bound["new_principals"] || [], fn new ->
+        new["gateway"] == gateway and String.starts_with?(principal, new["prefix"])
+      end)
+  end
+
+  defp narrow(%{access: "look"} = grant, bound, target) do
+    if (bound["limits"] || %{}) == %{},
+      do: %{"approval" => bound["approval"]} |> Map.merge(common(grant, bound, target)),
+      else: %{"operations" => [], "projects" => []}
+  end
+
+  defp narrow(%{access: "changes"} = grant, bound, target) do
+    bound
+    |> Map.delete("new_principals")
+    |> Map.merge(common(grant, bound, target))
+    |> Map.put("approval", "always")
+  end
+
+  defp common(grant, bound, target) do
+    %{
+      "principals" => [grant.principal],
+      "targets" => [target],
+      "operations" => Enum.filter(grant.operations, &(&1 in bound["operations"])),
+      "projects" => Enum.filter(grant.projects, &(&1 in (bound["projects"] || [])))
+    }
+  end
+
+  @doc "The complete next document, with `entries` as its grants."
+  @spec document(map(), [map()], pos_integer(), String.t()) :: map()
+  def document(policy, entries, revision, target) do
+    base =
+      policy.document ||
+        %{
+          "format" => "exos-policy/1",
+          "kind" => "owner_grants",
+          "issuer" => Agent.owner_principal(),
+          "target" => target
+        }
+
+    Map.merge(base, %{"grants" => entries, "revision" => revision})
+  end
+
+  @doc "The grants of an owner grants document, or none."
+  @spec grants(map() | nil) :: [map()]
+  def grants(nil), do: []
+  def grants(%{"grants" => grants}), do: grants
+
+  @doc """
+  The document in canonical JSON: sorted keys, no spaces. exOS computes the
+  digest over this form. Its documents have only strings, integers, lists and
+  objects with ASCII keys, for which this is RFC 8785.
+  """
+  @spec encode(map()) :: binary()
+  def encode(document), do: document |> ordered() |> Jason.encode!()
+
+  defp ordered(%{} = map),
+    do:
+      map
+      |> Enum.sort()
+      |> Enum.map(fn {key, value} -> {key, ordered(value)} end)
+      |> Jason.OrderedObject.new()
+
+  defp ordered(list) when is_list(list), do: Enum.map(list, &ordered/1)
+  defp ordered(value), do: value
+
+  @doc "The digest exOS gives the document."
+  @spec digest(map()) :: String.t()
+  def digest(document),
+    do: "sha256:" <> Base.encode16(:crypto.hash(:sha256, encode(document)), case: :lower)
+end

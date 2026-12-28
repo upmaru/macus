@@ -1311,6 +1311,14 @@ defmodule MacusWeb.MCPExOSTest do
     end)
   end
 
+  test "the client that forwards requests also brings the grants in line", ctx do
+    gateway = struct(Macus.Gateway, state: ctx.state, uid: ctx.uid)
+    assert [spec] = Macus.ExOS.AgentAccess.child_specs(gateway)
+    # It has nothing to do on the direct route.
+    start_supervised!(spec)
+    assert ExOSRouter.requests(ctx.router) == []
+  end
+
   test "an unknown route runs nothing", ctx do
     # A verifier that needs no store, and a state whose store is gone.
     put_env(Macus.MCP.Authorization, verifier: {__MODULE__, :verify, []})
@@ -1337,6 +1345,9 @@ defmodule MacusWeb.MCPExOSTest do
   defp both!(ctx), do: token!(ctx, "ci", ["incus.read", "runtime.read"])
 
   defp agent!(ctx, name, changes) do
+    if changes and run(ctx, &WorkloadRoutes.current/0) == "exos",
+      do: StoreFixtures.agreed!(ctx.state, ctx.uid, name)
+
     {:ok, token, _} = run(ctx, fn -> AgentClients.add(ctx.uid, name, changes) end)
     token
   end
@@ -1347,6 +1358,7 @@ defmodule MacusWeb.MCPExOSTest do
   end
 
   defp switch!(ctx, route) do
+    if route == "exos", do: StoreFixtures.projects!(ctx.state, ctx.uid)
     {:ok, _} = run(ctx, fn -> WorkloadRoutes.change(ctx.uid, route) end)
     :ok
   end

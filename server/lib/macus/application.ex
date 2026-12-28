@@ -66,6 +66,7 @@ defmodule Macus.Application do
       dex_children(gateway) ++
       Macus.Docker.child_specs(gateway) ++
       Macus.ExOS.SeedDelivery.child_specs(gateway) ++
+      Macus.ExOS.AgentAccess.child_specs(gateway) ++
       [MacusWeb.Endpoint] ++
       Macus.Gateway.children(gateway)
   end

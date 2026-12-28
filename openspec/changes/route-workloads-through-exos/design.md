@@ -311,6 +311,15 @@ Macus signs fixed sets for each route and never copies a token's scopes. The `ex
 - **exOS is down meanwhile.** The token still ends at once. Macus records the withdrawal as outstanding and shows it. Until it is confirmed, Macus signs nothing for that principal and relays no approval for it.
 - **A lost answer to a policy change.** Macus reads `GET /policy` and compares revision and digest before it sends anything else.
 
+**How Macus writes the grants.** One process makes every policy change, because exOS replaces the whole document at once. It reads the policy, changes only the entries of agents, and sends the result under a higher revision.
+
+- **What is stored.** The store keeps a record of each agent's grant for reads and for changes, with its operations and projects, and one of each document sent, with its revision and digest. A token that ends and the withdrawal it causes are written in one transaction.
+- **What an entry allows.** An entry is one baseline grant, narrowed to one agent, the agent projects and the agreed operations. For changes it always asks for an approval. If the baseline does not cover every agent project, the agreement is refused. Entries are not rewritten when the baseline gets wider.
+- **What a lost answer means.** If `GET /policy` shows the document, exOS has it. If not, it can still arrive. So Macus calls it neither made nor refused until exOS has a later revision.
+- **A failed agreement issues no token.** The agent keeps the access it had. Only an agent that lost access is stopped until exOS confirms the withdrawal.
+- **A rollback withdraws all grants,** because no agent uses them on the direct route. After another switch the reads come back by themselves, and changes need a new agreement.
+- **If exOS has lost its policy,** the reads are written again. Changes need a new agreement.
+
 #### Outage and rollback
 
 - **exOS down.** Agents get `exos_unavailable`. Nothing goes to the old executors.

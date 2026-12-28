@@ -1,0 +1,30 @@
+# Task 2.10: agent projects and grants at exOS
+
+Recorded on 28 December 2026. Everything ran against fixtures and an isolated store: no VM, no installed Macus and no real exOS.
+
+`Macus.ExOS.AgentAccess` keeps exOS's owner grants in line with the agents in the store. **It does not start on an installed Macus**, because no release configures an exOS client, and nothing in Macus changes the route. On the direct route the server records no grant and sends nothing, and `macus mcp client` prints what it did before.
+
+| Requirement | Test |
+| --- | --- |
+| The owner names the agent projects before a switch, which needs them. They cannot change while agents use exOS | `agent_projects_test.exs` |
+| Connected agents get the reads in the agent projects, and nothing else | `each connected agent gets the reads in the agent projects, and no more` |
+| Agreement for one of two agents. The other's grants and access stay as they were | `changes are allowed for the one of two agents the owner agrees to` |
+| Refused grants: by the baseline, by exOS's answer, for one of two projects, or while exOS is down. No token is issued and the agent stays look only | `an agreement that exOS does not take`, the refusals |
+| A lost answer that exOS confirms when asked counts as made, without a second request to change | `but has after all, as it says when asked, is made` |
+| A lost answer that stays unknown fails the command. The grant is taken back, also after a restart and when the document arrives late. No document is sent twice | `without an answer …`, `that arrives late …`, `is taken back by a server that starts again …` |
+| Removal while exOS is down. The token ends at once, the withdrawal is outstanding, and nothing is signed for the name until exOS confirms it | `by a removal while exOS is down is outstanding, and comes first when it is back` |
+| Replacement with the same access needs nothing from exOS. Without changes, by token ID, by expiry and after a failed setup, the grants go | `the end of access` |
+| Two switches with a rollback between them give no token more | `two switches with a rollback between them give no token more` |
+| A wider baseline gives an earlier agreement nothing, and other entries in the document stay | `a wider baseline …`, `everything else in the document stays` |
+| Only `macus:owner` is signed, with the one policy scope of the request | `only the owner is signed, with one policy scope for each request` |
+| The control socket shows open grants with their state and events | `the owner names the agent projects and sees what exOS has to confirm` |
+
+The tests of an upgraded store without counts came with 2.9 and still pass. 29 guards were each broken once on purpose. A test failed for 28 of them. The other is a second check of the route count that the withdrawal at a rollback already covers.
+
+## Not covered
+
+- **The policy rules are a fixture**, written from exOS at `91e7f0c`. A run against real exOS belongs to 2.14.
+- **Naming the projects has no command yet.** The control socket takes them (`POST /control/agent-projects`). The same goes for showing outstanding withdrawals (2.12).
+- **No approval is relayed yet**, so nothing asks for outstanding withdrawals there (2.11).
+- **The owner as approver and operator reader** is not in the owner grants yet (2.20). Macus keeps such entries if they are there. Until then no one can approve a create.
+- **The first reads after a switch** wait for the first exchange with exOS, which starts within 30 seconds.

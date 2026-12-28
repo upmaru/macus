@@ -23,11 +23,14 @@ defmodule Macus.Control.Router do
                                              retire the client's other tokens {token_id}
       POST /control/agent-clients/:name/remove
                                              revoke and remove {token_id?}
+      GET  /control/agent-projects           the projects agents may use through exOS
+      POST /control/agent-projects           name them {projects}, before a switch
+      GET  /control/agent-grants             what exOS has, or has to confirm, for each agent
       GET  /control/docker                   the Docker engine record, or null
       GET  /control/events?record=KIND&id=ID a record's events, oldest first
 
   `KIND` is `bearer_token`, `trust_token`, `agent_client` (the ID of its
-  token), `docker_engine` (ID `engine`) or `setup_run`.
+  token), `agent_grant`, `docker_engine` (ID `engine`) or `setup_run`.
   """
 
   use Plug.Router
@@ -36,11 +39,15 @@ defmodule Macus.Control.Router do
 
   alias Macus.Auth.Token
   alias Macus.Docker.State
+  alias Macus.ExOS.AgentAccess
   alias Macus.{Repo, Store}
 
   alias Macus.Store.{
     AgentClient,
     AgentClients,
+    AgentGrant,
+    AgentGrants,
+    AgentProjects,
     BearerToken,
     BearerTokens,
     DockerEngine,
@@ -159,7 +166,7 @@ defmodule Macus.Control.Router do
     run(conn, fn store ->
       with {:ok, expires_at} <- optional_time(params["expires_at"]),
            {:ok, token, client} <-
-             AgentClients.add(store.uid, params["name"], params["allow_changes"],
+             AgentAccess.add(store.state, store.uid, params["name"], params["allow_changes"],
                expires_at: expires_at
              ) do
         {:ok, 201, %{"token" => token, "client" => AgentClients.to_map(client)}}
@@ -185,6 +192,23 @@ defmodule Macus.Control.Router do
       with {:ok, removed} <- AgentClients.remove(store.uid, name, conn.body_params["token_id"]) do
         {:ok, 200, %{"removed" => Enum.map(removed, &AgentClients.to_map/1)}}
       end
+    end)
+  end
+
+  get "/control/agent-projects" do
+    run(conn, fn _store -> {:ok, 200, %{"projects" => AgentProjects.list()}} end)
+  end
+
+  post "/control/agent-projects" do
+    run(conn, fn store ->
+      with {:ok, projects} <- AgentProjects.set(store.uid, conn.body_params["projects"]),
+           do: {:ok, 200, %{"projects" => projects}}
+    end)
+  end
+
+  get "/control/agent-grants" do
+    run(conn, fn _store ->
+      {:ok, 200, %{"grants" => Enum.map(AgentGrants.open(), &AgentGrants.to_map/1)}}
     end)
   end
 
@@ -240,6 +264,7 @@ defmodule Macus.Control.Router do
       "bearer_token" -> parent(BearerToken, :token_id, id, :bearer_token_id)
       "trust_token" -> parent(TrustToken, :token_id, id, :trust_token_id)
       "agent_client" -> agent_client(id)
+      "agent_grant" -> agent_grant(id)
       "docker_engine" -> parent(DockerEngine, :key, id, :docker_engine_id)
       "setup_run" -> parent(SetupRun, :run_id, id, :setup_run_id)
       _ -> {:error, :invalid_record}
@@ -251,6 +276,13 @@ defmodule Macus.Control.Router do
   defp agent_client(token_id) do
     with %BearerToken{id: token} <- BearerTokens.get(token_id) || {:error, :not_found},
          do: parent(AgentClient, :bearer_token_id, token, :agent_client_id)
+  end
+
+  defp agent_grant(id) do
+    case Integer.parse(id) do
+      {number, ""} -> parent(AgentGrant, :id, number, :agent_grant_id)
+      _ -> {:error, :not_found}
+    end
   end
 
   defp parent(schema, field, id, key) do
@@ -291,6 +323,9 @@ defmodule Macus.Control.Router do
         {:error, :store_unavailable} -> {:error, :store_unavailable}
         other -> other
       end
+
+    # What it changed can end an agent's access, which exOS then has to know.
+    if conn.method == "POST", do: AgentAccess.kick(store.state)
 
     case result do
       {:ok, status, body} -> reply(conn, status, body)
@@ -358,7 +393,46 @@ defmodule Macus.Control.Router do
   def describe(:invalid_record),
     do:
       {400, "invalid_request",
-       "record is bearer_token, trust_token, agent_client, docker_engine or setup_run, with an id"}
+       "record is bearer_token, trust_token, agent_client, agent_grant, docker_engine or setup_run, with an id"}
+
+  def describe(:invalid_projects),
+    do:
+      {400, "invalid_request",
+       "Give 1 to 16 distinct project names: letters, digits, '_', '.' or '-', not starting with '.' or '-'"}
+
+  def describe(:projects_in_use),
+    do: {409, "conflict", "Agents use exOS already, so their projects can no longer change"}
+
+  def describe(:agreement_needed),
+    do:
+      {409, "conflict", "exOS has not allowed changes for this agent. Nothing was issued; retry"}
+
+  def describe({:agreement, {:refused, code}}),
+    do:
+      {409, "conflict",
+       "exOS refused to allow changes for this agent (#{code}). No token was issued, and the agent keeps the access it had"}
+
+  def describe({:agreement, {:not_sent, _code}}),
+    do:
+      {503, "exos_unavailable",
+       "exOS does not answer, so changes were not allowed for this agent. No token was issued, and the agent keeps the access it had"}
+
+  def describe({:agreement, {:unknown, "withdrawal_outstanding"}}),
+    do:
+      {503, "exos_unavailable",
+       "exOS has not confirmed yet that this agent's earlier access ended. No token was issued; retry in a minute"}
+
+  # A token can have been issued just then. No one has its secret, and the next
+  # one replaces it.
+  def describe({:agreement, {:unknown, "timeout"}}),
+    do:
+      {503, "exos_unavailable",
+       "Macus did not finish in time, and it is not known whether exOS allowed changes for this agent. Its token file still works as before; retry"}
+
+  def describe({:agreement, {:unknown, _code}}),
+    do:
+      {503, "exos_unavailable",
+       "exOS did not confirm the grants for this agent, and it is not known whether it has them. No token was issued, so the agent cannot use them, and Macus takes them back. Retry in a minute"}
 
   def describe(:too_many_tokens),
     do: {409, "conflict", "The store holds the most tokens it allows; revoke some first"}
