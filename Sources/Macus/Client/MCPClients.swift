@@ -421,7 +421,7 @@ extension HumanPresentation {
       if !inFile {
         text("  Its token file does not hold this token. Add the client again or remove it.\n")
       }
-      if client.tokenState == "active", let explanation = exOSAccess(client) { text(explanation) }
+      if let explanation = exOSAccess(client) { text(explanation) }
       if let command = reconnect(client) {
         text(
           client.agreementNeeded
@@ -462,7 +462,8 @@ extension HumanPresentation {
     }
   }
 
-  /// What the agent can do through exOS, or nil on another route.
+  /// What the agent can do through exOS, or nil on another route and for a token that is not
+  /// active. An outstanding withdrawal is always said, since a new token would not help before it.
   private func exOSAccess(_ client: MCPClient) -> String? {
     guard case .exos(let access) = client.route else { return nil }
     if access.withdrawalOutstanding {
@@ -472,6 +473,7 @@ extension HumanPresentation {
 
         """
     }
+    guard client.tokenState == "active" else { return nil }
     let projects = terminalSafe(access.projects.joined(separator: ", "))
     return client.allowChanges
       ? """

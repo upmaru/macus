@@ -541,7 +541,9 @@ private func withoutTimes(_ text: String) -> String {
 @Test func whatTheOwnerHasToKnowAfterARouteChangeIsShown() async throws {
   let fixture = try ClientFixture()
   defer { fixture.remove() }
-  for name in ["claude", "codex", "old"] { _ = try await fixture.add(name, "--allow-changes") }
+  for name in ["claude", "codex", "old", "over"] {
+    _ = try await fixture.add(name, "--allow-changes")
+  }
   let again = "  macus --state-dir \(fixture.state.path) mcp client add"
 
   let silent: [String: Any] = ["exos_answers": false]
@@ -551,6 +553,9 @@ private func withoutTimes(_ text: String) -> String {
       "claude": silent.merging(["allow_changes": false, "agreement_needed": true]) { $1 },
       "codex": silent.merging(["allow_changes": false, "withdrawal_outstanding": true]) { $1 },
       "old": silent.merging(["allow_changes": false, "token_state": "expired"]) { $1 },
+      "over": silent.merging([
+        "allow_changes": false, "token_state": "expired", "withdrawal_outstanding": true,
+      ]) { $1 },
     ])
   let list = await fixture.cli("list").output
   let entries = list.components(separatedBy: "\n\n")
@@ -565,6 +570,10 @@ private func withoutTimes(_ text: String) -> String {
   let old = try #require(entries.first { $0.hasPrefix("old\n") })
   #expect(old.contains("Token: Expired") && !old.contains("This agent can"))
   #expect(old.contains("Access: No access to instances") && !old.contains("Look only"))
+  // A new token would not help before exOS confirmed, so an expired one does not hide that.
+  let over = try #require(entries.first { $0.hasPrefix("over\n") })
+  #expect(over.contains("Token: Expired") && over.contains("Access: No access to instances"))
+  #expect(over.contains("exOS has not confirmed yet that this agent's earlier access ended."))
   // Said once for all agents.
   #expect(list.components(separatedBy: "exOS does not answer.").count == 2)
   #expect(list.hasSuffix("Agents cannot use instances until it does.\n"))
