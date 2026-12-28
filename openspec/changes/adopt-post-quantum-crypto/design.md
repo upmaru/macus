@@ -74,7 +74,7 @@ Nothing for this plan. For the pull request:
 
 ### 3. Gateway signatures
 
-[ExOS #12](https://github.com/upmaru/exos/pull/12) and [Macus #86](https://github.com/upmaru/macus/pull/86) already use `Teals.MLDSA65` from `teals ~> 0.3.0` on OTP 27. Preserve the [gateway assertion contract](https://github.com/upmaru/exos/blob/1d98bd03672414f60565202e32fd5b4c78c03cba/openspec/changes/define-gateway-assertions/specs/gateway-assertions/spec.md) across the runtime upgrade. Sign canonical payload bytes with the `exos-assertion/1` domain, NUL separator and empty ML-DSA context. Send one `exos-assertion: v1.<payload>.<signature>` header with unpadded base64url components and a 20,480-byte value limit. Preserve the separate `exos-body/1` signature over the assertion ID, length and digest for streamed trailers. Verify both against the shared `gateway-assertion-v1.json` fixture.
+[ExOS #12](https://github.com/upmaru/exos/pull/12) and [Macus #86](https://github.com/upmaru/macus/pull/86) already use `Teals.MLDSA65` from `teals ~> 0.3.0` on OTP 27. Preserve the [gateway assertion contract](https://github.com/upmaru/exos/blob/1d98bd03672414f60565202e32fd5b4c78c03cba/openspec/changes/define-gateway-assertions/specs/gateway-assertions/spec.md) across the runtime upgrade. Sign canonical payload bytes with the `exos-assertion/1` domain, NUL separator and empty ML-DSA context. Send one `exos-assertion: v1.<payload>.<signature>` header with unpadded base64url components and a 20,480-byte value limit. Preserve the separate `exos-body/1` signature over the assertion ID, length and digest for the end record of a streamed body. Verify both against the shared `gateway-assertion-v1.json` fixture.
 
 ### 4. Provider keys
 

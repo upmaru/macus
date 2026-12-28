@@ -25,11 +25,15 @@ defmodule Macus.ExOS.Client do
   ## Bodies
 
   A body of a known length up to 4 MiB is read first and its digest signed
-  with the request. A larger one, or one of unknown length, is sent in chunks
-  as it is read and ends with the signed trailers. If it ends early, runs past
-  its declared length or fails, the connection closes without them, so exOS
-  discards it. An answer that arrives before the body is complete stops the
-  upload the same way.
+  with the request. A larger one, or one of unknown length, is refused with
+  `:streaming_unavailable` before anything is opened, until such uploads have
+  passed through the packaged router to a provider that verifies them
+  (upmaru/exos#71). Only a check of these uploads sets `:streamed_bodies`.
+
+  Such a body is sent in chunks as it is read and ends with the signed end
+  record. If it ends early, runs past its declared length or fails, the
+  connection closes without the record, so exOS discards it. An answer that
+  arrives before the body is complete stops the upload the same way.
 
   ## Deadlines
 
@@ -55,7 +59,7 @@ defmodule Macus.ExOS.Client do
   @domain ~r/\A(?=.{1,240}\z)[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)*\z/
 
   @enforce_keys [:socket, :owner_uid, :key, :gateway, :audience, :target, :domain]
-  defstruct @enforce_keys
+  defstruct @enforce_keys ++ [streamed_bodies: false]
 
   @type t :: %__MODULE__{
           socket: String.t(),
@@ -64,7 +68,8 @@ defmodule Macus.ExOS.Client do
           gateway: String.t(),
           audience: String.t(),
           target: String.t(),
-          domain: String.t()
+          domain: String.t(),
+          streamed_bodies: boolean()
         }
 
   @type api :: :core | :incus | :docker
@@ -120,8 +125,9 @@ defmodule Macus.ExOS.Client do
   end
 
   @doc """
-  The client for a state's `exos.sock`. Options, all required: `:key`,
-  `:gateway`, `:audience`, `:target` and `:domain`. Nothing is opened.
+  The client for a state's `exos.sock`. Required options: `:key`, `:gateway`,
+  `:audience`, `:target` and `:domain`. `:streamed_bodies` (`false`) sends the
+  bodies that are otherwise refused. Nothing is opened.
   """
   @spec new(Configuration.t(), non_neg_integer(), keyword()) :: {:ok, t()} | {:error, Error.t()}
   def new(%Configuration{} = state, uid, opts) when is_integer(uid) and uid >= 0 do
@@ -195,7 +201,8 @@ defmodule Macus.ExOS.Client do
   # client that fails to deliver it leaves no request behind.
   defp prepare(client, %{api: api, method: method, path: path} = request, deadline)
        when is_map_key(@labels, api) and is_binary(method) and is_binary(path) do
-    with {:ok, body} <- plan(Map.get(request, :body, ""), deadline) do
+    with {:ok, body} <- plan(Map.get(request, :body, ""), deadline),
+         :ok <- sendable(body, client) do
       {:ok,
        %{
          method: method,
@@ -225,6 +232,11 @@ defmodule Macus.ExOS.Client do
        do: {:ok, body}
 
   defp plan(_body, _deadline), do: failure(:invalid_request, :not_sent)
+
+  defp sendable({:stream, _, _}, %{streamed_bodies: false}),
+    do: failure(:streaming_unavailable, :not_sent)
+
+  defp sendable(_body, _client), do: :ok
 
   defp read_inline(reader, length, read, size, deadline) do
     {result, bytes, reader} = take(reader)
@@ -358,12 +370,8 @@ defmodule Macus.ExOS.Client do
   defp frame(%{body: body}, headers) when is_binary(body),
     do: {headers ++ [{"content-length", Integer.to_string(byte_size(body))}], :stream}
 
-  # Mint adds the chunked framing. Announcing the trailers lets the router
-  # pass them on.
-  defp frame(_request, headers) do
-    names = "exos-body-length, exos-body-sha256, exos-body-signature"
-    {headers ++ [{"trailer", names}], :stream}
-  end
+  # Mint adds the chunked framing.
+  defp frame(_request, headers), do: {headers, :stream}
 
   defp answer(exchange, body, stream, deadline) do
     with {:ok, exchange} <- upload(exchange, body, stream, deadline),
@@ -421,15 +429,18 @@ defmodule Macus.ExOS.Client do
         cond do
           answered?(exchange) -> {:ok, exchange}
           result == :more -> upload(exchange, {:stream, length, reader}, stream, deadline)
-          true -> send_trailers(exchange, stream, deadline)
+          true -> send_end(exchange, stream, deadline)
         end
       end
     end
   end
 
-  defp send_trailers(exchange, stream, deadline) do
-    case Signer.finish(stream) do
-      {:ok, trailers} -> send_part(exchange, {:eof, Enum.to_list(trailers)}, deadline)
+  defp send_end(exchange, stream, deadline) do
+    with {:ok, record} <- Signer.finish(stream),
+         {:ok, exchange} <- send_part(exchange, record, deadline) do
+      send_part(exchange, :eof, deadline)
+    else
+      {:error, %Error{}, _exchange} = error -> error
       {:error, _} -> failure(:signer_unavailable, :unknown, exchange)
     end
   end

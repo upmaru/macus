@@ -5,7 +5,7 @@ defmodule Macus.ExOS.SignerTest do
   alias Macus.TestSupport.ExOSVerifier
   alias Teals.MLDSA65
 
-  # Exact copy from upmaru/exos@1d98bd0 test/fixtures. Public test key only.
+  # Exact copy from upmaru/exos test/fixtures. Public test key only.
   setup do
     vector =
       Path.expand("../../fixtures/gateway-assertion-v1.json", __DIR__)
@@ -42,32 +42,20 @@ defmodule Macus.ExOS.SignerTest do
              MLDSA65.verify(ctx.public, "exos-assertion/1\0" <> decode(payload), decode(bad))
   end
 
-  test "streaming binds the complete body to the original assertion", ctx do
+  test "a streamed body ends with the same record as ExOS and OpenSSL", ctx do
     {:ok, _, stream} = Signer.sign(ctx.key, ctx.claims, ctx.headers, :streamed)
-    <<first, rest::binary>> = decode(ctx.v["body"])
-    {:ok, trailers} = stream |> Signer.update(<<first>>) |> Signer.update(rest) |> Signer.finish()
-    length = trailers["exos-body-length"]
-    digest = trailers["exos-body-sha256"]
-    assert length == ctx.v["trailers"]["exos-body-length"]
-    assert digest == ctx.v["trailers"]["exos-body-sha256"]
+    <<first, rest::binary>> = body = decode(ctx.v["body"])
+    {:ok, record} = stream |> Signer.update(<<first>>) |> Signer.update(rest) |> Signer.finish()
+    message = "exos-body/1\0" <> ctx.claims["id"] <> "\0#{byte_size(body)}\0" <> digest(body)
+    other = String.replace(message, ctx.claims["id"], ctx.v["other_assertion_id"])
 
-    for source <- [trailers, ctx.v["trailers"]] do
-      signature = decode(source["exos-body-signature"])
-      suffix = "\0" <> length <> "\0" <> digest
+    # Signatures can be randomized. Everything before them is the same.
+    <<start::binary-56, _::binary>> = valid = decode(ctx.v["end_records"]["valid"])
 
-      assert :ok =
-               MLDSA65.verify(
-                 ctx.public,
-                 "exos-body/1\0" <> ctx.claims["id"] <> suffix,
-                 signature
-               )
-
-      assert {:error, :invalid_signature} =
-               MLDSA65.verify(
-                 ctx.public,
-                 "exos-body/1\0" <> ctx.v["invalid_trailer_assertion_id"] <> suffix,
-                 signature
-               )
+    for record <- [record, valid] do
+      assert <<^start::binary, signature::binary-3_309>> = record
+      assert :ok = MLDSA65.verify(ctx.public, message, signature)
+      assert {:error, :invalid_signature} = MLDSA65.verify(ctx.public, other, signature)
     end
   end
 
@@ -106,20 +94,30 @@ defmodule Macus.ExOS.SignerTest do
     request = request(ctx, ctx.v["assertion"])
     body = decode(ctx.v["body"])
     chunked = [{"transfer-encoding", "chunked"}]
-    trailers = ctx.v["trailers"]
+    records = Map.new(ctx.v["end_records"], fn {name, record} -> {name, decode(record)} end)
+    valid = records["valid"]
 
     assert {:ok, ^claims} = ExOSVerifier.admit(seed, request, claims["issued_at"])
-    assert :ok = ExOSVerifier.body(seed, claims, chunked, body, trailers)
+    assert {:ok, ^body} = ExOSVerifier.body(seed, claims, chunked, body <> valid, %{})
 
     invalid = request(ctx, ctx.v["invalid_assertion"])
     assert {:error, "signature_invalid"} = ExOSVerifier.admit(seed, invalid, claims["issued_at"])
-    other = %{claims | "id" => ctx.v["invalid_trailer_assertion_id"]}
+    other = %{claims | "id" => ctx.v["other_assertion_id"]}
+
+    assert {:ok, ^body} =
+             ExOSVerifier.body(seed, other, chunked, body <> records["other_assertion"], %{})
 
     for {claims, framing, bytes, trailers} <- [
-          {other, chunked, body, trailers},
-          {claims, chunked, body <> "x", trailers},
-          {claims, chunked, body, Map.delete(trailers, "exos-body-signature")},
-          {claims, [{"content-length", "13"}], body, trailers}
+          {claims, chunked, body <> records["wrong_length"], %{}},
+          {claims, chunked, body <> records["changed_digest"], %{}},
+          {claims, chunked, body <> records["other_assertion"], %{}},
+          {other, chunked, body <> valid, %{}},
+          {claims, chunked, "x" <> body <> valid, %{}},
+          {claims, chunked, body, %{}},
+          {claims, chunked, body <> binary_part(valid, 0, 3_364), %{}},
+          {claims, chunked, body <> valid <> "x", %{}},
+          {claims, chunked, body <> valid, %{"exos-body-length" => "13"}},
+          {claims, [{"content-length", "3378"}], body <> valid, %{}}
         ] do
       assert {:error, "body_integrity"} =
                ExOSVerifier.body(seed, claims, framing, bytes, trailers)
@@ -133,9 +131,9 @@ defmodule Macus.ExOS.SignerTest do
     request = request(ctx, header)
     assert {:ok, claims} = ExOSVerifier.admit(seed, request, now)
 
-    {:ok, trailers} = stream |> Signer.update("ab") |> Signer.update("c") |> Signer.finish()
+    {:ok, record} = stream |> Signer.update("ab") |> Signer.update("c") |> Signer.finish()
     chunked = [{"transfer-encoding", "chunked"}]
-    assert :ok = ExOSVerifier.body(seed, claims, chunked, "abc", trailers)
+    assert {:ok, "abc"} = ExOSVerifier.body(seed, claims, chunked, "abc" <> record, %{})
 
     for {field, changed} <- [
           {"method", %{request | method: "DELETE"}},
@@ -166,7 +164,7 @@ defmodule Macus.ExOS.SignerTest do
 
     {:ok, header, nil} = Signer.sign(ctx.key, ctx.claims, ctx.headers, "abc")
     assert {:ok, claims} = ExOSVerifier.admit(seed, request(ctx, header), now)
-    assert :ok = ExOSVerifier.body(seed, claims, sized.(3), "abc", %{})
+    assert {:ok, "abc"} = ExOSVerifier.body(seed, claims, sized.(3), "abc", %{})
 
     for {framing, bytes, trailers} <- [
           {sized.(3), "abd", %{}},
@@ -175,7 +173,7 @@ defmodule Macus.ExOS.SignerTest do
           {sized.(4), "abc", %{}},
           {[], "abc", %{}},
           {[{"transfer-encoding", "chunked"}], "abc", %{}},
-          {sized.(3), "abc", ctx.v["trailers"]}
+          {sized.(3), "abc", %{"exos-body-length" => "3"}}
         ] do
       assert {:error, "body_integrity"} =
                ExOSVerifier.body(seed, claims, framing, bytes, trailers)
@@ -183,7 +181,7 @@ defmodule Macus.ExOS.SignerTest do
 
     {:ok, header, nil} = Signer.sign(ctx.key, ctx.claims, ctx.headers, "")
     assert {:ok, empty} = ExOSVerifier.admit(seed, request(ctx, header), now)
-    assert :ok = ExOSVerifier.body(seed, empty, [], "", %{})
+    assert {:ok, ""} = ExOSVerifier.body(seed, empty, [], "", %{})
     assert {:error, "body_integrity"} = ExOSVerifier.body(seed, empty, sized.(1), "a", %{})
   end
 

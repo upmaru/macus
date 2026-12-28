@@ -46,12 +46,12 @@ After the runtime upgrade the server SHALL run on OTP 28.4+ linked to OpenSSL 3.
 
 ### Requirement: Post-quantum formats with exOS
 
-Macus SHALL preserve Teals 0.3.0 ML-DSA-65 assertions and signed body trailers, enforce the 20,480-byte assertion value limit and seal provider keys with the X-Wing KEM (ML-KEM-768 + X25519) in the format exOS defines. Macus SHALL NOT fall back to a classical-only signature or seal.
+Macus SHALL preserve Teals 0.3.0 ML-DSA-65 assertions and signed end records of streamed bodies, enforce the 20,480-byte assertion value limit and seal provider keys with the X-Wing KEM (ML-KEM-768 + X25519) in the format exOS defines. Macus SHALL NOT fall back to a classical-only signature or seal.
 
 #### Scenario: Signing survives the runtime upgrade
 
 - **WHEN** the installed server signs an inline request and a streamed request with its existing key
-- **THEN** ExOS verifies both assertions and the final body trailers under the same wire contract and rejects altered bytes.
+- **THEN** ExOS verifies both assertions and the end records of streamed bodies under the same wire contract and rejects altered bytes.
 
 #### Scenario: Classical recipient key
 

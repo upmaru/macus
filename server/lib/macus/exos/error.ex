@@ -13,7 +13,8 @@ defmodule Macus.ExOS.Error do
   paths, headers, assertions or backend text.
 
   `:not_permitted` and `:other_target` are Macus's own refusals of an agent's
-  request (`Macus.ExOS.Agent`). They are always `:not_sent`.
+  request (`Macus.ExOS.Agent`), and `:streaming_unavailable` is its refusal of a
+  body above 4 MiB or of unknown length. They are always `:not_sent`.
   """
 
   @enforce_keys [:code, :outcome]
@@ -25,6 +26,7 @@ defmodule Macus.ExOS.Error do
           | :signer_unavailable
           | :invalid_request
           | :body_incomplete
+          | :streaming_unavailable
           | :timeout
           | :invalid_response
           | :response_too_large
