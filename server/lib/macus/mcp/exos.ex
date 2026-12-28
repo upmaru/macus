@@ -762,7 +762,9 @@ defmodule Macus.MCP.ExOS do
     end
   end
 
-  defp client do
+  @doc "The configured exOS client, which `/live` uses too (`Macus.Live.Activity`)."
+  @spec client() :: {:ok, Client.t()} | :error | {:error, term()}
+  def client do
     case Application.get_env(:macus, __MODULE__, [])[:client] do
       {module, function, args} -> apply(module, function, args)
       nil -> :error

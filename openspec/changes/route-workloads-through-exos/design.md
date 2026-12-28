@@ -88,8 +88,8 @@ For every forwarded request the server signs under [`gateway-assertions`](https:
 | Incus client on `incus.macus.internal` or the gateway port | `incus.native` plus the certificate fingerprint |
 | Docker client, by TLS certificate or the Mac's Unix socket | `docker.engine`, plus the fingerprint when TLS is used |
 | `/live` subscriber on `workloads:{target}` or `workload:{target}:{project}/{name}` | `workloads.read` |
-| `/live` subscriber on `activity:{target}` | `executions.read` with `api_version` set to `"1"`. For executions of exOS itself, exOS also requires a current `read_own` grant for the gateway, principal and target. For governed ones the scope is [to be enough](https://github.com/upmaru/exos/blob/2907257894ef03ae7efde2b8863ea046ab02ebda/openspec/changes/add-governed-incus-providers/specs/governed-provider-execution/spec.md), which exOS has not built yet |
-| `GET /executions`, the [snapshot](https://github.com/upmaru/exos/blob/2907257894ef03ae7efde2b8863ea046ab02ebda/docs/execution-intake.md#read-a-snapshot) of what `activity:{target}` shows | The same |
+| `/live` subscriber on `activity:{target}` | `executions.read` with `api_version` set to `"1"`. For executions of exOS itself, exOS also requires a current `read_own` grant for the gateway, principal and target. For [operations of a provider](https://github.com/upmaru/exos/blob/91e7f0c000a3b5566ed22e5a76ca8636f7495862/docs/execution-intake.md#reads-of-a-provider) the scope is enough, once the caller has an execution. Before the first one exOS answers `execution_forbidden`. From [its task 2.17](https://github.com/upmaru/exos/blob/91e7f0c000a3b5566ed22e5a76ca8636f7495862/openspec/changes/add-governed-incus-providers/tasks.md) on, a caller that the policy names gets an empty list instead |
+| `GET /executions`, the [snapshot](https://github.com/upmaru/exos/blob/91e7f0c000a3b5566ed22e5a76ca8636f7495862/docs/execution-intake.md#read-a-snapshot) of what `activity:{target}` shows | The same |
 | MCP caller | a fixed set for each route and access, never the token's own scopes. See [decision 12](#12-what-connected-agents-may-do-after-stage-1) |
 
 **Key distribution.** The public key reaches exOS through the appliance seed. The private key stays owner-private on the Mac. Rotate keys with an overlapping seed as defined by `gateway-assertions`.
@@ -212,7 +212,7 @@ Req and Finch were rejected because their pools and retry defaults would have to
 
 Slipstream was considered and rejected: it connects only to a host and port taken from a URL, so it cannot reach `exos.sock`. Running exOS on a TCP port instead was rejected in decision 1.
 
-**One supervised connection per channel set.** A process under the server's supervisor owns the exOS socket and its joins, and fans events out to `/live` subscribers. When exOS restarts, the process rejoins and `/live` sends a fresh snapshot (task 2.2).
+**One supervised connection per channel set.** A process under the server's supervisor owns the exOS socket and its joins, and fans events out to `/live` subscribers. When exOS restarts, the process rejoins and `/live` sends a fresh snapshot (task 2.2). For `activity:{target}` there is one connection for each token, since exOS admits a join only for the identity that opened the socket. The topic is there only while agents use exOS. Its view starts from the snapshot of `GET /executions` and is read again every two minutes, because exOS does not announce that a caller may see less or more.
 
 ### 11. Search merges two indexes without comparing scores
 
@@ -237,7 +237,7 @@ Host results go first because they are few and always available, and an agent as
 
 ### 12. What connected agents may do after stage 1
 
-**Status: decided. The owner accepted the four choices marked *Owner choice* on 27 December 2026, by merging [upmaru/macus#148](https://github.com/upmaru/macus/pull/148).** exOS has built or specified what it must provide first, listed below. The body of its route for approvals is still open. This closes the design part of [upmaru/macus#146](https://github.com/upmaru/macus/issues/146). Until the switch, nothing changes: today's scopes, texts and direct path stay as they are.
+**Status: decided. The owner accepted the four choices marked *Owner choice* on 27 December 2026, by merging [upmaru/macus#148](https://github.com/upmaru/macus/pull/148).** exOS has built or specified what it must provide first, listed below. It has also specified the body of its route for approvals. This closes the design part of [upmaru/macus#146](https://github.com/upmaru/macus/issues/146). Until the switch, nothing changes: today's scopes, texts and direct path stay as they are.
 
 #### Why today's scopes are not enough
 
@@ -397,7 +397,7 @@ An appliance without a router is not asked, so status takes no longer than today
 
 ### 14. The reader key
 
-**Status: proposed. Merging this section accepts the choices marked *Owner choice*.**
+**Status: decided. The owner accepted the choices marked *Owner choice* on 28 December 2026, by merging [upmaru/macus#162](https://github.com/upmaru/macus/pull/162).**
 
 exOS seals the arguments, previews and results in its journal to a [reader key](https://github.com/upmaru/exos/blob/2907257894ef03ae7efde2b8863ea046ab02ebda/docs/gateway-access.md#provision-a-journal-reader-key) that it cannot open itself. Macus holds the private half. **Without a reader key exOS refuses every operation, dry run and catalog search** with `reader_key_unavailable`. So stage 1 needs the key as a whole, not only the approvals of task 2.11.
 
