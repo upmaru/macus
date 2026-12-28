@@ -334,7 +334,9 @@ Macus signs fixed sets for each route and never copies a token's scopes. The `ex
 3. **Running calls** have 35 seconds, a little more than the 30 seconds of an ordinary call. So only long commands and batches are ended. An ended call says that the operation may have taken effect. Activity topics of agents are ended at once.
 4. **Change.** Only when no admitted call and no process of one is left does the route change, in one transaction with its event. Then calls are admitted again, on the new path.
 
-The time between is not stored. If the server stops before the transaction, nothing has changed. After it, the new path holds. A change that has begun goes on if the owner's command is interrupted, and the same command can be repeated: it changes nothing if agents are on that path already. While a change waits, the command shows it, and the server refuses every other one. So a rollback is never told that agents are on the direct path while a switch is still going to happen.
+The time between is not stored. If the server stops before the transaction, nothing has changed. After it, the new path holds. A change that has begun goes on if the owner's command is interrupted, and the same command can be repeated: it changes nothing if agents are on that path already. While a change waits, the command shows it.
+
+**After a confirmed rollback agents stay on the direct path** until the owner starts another switch. A rollback cancels a switch that still waits for running calls, and one that is still checking its conditions. Both commands say so, the calls that are left go on, and tokens keep their access. A switch does not cancel a rollback, and is refused while one waits.
 
 #### What the owner sees
 

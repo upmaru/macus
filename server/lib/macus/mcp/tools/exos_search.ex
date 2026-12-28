@@ -10,14 +10,8 @@ defmodule Macus.MCP.Tools.ExOSSearch do
 
   @impl TamaMCP.Tool
   def call(arguments, context) do
-    Macus.MCP.Route.admit(fn ->
-      case Macus.MCP.Route.current() do
-        :exos -> Macus.MCP.ExOS.search(arguments, context)
-        # The route changed after this tool was chosen. Its own is chosen next time.
-        :direct -> Macus.MCP.route_changing()
-        :unknown -> Macus.MCP.unavailable()
-      end
-    end)
+    arguments
+    |> Macus.MCP.Tools.Search.search(context)
     |> Macus.MCP.DexTool.respond()
   end
 end

@@ -16,8 +16,9 @@ Recorded on 28 December 2026 with fixtures and isolated stores. No VM, no instal
 | Activity topic of an agent | Ends before a rollback and does not come back | `ends before the owner's rollback, and does not come back` |
 | Rollback without exOS | Works | `a rollback works without exOS` |
 | Not confirmed, also when another command was faster | Nothing changes | `changes nothing without the owner's confirmation`, `aRouteThatChangesMeanwhileIsNotChangedWithoutConfirmation` |
-| Asked while a change is under way | Told so, for both paths | `does not call the route unchanged while a switch is under way`, `aChangeUnderWayIsShownAndNotCalledUnchanged` |
-| Search that was chosen before a change | Told to try again | `a search that was chosen before the change says to try again` |
+| Rollback while a switch waits or still checks its conditions | The switch is cancelled and never comes. Both commands say so | `keeps agents direct after a rollback, also when a switch still waited`, `... still checked`, `a rollback cancels a switch that waits, and it never comes`, `aRollbackCancelsASwitchThatStillWaits` |
+| Switch while a rollback waits | Refused | `a switch does not cancel a rollback`, `aRollbackUnderWayIsShownAndRefusesOthers` |
+| Search whose tool was chosen before a change | Searches the path that holds when it is admitted | `a search takes the path that agents have when it is admitted` |
 | Command interrupted, or its answer lost | The change goes on. The command does not say that nothing changed | `a change goes on when the owner's command is gone`, `aLostAnswerToTheSwitchIsNotReportedAsUnchanged` |
 
 The server tests are in `route_gate_test.exs`, `mcp_exos_test.exs` and `activity_channel_test.exs`, those of the command in `MCPClientTests.swift`. They wait for events. The times that calls get are set to zero or to an hour, so no result depends on a short time.

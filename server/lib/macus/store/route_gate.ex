@@ -25,7 +25,9 @@ defmodule Macus.Store.RouteGate do
   (`Macus.MCP.CallLimit`), so only a running command is ended by it. A command
   that Macus ended may still have taken effect.
 
-  A change that has begun goes on when the owner's command is interrupted. The
+  A change that has begun goes on when the owner's command is interrupted. Only a
+  rollback stops a switch that still waits: it is cancelled, and the requests
+  that are left go on. A switch does not stop a rollback. The
   time between is not recorded, because nothing depends on it: if the server
   stops before the transaction, the route is the earlier one and nothing has
   changed, and after it the route is the new one.
@@ -104,9 +106,8 @@ defmodule Macus.Store.RouteGate do
 
   defp leave(gate) do
     GenServer.call(gate, :leave, :infinity)
-    # Nothing is sent after the answer.
-    asked?()
-    :ok
+    # Nothing is sent after the answer. A cancelled change may have asked before.
+    forget()
   catch
     :exit, _ -> :ok
   end
@@ -137,6 +138,8 @@ defmodule Macus.Store.RouteGate do
     :ok
   end
 
+  defp forget, do: if(asked?(), do: forget(), else: :ok)
+
   defp asked? do
     receive do
       {__MODULE__, :end} -> true
@@ -147,10 +150,17 @@ defmodule Macus.Store.RouteGate do
 
   @doc """
   The route, how often it changed, and the route that a change which waits for
-  requests will bring.
+  requests will bring. `era` names the time since the last rollback that the
+  owner asked for.
   """
   @spec status(Configuration.t()) ::
-          {:ok, %{route: String.t(), count: non_neg_integer(), changing: String.t() | nil}}
+          {:ok,
+           %{
+             route: String.t(),
+             count: non_neg_integer(),
+             changing: String.t() | nil,
+             era: reference()
+           }}
           | {:error, :store_unavailable}
   def status(state) do
     GenServer.call(name(state), :status, :infinity)
@@ -163,11 +173,19 @@ defmodule Macus.Store.RouteGate do
   does, after every admitted request has ended. Returns the new count and how
   many requests did not end by themselves. If the route is `route` already, no
   request is interrupted.
+
+  A change to `direct` cancels a switch that still waits, and returns how many
+  requests that switch had asked to end. The switch returns `:switch_cancelled`.
+  So does one with the `era` of an earlier `status/1`, if the owner asked for the
+  direct route since, also when agents used it already. So a switch that was
+  still checking what it needs does not follow a rollback.
   """
-  @spec change(Configuration.t(), non_neg_integer(), String.t()) ::
-          {:ok, %{count: pos_integer(), ended: non_neg_integer()}} | {:error, term()}
-  def change(state, uid, route) when route in ["exos", "direct"] do
-    GenServer.call(name(state), {:change, uid, route}, longest())
+  @spec change(Configuration.t(), non_neg_integer(), String.t(), reference() | nil) ::
+          {:ok, %{count: pos_integer(), ended: non_neg_integer()}}
+          | {:cancelled, non_neg_integer()}
+          | {:error, term()}
+  def change(state, uid, route, era \\ nil) when route in ["exos", "direct"] do
+    GenServer.call(name(state), {:change, uid, route, era}, longest())
   catch
     :exit, {:noproc, _} -> {:error, :store_unavailable}
     :exit, _ -> {:error, :route_change_unknown}
@@ -183,7 +201,7 @@ defmodule Macus.Store.RouteGate do
   @impl true
   def init(store) do
     Process.flag(:trap_exit, true)
-    {:ok, %{state: store.state, admitted: %{}, change: nil}}
+    {:ok, %{state: store.state, admitted: %{}, change: nil, era: make_ref()}}
   end
 
   @impl true
@@ -208,12 +226,18 @@ defmodule Macus.Store.RouteGate do
 
     answer =
       with {:ok, {route, count}} <- current(state),
-           do: {:ok, %{route: route, count: count, changing: changing}}
+           do: {:ok, %{route: route, count: count, changing: changing, era: state.era}}
 
     {:reply, answer, state}
   end
 
-  def handle_call({:change, uid, route}, from, %{change: nil} = state) do
+  def handle_call({:change, _uid, "exos", era}, _from, %{era: now} = state)
+      when is_reference(era) and era != now,
+      do: {:reply, {:error, :switch_cancelled}, state}
+
+  def handle_call({:change, uid, route, _era}, from, %{change: nil} = state) do
+    state = if route == "direct", do: %{state | era: make_ref()}, else: state
+
     case current(state) do
       {:ok, {^route, _count}} -> {:reply, {:error, :unchanged}, state}
       {:ok, _other} -> {:noreply, close(state, uid, route, from)}
@@ -221,7 +245,18 @@ defmodule Macus.Store.RouteGate do
     end
   end
 
-  def handle_call({:change, _uid, _route}, _from, state),
+  def handle_call(
+        {:change, _uid, "direct", _era},
+        _from,
+        %{change: %{route: "exos"} = change} = state
+      ) do
+    :erlang.cancel_timer(change.timer)
+    log(change, {:error, :switch_cancelled})
+    GenServer.reply(change.from, {:error, :switch_cancelled})
+    {:reply, {:cancelled, change.ended}, %{state | change: nil, era: make_ref()}}
+  end
+
+  def handle_call({:change, _uid, _route, _era}, _from, state),
     do: {:reply, {:error, :route_changing}, state}
 
   defp close(state, uid, route, from) do

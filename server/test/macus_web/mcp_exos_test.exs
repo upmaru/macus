@@ -1484,8 +1484,12 @@ defmodule MacusWeb.MCPExOSTest do
     end
 
     test "gives no token more than it had, at any change", ctx do
-      assert control(ctx, "exos") == {200, %{"route" => "exos", "changed" => true, "ended" => 0}}
-      assert control(ctx, "exos") == {200, %{"route" => "exos", "changed" => false, "ended" => 0}}
+      assert control(ctx, "exos") ==
+               {200, %{"route" => "exos", "changed" => true, "cancelled" => false, "ended" => 0}}
+
+      assert control(ctx, "exos") ==
+               {200, %{"route" => "exos", "changed" => false, "cancelled" => false, "ended" => 0}}
+
       assert missing(ctx) == []
 
       for token <- [ctx.look, ctx.change] do
@@ -1540,35 +1544,72 @@ defmodule MacusWeb.MCPExOSTest do
       end
     end
 
-    test "does not call the route unchanged while a switch is under way", ctx do
+    test "keeps agents direct after a rollback, also when a switch still waited", ctx do
       hold_incus!()
       call = begin(ctx.look, "incus_instance_list", %{})
       switch = Task.async(fn -> control(ctx, "exos") end)
       closed!(ctx.look)
       assert {200, %{"route" => "direct", "changing_to" => "exos"}} = owner(ctx, "GET", %{})
 
-      # Agents still use the direct path, but not for long.
-      for route <- ["direct", "exos"] do
-        assert {409, %{"error" => %{"message" => message}}} = control(ctx, route)
-        assert message =~ "Another command is changing how agents reach instances"
-      end
+      # Agents still use the direct path, but not for good.
+      assert {409, %{"error" => %{"message" => message}}} = control(ctx, "exos")
+      assert message =~ "Another command is changing how agents reach instances"
+      assert {409, _} = owner(ctx, "POST", %{"route" => "direct"})
+
+      assert {200, %{"route" => "direct", "changed" => false, "cancelled" => true}} =
+               control(ctx, "direct")
+
+      assert {409, %{"error" => %{"message" => message}}} = Task.await(switch, 60_000)
+      assert message =~ "The switch to exOS was cancelled. Agents stay on the direct path"
 
       release(call)
-      answer(call)
-      assert {200, %{"changed" => true}} = Task.await(switch, 60_000)
-      assert {200, %{"route" => "exos", "changing_to" => nil}} = owner(ctx, "GET", %{})
-      assert {200, %{"changed" => true}} = control(ctx, "direct")
+      assert %{"operation_error" => _} = answer(call)
+      assert {200, %{"route" => "direct", "changing_to" => nil}} = owner(ctx, "GET", %{})
+      assert run(ctx, &WorkloadRoutes.count/0) == 0
+      # The tokens keep their access.
+      again = begin(ctx.look, "incus_instance_list", %{})
+      release(again)
+      assert %{"operation_error" => _} = answer(again)
     end
 
-    test "a search that was chosen before the change says to try again", ctx do
-      asked = fn tool ->
-        {:ok, response} = tool.call(%{"query" => "instance"}, nil)
-        code(response.structured_content)
+    test "keeps agents direct after a rollback, also when a switch still checked", ctx do
+      put_env(Macus.ExOS.Switch, missing: {__MODULE__, :checking, [self()]})
+      switch = Task.async(fn -> control(ctx, "exos") end)
+      assert_receive {:checking, checking}, 60_000
+      built!()
+
+      assert {200, %{"changed" => false, "cancelled" => false}} = control(ctx, "direct")
+      send(checking, :release)
+      assert {409, %{"error" => %{"message" => message}}} = Task.await(switch, 60_000)
+      assert message =~ "The switch to exOS was cancelled"
+      assert run(ctx, &WorkloadRoutes.current/0) == "direct"
+    end
+
+    test "a search takes the path that agents have when it is admitted", ctx do
+      look = agent!(ctx, "look", false)
+      {:ok, bearer} = Macus.Auth.Bearer.verify(look)
+      fields = Map.take(bearer, [:principal, :owner_key, :scopes, :claims])
+      context = struct!(TamaMCP.Context, Map.put(fields, :request_id, 1))
+
+      # Each tool on the other path: its request arrived before the change.
+      asked = fn tool, arguments ->
+        {:ok, response} = tool.call(Map.put(arguments, "query", "instance"), context)
+        response.structured_content
       end
 
-      assert asked.(Macus.MCP.Tools.ExOSSearch) == "route_changing"
+      direct = asked.(Macus.MCP.Tools.Search, %{})
+      assert [_ | _] = direct["results"]
+      assert asked.(Macus.MCP.Tools.ExOSSearch, %{}) == direct
+
       {200, _} = control(ctx, "exos")
-      assert asked.(Macus.MCP.Tools.Search) == "route_changing"
+      exos = asked.(Macus.MCP.Tools.ExOSSearch, %{})
+      assert exos != direct
+      assert asked.(Macus.MCP.Tools.Search, %{}) == exos
+
+      # The answer of the direct tool cannot say that exOS is missing.
+      replace_router!(ctx, fn _request -> :close end)
+      assert %{"unavailable" => [_]} = asked.(Macus.MCP.Tools.ExOSSearch, %{})
+      assert code(asked.(Macus.MCP.Tools.Search, %{})) == "route_changing"
     end
 
     test "lets a running command end on its path before the switch", ctx do
@@ -1596,7 +1637,7 @@ defmodule MacusWeb.MCPExOSTest do
       assert %{"operation_error" => _} = answer(command)
 
       assert Task.await(switch, 60_000) ==
-               {200, %{"route" => "exos", "changed" => true, "ended" => 0}}
+               {200, %{"route" => "exos", "changed" => true, "cancelled" => false, "ended" => 0}}
 
       # exOS never saw the command, nor the requests that were refused.
       assert ExOSIntake.submissions(ctx.intake) == []
@@ -1611,7 +1652,10 @@ defmodule MacusWeb.MCPExOSTest do
       command = begin(ctx.change, "incus_instance_exec", input)
       ref = Process.monitor(command.worker)
       gate(wait_ms: 0, grace_ms: 3_600_000)
-      assert control(ctx, "exos") == {200, %{"route" => "exos", "changed" => true, "ended" => 1}}
+
+      assert control(ctx, "exos") ==
+               {200, %{"route" => "exos", "changed" => true, "cancelled" => false, "ended" => 1}}
+
       assert_received {:DOWN, ^ref, _, _, :killed}
 
       assert %{"error" => error} = answer(command)
@@ -1634,7 +1678,10 @@ defmodule MacusWeb.MCPExOSTest do
       asked!(ctx, "/executions/")
 
       gate(wait_ms: 0, grace_ms: 3_600_000)
-      assert {200, %{"changed" => true, "ended" => 1}} = control(ctx, "direct")
+
+      assert {200, %{"changed" => true, "cancelled" => false, "ended" => 1}} =
+               control(ctx, "direct")
+
       assert %{"error" => error} = Task.await(call, 60_000)
       assert %{"kind" => "dispatch_failed", "dispatched" => true} = error
       assert error["message"] =~ "It is not known whether the instance was created."
@@ -1704,6 +1751,11 @@ defmodule MacusWeb.MCPExOSTest do
   # As if everything that the switch needs were built and in place.
   defp built!, do: put_env(Macus.ExOS.Switch, missing: {__MODULE__, :nothing, []})
   def nothing(_state), do: []
+
+  def checking(_state, test) do
+    send(test, {:checking, self()})
+    receive do: (:release -> [])
+  end
 
   defp gate(times), do: put_env(Macus.Store.RouteGate, times)
 

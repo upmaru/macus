@@ -69,15 +69,72 @@ defmodule Macus.Store.RouteGateTest do
   end
 
   test "the change that waits is told with the route", ctx do
-    status = %{route: "direct", count: 0, changing: nil}
-    assert RouteGate.status(ctx.state) == {:ok, status}
+    {:ok, status} = RouteGate.status(ctx.state)
+    assert %{route: "direct", count: 0, changing: nil} = status
     request = request(ctx, &wait/0)
     change = change(ctx, "exos")
     closed!(ctx)
     assert RouteGate.status(ctx.state) == {:ok, %{status | changing: "exos"}}
     release(request)
     assert {:ok, _} = Task.await(change, @patience)
-    assert RouteGate.status(ctx.state) == {:ok, %{route: "exos", count: 1, changing: nil}}
+    assert RouteGate.status(ctx.state) == {:ok, %{status | route: "exos", count: 1}}
+  end
+
+  test "a rollback cancels a switch that waits, and it never comes", ctx do
+    request = request(ctx, fn -> {wait(), CallLimit.run(@never, fn -> :done end), route(ctx)} end)
+    change = change(ctx, "exos")
+    closed!(ctx)
+    assert RouteGate.change(ctx.state, ctx.uid, "direct") == {:cancelled, 0}
+    assert Task.await(change, @patience) == {:error, :switch_cancelled}
+    assert {:ok, %{route: "direct", count: 0, changing: nil}} = RouteGate.status(ctx.state)
+
+    # New requests run at once, and the old one goes on.
+    assert RouteGate.run(ctx.state, fn -> route(ctx) end) == {:ok, {"direct", 0}}
+    release(request)
+    assert Task.await(request.task, @patience) == {:ok, {:released, {:ok, :done}, {"direct", 0}}}
+    assert RouteGate.run(ctx.state, fn -> route(ctx) end) == {:ok, {"direct", 0}}
+
+    # Another switch is a new decision.
+    assert {:ok, %{count: 1}} = RouteGate.change(ctx.state, ctx.uid, "exos")
+  end
+
+  test "a cancelled switch tells how many requests it had ended, and kills none later", ctx do
+    test = self()
+
+    # It does not take the message as its end.
+    request =
+      request(ctx, fn ->
+        receive do: ({RouteGate, :end} -> send(test, :asked))
+        wait()
+      end)
+
+    times(wait_ms: 0, grace_ms: @never)
+    change = change(ctx, "exos")
+    assert_receive :asked, @patience
+    assert RouteGate.change(ctx.state, ctx.uid, "direct") == {:cancelled, 1}
+    assert Task.await(change, @patience) == {:error, :switch_cancelled}
+    release(request)
+    assert Task.await(request.task, @patience) == {:ok, :released}
+  end
+
+  test "a switch does not cancel a rollback", ctx do
+    {:ok, _} = RouteGate.change(ctx.state, ctx.uid, "exos")
+    request = request(ctx, &wait/0)
+    change = change(ctx, "direct")
+    closed!(ctx)
+    assert RouteGate.change(ctx.state, ctx.uid, "exos") == {:error, :route_changing}
+    release(request)
+    assert Task.await(change, @patience) == {:ok, %{count: 2, ended: 0}}
+  end
+
+  test "a switch that looked before a rollback does not follow it", ctx do
+    {:ok, %{era: era}} = RouteGate.status(ctx.state)
+    # Agents were on that path already.
+    assert RouteGate.change(ctx.state, ctx.uid, "direct") == {:error, :unchanged}
+    assert RouteGate.change(ctx.state, ctx.uid, "exos", era) == {:error, :switch_cancelled}
+    assert route(ctx) == {"direct", 0}
+    {:ok, %{era: era}} = RouteGate.status(ctx.state)
+    assert {:ok, %{count: 1}} = RouteGate.change(ctx.state, ctx.uid, "exos", era)
   end
 
   test "a call that does not end is ended, and its process is gone before the change", ctx do

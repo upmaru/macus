@@ -18,6 +18,8 @@ enum AgentRoute: String, Sendable {
   struct Change {
     /// False if agents used this path already.
     let changed: Bool
+    /// True if a switch that still waited was stopped instead.
+    let cancelled: Bool
     /// The requests that did not end by themselves.
     let ended: Int
     fileprivate let object: [String: Any]
@@ -63,9 +65,10 @@ enum AgentRoute: String, Sendable {
         "The Macus server did not answer, so it is not known which path agents use now. See it with \(Self.command(directory))"
       )
     }
-    guard let changed = jsonBool(response["changed"]), let ended = response["ended"] as? Int
+    guard let changed = jsonBool(response["changed"]),
+      let cancelled = jsonBool(response["cancelled"]), let ended = response["ended"] as? Int
     else { throw Self.malformed }
-    return Change(changed: changed, ended: ended, object: response)
+    return Change(changed: changed, cancelled: cancelled, ended: ended, object: response)
   }
 
   static func command(_ directory: URL, _ arguments: String...) -> String {
@@ -97,12 +100,18 @@ enum AgentRoute: String, Sendable {
       if json {
         streams.writeOutput(try jsonText(status.object))
       } else {
-        presentation.agentRoute(status)
+        presentation.agentRoute(status, directory: directory)
       }
       return
     }
 
-    // The server refuses anything while a change is under way.
+    if status.changingTo == .exos, route == .direct, !confirmed {
+      throw RuntimeError(
+        .invalidRequest,
+        "A switch to exOS is under way. Nothing was changed. To cancel it and keep agents on the direct path, run \(command(directory, route.rawValue, "--confirm"))"
+      )
+    }
+    // While a change is under way the server only lets the owner cancel a switch.
     if status.route != route, status.changingTo == nil {
       guard route == .direct || status.missing.isEmpty else {
         throw RuntimeError(
@@ -128,13 +137,16 @@ enum AgentRoute: String, Sendable {
 }
 
 extension HumanPresentation {
-  fileprivate func agentRoute(_ status: AgentRoute.Status) {
+  fileprivate func agentRoute(_ status: AgentRoute.Status, directory: URL) {
     heading("How agents reach instances")
     field("Path", status.route == .exos ? "Through exOS" : "Directly")
-    if let next = status.changingTo {
+    if let route = status.changingTo {
       text(
-        "\n  Agents are changing \(next == .exos ? "to exOS" : "to the direct path") now. Macus is waiting for their running requests.\n"
+        "\n  Agents are changing \(route == .exos ? "to exOS" : "to the direct path") now. Macus is waiting for their running requests.\n"
       )
+      if route == .exos {
+        text("  To cancel it, run \(AgentRoute.command(directory, "direct", "--confirm"))\n")
+      }
       return
     }
     guard status.route == .direct, !status.missing.isEmpty else { return }
@@ -143,6 +155,12 @@ extension HumanPresentation {
   }
 
   fileprivate func changedRoute(_ route: AgentRoute, _ change: AgentRoute.Change, directory: URL) {
+    if change.cancelled {
+      heading("The switch to exOS was cancelled")
+      text("  Agents stay on the direct path and keep their access.\n")
+      endedRequests(change)
+      return
+    }
     guard change.changed else {
       heading(
         route == .exos ? "Agents already use exOS" : "Agents already reach instances directly")
@@ -159,15 +177,19 @@ extension HumanPresentation {
       heading("Agents no longer use exOS")
       text("  No agent reaches an instance until you connect it again.\n")
     }
-    if change.ended > 0 {
-      text(
-        "\n  Requests that were still running and were ended: \(change.ended). What they did may have taken effect.\n"
-      )
-    }
+    endedRequests(change)
     next([
       shellCommand([
         "macus", "--state-dir", directory.standardizedFileURL.path, "mcp", "client", "list",
       ])
     ])
+  }
+
+  private func endedRequests(_ change: AgentRoute.Change) {
+    if change.ended > 0 {
+      text(
+        "\n  Requests that were still running and were ended: \(change.ended). What they did may have taken effect.\n"
+      )
+    }
   }
 }

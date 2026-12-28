@@ -109,6 +109,7 @@ defmodule Macus.ExOS.Switch do
              route: String.t(),
              count: non_neg_integer(),
              changing: String.t() | nil,
+             era: reference(),
              missing: [requirement()]
            }}
           | {:error, :store_unavailable}
@@ -124,30 +125,52 @@ defmodule Macus.ExOS.Switch do
   they use it already, so a command that lost its answer can be repeated.
 
   Without `confirmed` nothing is ever changed. The command cannot check that
-  alone, because another one may change the route after it has looked. While a
-  change is under way every answer is `:route_changing`: agents are not on the
-  earlier route for good, also when the command that began it is gone.
+  alone, because another one may change the route after it has looked.
+
+  A change under way goes on when the command that began it is gone. So while a
+  switch waits, agents are not on the direct route for good. A confirmed
+  rollback then cancels it, which is `cancelled`. Any other change is refused
+  with `:route_changing`. A confirmed rollback always reaches the gate, so that
+  it also stops a switch that has not come that far.
   """
   @spec change(Configuration.t(), non_neg_integer(), term(), boolean()) ::
-          {:ok, %{route: String.t(), changed: boolean(), ended: non_neg_integer()}}
+          {:ok,
+           %{
+             route: String.t(),
+             changed: boolean(),
+             cancelled: boolean(),
+             ended: non_neg_integer()
+           }}
           | {:error, {:switch_refused, [requirement()]} | term()}
+  def change(state, uid, "direct", true), do: move(state, uid, "direct", nil)
+
   def change(state, uid, route, confirmed) when route in ["exos", "direct"] do
     with {:ok, status} <- status(state) do
       cond do
-        status.changing != nil -> {:error, :route_changing}
-        status.route == route -> {:ok, unchanged(route)}
-        route == "exos" and status.missing != [] -> {:error, {:switch_refused, status.missing}}
-        not confirmed -> {:error, :route_not_confirmed}
-        true -> move(state, uid, route)
+        status.changing != nil ->
+          {:error, :route_changing}
+
+        status.route == route ->
+          {:ok, unchanged(route)}
+
+        route == "exos" and status.missing != [] ->
+          {:error, {:switch_refused, status.missing}}
+
+        not confirmed ->
+          {:error, :route_not_confirmed}
+
+        true ->
+          move(state, uid, route, status.era)
       end
     end
   end
 
   def change(_state, _uid, _route, _confirmed), do: {:error, :invalid_route}
 
-  defp move(state, uid, route) do
-    case RouteGate.change(state, uid, route) do
-      {:ok, %{ended: ended}} -> {:ok, %{route: route, changed: true, ended: ended}}
+  defp move(state, uid, route, era) do
+    case RouteGate.change(state, uid, route, era) do
+      {:ok, %{ended: ended}} -> {:ok, %{unchanged(route) | changed: true, ended: ended}}
+      {:cancelled, ended} -> {:ok, %{unchanged(route) | cancelled: true, ended: ended}}
       # Another command was faster.
       {:error, :unchanged} -> {:ok, unchanged(route)}
       # The last ones were removed meanwhile.
@@ -156,5 +179,5 @@ defmodule Macus.ExOS.Switch do
     end
   end
 
-  defp unchanged(route), do: %{route: route, changed: false, ended: 0}
+  defp unchanged(route), do: %{route: route, changed: false, cancelled: false, ended: 0}
 end

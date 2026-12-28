@@ -266,6 +266,11 @@ final class ControlServerFixture: @unchecked Sendable {
       guard let wanted = request["route"] as? String, ["exos", "direct"].contains(wanted)
       else { return invalid("route is exos or direct") }
       let changed = wanted != route
+      if changingTo == "exos", wanted == "direct", jsonBool(request["confirm"]) == true {
+        changingTo = nil
+        return mustJSON(
+          200, ["route": route, "changed": false, "cancelled": true, "ended": ended])
+      }
       if changingTo != nil {
         return mustJSON(409, errorObject(code: "conflict", message: "Another command changes it"))
       }
@@ -276,7 +281,8 @@ final class ControlServerFixture: @unchecked Sendable {
         return mustJSON(409, errorObject(code: "conflict", message: "Agents cannot use exOS yet"))
       }
       route = wanted
-      return mustJSON(200, ["route": route, "changed": changed, "ended": changed ? ended : 0])
+      return mustJSON(
+        200, ["route": route, "changed": changed, "cancelled": false, "ended": changed ? ended : 0])
     case ("GET", ["control", "docker"]):
       return mustJSON(200, ["engine": engine.map { $0 as Any } ?? NSNull()])
     default:

@@ -703,19 +703,52 @@ private func withoutTimes(_ text: String) -> String {
   #expect(await fixture.cli("route").output.contains("Path: Through exOS"))
 }
 
-@Test func aChangeUnderWayIsShownAndNotCalledUnchanged() async throws {
+@Test func aRollbackCancelsASwitchThatStillWaits() async throws {
   let fixture = try ClientFixture()
   defer { fixture.remove() }
-  fixture.server.setSwitch(missing: ["exOS does not answer."], changingTo: "exos")
+  let command = "macus --state-dir \(fixture.state.path) mcp client route direct --confirm"
+  fixture.server.setSwitch(missing: ["exOS does not answer."], ended: 1, changingTo: "exos")
   #expect(
     await fixture.cli("route").output == """
       How agents reach instances
         Path: Directly
 
         Agents are changing to exOS now. Macus is waiting for their running requests.
+        To cancel it, run \(command)
 
       """)
-  for arguments in [["route", "direct"], ["route", "direct", "--confirm"], ["route", "exos"]] {
+  let unconfirmed = await fixture.cli("route", "direct")
+  #expect(unconfirmed.status == 1 && unconfirmed.output.isEmpty)
+  #expect(unconfirmed.error.contains("A switch to exOS is under way. Nothing was changed."))
+  #expect(unconfirmed.error.contains(command))
+  #expect(!fixture.server.requests().contains { $0.method == "POST" })
+  let second = await fixture.cli("route", "exos", "--confirm")
+  #expect(second.status == 1 && second.error.contains("Another command changes it"))
+
+  #expect(
+    await fixture.cli("route", "direct", "--confirm").output == """
+      The switch to exOS was cancelled
+        Agents stay on the direct path and keep their access.
+
+        Requests that were still running and were ended: 1. What they did may have taken effect.
+
+      """)
+}
+
+@Test func aRollbackUnderWayIsShownAndRefusesOthers() async throws {
+  let fixture = try ClientFixture()
+  defer { fixture.remove() }
+  fixture.server.setRoute("exos")
+  fixture.server.setSwitch(changingTo: "direct")
+  #expect(
+    await fixture.cli("route").output == """
+      How agents reach instances
+        Path: Through exOS
+
+        Agents are changing to the direct path now. Macus is waiting for their running requests.
+
+      """)
+  for arguments in [["route", "exos"], ["route", "direct", "--confirm"]] {
     let refused = await fixture.cli(arguments)
     #expect(refused.status == 1 && refused.output.isEmpty)
     #expect(refused.error.contains("Another command changes it"))

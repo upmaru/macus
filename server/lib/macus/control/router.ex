@@ -238,7 +238,12 @@ defmodule Macus.Control.Router do
 
       with {:ok, change} <- Switch.change(store.state, store.uid, route, confirmed) do
         {:ok, 200,
-         %{"route" => change.route, "changed" => change.changed, "ended" => change.ended}}
+         %{
+           "route" => change.route,
+           "changed" => change.changed,
+           "cancelled" => change.cancelled,
+           "ended" => change.ended
+         }}
       end
     end)
   end
@@ -453,6 +458,9 @@ defmodule Macus.Control.Router do
     do:
       {400, "invalid_request",
        "This changes how every agent reaches instances, and it was not confirmed. Nothing was changed"}
+
+  def describe(:switch_cancelled),
+    do: {409, "conflict", "The switch to exOS was cancelled. Agents stay on the direct path"}
 
   def describe(:route_changing),
     do: {409, "conflict", "Another command is changing how agents reach instances; retry"}
