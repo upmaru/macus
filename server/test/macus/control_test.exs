@@ -243,6 +243,9 @@ defmodule Macus.ControlTest do
           {"GET", "/control/events?record=agent_client&id=0123456789abcdef", nil, 404,
            "not_found"},
           {"GET", "/control/events?record=widget&id=1", nil, 400, "invalid_request"},
+          {"GET", "/control/events?record=agent_grant&id=1", nil, 404, "not_found"},
+          {"GET", "/control/events?record=agent_grant&id=x", nil, 404, "not_found"},
+          {"POST", "/control/agent-projects", %{"projects" => ["*"]}, 400, "invalid_request"},
           {"GET", "/control/nothing", nil, 404, "not_found"},
           {"GET", "/1.0", nil, 404, "not_found"}
         ] do
@@ -261,6 +264,56 @@ defmodule Macus.ControlTest do
 
     assert response =~ "HTTP/1.1 400"
     assert {200, %{"tokens" => []}} = request(ctx.path, "GET", "/control/tokens")
+  end
+
+  test "the owner names the agent projects and sees what exOS has to confirm", ctx do
+    start_control!(ctx.store)
+    projects = "/control/agent-projects"
+    clients = "/control/agent-clients"
+    assert {200, %{"projects" => []}} = request(ctx.path, "GET", projects)
+    named = %{"projects" => ["agents"]}
+    assert {200, ^named} = request(ctx.path, "POST", projects, named)
+    assert {200, ^named} = request(ctx.path, "GET", projects)
+    assert {200, %{"grants" => []}} = request(ctx.path, "GET", "/control/agent-grants")
+
+    Macus.Store.run(ctx.state, fn ->
+      {:ok, 1} = Macus.Store.WorkloadRoutes.change(ctx.uid, "exos")
+    end)
+
+    assert {409, _} = request(ctx.path, "POST", projects, %{"projects" => ["builds"]})
+
+    # No exOS client is configured here.
+    change = %{"name" => "claude", "allow_changes" => true}
+
+    assert {503, %{"error" => %{"code" => "exos_unavailable"}}} =
+             request(ctx.path, "POST", clients, change)
+
+    assert {200, %{"tokens" => []}} = request(ctx.path, "GET", "/control/tokens")
+
+    StoreFixtures.agreed!(ctx.state, ctx.uid, "claude")
+
+    {:ok, _, _} =
+      Macus.Store.run(ctx.state, fn ->
+        Macus.Store.AgentClients.add(ctx.uid, "claude", true)
+      end)
+
+    assert {200, _} = request(ctx.path, "POST", "#{clients}/claude/remove")
+    assert {200, %{"grants" => grants}} = request(ctx.path, "GET", "/control/agent-grants")
+
+    assert [
+             %{
+               "principal" => "agent:claude",
+               "access" => "look",
+               "state" => "withdrawing",
+               "projects" => ["agents"]
+             },
+             %{"id" => id, "access" => "changes", "operations" => ["incus_instance_create"]}
+           ] = grants
+
+    assert {200, %{"events" => events}} =
+             request(ctx.path, "GET", "/control/events?record=agent_grant&id=#{id}")
+
+    assert Enum.map(events, & &1["name"]) == ["request", "activate", "withdraw"]
   end
 
   test "without a running store requests are 503", ctx do

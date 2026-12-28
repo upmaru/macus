@@ -16,13 +16,16 @@ defmodule Macus.ExOS.SnapshotTest do
     {:ok, state} = Configuration.new(root)
     uid = File.lstat!(root).uid
     StoreFixtures.start!(state, uid)
+    StoreFixtures.projects!(state, uid)
     {:ok, key} = Key.create(state, uid)
     names = [gateway: "macus", audience: "vz", target: "vz-1", domain: "macus.internal"]
     {:ok, client} = Client.new(state, uid, [key: key] ++ names)
 
+    {:ok, _} = Store.run(state, fn -> WorkloadRoutes.change(uid, "exos") end)
+    StoreFixtures.agreed!(state, uid, "claude")
+
     token_id =
       Store.run(state, fn ->
-        {:ok, _} = WorkloadRoutes.change(uid, "exos")
         {:ok, _token, agent} = AgentClients.add(uid, "claude", true)
         agent.bearer_token.token_id
       end)

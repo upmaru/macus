@@ -288,7 +288,7 @@ On the exOS route Macus SHALL sign, for a caller with a bearer credential on `/m
 - Changes allowed SHALL apply only under "Agreement to changes through exOS". Every other credential with `incus.read` SHALL be look only, whatever else it holds.
 - The principal SHALL be the credential's own, `agent:NAME` for an agent client, and SHALL stay the same when its token is replaced.
 - The target SHALL be the one this Macus runs. Macus SHALL refuse an input whose `target_id` names another target, without sending a request.
-- The owner SHALL be signed as `macus:owner`, only for requests from the control socket or another entry point that authenticates the owner. No bearer credential SHALL be issued with that principal. `approvals.decide`, `policy.read` and `policy.write` SHALL be signed only for the owner. So SHALL `journal.read`, which shows the executions of every caller, and only for a view shown to the owner.
+- The owner SHALL be signed as `macus:owner`, only for requests from the control socket or another entry point that authenticates the owner. The one exception is Macus itself, which SHALL sign `GET /policy` and `PUT /policy/owner-grants` as the owner to give connected agents their reads and to withdraw grants, and nothing else. It SHALL NOT add a grant for changes without a request of the owner. No bearer credential SHALL be issued with that principal. `approvals.decide`, `policy.read` and `policy.write` SHALL be signed only for the owner. So SHALL `journal.read`, which shows the executions of every caller, and only for a view shown to the owner.
 - An operation that exOS does not offer to the caller SHALL be answered as not found, without a submission and without another path. In stage 1 this covers command execution, stop, update, snapshot and delete.
 
 #### Scenario: Look-only agent reads
@@ -326,7 +326,9 @@ The server SHALL count route changes, a switch to exOS or a rollback, and SHALL 
 - The owner agrees by issuing a new token with changes allowed after the switch, with `macus mcp client add NAME --allow-changes` or the app. Macus SHALL then write owner grants that name that agent, the operations it may ask for and the agent projects. It SHALL NOT report that changes are allowed before exOS has activated them.
 - An operation that exOS offers later SHALL need a new agreement, also when it uses a scope the agent already has.
 - Tokens issued by `macus mcp client` on the exOS route SHALL NOT carry `incus.exec`.
-- The owner SHALL name the agent projects before the switch. Every agent grant SHALL cover only those projects.
+- The owner SHALL name the agent projects before the switch. Every agent grant SHALL cover only those projects. Macus SHALL refuse a switch without them, and SHALL refuse to change them while agents use exOS.
+- After the switch Macus SHALL write grants for the instance reads in the agent projects for each connected agent, without a new agreement.
+- Macus SHALL keep everything else in the owner grants as it is, except that an agent whose access ends SHALL be named in none of them.
 - Every change SHALL need the owner's approval of its exact plan. The signed deadline of a submission SHALL leave the owner up to five minutes and SHALL NOT be cut to the wait of the MCP call.
 
 #### Scenario: Agent with changes allowed before the switch
@@ -344,6 +346,13 @@ The server SHALL count route changes, a switch to exOS or a rollback, and SHALL 
 
 - **WHEN** exOS refuses the owner grants or does not answer while the owner agrees
 - **THEN** the command fails and says what is known, and the agent stays look only
+- **AND** Macus takes the grants back if exOS turns out to have them, also after a restart of the server
+
+#### Scenario: Lost answer that exOS can still act on
+
+- **WHEN** the answer to new owner grants is lost and `GET /policy` does not show them
+- **THEN** Macus does not send them again and does not count them as refused
+- **AND** a later document with a higher revision settles it, because exOS then refuses the lost one
 
 #### Scenario: Owner denies a create
 

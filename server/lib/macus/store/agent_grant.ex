@@ -1,0 +1,119 @@
+defmodule Macus.Store.AgentGrant do
+  @moduledoc """
+  What one agent may do at exOS, as Macus wrote it there or is about to
+  (`Macus.Store.AgentGrants`).
+
+  `principal` is the agent's, `agent:NAME`. `access` is `look` for the reads
+  or `changes` for what the owner agreed that the agent may ask for.
+  `operations` and `projects` are exactly those, so an operation that comes
+  later is not part of an earlier agreement. `route_count` is the number of
+  route changes at that time.
+
+  | State | Meaning |
+  | --- | --- |
+  | `requested` | Not confirmed by exOS yet |
+  | `active` | exOS has it in force |
+  | `refused` | exOS did not take it, or was never asked |
+  | `unanswered` | An agreement whose answer was lost, so the owner was told that it failed. It is to be taken back |
+  | `withdrawing` | The agent lost this access. exOS has not confirmed that it is gone |
+  | `withdrawn` | exOS does not have it any more |
+
+  Graph (`Transitions`): `requested` → `active` (activate), `refused`
+  (refuse), `unanswered` (lose) or `withdrawing` (withdraw), `active` and
+  `unanswered` → `withdrawing` (withdraw), `unanswered` and `withdrawing` →
+  `withdrawn` (confirm).
+  """
+
+  use Ecto.Schema
+  use Eventful.Transitable
+
+  import Ecto.Changeset
+
+  alias __MODULE__.{Event, Transitions}
+
+  Transitions
+  |> governs(:current_state, on: Event, lock: :lock_version)
+
+  schema "agent_grants" do
+    field :principal, :string
+    field :access, :string
+    field :operations, {:array, :string}
+    field :projects, {:array, :string}
+    field :route_count, :integer
+    field :current_state, :string, default: "requested"
+    field :lock_version, :integer, default: 0
+    timestamps(type: :utc_datetime_usec)
+  end
+
+  @type t :: %__MODULE__{}
+
+  defmodule Event do
+    @moduledoc "Append-only events of an agent grant."
+    alias Macus.Store.{Actor, AgentGrant}
+
+    use Eventful, parent: {:agent_grant, AgentGrant}, actor: {:actor, Actor}
+
+    handle(:transitions, using: AgentGrant.Transitions)
+  end
+
+  defmodule Transitions do
+    @moduledoc "The agent grant graph."
+    use Eventful.Transition, repo: Macus.Repo
+
+    @behaviour Eventful.Handler
+
+    alias Macus.Store.AgentGrant
+
+    AgentGrant
+    |> transition([from: "requested", to: "active", via: "activate"], fn changes ->
+      transit(changes)
+    end)
+
+    AgentGrant
+    |> transition([from: "requested", to: "refused", via: "refuse"], fn changes ->
+      transit(changes)
+    end)
+
+    AgentGrant
+    |> transition([from: "requested", to: "unanswered", via: "lose"], fn changes ->
+      transit(changes)
+    end)
+
+    AgentGrant
+    |> transition([from: "requested", to: "withdrawing", via: "withdraw"], fn changes ->
+      transit(changes)
+    end)
+
+    AgentGrant
+    |> transition([from: "active", to: "withdrawing", via: "withdraw"], fn changes ->
+      transit(changes)
+    end)
+
+    AgentGrant
+    |> transition([from: "unanswered", to: "withdrawing", via: "withdraw"], fn changes ->
+      transit(changes)
+    end)
+
+    AgentGrant
+    |> transition([from: "unanswered", to: "withdrawn", via: "confirm"], fn changes ->
+      transit(changes)
+    end)
+
+    AgentGrant
+    |> transition([from: "withdrawing", to: "withdrawn", via: "confirm"], fn changes ->
+      transit(changes)
+    end)
+  end
+
+  defimpl Eventful.Transit do
+    def perform(record, actor, event_name, opts \\ []),
+      do:
+        Macus.Store.Governed.perform(
+          Macus.Store.AgentGrant.Event,
+          record,
+          actor,
+          event_name,
+          opts
+        )
+  end
+end

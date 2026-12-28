@@ -8,6 +8,7 @@ defmodule Macus.Store.WorkloadRoutesTest do
   alias Macus.Store.{
     Actor,
     AgentClients,
+    AgentProjects,
     BearerTokens,
     Governed,
     Migrations,
@@ -33,6 +34,7 @@ defmodule Macus.Store.WorkloadRoutesTest do
 
   test "each change is counted and the last one is the route", ctx do
     StoreFixtures.start!(ctx.state, ctx.uid)
+    StoreFixtures.projects!(ctx.state, ctx.uid)
 
     run(ctx, fn ->
       assert {WorkloadRoutes.current(), WorkloadRoutes.count()} == {"direct", 0}
@@ -56,6 +58,7 @@ defmodule Macus.Store.WorkloadRoutesTest do
 
   test "each change writes one event as the owner, a refused one none", ctx do
     StoreFixtures.start!(ctx.state, ctx.uid)
+    StoreFixtures.projects!(ctx.state, ctx.uid)
 
     run(ctx, fn ->
       assert history() == []
@@ -79,6 +82,7 @@ defmodule Macus.Store.WorkloadRoutesTest do
 
   test "only a transition raises the count, and nothing lowers it", ctx do
     StoreFixtures.start!(ctx.state, ctx.uid)
+    StoreFixtures.projects!(ctx.state, ctx.uid)
 
     run(ctx, fn ->
       {:ok, 1} = WorkloadRoutes.change(ctx.uid, "exos")
@@ -108,6 +112,7 @@ defmodule Macus.Store.WorkloadRoutesTest do
 
   test "of concurrent first changes to one route, one is made and counted", ctx do
     StoreFixtures.start!(ctx.state, ctx.uid)
+    StoreFixtures.projects!(ctx.state, ctx.uid)
     results = at_once(ctx, fn -> WorkloadRoutes.change(ctx.uid, "exos") end)
 
     assert Enum.sort(results) == List.duplicate({:error, :unchanged}, 7) ++ [{:ok, 1}]
@@ -120,6 +125,7 @@ defmodule Macus.Store.WorkloadRoutesTest do
 
   test "of concurrent transitions from one state, one commits with its event", ctx do
     StoreFixtures.start!(ctx.state, ctx.uid)
+    StoreFixtures.projects!(ctx.state, ctx.uid)
 
     {record, owner} =
       run(ctx, fn ->
@@ -140,6 +146,7 @@ defmodule Macus.Store.WorkloadRoutesTest do
 
   test "no change gives a token more than it had, a second switch included", ctx do
     StoreFixtures.start!(ctx.state, ctx.uid)
+    StoreFixtures.projects!(ctx.state, ctx.uid)
 
     run(ctx, fn ->
       first = agent!(ctx, "first")
@@ -154,6 +161,9 @@ defmodule Macus.Store.WorkloadRoutesTest do
       assert Enum.map([first, second, third], &access/1) == [:none, :none, :none]
 
       assert WorkloadRoutes.change(ctx.uid, "exos") == {:ok, 3}
+      # exOS still has what the owner agreed to for the second.
+      assert Enum.map([first, second, third], &access/1) == [:look_only, :none, :look_only]
+      StoreFixtures.withdrawn!(ctx.state)
       assert Enum.map([first, second, third], &access/1) == [:look_only, :look_only, :look_only]
       assert access(agent!(ctx, "second")) == :changes
     end)
@@ -161,6 +171,7 @@ defmodule Macus.Store.WorkloadRoutesTest do
 
   test "changes need the token's client to be active", ctx do
     StoreFixtures.start!(ctx.state, ctx.uid)
+    StoreFixtures.projects!(ctx.state, ctx.uid)
 
     run(ctx, fn ->
       assert {:ok, 1} = WorkloadRoutes.change(ctx.uid, "exos")
@@ -203,6 +214,7 @@ defmodule Macus.Store.WorkloadRoutesTest do
                Migrator.migrate(%{store | migrations: Migrations.all()}, now)
 
       assert BearerTokens.get(id).route_count == nil
+      assert {:ok, ["agents"]} = AgentProjects.set(ctx.uid, ["agents"])
       assert {:ok, 1} = WorkloadRoutes.change(ctx.uid, "exos")
       assert access(id) == :look_only
     end)
@@ -215,6 +227,7 @@ defmodule Macus.Store.WorkloadRoutesTest do
       assert {:ok, %{applied: [@governed | _later]}} = migrate(store)
       assert {WorkloadRoutes.current(), WorkloadRoutes.count()} == {"direct", 0}
       assert {Repo.all(WorkloadRoute), history()} == {[], []}
+      assert {:ok, ["agents"]} = AgentProjects.set(ctx.uid, ["agents"])
       assert WorkloadRoutes.change(ctx.uid, "exos") == {:ok, 1}
     end)
   end
@@ -237,6 +250,7 @@ defmodule Macus.Store.WorkloadRoutesTest do
 
   test "the count is no part of what Macus prints or returns about a token", ctx do
     StoreFixtures.start!(ctx.state, ctx.uid)
+    StoreFixtures.projects!(ctx.state, ctx.uid)
 
     run(ctx, fn ->
       id = agent!(ctx, "claude")
@@ -249,6 +263,7 @@ defmodule Macus.Store.WorkloadRoutesTest do
   end
 
   defp agent!(ctx, name) do
+    if WorkloadRoutes.current() == "exos", do: StoreFixtures.agreed!(ctx.state, ctx.uid, name)
     {:ok, _token, client} = AgentClients.add(ctx.uid, name, true)
     client.bearer_token.token_id
   end

@@ -6,7 +6,8 @@ defmodule Macus.MCP.Tools.Search do
   still goes through `execute` and all its checks.
 
   It serves the direct route only (`Macus.MCP.Route`). If the route changed
-  since the request arrived, nothing is searched.
+  since the request arrived, nothing is searched. A token from before a rollback
+  still finds the operations of its scopes, and `execute` tells what to do.
   """
 
   use Macus.MCP.DexTool, tool: :search_tool

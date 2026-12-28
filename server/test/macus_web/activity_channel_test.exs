@@ -12,7 +12,7 @@ defmodule MacusWeb.ActivityChannelTest do
   alias Macus.ExOS.{Client, Key}
   alias Macus.Live.{Activity, Observers}
   alias Macus.Store.{AgentClients, BearerTokens, WorkloadRoutes}
-  alias Macus.TestSupport.{AuthFixtures, ExOSChannels}
+  alias Macus.TestSupport.{AuthFixtures, ExOSChannels, StoreFixtures}
   alias Macus.TestSupport.ExOSChannels.Hub
 
   @topic "activity:vz-1"
@@ -28,6 +28,7 @@ defmodule MacusWeb.ActivityChannelTest do
     AuthFixtures.configure!(dir, uid)
     AuthFixtures.store!(dir, [])
     {:ok, state} = Configuration.new(dir)
+    StoreFixtures.projects!(state, uid)
     {:ok, key} = Key.create(state, uid)
 
     names = [gateway: "macus", audience: "vz", target: "vz-1", domain: "macus.internal"]
@@ -557,6 +558,84 @@ defmodule MacusWeb.ActivityChannelTest do
       end)
     end
 
+    # Its time is over, and nothing has marked it as expired in the store.
+    test "ends when the token expires", ctx do
+      ends(ctx, fn token ->
+        {:ok, id, _} = Macus.Auth.Token.parse(token)
+        past = DateTime.utc_now() |> DateTime.add(-60) |> DateTime.truncate(:second)
+
+        run(ctx, fn ->
+          record = Macus.Repo.get_by!(Macus.Store.BearerToken, token_id: id)
+          Macus.Repo.update!(Ecto.Changeset.change(record, expires_at: past))
+          assert record.current_state == "active"
+        end)
+      end)
+
+      assert [%{current_state: "active"}] =
+               run(ctx, fn -> Macus.Repo.all(Macus.Store.BearerToken) end)
+    end
+
+    # The token itself stays valid, and both changes happen between two checks.
+    test "ends while exOS still has a grant that was withdrawn", ctx do
+      token =
+        ends(
+          ctx,
+          fn _token ->
+            run(ctx, fn ->
+              {:ok, _} = WorkloadRoutes.change(ctx.uid, "direct")
+              {:ok, _} = WorkloadRoutes.change(ctx.uid, "exos")
+            end)
+          end,
+          fn -> changing!(ctx, "claude") end,
+          300
+        )
+
+      kill_observers()
+      asked = length(requests())
+      assert refused(token, @topic) == "unauthorized"
+      assert length(requests()) == asked
+      StoreFixtures.withdrawn!(ctx.state)
+      assert {%{"pending" => true}, _} = join!(token)
+    end
+
+    test "is refused to every token of an agent until exOS confirmed a withdrawal", ctx do
+      switch!(ctx, "exos")
+      old = changing!(ctx, "claude")
+      codex = agent!(ctx, "codex")
+      new = agent!(ctx, "claude")
+      # Connecting again keeps the earlier token until the owner completes it.
+      {:ok, id, _} = Macus.Auth.Token.parse(new)
+      {:ok, _, [_]} = run(ctx, fn -> AgentClients.complete(ctx.uid, "claude", id) end)
+
+      assert {:error, _} = Bearer.verify(old)
+      assert refused(new, @topic) == "unauthorized"
+      assert requests() == []
+      # Another agent is not affected.
+      assert {%{"pending" => true}, _} = join!(codex)
+      StoreFixtures.withdrawn!(ctx.state)
+      assert {%{"pending" => true}, _} = join!(new)
+    end
+
+    test "is gone for every token after a rollback", ctx do
+      uncounted = token!(ctx, "ci", ["incus.read"])
+
+      run(ctx, fn ->
+        Macus.Repo.query!("UPDATE bearer_tokens SET route_count = NULL WHERE principal = 'ci'")
+      end)
+
+      before = agent!(ctx, "before")
+      switch!(ctx, "exos")
+      through = changing!(ctx, "through")
+      switch!(ctx, "direct")
+      later = agent!(ctx, "later")
+
+      for token <- [uncounted, before, through, later],
+          do: assert(refused(token, @topic) == "unmatched topic")
+
+      assert requests() == []
+      assert Observers.count(Activity) == 0
+    end
+
     test "takes no message from the client", ctx do
       switch!(ctx, "exos")
       {_, socket} = join!(agent!(ctx, "claude"))
@@ -573,11 +652,11 @@ defmodule MacusWeb.ActivityChannelTest do
     {reply, socket}
   end
 
-  # `fun` withdraws the access of a joined token.
-  defp ends(ctx, fun) do
+  # `fun` withdraws the access of a joined token, which `issue` makes.
+  defp ends(ctx, fun, issue \\ nil, check_ms \\ 50) do
     switch!(ctx, "exos")
-    configure(check_ms: 50)
-    token = token!(ctx, "ci", ["incus.read"])
+    configure(check_ms: check_ms)
+    token = if issue, do: issue.(), else: token!(ctx, "ci", ["incus.read"])
     {_, socket} = join!(token)
     monitor = Process.monitor(socket.channel_pid)
     Process.unlink(socket.channel_pid)
@@ -592,6 +671,7 @@ defmodule MacusWeb.ActivityChannelTest do
     asked = length(requests())
     Process.sleep(300)
     assert length(requests()) == asked
+    token
   end
 
   defp refused(token, topic) do
@@ -661,6 +741,13 @@ defmodule MacusWeb.ActivityChannelTest do
 
   defp agent!(ctx, name) do
     {:ok, token, _} = run(ctx, fn -> AgentClients.add(ctx.uid, name, false) end)
+    token
+  end
+
+  # An agent whose changes the owner agreed to, and exOS has in force.
+  defp changing!(ctx, name) do
+    StoreFixtures.agreed!(ctx.state, ctx.uid, name)
+    {:ok, token, _} = run(ctx, fn -> AgentClients.add(ctx.uid, name, true) end)
     token
   end
 

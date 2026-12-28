@@ -14,7 +14,7 @@ defmodule Macus.Store.BearerTokens do
 
   alias Macus.Auth.Token
   alias Macus.Repo
-  alias Macus.Store.{Actor, BearerToken, Governed, WorkloadRoutes}
+  alias Macus.Store.{Actor, AgentGrants, BearerToken, Governed, WorkloadRoutes}
 
   @max_active 4_096
   @local_principal "macus-local-cli"
@@ -125,14 +125,19 @@ defmodule Macus.Store.BearerTokens do
   end
 
   defp revoke_as(token, actor, now, opts) do
+    fields = %{revoked_at: DateTime.truncate(now, :second)}
+
     result =
-      Governed.transition(
-        token,
-        actor,
-        "revoke",
-        %{revoked_at: DateTime.truncate(now, :second)},
-        Keyword.take(opts, [:comment])
-      )
+      Repo.transaction(fn ->
+        case Governed.transition(token, actor, "revoke", fields, Keyword.take(opts, [:comment])) do
+          {:ok, revoked} ->
+            AgentGrants.refresh!(actor, now)
+            revoked
+
+          {:error, reason} ->
+            Repo.rollback(reason)
+        end
+      end)
 
     Macus.Auth.Bearer.invalidate()
     result
@@ -207,10 +212,19 @@ defmodule Macus.Store.BearerTokens do
   defp unexpired?(%BearerToken{expires_at: expires_at}, now),
     do: DateTime.compare(expires_at, now) == :gt
 
+  defp expire(token, system, now) do
+    Repo.transaction(fn ->
+      case Governed.transition(token, system, "expire") do
+        {:ok, _expired} -> AgentGrants.refresh!(system, now)
+        {:error, reason} -> Repo.rollback(reason)
+      end
+    end)
+  end
+
   @doc """
   Transitions every active token whose expiry has passed to `expired` as
-  `system:macus`. Returns how many expired. A token that changed meanwhile
-  is skipped.
+  `system:macus`, and starts to withdraw what only they gave an agent at
+  exOS. Returns how many expired. A token that changed meanwhile is skipped.
   """
   @spec expire_due(DateTime.t()) :: non_neg_integer()
   def expire_due(now) do
@@ -228,7 +242,7 @@ defmodule Macus.Store.BearerTokens do
 
         count =
           Enum.count(due, fn token ->
-            match?({:ok, _}, Governed.transition(token, system, "expire"))
+            match?({:ok, _}, expire(token, system, now))
           end)
 
         if count > 0, do: Macus.Auth.Bearer.invalidate()

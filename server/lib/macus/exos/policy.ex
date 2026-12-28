@@ -1,0 +1,122 @@
+defmodule Macus.ExOS.Policy do
+  @moduledoc """
+  Reads exOS's deployment policy and replaces its owner grants, signed as the
+  owner (`GET /policy` and `PUT /policy/owner-grants`).
+
+  exOS replaces the whole owner grants document at once. `replace/4` sends one
+  once and says whether exOS has it, has not taken it, or whether that is not
+  known. It never sends it again.
+  """
+
+  alias Macus.ExOS.{Agent, Client, Error, OwnerGrants}
+  alias Macus.ExOS.Client.Response
+
+  @code ~r/\A[a-z][a-z0-9_]{0,63}\z/
+
+  @typedoc """
+  The policy as exOS reports it to the owner. `revision` is 0 and `digest`
+  and `document` are nil without owner grants. `not_permitted` has the IDs of
+  the grants that the baseline does not allow any more.
+  """
+  @type t :: %{
+          baseline: map(),
+          revision: non_neg_integer(),
+          digest: String.t() | nil,
+          document: map() | nil,
+          not_permitted: [String.t()]
+        }
+
+  @typedoc """
+  `:not_sent` when nothing left this Mac, `:refused` with exOS's code, or
+  `:unknown`.
+  """
+  @type failure :: {:not_sent | :refused | :unknown, String.t()}
+
+  @doc "The policy exOS has."
+  @spec read(Client.t(), non_neg_integer()) :: {:ok, t()} | {:error, failure()}
+  def read(client, timeout_ms) do
+    with {:ok, body} <- send_request(client, "GET", "/policy", "policy.read", "", timeout_ms) do
+      parse(body, client.target)
+    end
+  end
+
+  @doc "Sends `document` as the new owner grants, once."
+  @spec replace(Client.t(), map(), non_neg_integer()) :: :ok | {:error, failure()}
+  def replace(client, document, timeout_ms) do
+    body = OwnerGrants.encode(document)
+    path = "/policy/owner-grants"
+    expected = {document["revision"], OwnerGrants.digest(document)}
+
+    with {:ok, answer} <- send_request(client, "PUT", path, "policy.write", body, timeout_ms) do
+      case answer do
+        %{"result" => result, "revision" => revision, "digest" => digest}
+        when result in ["activated", "unchanged"] and {revision, digest} == expected ->
+          :ok
+
+        _ ->
+          {:error, {:unknown, "invalid_response"}}
+      end
+    end
+  end
+
+  defp send_request(client, method, path, scope, body, timeout_ms) do
+    caller = %{principal: Agent.owner_principal(), scopes: [scope], api_version: "1"}
+    headers = if body == "", do: [], else: [{"content-type", "application/json"}]
+    request = %{api: :core, method: method, path: path, headers: headers, body: body}
+
+    case Client.request(client, caller, request, timeout_ms: timeout_ms) do
+      {:ok, %Response{status: status, body: body}} -> answer(status, decode(body))
+      {:error, %Error{code: code, outcome: outcome}} -> {:error, {outcome, to_string(code)}}
+    end
+  end
+
+  defp answer(200, %{} = body), do: {:ok, body}
+  # Only a refusal says that nothing changed.
+  defp answer(status, body) when status in 400..499, do: {:error, {:refused, code(body)}}
+  defp answer(_status, body), do: {:error, {:unknown, code(body)}}
+
+  defp code(%{"error" => %{"code" => code}}) when is_binary(code),
+    do: if(Regex.match?(@code, code), do: code, else: "invalid_response")
+
+  defp code(_body), do: "invalid_response"
+
+  defp decode(body) do
+    case Jason.decode(body) do
+      {:ok, value} -> value
+      {:error, _} -> nil
+    end
+  end
+
+  # An owner gets both documents. Anyone else gets none, or a refusal.
+  defp parse(%{"target" => target, "baseline" => %{"document" => %{} = baseline}} = body, target) do
+    case body["owner_grants"] do
+      nil ->
+        {:ok, %{baseline: baseline, revision: 0, digest: nil, document: nil, not_permitted: []}}
+
+      %{
+        "revision" => revision,
+        "digest" => digest,
+        "document" => %{"grants" => grants} = document
+      } =
+          current
+      when is_integer(revision) and is_binary(digest) and is_list(grants) ->
+        excess = for %{"entry" => "grants/" <> id} <- List.wrap(current["not_permitted"]), do: id
+
+        {:ok,
+         %{
+           baseline: baseline,
+           revision: revision,
+           digest: digest,
+           document: document,
+           not_permitted: excess
+         }}
+
+      _ ->
+        {:error, {:unknown, "invalid_response"}}
+    end
+  end
+
+  defp parse(%{"baseline" => nil}, _target), do: {:error, {:refused, "policy_incomplete"}}
+  defp parse(%{"target" => _other}, _target), do: {:error, {:refused, "policy_wrong_target"}}
+  defp parse(_body, _target), do: {:error, {:unknown, "invalid_response"}}
+end

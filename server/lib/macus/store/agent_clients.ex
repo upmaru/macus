@@ -5,7 +5,9 @@ defmodule Macus.Store.AgentClients do
   A client's token carries one of two fixed sets of scopes, chosen here and
   never by the caller: look only, or, when the owner allows changes, those
   plus `incus.write` and `incus.exec`. No client gets a scope that deletes,
-  changes the runtime or reaches the native API.
+  changes the runtime or reaches the native API. A token issued while agents
+  use exOS leaves out `incus.exec`, which exOS does not offer yet, so that no
+  token has it by accident later.
 
   A new token replaces the old one in two steps, because the owner's `macus`
   writes the token file in between:
@@ -26,7 +28,7 @@ defmodule Macus.Store.AgentClients do
   import Ecto.Query
 
   alias Macus.Repo
-  alias Macus.Store.{Actor, AgentClient, BearerTokens, Governed}
+  alias Macus.Store.{Actor, AgentClient, AgentGrants, BearerTokens, Governed, WorkloadRoutes}
 
   @look_only ~w(runtime.read incus.read)
   @changes @look_only ++ ~w(incus.write incus.exec)
@@ -35,15 +37,21 @@ defmodule Macus.Store.AgentClients do
   @name ~r/\A[a-z0-9][a-z0-9_-]{0,62}\z/
 
   @doc "The scopes of a client that may make changes, or of one that may only look."
-  @spec scopes(boolean()) :: [String.t()]
-  def scopes(true), do: @changes
-  def scopes(false), do: @look_only
+  @spec scopes(boolean(), String.t()) :: [String.t()]
+  def scopes(allow_changes, route \\ "direct")
+  def scopes(true, "direct"), do: @changes
+  def scopes(true, "exos"), do: @changes -- ["incus.exec"]
+  def scopes(false, _route), do: @look_only
 
   @doc """
   Issues a token with principal `agent:NAME` and its client record.
   `allow_changes` states the access of this token, whatever the client had
   before. Options: `:expires_at` (default 90 days from now), `:now`. Returns
   the token, once, and the record.
+
+  While agents use exOS, `Macus.ExOS.AgentAccess.add/5` calls this once exOS
+  has the grants for changes in force. Without them it is
+  `{:error, :agreement_needed}`.
   """
   @spec add(non_neg_integer(), term(), term(), keyword()) ::
           {:ok, String.t(), AgentClient.t()} | {:error, term()}
@@ -55,8 +63,13 @@ defmodule Macus.Store.AgentClients do
          true <- is_boolean(allow_changes) || {:error, :invalid_access},
          {:ok, owner} <- owner(uid) do
       Repo.transaction(fn ->
-        with {:ok, token, record} <-
-               BearerTokens.issue_agent(uid, name, scopes(allow_changes),
+        route = WorkloadRoutes.current()
+
+        with true <-
+               (not allow_changes or route == "direct" or AgentGrants.agreed?("agent:" <> name)) ||
+                 {:error, :agreement_needed},
+             {:ok, token, record} <-
+               BearerTokens.issue_agent(uid, name, scopes(allow_changes, route),
                  expires_at: expires_at,
                  now: now
                ),
@@ -72,6 +85,8 @@ defmodule Macus.Store.AgentClients do
                    "token_id" => record.token_id
                  }
                ) do
+          # The client's earlier token may have expired a moment ago.
+          AgentGrants.refresh!(owner, now)
           {token, %{client | bearer_token: record}}
         else
           {:error, reason} -> Repo.rollback(reason)
@@ -204,7 +219,9 @@ defmodule Macus.Store.AgentClients do
     }
   end
 
-  defp valid_name(name) do
+  @doc "Whether `name` can name a client."
+  @spec valid_name(term()) :: :ok | {:error, :invalid_client_name}
+  def valid_name(name) do
     if is_binary(name) and Regex.match?(@name, name),
       do: :ok,
       else: {:error, :invalid_client_name}

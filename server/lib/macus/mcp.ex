@@ -88,6 +88,41 @@ defmodule Macus.MCP do
     end
   end
 
+  @host "macus"
+
+  @doc """
+  `execute/2` for a token from before a rollback. Only Macus's own executor can
+  run, whatever the arguments or the index say. A call or a batch that names
+  any other operation is refused whole.
+  """
+  @spec execute_ended(map(), TamaMCP.Context.t(), GenServer.server()) :: map()
+  def execute_ended(arguments, context, index \\ Macus.Dex.index()) do
+    if workload?(arguments),
+      do: connect_again(context.principal),
+      else: execute(arguments, context, index, Map.take(executors(), [@host]))
+  end
+
+  defp workload?(%{"steps" => steps}) when is_list(steps), do: Enum.any?(steps, &workload?/1)
+  defp workload?(%{"cassette" => cassette}), do: cassette != @host
+  defp workload?(_arguments), do: false
+
+  defp connect_again(principal) do
+    how =
+      case principal do
+        "agent:" <> name -> "connect this agent again: macus mcp client add #{name}"
+        _ -> "issue a new token: macus server token issue"
+      end
+
+    %{
+      "error" => %{
+        "kind" => "not_found",
+        "dispatched" => false,
+        "message" => "This token's access to instances has ended. The owner has to #{how}",
+        "details" => %{"code" => "access_ended"}
+      }
+    }
+  end
+
   defp available(fun) do
     fun.()
   catch

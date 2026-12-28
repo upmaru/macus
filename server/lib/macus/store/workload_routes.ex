@@ -18,7 +18,16 @@ defmodule Macus.Store.WorkloadRoutes do
   import Ecto.Query
 
   alias Macus.Repo
-  alias Macus.Store.{Actor, AgentClient, BearerToken, Governed, WorkloadRoute}
+
+  alias Macus.Store.{
+    Actor,
+    AgentClient,
+    AgentGrants,
+    AgentProjects,
+    BearerToken,
+    Governed,
+    WorkloadRoute
+  }
 
   @type access :: :look_only | :changes
 
@@ -34,16 +43,23 @@ defmodule Macus.Store.WorkloadRoutes do
   Changes the route to `route` as the owner of `uid`. Returns the new count.
 
   The store runs one write transaction at a time, so of two changes to the
-  same route at once the later one is `:unchanged`.
+  same route at once the later one is `:unchanged`. A switch needs the
+  projects that the owner named for agents (`Macus.Store.AgentProjects`). In
+  the same transaction, each agent's grants at exOS that a token from before
+  the change can no longer use start to be withdrawn.
   """
   @spec change(non_neg_integer(), String.t()) ::
-          {:ok, pos_integer()} | {:error, :unchanged | :no_owner_actor | term()}
+          {:ok, pos_integer()}
+          | {:error, :unchanged | :no_agent_projects | :no_owner_actor | term()}
   def change(uid, route) when route in ["exos", "direct"] do
     Repo.transaction(fn ->
       with %Actor{} = owner <- Actor.owner(uid) || {:error, :no_owner_actor},
            true <- current() != route || {:error, :unchanged},
+           true <-
+             (route == "direct" or AgentProjects.list() != []) || {:error, :no_agent_projects},
            {:ok, record} <- ensure(owner),
            {:ok, changed} <- Governed.transition(record, owner, event(route)) do
+        AgentGrants.refresh!(owner, DateTime.utc_now())
         changed.lock_version
       else
         {:error, reason} -> Repo.rollback(reason)
@@ -68,12 +84,55 @@ defmodule Macus.Store.WorkloadRoutes do
   end
 
   @doc """
+  The path on which `token` can reach instances now: the current route, or
+  `"none"` on the direct route for a token from before a rollback. A token
+  without a count is from before the first switch.
+  """
+  @spec path(BearerToken.t()) :: String.t()
+  def path(%BearerToken{} = token) do
+    route = current()
+    if route == "direct" and (token.route_count || 0) != count(), do: "none", else: route
+  end
+
+  @doc """
+  `path/1` of the token `token_id` at `now`, read together with the route.
+  After a route change it is `"none"` on the direct route for a token that is
+  missing, not active or expired too. While there was none, no token can be
+  from before one, so none is looked up.
+  """
+  @spec path(String.t() | nil, DateTime.t()) :: String.t()
+  def path(token_id, now) do
+    {:ok, path} =
+      Repo.transaction(fn ->
+        with "direct" <- current(),
+             true <- count() > 0 do
+          case token_id && Repo.get_by(BearerToken, token_id: token_id) do
+            %BearerToken{current_state: "active"} = token ->
+              if is_nil(token.expires_at) or DateTime.compare(token.expires_at, now) == :gt,
+                do: path(token),
+                else: "none"
+
+            _ ->
+              "none"
+          end
+        else
+          "exos" -> "exos"
+          false -> "direct"
+        end
+      end)
+
+    path
+  end
+
+  @doc """
   What the token `token_id` may do through exOS at `now`: its principal and
   `:look_only` or `:changes`, or `:none`.
 
   It is `:none` on the direct route, for a token that is not active or has
-  expired, and for one without `incus.read`. Changes need all of these: the
-  scope `incus.write`, an active agent client and the current count. A token
+  expired, for one without `incus.read`, and for an agent whose earlier access
+  exOS has not confirmed as ended. Changes need all of these: the scope
+  `incus.write`, an active agent client, the current count, and that exOS has
+  what the owner agreed to in force (`Macus.Store.AgentGrants`). A token
   without a count is from before the first switch.
   """
   @spec access(String.t(), DateTime.t()) :: {:ok, String.t(), access()} | :none
@@ -84,7 +143,8 @@ defmodule Macus.Store.WorkloadRoutes do
              %BearerToken{current_state: "active"} = token <-
                Repo.get_by(BearerToken, token_id: token_id),
              true <- is_nil(token.expires_at) or DateTime.compare(token.expires_at, now) == :gt,
-             true <- "incus.read" in token.scopes do
+             true <- "incus.read" in token.scopes,
+             false <- AgentGrants.outstanding?(token.principal) do
           {:ok, token.principal, if(changes?(token), do: :changes, else: :look_only)}
         else
           _ -> :none
@@ -99,6 +159,6 @@ defmodule Macus.Store.WorkloadRoutes do
       Repo.exists?(
         from c in AgentClient,
           where: c.bearer_token_id == ^token.id and c.current_state == "active"
-      )
+      ) and AgentGrants.agreed?(token.principal)
   end
 end

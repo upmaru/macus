@@ -1,0 +1,793 @@
+defmodule Macus.ExOS.AgentAccessTest do
+  use ExUnit.Case, async: true
+
+  @moduletag :capture_log
+
+  import Ecto.Query
+
+  alias Macus.{Configuration, Repo, Store}
+  alias Macus.Control.Router
+  alias Macus.ExOS.{AgentAccess, Client, Key}
+
+  alias Macus.Store.{
+    AgentClients,
+    AgentGrant,
+    AgentGrants,
+    BearerTokens,
+    Expiry,
+    Governed,
+    PolicyChange,
+    WorkloadRoutes
+  }
+
+  alias Macus.TestSupport.{ExOSPolicy, ExOSRouter, StoreFixtures}
+
+  @reads ~w(incus_instance_get incus_instance_list incus_instance_state_get)
+  @create "incus_instance_create"
+
+  setup do
+    root = Path.join(System.tmp_dir!(), "mxg-#{System.unique_integer([:positive])}")
+    server = Path.join(root, "server")
+    File.mkdir_p!(server)
+    for dir <- [root, server], do: File.chmod!(dir, 0o700)
+    on_exit(fn -> File.rm_rf!(root) end)
+    {:ok, state} = Configuration.new(root)
+    uid = File.lstat!(root).uid
+    store = StoreFixtures.start!(state, uid)
+    StoreFixtures.projects!(state, uid)
+    {:ok, key} = Key.create(state, uid)
+
+    {:ok, client} =
+      Client.new(state, uid,
+        key: key,
+        gateway: "macus",
+        audience: "vz",
+        target: "vz-1",
+        domain: "macus.internal"
+      )
+
+    seed = %{
+      "version" => 1,
+      "host_id" => "vz",
+      "domain" => "macus.internal",
+      "targets" => ["vz-1"],
+      "gateways" => [%{"id" => "macus", "keys" => [Key.seed_entry(key)]}]
+    }
+
+    policy = start_supervised!({ExOSPolicy, []})
+    ctx = %{state: state, uid: uid, store: store, client: client, seed: seed, policy: policy}
+    up!(ctx)
+    access!(ctx)
+    ctx
+  end
+
+  def client(client), do: {:ok, client}
+
+  describe "after the switch" do
+    test "each connected agent gets the reads in the agent projects, and no more", ctx do
+      add!(ctx, "look", false)
+      add!(ctx, "change", true)
+      run(ctx, fn -> {:ok, _, _} = BearerTokens.issue(ctx.uid, "ci", ["incus.read"]) end)
+      settled!(ctx)
+      assert requests(ctx) == []
+
+      switch!(ctx, "exos")
+      settled!(ctx)
+
+      for name <- ["look", "change"], do: assert(allowed(ctx, name) == reads())
+      assert ExOSPolicy.allowed(ctx.policy, "ci") == []
+      assert [_, _] = ExOSPolicy.document(ctx.policy)["grants"]
+    end
+
+    test "changes are allowed for the one of two agents the owner agrees to", ctx do
+      {old, _} = add!(ctx, "claude", true)
+      {other, _} = add!(ctx, "codex", true)
+      switch!(ctx, "exos")
+      settled!(ctx)
+      before = entries(ctx, "codex")
+
+      {new, client} = add!(ctx, "claude", true)
+      assert client.bearer_token.scopes == ["runtime.read", "incus.read", "incus.write"]
+      assert Enum.map([old, new, other], &access(ctx, &1)) == [:look_only, :changes, :look_only]
+      assert allowed(ctx, "claude") == Enum.sort([{@create, "agents"} | reads()])
+      assert entries(ctx, "codex") == before
+
+      # The one new entry is the baseline's, for this agent, project and operation.
+      [bound] = for %{"id" => "containers"} = grant <- ExOSPolicy.baseline()["grants"], do: grant
+      [entry] = for %{"id" => "macus:changes:" <> _} = grant <- entries(ctx, "claude"), do: grant
+
+      assert entry ==
+               bound
+               |> Map.delete("new_principals")
+               |> Map.merge(%{
+                 "id" => "macus:changes:claude:1",
+                 "principals" => ["agent:claude"],
+                 "operations" => [@create],
+                 "projects" => ["agents"],
+                 "approval" => "always"
+               })
+    end
+
+    test "only the owner is signed, with one policy scope for each request", ctx do
+      switch!(ctx, "exos")
+      add!(ctx, "claude", true)
+
+      for %{claims: claims, method: method} <- requests(ctx) do
+        assert claims["principal"] == "macus:owner"
+        assert claims["scopes"] == [%{"GET" => "policy.read", "PUT" => "policy.write"}[method]]
+        assert claims["api_version"] == "1"
+      end
+
+      assert methods(ctx) == ["GET", "PUT"]
+    end
+
+    test "a new token with the same access needs nothing from exOS", ctx do
+      switch!(ctx, "exos")
+      add!(ctx, "claude", true)
+      settled!(ctx)
+      down!(ctx)
+
+      {token, client} = add!(ctx, "claude", true)
+      complete!(ctx, "claude", client)
+      assert access(ctx, token) == :changes
+
+      assert states(ctx) == [
+               {"agent:claude", "changes", "active"},
+               {"agent:claude", "look", "active"}
+             ]
+    end
+
+    test "a wider baseline gives an earlier agreement nothing", ctx do
+      switch!(ctx, "exos")
+      add!(ctx, "claude", true)
+      before = entries(ctx, "claude")
+
+      wider =
+        update_in(ExOSPolicy.baseline()["grants"], fn [reads, containers] ->
+          [reads, put_in(containers["limits"]["cpu"], 64)]
+        end)
+
+      ExOSPolicy.set(ctx.policy, baseline: wider)
+      add!(ctx, "codex", true)
+      assert entries(ctx, "claude") == before
+    end
+
+    test "everything else in the document stays", ctx do
+      more =
+        ExOSPolicy.baseline()
+        |> Map.take(~w(format target approvers operator_readers))
+        |> Map.merge(%{"kind" => "owner_grants", "issuer" => "macus:owner", "revision" => 7})
+
+      [reads | _] = ExOSPolicy.baseline()["grants"]
+      names = ["agent:claude", "agent:codex"]
+
+      own =
+        reads
+        |> Map.delete("new_principals")
+        |> Map.merge(%{"id" => "own", "principals" => names})
+
+      document = Map.put(more, "grants", [own])
+      ExOSPolicy.set(ctx.policy, current: document, used: {7, ExOSPolicy.digest(document)})
+
+      switch!(ctx, "exos")
+      add!(ctx, "claude", true)
+      after_add = ExOSPolicy.document(ctx.policy)
+      assert Map.drop(after_add, ["grants", "revision"]) == Map.drop(more, ["revision"])
+      assert own in after_add["grants"]
+
+      # Macus names agents, so one that is removed is in no entry any more.
+      remove!(ctx, "claude")
+      settled!(ctx)
+
+      assert ExOSPolicy.document(ctx.policy)["grants"] == [
+               %{own | "principals" => ["agent:codex"]}
+             ]
+    end
+  end
+
+  describe "an agreement that exOS does not take" do
+    setup ctx do
+      {token, _} = add!(ctx, "claude", true)
+      switch!(ctx, "exos")
+      settled!(ctx)
+      %{token: token, tokens: token_count(ctx)}
+    end
+
+    test "for the baseline is refused without a request to change", ctx do
+      narrow = update_in(ExOSPolicy.baseline()["grants"], &[hd(&1)])
+      ExOSPolicy.set(ctx.policy, baseline: narrow)
+      sent = methods(ctx)
+
+      assert {:error, {:agreement, {:refused, "policy_outside_baseline"}} = reason} =
+               add(ctx, "claude", true)
+
+      assert {409, "conflict", message} = Router.describe(reason)
+      assert message =~ "policy_outside_baseline"
+      assert methods(ctx) == sent ++ ["GET"]
+      unchanged!(ctx, "refused")
+    end
+
+    test "by its answer is refused", ctx do
+      ExOSPolicy.set(ctx.policy, put: {:refused, 409, "policy_clock_unreliable"})
+
+      assert {:error, {:agreement, {:refused, "policy_clock_unreliable"}}} =
+               add(ctx, "claude", true)
+
+      unchanged!(ctx, "refused")
+      assert [%{current_state: "refused"} | _] = changes(ctx)
+    end
+
+    test "while it does not run is not sent", ctx do
+      down!(ctx)
+      assert {:error, {:agreement, {:not_sent, _}} = reason} = add(ctx, "claude", true)
+      assert {503, "exos_unavailable", _} = Router.describe(reason)
+      unchanged!(ctx, "refused")
+    end
+
+    for how <- [:lost, :unavailable] do
+      test "(#{how}) but has after all, as it says when asked, is made", ctx do
+        ExOSPolicy.set(ctx.policy, put: unquote(how))
+        before = length(requests(ctx))
+        {token, _} = add!(ctx, "claude", true)
+        assert access(ctx, token) == :changes
+        assert ctx |> methods() |> Enum.drop(before) == ["GET", "PUT", "GET"]
+        assert [%{current_state: "activated"} | _] = changes(ctx)
+      end
+    end
+
+    test "but answers for another document is not made", ctx do
+      replace_router!(ctx, fn request ->
+        if request.method == "PUT" do
+          sent = Jason.decode!(request.body)
+
+          other = %{
+            "result" => "activated",
+            "revision" => sent["revision"],
+            "digest" => "sha256:0"
+          }
+
+          {200, [], Jason.encode!(other)}
+        else
+          ExOSPolicy.handler(ctx.policy).(request)
+        end
+      end)
+
+      assert {:error, {:agreement, {:unknown, "invalid_response"}}} = add(ctx, "claude", true)
+      unchanged!(ctx, "unanswered")
+    end
+
+    test "for one of two agent projects is refused whole", ctx do
+      switch!(ctx, "direct")
+      settled!(ctx)
+      StoreFixtures.projects!(ctx.state, ctx.uid, ["agents", "builds"])
+      switch!(ctx, "exos")
+
+      narrow =
+        update_in(ExOSPolicy.baseline()["grants"], fn [reads, containers] ->
+          [reads, %{containers | "projects" => ["agents"]}]
+        end)
+
+      ExOSPolicy.set(ctx.policy, baseline: narrow)
+
+      assert {:error, {:agreement, {:refused, "policy_outside_baseline"}}} =
+               add(ctx, "claude", true)
+
+      assert for({@create, project} <- allowed(ctx, "claude"), do: project) == []
+    end
+
+    test "is over when exOS has another document under its revision", ctx do
+      ExOSPolicy.set(ctx.policy, put: :held)
+      assert {:error, _} = add(ctx, "claude", true)
+      [%{revision: revision} | _] = changes(ctx)
+      other = %{ExOSPolicy.document(ctx.policy) | "revision" => revision}
+      used = {revision, ExOSPolicy.digest(other)}
+      ExOSPolicy.set(ctx.policy, current: other, used: used, put: :answered)
+
+      settled!(ctx)
+      assert [%{current_state: "superseded"} | _] = changes(ctx)
+      assert [{409, _}] = ExOSPolicy.arrive(ctx.policy)
+      assert allowed(ctx, "claude") == reads()
+    end
+
+    test "without an answer and without a look at the policy is taken back", ctx do
+      ExOSPolicy.set(ctx.policy, put: :lost)
+      parent = self()
+
+      # exOS takes the document and then answers nothing more.
+      replace_router!(ctx, fn request ->
+        answer = ExOSPolicy.handler(ctx.policy).(request)
+        if request.method == "PUT", do: ExOSPolicy.set(ctx.policy, get: :lost)
+        send(parent, request.method)
+        answer
+      end)
+
+      assert {:error, {:agreement, {:unknown, _}} = reason} = add(ctx, "claude", true)
+      assert {503, "exos_unavailable", message} = Router.describe(reason)
+      assert message =~ "not known"
+      assert {@create, "agents"} in allowed(ctx, "claude")
+      unchanged!(ctx, "unanswered")
+
+      # While exOS says nothing about its policy, nothing else is sent.
+      flush()
+      settle(ctx)
+      assert flush() == ["GET"]
+
+      ExOSPolicy.set(ctx.policy, put: :answered, get: :ok)
+      settled!(ctx)
+      assert flush() == ["GET", "PUT"]
+      assert allowed(ctx, "claude") == reads()
+      assert {"agent:claude", "changes", "unanswered"} not in states(ctx)
+      assert access(ctx, ctx.token) == :look_only
+    end
+
+    test "that arrives late does nothing once it is given up", ctx do
+      ExOSPolicy.set(ctx.policy, put: :held)
+      assert {:error, {:agreement, {:unknown, _}}} = add(ctx, "claude", true)
+      unchanged!(ctx, "unanswered")
+
+      # The policy does not have it. That is no answer yet: it can still arrive.
+      ExOSPolicy.set(ctx.policy, put: {:refused, 409, "policy_clock_unreliable"})
+      settle(ctx)
+      assert {"agent:claude", "changes", "unanswered"} in states(ctx)
+
+      ExOSPolicy.set(ctx.policy, put: :answered)
+      settled!(ctx)
+      assert [{409, %{"error" => %{"code" => "policy_older"}}}] = ExOSPolicy.arrive(ctx.policy)
+      assert allowed(ctx, "claude") == reads()
+
+      # No document was sent twice.
+      bodies = for %{method: "PUT", body: body} <- requests(ctx), do: body
+      assert Enum.uniq(bodies) == bodies
+    end
+
+    test "is taken back by a server that starts again, which reads first", ctx do
+      ExOSPolicy.set(ctx.policy, put: :held)
+      assert {:error, {:agreement, {:unknown, _}}} = add(ctx, "claude", true)
+      :ok = stop_supervised(AgentAccess)
+      [{200, _}] = ExOSPolicy.arrive(ctx.policy)
+      assert {@create, "agents"} in allowed(ctx, "claude")
+
+      ExOSPolicy.set(ctx.policy, put: :answered)
+      before = length(requests(ctx))
+      access!(ctx)
+      settled!(ctx)
+      assert ctx |> methods() |> Enum.drop(before) == ["GET", "PUT"]
+      assert allowed(ctx, "claude") == reads()
+
+      assert Enum.map(changes(ctx), & &1.current_state) |> Enum.take(2) == [
+               "activated",
+               "activated"
+             ]
+    end
+
+    test "and the owner repeats is made once the rest of the first is gone", ctx do
+      ExOSPolicy.set(ctx.policy, put: :held)
+      assert {:error, _} = add(ctx, "claude", true)
+      ExOSPolicy.set(ctx.policy, put: :answered)
+      {token, _} = add!(ctx, "claude", true)
+      assert access(ctx, token) == :changes
+      assert [{409, _}] = ExOSPolicy.arrive(ctx.policy)
+    end
+  end
+
+  describe "the end of access" do
+    setup ctx do
+      switch!(ctx, "exos")
+      {token, client} = add!(ctx, "claude", true)
+      add!(ctx, "codex", false)
+      settled!(ctx)
+      %{token: token, id: client.bearer_token.token_id}
+    end
+
+    test "by a removal while exOS is down is outstanding, and comes first when it is back", ctx do
+      down!(ctx)
+      remove!(ctx, "claude")
+      assert access(ctx, ctx.token) == :none
+      settle(ctx)
+
+      outstanding = [
+        {"agent:claude", "changes", "withdrawing"},
+        {"agent:claude", "look", "withdrawing"},
+        {"agent:codex", "look", "active"}
+      ]
+
+      assert states(ctx) == outstanding
+
+      # The name again, now with a token that may only look.
+      {token, _} = add!(ctx, "claude", false)
+      assert access(ctx, token) == :none
+      assert {:error, {:agreement, _}} = add(ctx, "claude", true)
+      settle(ctx)
+      assert states(ctx) == outstanding
+      assert {@create, "agents"} in allowed(ctx, "claude")
+
+      parent = self()
+
+      up!(ctx, fn request ->
+        if request.method == "PUT", do: send(parent, {:access, access(ctx, token), request.body})
+        ExOSPolicy.handler(ctx.policy).(request)
+      end)
+
+      settled!(ctx)
+      assert_received {:access, :none, first}
+      refute first =~ "agent:claude"
+      assert_received {:access, _, second}
+      assert second =~ "macus:look:claude"
+      assert allowed(ctx, "claude") == reads()
+      assert allowed(ctx, "codex") == reads()
+      assert access(ctx, token) == :look_only
+    end
+
+    test "whose confirmation is lost stays outstanding until exOS is asked", ctx do
+      ExOSPolicy.set(ctx.policy, put: :held)
+      remove!(ctx, "claude")
+      settle(ctx)
+      assert {"agent:claude", "changes", "withdrawing"} in states(ctx)
+      [{200, _}] = ExOSPolicy.arrive(ctx.policy)
+
+      # It arrived after all, so there is nothing to send.
+      before = length(requests(ctx))
+      settled!(ctx)
+      assert ctx |> methods() |> Enum.drop(before) == ["GET"]
+      assert states(ctx) == [{"agent:codex", "look", "active"}]
+    end
+
+    test "while exOS takes a document that still has the agent stays outstanding", ctx do
+      down!(ctx)
+      parent = self()
+
+      up!(ctx, fn request ->
+        if request.method == "PUT" and "agent:claude" in named(request.body) do
+          remove!(ctx, "claude")
+          send(parent, {:states, states(ctx)})
+        end
+
+        ExOSPolicy.handler(ctx.policy).(request)
+      end)
+
+      add!(ctx, "other", true)
+      assert_received {:states, [{"agent:claude", "changes", "withdrawing"} | _]}
+      assert {"agent:claude", "changes", "withdrawing"} in states(ctx)
+      assert {@create, "agents"} in allowed(ctx, "claude")
+      settled!(ctx)
+      assert allowed(ctx, "claude") == []
+    end
+
+    test "to an earlier choice of operations comes before the new one", ctx do
+      run(ctx, fn ->
+        Repo.query!(
+          "UPDATE agent_grants SET operations = '[\"incus_instance_old\"]' " <>
+            "WHERE access = 'changes'"
+        )
+      end)
+
+      # What the owner agreed to stays until the owner agrees again.
+      settled!(ctx)
+      assert access(ctx, ctx.token) == :changes
+      before = length(requests(ctx))
+      {token, _} = add!(ctx, "claude", true)
+      assert ctx |> methods() |> Enum.drop(before) == ["GET", "PUT", "GET", "PUT"]
+      assert access(ctx, token) == :changes
+      assert {"agent:claude", "changes", "active"} in states(ctx)
+    end
+
+    test "to changes alone takes back only those", ctx do
+      down!(ctx)
+      {token, client} = add!(ctx, "claude", false)
+      assert access(ctx, token) == :look_only
+      complete!(ctx, "claude", client)
+      assert {access(ctx, ctx.token), access(ctx, token)} == {:none, :none}
+
+      up!(ctx)
+      settled!(ctx)
+      assert access(ctx, token) == :look_only
+      assert allowed(ctx, "claude") == reads()
+    end
+
+    test "by the token's ID, its expiry or a failed setup counts too", ctx do
+      run(ctx, fn -> {:ok, _, false} = BearerTokens.revoke(ctx.uid, ctx.id) end)
+      settled!(ctx)
+      assert allowed(ctx, "claude") == []
+
+      soon = DateTime.add(DateTime.utc_now(), 3_600)
+      add!(ctx, "claude", true, expires_at: soon)
+      settled!(ctx)
+      assert {@create, "agents"} in allowed(ctx, "claude")
+
+      assert {:ok, %{bearer_tokens: 1}} = Expiry.run(ctx.store, DateTime.add(soon, 1))
+      assert {"agent:claude", "changes", "withdrawing"} in states(ctx)
+      settled!(ctx)
+      assert allowed(ctx, "claude") == []
+
+      # `macus` could not write the file, and takes the new token back.
+      add!(ctx, "claude", false)
+      {_, failed} = add!(ctx, "claude", true)
+      settled!(ctx)
+      remove!(ctx, "claude", failed.bearer_token.token_id)
+      settled!(ctx)
+      assert allowed(ctx, "claude") == reads()
+    end
+
+    test "is not half recorded when a token expires", ctx do
+      soon = DateTime.add(DateTime.utc_now(), 3_600)
+      {token, client} = add!(ctx, "claude", true, expires_at: soon)
+      complete!(ctx, "claude", client)
+      later = DateTime.add(soon, 1)
+
+      run(ctx, fn ->
+        Repo.query!(
+          "CREATE TRIGGER stuck BEFORE UPDATE ON agent_grants BEGIN SELECT RAISE(ABORT, 'x'); END"
+        )
+      end)
+
+      # The withdrawal cannot be stored, so the token does not count as expired.
+      try do
+        run(ctx, fn -> BearerTokens.expire_due(later) end)
+      catch
+        _, _ -> :failed
+      end
+
+      assert run(ctx, fn -> BearerTokens.get(token).current_state end) == "active"
+
+      run(ctx, fn ->
+        Repo.query!("DROP TRIGGER stuck")
+        assert BearerTokens.expire_due(later) >= 1
+      end)
+
+      assert {"agent:claude", "changes", "withdrawing"} in states(ctx)
+    end
+
+    test "that exOS forgot is noticed while Macus runs", ctx do
+      # Settled grants are not compared each time.
+      before = length(requests(ctx))
+      settled!(ctx)
+      assert length(requests(ctx)) == before
+
+      :ok = stop_supervised(AgentAccess)
+      access!(ctx, verify_ms: 0)
+      settled!(ctx)
+      ExOSPolicy.set(ctx.policy, current: nil)
+      settled!(ctx)
+      assert access(ctx, ctx.token) == :look_only
+      for name <- ["claude", "codex"], do: assert(allowed(ctx, name) == reads())
+
+      # Silence is no loss.
+      add!(ctx, "claude", true)
+      down!(ctx)
+      assert {:error, {:not_sent, _}} = settle(ctx)
+      assert {"agent:claude", "changes", "active"} in states(ctx)
+    end
+
+    test "that exOS forgot is not given back without the owner", ctx do
+      ExOSPolicy.set(ctx.policy, current: nil)
+      :ok = stop_supervised(AgentAccess)
+      access!(ctx)
+      settled!(ctx)
+
+      # Reads need no agreement. exOS has used higher revisions than it shows.
+      assert access(ctx, ctx.token) == :look_only
+      for name <- ["claude", "codex"], do: assert(allowed(ctx, name) == reads())
+    end
+  end
+
+  test "two switches with a rollback between them give no token more", ctx do
+    {first, _} = add!(ctx, "first", true)
+    switch!(ctx, "exos")
+    {second, _} = add!(ctx, "second", true)
+    settled!(ctx)
+    assert {@create, "agents"} in allowed(ctx, "second")
+
+    switch!(ctx, "direct")
+    assert {access(ctx, first), access(ctx, second)} == {:none, :none}
+    assert {"agent:second", "changes", "withdrawing"} in states(ctx)
+
+    # The second switch comes before exOS has heard of the rollback.
+    down!(ctx)
+    {third, _} = add!(ctx, "third", true)
+    switch!(ctx, "exos")
+    assert {access(ctx, second), access(ctx, third)} == {:none, :look_only}
+
+    up!(ctx)
+    settled!(ctx)
+
+    for {name, token} <- [{"first", first}, {"second", second}, {"third", third}] do
+      assert access(ctx, token) == :look_only
+      assert allowed(ctx, name) == reads()
+    end
+
+    {fourth, _} = add!(ctx, "second", true)
+    assert {access(ctx, second), access(ctx, fourth)} == {:look_only, :changes}
+
+    switch!(ctx, "direct")
+    settled!(ctx)
+    assert ExOSPolicy.document(ctx.policy)["grants"] == []
+  end
+
+  test "on the direct route nothing is recorded or sent", ctx do
+    {_, client} = add!(ctx, "claude", true)
+    assert client.bearer_token.scopes == AgentClients.scopes(true)
+    assert "incus.exec" in client.bearer_token.scopes
+    complete!(ctx, "claude", client)
+    remove!(ctx, "claude")
+    settled!(ctx)
+    assert {requests(ctx), changes(ctx)} == {[], []}
+    assert run(ctx, fn -> Repo.all(AgentGrant) end) == []
+  end
+
+  test "without a configured client nothing starts, and changes cannot be agreed to", ctx do
+    gateway = struct(Macus.Gateway, state: ctx.state, uid: ctx.uid)
+    assert AgentAccess.child_specs(gateway) == []
+    assert AgentAccess.child_specs(nil) == []
+
+    :ok = stop_supervised(AgentAccess)
+    switch!(ctx, "exos")
+    assert {:error, {:agreement, {:not_sent, "exos_unavailable"}}} = add(ctx, "claude", true)
+
+    assert {:error, :agreement_needed} =
+             run(ctx, fn -> AgentClients.add(ctx.uid, "claude", true) end)
+
+    assert {_, _} = add!(ctx, "claude", false)
+  end
+
+  test "the graphs are exactly these" do
+    assert Governed.graph(AgentGrant.Transitions) == [
+             {"active", "withdrawing", "withdraw"},
+             {"requested", "active", "activate"},
+             {"requested", "refused", "refuse"},
+             {"requested", "unanswered", "lose"},
+             {"requested", "withdrawing", "withdraw"},
+             {"unanswered", "withdrawing", "withdraw"},
+             {"unanswered", "withdrawn", "confirm"},
+             {"withdrawing", "withdrawn", "confirm"}
+           ]
+
+    assert Governed.graph(PolicyChange.Transitions) == [
+             {"sent", "activated", "activate"},
+             {"sent", "refused", "refuse"},
+             {"sent", "unanswered", "lose"},
+             {"unanswered", "activated", "activate"},
+             {"unanswered", "superseded", "supersede"}
+           ]
+
+    for schema <- [AgentGrant, PolicyChange],
+        do: assert([%{governs: :current_state, lock: :lock_version}] = schema.governors())
+  end
+
+  test "failures wait longer, up to five minutes" do
+    assert Enum.map([0, 1, 2, 3, 4, 50], &AgentAccess.delay(30_000, &1)) ==
+             [30_000, 60_000, 120_000, 240_000, 300_000, 300_000]
+  end
+
+  # Nothing the owner or an agent has changed.
+  defp unchanged!(ctx, state) do
+    assert access(ctx, ctx.token) == :look_only
+    assert token_count(ctx) == ctx.tokens
+
+    assert [{^state, "system:macus"}] =
+             run(ctx, fn ->
+               for grant <- Repo.all(from g in AgentGrant, where: g.access == "changes") do
+                 event =
+                   Repo.one!(
+                     from e in AgentGrant.Event,
+                       where: e.agent_grant_id == ^grant.id,
+                       order_by: [desc: e.id],
+                       limit: 1,
+                       preload: :actor
+                   )
+
+                 {grant.current_state, event.actor.key}
+               end
+             end)
+  end
+
+  defp named(body), do: Enum.flat_map(Jason.decode!(body)["grants"], & &1["principals"])
+
+  defp reads, do: for(operation <- @reads, do: {operation, "agents"})
+
+  defp allowed(ctx, name), do: ctx.policy |> ExOSPolicy.allowed("agent:" <> name) |> Enum.sort()
+
+  defp entries(ctx, name) do
+    for grant <- ExOSPolicy.document(ctx.policy)["grants"],
+        ("agent:" <> name) in grant["principals"],
+        do: grant
+  end
+
+  defp states(ctx) do
+    ctx
+    |> run(&AgentGrants.open/0)
+    |> Enum.map(&{&1.principal, &1.access, &1.current_state})
+    |> Enum.sort()
+  end
+
+  # Newest first.
+  defp changes(ctx),
+    do: run(ctx, fn -> Repo.all(from c in PolicyChange, order_by: [desc: c.id]) end)
+
+  defp token_count(ctx), do: length(run(ctx, &BearerTokens.list/0))
+
+  defp add(ctx, name, changes, opts \\ []),
+    do: run(ctx, fn -> AgentAccess.add(ctx.state, ctx.uid, name, changes, opts) end)
+
+  defp add!(ctx, name, changes, opts \\ []) do
+    assert {:ok, token, client} = add(ctx, name, changes, opts)
+    {:ok, id, _secret} = Macus.Auth.Token.parse(token)
+    {id, client}
+  end
+
+  defp complete!(ctx, name, client) do
+    id = client.bearer_token.token_id
+    run(ctx, fn -> {:ok, _, _} = AgentClients.complete(ctx.uid, name, id) end)
+  end
+
+  defp remove!(ctx, name, id \\ nil),
+    do: run(ctx, fn -> {:ok, _} = AgentClients.remove(ctx.uid, name, id) end)
+
+  defp access(ctx, id) do
+    with {:ok, _, access} <- run(ctx, fn -> WorkloadRoutes.access(id, DateTime.utc_now()) end),
+         do: access
+  end
+
+  defp switch!(ctx, route),
+    do: run(ctx, fn -> {:ok, _} = WorkloadRoutes.change(ctx.uid, route) end)
+
+  # One comparison with exOS, and what came of it.
+  defp settle(ctx) do
+    AgentAccess.kick(ctx.state)
+
+    [{pid, _}] =
+      Registry.lookup(Store.registry(), {AgentAccess, Configuration.gateway_dir(ctx.state)})
+
+    :sys.get_state(pid).outcome
+  end
+
+  defp settled!(ctx) do
+    assert settle(ctx) == :ok
+    refute run(ctx, &AgentGrants.unsettled?/0)
+  end
+
+  defp access!(ctx, opts \\ []) do
+    defaults = [
+      state: ctx.state,
+      uid: ctx.uid,
+      client: {__MODULE__, :client, [ctx.client]},
+      interval_ms: 3_600_000
+    ]
+
+    start_supervised!({AgentAccess, Keyword.merge(defaults, opts)})
+  end
+
+  defp up!(ctx, handler \\ nil) do
+    path = Configuration.exos_socket(ctx.state)
+    File.rm(path)
+    handler = handler || ExOSPolicy.handler(ctx.policy)
+    start_supervised!({ExOSRouter, path: path, seed: ctx.seed, handler: handler})
+  end
+
+  defp down!(_ctx), do: :ok = stop_supervised(ExOSRouter)
+
+  defp replace_router!(ctx, handler) do
+    down!(ctx)
+    up!(ctx, handler)
+  end
+
+  defp requests(_ctx) do
+    {:ok, supervisor} = ExUnit.fetch_test_supervisor()
+
+    case List.keyfind(Supervisor.which_children(supervisor), ExOSRouter, 0) do
+      {_, pid, _, _} -> ExOSRouter.verified(pid)
+      nil -> []
+    end
+  end
+
+  defp methods(ctx), do: Enum.map(requests(ctx), & &1.method)
+
+  defp flush do
+    receive do
+      method when is_binary(method) -> [method | flush()]
+    after
+      0 -> []
+    end
+  end
+
+  defp run(ctx, fun), do: Store.run(ctx.state, fun)
+end
