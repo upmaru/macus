@@ -156,7 +156,7 @@ defmodule Macus.Control.Router do
 
   get "/control/agent-clients" do
     run(conn, fn _store ->
-      {:ok, 200, %{"clients" => Enum.map(AgentClients.list(), &AgentClients.to_map/1)}}
+      {:ok, 200, %{"clients" => shown(AgentClients.list())}}
     end)
   end
 
@@ -169,7 +169,8 @@ defmodule Macus.Control.Router do
              AgentAccess.add(store.state, store.uid, params["name"], params["allow_changes"],
                expires_at: expires_at
              ) do
-        {:ok, 201, %{"token" => token, "client" => AgentClients.to_map(client)}}
+        [shown] = shown([client])
+        {:ok, 201, %{"token" => token, "client" => shown}}
       end
     end)
   end
@@ -337,6 +338,8 @@ defmodule Macus.Control.Router do
     {status, code, message} = describe(reason)
     reply(conn, status, error(code, message))
   end
+
+  defp shown(clients), do: AgentClients.shown(clients, &AgentAccess.exos_answers?/0)
 
   @doc false
   def describe(:store_unavailable),

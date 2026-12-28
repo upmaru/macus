@@ -603,6 +603,113 @@ defmodule Macus.ExOS.AgentAccessTest do
     assert ExOSPolicy.document(ctx.policy)["grants"] == []
   end
 
+  describe "what the owner is shown" do
+    test "on the direct route is today's, with the two new fields", ctx do
+      add!(ctx, "look", false)
+      add!(ctx, "change", true)
+      new = %{"workload_route" => "direct", "agreement_needed" => false}
+
+      # The client is configured and not asked.
+      for client <- run(ctx, &AgentClients.list/0) do
+        assert [shown] =
+                 run(ctx, fn -> AgentClients.shown([client], fn -> flunk("asked") end) end)
+
+        assert shown == Map.merge(AgentClients.to_map(client), new)
+        assert shown["allow_changes"] == (client.name == "change")
+      end
+    end
+
+    test "after a switch follows the route and not the token's scopes", ctx do
+      add!(ctx, "look", false)
+      add!(ctx, "change", true)
+      switch!(ctx, "exos")
+      settled!(ctx)
+      assert %{"look" => look, "change" => change} = shown(ctx)
+      through = %{"workload_route" => "exos", "projects" => ["agents"], "exos_answers" => true}
+      assert Map.take(look, Map.keys(through)) == through
+      assert Map.take(change, Map.keys(through)) == through
+      assert {false, false} = {look["allow_changes"], look["agreement_needed"]}
+      assert {false, true} = {change["allow_changes"], change["agreement_needed"]}
+      assert "incus.write" in change["scopes"]
+
+      add!(ctx, "change", true)
+      # The client's earlier token is listed until the file is written.
+      assert [{false, true}, {true, false}] =
+               ctx
+               |> shown_list()
+               |> Enum.filter(&(&1["name"] == "change"))
+               |> Enum.map(&{&1["allow_changes"], &1["agreement_needed"]})
+
+      switch!(ctx, "direct")
+
+      for client <- shown_list(ctx) do
+        assert client["workload_route"] == "none"
+        assert {false, false} = {client["allow_changes"], client["agreement_needed"]}
+        refute Map.has_key?(client, "projects")
+      end
+
+      add!(ctx, "new", true)
+      assert %{"workload_route" => "direct", "allow_changes" => true} = shown(ctx)["new"]
+    end
+
+    test "of a token whose time is over is no access, before the store marks it", ctx do
+      expire = fn name ->
+        past = DateTime.utc_now() |> DateTime.add(-60) |> DateTime.truncate(:second)
+
+        run(ctx, fn ->
+          [client] = Enum.filter(AgentClients.list(), &(&1.name == name))
+          Repo.update!(Ecto.Changeset.change(client.bearer_token, expires_at: past))
+          assert client.bearer_token.current_state == "active"
+        end)
+      end
+
+      state = &Map.take(&1, ~w(allow_changes agreement_needed token_state))
+
+      # On the direct route the answer stays today's.
+      add!(ctx, "early", true)
+      expire.("early")
+      today = %{"allow_changes" => true, "agreement_needed" => false, "token_state" => "active"}
+      assert state.(shown(ctx)["early"]) == today
+
+      switch!(ctx, "exos")
+      add!(ctx, "claude", true)
+      settled!(ctx)
+      assert state.(shown(ctx)["claude"]) == today
+      expire.("claude")
+      over = %{"allow_changes" => false, "agreement_needed" => false, "token_state" => "expired"}
+      assert state.(shown(ctx)["claude"]) == over
+      assert state.(shown(ctx)["early"]) == over
+    end
+
+    test "says that exOS does not answer and that a withdrawal is outstanding", ctx do
+      switch!(ctx, "exos")
+      add!(ctx, "claude", true)
+      add!(ctx, "codex", false)
+      settled!(ctx)
+      down!(ctx)
+      remove!(ctx, "claude")
+      add!(ctx, "claude", false)
+      assert %{"claude" => claude, "codex" => codex} = shown(ctx)
+      assert {true, false} = {claude["withdrawal_outstanding"], codex["withdrawal_outstanding"]}
+      assert {false, false} = {claude["exos_answers"], codex["exos_answers"]}
+
+      up!(ctx)
+      settled!(ctx)
+      assert %{"withdrawal_outstanding" => false, "exos_answers" => true} = shown(ctx)["claude"]
+    end
+
+    test "counts a refusal as an answer, and no client or a crash as none", ctx do
+      answers? = fn -> AgentAccess.exos_answers?({__MODULE__, :client, [ctx.client]}) end
+      assert answers?.()
+      ExOSPolicy.set(ctx.policy, get: :lost)
+      refute answers?.()
+      replace_router!(ctx, fn _ -> {403, [], ~s({"error":{"code":"policy_forbidden"}})} end)
+      assert answers?.()
+      refute AgentAccess.exos_answers?(nil)
+      refute AgentAccess.exos_answers?({__MODULE__, :missing, []})
+    end
+  end
+
   test "on the direct route nothing is recorded or sent", ctx do
     {_, client} = add!(ctx, "claude", true)
     assert client.bearer_token.scopes == AgentClients.scopes(true)
@@ -656,6 +763,13 @@ defmodule Macus.ExOS.AgentAccessTest do
   test "failures wait longer, up to five minutes" do
     assert Enum.map([0, 1, 2, 3, 4, 50], &AgentAccess.delay(30_000, &1)) ==
              [30_000, 60_000, 120_000, 240_000, 300_000, 300_000]
+  end
+
+  defp shown(ctx), do: Map.new(shown_list(ctx), &{&1["name"], &1})
+
+  defp shown_list(ctx) do
+    answers? = fn -> AgentAccess.exos_answers?({__MODULE__, :client, [ctx.client]}) end
+    run(ctx, fn -> AgentClients.shown(AgentClients.list(), answers?) end)
   end
 
   # Nothing the owner or an agent has changed.

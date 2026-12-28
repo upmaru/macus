@@ -35,7 +35,6 @@ The tests of an upgraded store without counts came with 2.9 and still pass. 39 g
 
 - **Requests that are running when the route changes** end on the path where they began. Ending them first belongs to the command that changes the route (2.21).
 - **The policy rules are a fixture**, written from exOS at `91e7f0c`. A run against real exOS belongs to 2.14.
-- **Naming the projects has no command yet.** The control socket takes them (`POST /control/agent-projects`). The same goes for showing outstanding withdrawals (2.12).
 - **No approval is relayed yet**, so nothing asks for outstanding withdrawals there (2.11).
 - **The owner as approver and operator reader** is not in the owner grants yet (2.20). Macus keeps such entries if they are there. Until then no one can approve a create.
 - **The first reads after a switch** wait for the first exchange with exOS, which starts within 30 seconds.

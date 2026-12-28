@@ -107,13 +107,8 @@ defmodule Macus.Store.WorkloadRoutes do
         with "direct" <- current(),
              true <- count() > 0 do
           case token_id && Repo.get_by(BearerToken, token_id: token_id) do
-            %BearerToken{current_state: "active"} = token ->
-              if is_nil(token.expires_at) or DateTime.compare(token.expires_at, now) == :gt,
-                do: path(token),
-                else: "none"
-
-            _ ->
-              "none"
+            %BearerToken{} = token -> if valid?(token, now), do: path(token), else: "none"
+            _ -> "none"
           end
         else
           "exos" -> "exos"
@@ -140,9 +135,8 @@ defmodule Macus.Store.WorkloadRoutes do
     {:ok, access} =
       Repo.transaction(fn ->
         with "exos" <- current(),
-             %BearerToken{current_state: "active"} = token <-
-               Repo.get_by(BearerToken, token_id: token_id),
-             true <- is_nil(token.expires_at) or DateTime.compare(token.expires_at, now) == :gt,
+             %BearerToken{} = token <- Repo.get_by(BearerToken, token_id: token_id),
+             true <- valid?(token, now),
              true <- "incus.read" in token.scopes,
              false <- AgentGrants.outstanding?(token.principal) do
           {:ok, token.principal, if(changes?(token), do: :changes, else: :look_only)}
@@ -153,6 +147,41 @@ defmodule Macus.Store.WorkloadRoutes do
 
     access
   end
+
+  @doc """
+  What the owner is told about `token` of an agent client: the path it can
+  reach instances on, whether it can make or ask for changes there, and
+  whether changes that the token was issued for need the owner's agreement
+  again. The path is that of `path/1`. While agents use exOS it also says
+  whether the token is valid at `now`, also before the store marks it as
+  expired. An invalid one can do nothing, and agreeing again would not help it.
+  """
+  @spec shown(BearerToken.t(), DateTime.t()) :: %{
+          route: String.t(),
+          valid: boolean(),
+          changes: boolean(),
+          agreement_needed: boolean()
+        }
+  def shown(token, now) do
+    write? = "incus.write" in token.scopes
+
+    case path(token) do
+      "exos" ->
+        valid? = valid?(token, now)
+        changes? = valid? and changes?(token)
+        needed? = valid? and write? and not changes?
+        %{route: "exos", valid: valid?, changes: changes?, agreement_needed: needed?}
+
+      route ->
+        changes? = write? and route == "direct"
+        %{route: route, valid: true, changes: changes?, agreement_needed: false}
+    end
+  end
+
+  defp valid?(%{current_state: "active", expires_at: expires_at}, now),
+    do: is_nil(expires_at) or DateTime.compare(expires_at, now) == :gt
+
+  defp valid?(_token, _now), do: false
 
   defp changes?(token) do
     "incus.write" in token.scopes and token.route_count == count() and

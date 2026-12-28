@@ -11,6 +11,33 @@ struct MCPClient: Sendable, Equatable {
   let createdAt: String
   let expiresAt: String?
   let lastUsedAt: String?
+  let route: Route
+  /// Changes were allowed for this token, but not on the route that agents use now.
+  let agreementNeeded: Bool
+
+  /// How the agent reaches instances now.
+  enum Route: Sendable, Equatable {
+    /// Macus's own path, the only one before a switch to exOS.
+    case direct
+    case exos(ExOSAccess)
+    /// The token is from before a rollback and reaches none.
+    case ended
+
+    var name: String {
+      switch self {
+      case .direct: "direct"
+      case .exos: "exos"
+      case .ended: "none"
+      }
+    }
+  }
+
+  struct ExOSAccess: Sendable, Equatable {
+    let projects: [String]
+    /// exOS has not confirmed yet that an earlier access of this agent ended.
+    let withdrawalOutstanding: Bool
+    let answers: Bool
+  }
 
   init?(_ record: [String: Any]?) {
     guard let record, let name = jsonString(record["name"]),
@@ -27,14 +54,35 @@ struct MCPClient: Sendable, Equatable {
     self.createdAt = createdAt
     expiresAt = jsonString(record["expires_at"])
     lastUsedAt = jsonString(record["last_used_at"])
+    agreementNeeded = jsonBool(record["agreement_needed"]) ?? false
+    // A server without the field knows only the direct path.
+    switch jsonString(record["workload_route"]) ?? "direct" {
+    case "direct": route = .direct
+    case "none": route = .ended
+    case "exos":
+      guard let projects = record["projects"] as? [String],
+        let outstanding = jsonBool(record["withdrawal_outstanding"]),
+        let answers = jsonBool(record["exos_answers"])
+      else { return nil }
+      route = .exos(
+        ExOSAccess(projects: projects, withdrawalOutstanding: outstanding, answers: answers))
+    default: return nil
+    }
   }
 
   var jsonObject: [String: Any] {
-    [
+    var object: [String: Any] = [
       "name": name, "allow_changes": allowChanges, "scopes": scopes, "token_id": tokenID,
       "token_state": tokenState, "created_at": createdAt, "expires_at": expiresAt ?? NSNull(),
-      "last_used_at": lastUsedAt ?? NSNull(),
+      "last_used_at": lastUsedAt ?? NSNull(), "workload_route": route.name,
+      "agreement_needed": agreementNeeded,
     ]
+    if case .exos(let access) = route {
+      object["projects"] = access.projects
+      object["withdrawal_outstanding"] = access.withdrawalOutstanding
+      object["exos_answers"] = access.answers
+    }
+    return object
   }
 }
 
@@ -170,6 +218,17 @@ struct MCPClients: Sendable {
     }
   }
 
+  /// The Incus projects that agents may use through exOS, after naming them if there are any.
+  func projects(naming projects: [String]) async throws -> [String] {
+    let response =
+      projects.isEmpty
+      ? try await control.request("GET", "/control/agent-projects")
+      : try await control.request(
+        "POST", "/control/agent-projects", body: ["projects": projects])
+    guard let named = response["projects"] as? [String] else { throw malformed }
+    return named
+  }
+
   private func removeRecords(_ name: String, tokenID: String? = nil) async throws {
     do {
       _ = try await control.request(
@@ -204,8 +263,14 @@ struct MCPClients: Sendable {
     return shellCommand(add + bridge(name))
   }
 
-  private func command(_ verb: String, _ name: String) -> String {
-    shellCommand(["macus", "--state-dir", stateDirectory.path, "mcp", "client", verb, name])
+  private func command(_ verb: String, _ arguments: String...) -> String {
+    shellCommand(["macus", "--state-dir", stateDirectory.path, "mcp", "client", verb] + arguments)
+  }
+
+  /// What the owner runs to give the client the access that the route took from it.
+  func reconnectCommand(_ client: MCPClient) -> String? {
+    if client.agreementNeeded { return command("add", client.name, "--allow-changes") }
+    return client.route == .ended ? command("add", client.name) : nil
   }
 
   /// The command that issues a new token for the client. It names no access, which the owner
@@ -263,6 +328,7 @@ enum MCPClientCommand: Sendable {
   case add(name: String, allowChanges: Bool, expiresIn: Int?)
   case list
   case remove(name: String)
+  case projects([String])
 
   func run(
     directory: URL, json: Bool, streams: MacusStreams, presentation: HumanPresentation,
@@ -284,6 +350,7 @@ enum MCPClientCommand: Sendable {
         streams.writeOutput(try jsonText(["client": object, "replaced": replaced]))
       } else {
         presentation.addedClient(client, replaced: replaced, file: file, command: command)
+        presentation.unavailable([client])
       }
     case .list:
       let listed = try await clients.list()
@@ -295,7 +362,8 @@ enum MCPClientCommand: Sendable {
         }
         streams.writeOutput(try jsonText(["clients": objects]))
       } else {
-        presentation.clients(listed)
+        presentation.clients(listed, reconnect: clients.reconnectCommand)
+        presentation.unavailable(listed.map(\.client))
       }
     case .remove(let name):
       try await clients.remove(name: name)
@@ -303,6 +371,13 @@ enum MCPClientCommand: Sendable {
         streams.writeOutput(try jsonText(["removed": name]))
       } else {
         presentation.removedClient(name)
+      }
+    case .projects(let names):
+      let projects = try await clients.projects(naming: names)
+      if json {
+        streams.writeOutput(try jsonText(["projects": projects]))
+      } else {
+        presentation.agentProjects(projects)
       }
     }
   }
@@ -315,7 +390,8 @@ extension HumanPresentation {
     field("Access", access(client))
     field("Expires", client.expiresAt)
     field("Token file", file)
-    if client.allowChanges {
+    if let explanation = exOSAccess(client) { text("\n" + explanation) }
+    if client.allowChanges, client.route == .direct {
       text(
         "\n  This agent can create, change and stop your containers and virtual machines and run\n  commands in them. Macus does not ask you before each step.\n"
       )
@@ -327,7 +403,9 @@ extension HumanPresentation {
     next([command])
   }
 
-  func clients(_ clients: [(client: MCPClient, inFile: Bool)]) {
+  func clients(
+    _ clients: [(client: MCPClient, inFile: Bool)], reconnect: (MCPClient) -> String?
+  ) {
     heading("Agent clients")
     if clients.isEmpty {
       text("  No agent clients are connected.\n")
@@ -343,6 +421,14 @@ extension HumanPresentation {
       if !inFile {
         text("  Its token file does not hold this token. Add the client again or remove it.\n")
       }
+      if let explanation = exOSAccess(client) { text(explanation) }
+      if let command = reconnect(client) {
+        text(
+          client.agreementNeeded
+            ? "  Changes need your agreement again:\n"
+            : "  Connect this agent again to give it access:\n")
+        text("  \(terminalSafe(command))\n")
+      }
     }
   }
 
@@ -352,7 +438,55 @@ extension HumanPresentation {
     text("  Its token is revoked and its token file is deleted.\n")
   }
 
+  func agentProjects(_ projects: [String]) {
+    heading("Projects for agents")
+    if projects.isEmpty { text("  None are named.\n") }
+    for project in projects { text("  \(terminalSafe(project))\n") }
+  }
+
+  /// Said once, since it is about every agent.
+  func unavailable(_ clients: [MCPClient]) {
+    let silent = clients.contains {
+      if case .exos(let access) = $0.route { !access.answers } else { false }
+    }
+    if silent { text("\n  exOS does not answer. Agents cannot use instances until it does.\n") }
+  }
+
   private func access(_ client: MCPClient) -> String {
-    client.allowChanges ? "Changes allowed" : "Look only"
+    switch client.route {
+    case .direct: client.allowChanges ? "Changes allowed" : "Look only"
+    case .exos(let access) where access.withdrawalOutstanding || client.tokenState != "active":
+      "No access to instances"
+    case .exos: client.allowChanges ? "Changes with approval" : "Look only"
+    case .ended: "No access to instances"
+    }
+  }
+
+  /// What the agent can do through exOS, or nil on another route and for a token that is not
+  /// active. An outstanding withdrawal is always said, since a new token would not help before it.
+  private func exOSAccess(_ client: MCPClient) -> String? {
+    guard case .exos(let access) = client.route else { return nil }
+    if access.withdrawalOutstanding {
+      return """
+          exOS has not confirmed yet that this agent's earlier access ended. The agent cannot use
+          instances until it does.
+
+        """
+    }
+    guard client.tokenState == "active" else { return nil }
+    let projects = terminalSafe(access.projects.joined(separator: ", "))
+    return client.allowChanges
+      ? """
+        This agent can ask to create instances in these projects: \(projects).
+        You approve each one, within 5 minutes. It cannot change, stop or delete instances or run
+        commands in them.
+
+      """
+      : """
+        This agent can look at the instances in these projects: \(projects).
+        It can change nothing. It can see the names of their settings, but not a password stored
+        there.
+
+      """
   }
 }

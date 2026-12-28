@@ -808,6 +808,9 @@ private func parse(_ arguments: [String]) throws -> Invocation {
       positionals[2] == "remove"
         ? .remove(name: name)
         : .add(name: name, allowChanges: allowChanges, expiresIn: expiresIn))
+  } else if positionals.prefix(3) == ["mcp", "client", "projects"] {
+    // Not in the help yet: it has no effect before agents use exOS.
+    command = .mcpClient(.projects(Array(positionals.dropFirst(3))))
   } else if positionals.prefix(2) == ["mcp", "client"] {
     throw UsageError(message: "Use mcp client add NAME, mcp client list or mcp client remove NAME")
   } else if positionals == ["list"] || positionals.first == "show" {
