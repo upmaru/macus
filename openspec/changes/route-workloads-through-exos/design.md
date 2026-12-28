@@ -607,7 +607,7 @@ exOS signs with an ML-DSA-65 host key that [somebody must provision](https://git
 *Owner choice:* **the appliance makes the key, and Macus pins its public half.**
 
 1. The exOS image makes the key before exOS starts, whenever there is none. It never replaces one. A journal that is older than its key is no problem: the first check reads it from its first entry.
-2. The private half stays beside the journal and never leaves the appliance. It is on the data disk, so an upgrade or a restore moves both together.
+2. The private half stays beside the journal on the data disk, so an upgrade or a restore moves both together. No interface gives it out. But the data disk and its backups are files of the owner on the Mac and contain it, so a program that runs as the owner can read it.
 3. The guest helper reports the raw public key in its health, over the private channel that admits only the Mac.
 4. The server pins it when it has no pin and no checkpoint for this host ID. From then on another key is `wrong_key`, never a new pin. So a key that was lost and made again gives a warning, and the owner confirms the new one with `macus exos journal accept`.
 
