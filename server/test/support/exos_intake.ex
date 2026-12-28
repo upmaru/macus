@@ -294,18 +294,30 @@ defmodule Macus.TestSupport.ExOSIntake do
       input: step["input"]
     }
 
-    Agent.update(intake, fn state ->
-      state = put_in(state.executions[key], Map.delete(execution, :result))
-      if ran?, do: %{state | submissions: [submission | state.submissions]}, else: state
-    end)
+    # One step with its own look-up, as in exOS: of concurrent submissions with
+    # one dispatch ID the first is recorded, and the others find it.
+    recorded =
+      Agent.get_and_update(intake, fn state ->
+        case state.executions[key] do
+          nil ->
+            state = put_in(state.executions[key], Map.delete(execution, :result))
+            submissions = if ran?, do: [submission | state.submissions], else: state.submissions
+            {:new, %{state | submissions: submissions}}
 
-    if ran? and state.submitted, do: send(state.submitted, {:submitted, step["operation_id"]})
+          earlier ->
+            {earlier, state}
+        end
+      end)
 
-    case state.answer do
-      :whole -> receipt(execution)
-      :lost -> :close
-      {:late, _} when ran? -> receipt(running(execution))
-      {:late, _} -> receipt(execution)
+    if recorded == :new and ran? and state.submitted,
+      do: send(state.submitted, {:submitted, step["operation_id"]})
+
+    case {recorded, state.answer} do
+      {:new, :whole} -> receipt(execution)
+      {:new, :lost} -> :close
+      {:new, {:late, _}} when ran? -> receipt(running(execution))
+      {:new, {:late, _}} -> receipt(execution)
+      {earlier, _} -> recover(earlier, state, claims, body)
     end
   end
 

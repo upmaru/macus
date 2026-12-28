@@ -722,6 +722,9 @@ defmodule MacusWeb.MCPExOSTest do
       assert %{"idempotency_key" => %{"type" => "string"}, "image" => _} = schema["properties"]
       assert schema["required"] == ["name", "image", "idempotency_key"]
 
+      assert schema["properties"]["idempotency_key"]["description"] =~
+               "at most 256 bytes in UTF-8"
+
       look = agent!(ctx, "look", false)
       assert ids(search(look, %{"query" => "create", "source" => "opsmaru_incus"})) == []
     end
@@ -823,6 +826,24 @@ defmodule MacusWeb.MCPExOSTest do
       other = agent!(ctx, "other", true)
       {other_id, "awaiting_approval"} = stage(execute(other, @create, ctx.keyed))
       assert other_id != id
+    end
+
+    test "takes a key of up to 256 bytes, however few characters they are", ctx do
+      longest = String.duplicate("é", 128)
+      assert byte_size(longest) == 256
+      input = Map.put(ctx.input, "idempotency_key", longest)
+      assert {_id, "awaiting_approval"} = stage(execute(ctx.token, @create, input))
+      sent = length(requests(ctx))
+
+      for key <- [longest <> "k", String.duplicate("鍵", 86)] do
+        assert String.length(key) < 256
+        input = Map.put(ctx.input, "idempotency_key", key)
+        assert %{"error" => error} = execute(ctx.token, @create, input)
+        assert %{"kind" => "invalid_input", "dispatched" => false, "message" => message} = error
+        assert message =~ "needs an idempotency_key of 1 to 256 bytes"
+      end
+
+      assert length(requests(ctx)) == sent
     end
 
     test "keeps its request when exOS changes or withdraws the contract", ctx do

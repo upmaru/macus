@@ -232,9 +232,10 @@ defmodule Macus.MCP.ExOS do
     key = %{
       "type" => "string",
       "minLength" => 1,
+      # In characters, so it allows more than the check, which counts bytes.
       "maxLength" => @max_key,
       "description" =>
-        "Your name for this request. Repeat the call with the same key and input to see its state. Use a new key for every other request. Put no secret in it, and derive it from none."
+        "Your name for this request, at most #{@max_key} bytes in UTF-8. Repeat the call with the same key and input to see its state. Use a new key for every other request. Put no secret in it, and derive it from none."
     }
 
     schema

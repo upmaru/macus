@@ -15,6 +15,7 @@ The fixture `Macus.TestSupport.ExOSIntake` follows exOS's approval plan at [upma
 | After a lost answer and a restart of the store, the same call finds the execution, and one create runs | `is found again after its answer was lost and the server restarted` |
 | The same call several times at once is one request | `is one request when the same call arrives several times at once`, and `of concurrent calls with one key, one binds it` in `server/test/macus/store/workload_dispatches_test.exs` |
 | A changed call under a used key is refused and nothing is sent. A key is needed. Two agents can use the same key | `is refused when a key is used for a changed call, and needs a key` |
+| The limit of a key is 256 bytes and not characters, and the field's description says so | `takes a key of up to 256 bytes, however few characters they are`, `is offered with the key that it needs, only to an agent that may change` |
 | A repeated call still finds its execution after exOS withdrew the operation | `keeps its request when exOS changes or withdraws the contract` |
 | The body has one form, also with many keys | `server/test/macus/exos/executions_test.exs` |
 | Without a project the answer names those that exOS gives and asks for a new key, and one that exOS does not allow is refused | `names the projects when it has none, and is taken with a new key`, `that exOS does not allow created nothing, and its key stays bound` |
