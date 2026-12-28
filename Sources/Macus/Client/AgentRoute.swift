@@ -131,7 +131,7 @@ enum AgentRoute: String, Sendable {
     if json {
       streams.writeOutput(try jsonText(change.object))
     } else {
-      presentation.changedRoute(route, change, directory: directory)
+      presentation.changedRoute(route, change, confirmed: confirmed, directory: directory)
     }
   }
 }
@@ -154,7 +154,9 @@ extension HumanPresentation {
     for (_, message) in status.missing { text("  - \(terminalSafe(message))\n") }
   }
 
-  fileprivate func changedRoute(_ route: AgentRoute, _ change: AgentRoute.Change, directory: URL) {
+  fileprivate func changedRoute(
+    _ route: AgentRoute, _ change: AgentRoute.Change, confirmed: Bool, directory: URL
+  ) {
     if change.cancelled {
       heading("The switch to exOS was cancelled")
       text("  Agents stay on the direct path and keep their access.\n")
@@ -164,7 +166,11 @@ extension HumanPresentation {
     guard change.changed else {
       heading(
         route == .exos ? "Agents already use exOS" : "Agents already reach instances directly")
-      text("  Nothing was changed.\n")
+      // The server cannot tell whether another command was still checking what a switch needs.
+      text(
+        route == .direct && confirmed
+          ? "  A switch to exOS that had not finished will not go on.\n"
+          : "  Nothing was changed.\n")
       return
     }
     switch route {

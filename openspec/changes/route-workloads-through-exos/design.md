@@ -336,7 +336,7 @@ Macus signs fixed sets for each route and never copies a token's scopes. The `ex
 
 The time between is not stored. If the server stops before the transaction, nothing has changed. After it, the new path holds. A change that has begun goes on if the owner's command is interrupted, and the same command can be repeated: it changes nothing if agents are on that path already. While a change waits, the command shows it.
 
-**After a confirmed rollback agents stay on the direct path** until the owner starts another switch. A rollback cancels a switch that still waits for running calls, and one that is still checking its conditions. Both commands say so, the calls that are left go on, and tokens keep their access. A switch does not cancel a rollback, and is refused while one waits.
+**After a confirmed rollback agents stay on the direct path** until the owner starts another switch. A rollback cancels a switch that still waits for running calls, and one that is still checking its conditions. The calls that are left go on, and tokens keep their access. The command for the switch says that it was cancelled. The one for the rollback says so if the switch already waited. A switch that is still checking is not known to the server, so then the rollback says that agents are on the direct path already and that an unfinished switch will not go on. A switch does not cancel a rollback, and is refused while one waits.
 
 #### What the owner sees
 

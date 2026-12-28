@@ -682,6 +682,16 @@ private func withoutTimes(_ text: String) -> String {
         macus --state-dir \(fixture.state.path) mcp client list
 
       """)
+  // It also stops a switch that is still checking what it needs, which nobody can see.
+  #expect(
+    await fixture.cli("route", "direct", "--confirm").output == """
+      Agents already reach instances directly
+        A switch to exOS that had not finished will not go on.
+
+      """)
+  #expect(
+    await fixture.cli("route", "direct").output
+      == "Agents already reach instances directly\n  Nothing was changed.\n")
   let json = try jsonObject(
     Data(await fixture.cli("route", "direct", "--confirm", "--json").output.utf8))
   #expect(json["route"] as? String == "direct" && json["changed"] as? Bool == false)
