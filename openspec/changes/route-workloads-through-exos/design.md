@@ -554,7 +554,7 @@ Macus signs these scopes as `macus:owner`, only for a request on the control soc
 
 ### 18. Checkpoints of the journal
 
-**Status: proposed. The owner accepts the choices marked *Owner choice* by merging the pull request that adds this decision.**
+**Status: decided. The owner accepted the four choices marked *Owner choice* on 28 December 2026, by merging [upmaru/macus#170](https://github.com/upmaru/macus/pull/170).**
 
 The journal says what agents asked for and what was done. It lies in the appliance, so whoever controls the appliance could rewrite it. exOS chains its entries by hash and [signs a checkpoint](https://github.com/upmaru/exos/blob/94ac48f52ed40a37d4423834c69d8ade8a753931/openspec/changes/add-execution-journal/design.md#4-make-the-journal-tamper-evident): the host ID, the latest sequence and the hash there. That protects nothing unless somebody outside keeps the last checkpoint. exOS gives this task to Macus (task 6.1 of its `add-execution-journal`), and until now no task here covered it.
 
