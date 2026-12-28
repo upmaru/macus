@@ -625,6 +625,10 @@ The first pin trusts the appliance at that moment. Macus has just started it fro
 | exOS image | It makes the key and gives exOS its path | Nothing makes one |
 | exOS image and Macus's guest scripts | The exOS state (`/var/lib/exos`) and the key are on the data disk | They would be on the root disk, which every runtime upgrade replaces. The journal would be lost, and each upgrade would look like an attack |
 
+*Owner choice:* **the switch waits for the first verified checkpoint**, and so for every row of this table. That can delay the switch. The reason: the first checkpoint protects only what comes after it, and the pinned key can be trusted because no agent has used the appliance yet. Both hold only if the checkpoint comes before the agents.
+
+The alternative is to switch first and add checkpoints after. Agents would move to exOS sooner, but a change to their first entries could never be noticed, and the first pin would trust an appliance that agents already use.
+
 `macus:owner` is therefore named in `operator_readers` twice, for the target and for the host ID, in the baseline and in the owner grants (decision 16). It gets no content grant.
 
 **Not in this change:** agreeing that exOS removes old entries. exOS removes none without a signed acknowledgement from Macus, so the journal keeps all of them until a later change. If exOS says that entries were removed, the result is `incomplete`.
