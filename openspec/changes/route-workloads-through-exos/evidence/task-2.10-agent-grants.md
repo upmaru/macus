@@ -15,14 +15,22 @@ Recorded on 28 December 2026. Everything ran against fixtures and an isolated st
 | Removal while exOS is down. The token ends at once, the withdrawal is outstanding, and nothing is signed for the name until exOS confirms it | `by a removal while exOS is down is outstanding, and comes first when it is back` |
 | Replacement with the same access needs nothing from exOS. Without changes, by token ID, by expiry and after a failed setup, the grants go | `the end of access` |
 | Two switches with a rollback between them give no token more | `two switches with a rollback between them give no token more` |
+| A policy that exOS lost is noticed at a start and while Macus runs. The reads come back, changes do not | `that exOS forgot …` |
+| A token's expiry and the withdrawal it causes are stored together or not at all | `is not half recorded when a token expires` |
+| After a rollback, a token without a count, from before the switch or issued on the exOS route reaches no instance through `/mcp`: read, write, exec, delete and native. Nothing reaches Incus or exOS | `a token from before it reaches no instance, by any operation` |
+| A batch with one such step is refused whole. Host operations still run | the same test |
+| Connecting the agent again gives it access, and a second switch and rollback ends it | `an agent works again once it is connected again, until the next one` |
+| Without a switch, tokens with and without a count work as before | `without a switch a token without a count works as before` |
+| A store that does not answer runs nothing | `an unknown route runs nothing` |
 | A wider baseline gives an earlier agreement nothing, and other entries in the document stay | `a wider baseline …`, `everything else in the document stays` |
 | Only `macus:owner` is signed, with the one policy scope of the request | `only the owner is signed, with one policy scope for each request` |
 | The control socket shows open grants with their state and events | `the owner names the agent projects and sees what exOS has to confirm` |
 
-The tests of an upgraded store without counts came with 2.9 and still pass. 29 guards were each broken once on purpose. A test failed for 28 of them. The other is a second check of the route count that the withdrawal at a rollback already covers.
+The tests of an upgraded store without counts came with 2.9 and still pass. 39 guards were each broken once on purpose. A test failed for 38 of them. The other is a second check of the route count that the withdrawal at a rollback already covers.
 
 ## Not covered
 
+- **Requests that are running when the route changes** end on the path where they began. Ending them first belongs to the command that changes the route (2.21).
 - **The policy rules are a fixture**, written from exOS at `91e7f0c`. A run against real exOS belongs to 2.14.
 - **Naming the projects has no command yet.** The control socket takes them (`POST /control/agent-projects`). The same goes for showing outstanding withdrawals (2.12).
 - **No approval is relayed yet**, so nothing asks for outstanding withdrawals there (2.11).

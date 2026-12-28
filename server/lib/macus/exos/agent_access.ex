@@ -58,6 +58,7 @@ defmodule Macus.ExOS.AgentAccess do
   # The `macus` command waits 30 seconds for the control socket.
   @agreement_ms 20_000
   @request_ms 5_000
+  @verify_ms 300_000
 
   @typedoc """
   Why exOS does not have the grants: nothing left this Mac, exOS refused with
@@ -76,7 +77,10 @@ defmodule Macus.ExOS.AgentAccess do
     end
   end
 
-  @doc "Options: `:state`, `:uid`, `:client` (`{module, function, args}`) and `:interval_ms`."
+  @doc """
+  Options: `:state`, `:uid`, `:client` (`{module, function, args}`),
+  `:interval_ms` and `:verify_ms`.
+  """
   @spec start_link(keyword()) :: GenServer.on_start()
   def start_link(opts),
     do: GenServer.start_link(__MODULE__, opts, name: name(Keyword.fetch!(opts, :state)))
@@ -124,8 +128,10 @@ defmodule Macus.ExOS.AgentAccess do
       failures: 0,
       outcome: :ok,
       timer: nil,
-      # exOS can have lost grants while nothing here watched it.
-      verified: false
+      # exOS can lose its policy at any time, so grants that need nothing are
+      # compared too: at the start and then every so often.
+      verify: Keyword.get(opts, :verify_ms, @verify_ms),
+      verified_at: nil
     }
 
     {:ok, state, {:continue, :check}}
@@ -186,10 +192,12 @@ defmodule Macus.ExOS.AgentAccess do
   end
 
   defp check(state) do
-    outcome = guarded(fn -> bring_in_line(state, now() + 3 * @request_ms, 3) end)
+    verify? = is_nil(state.verified_at) or now() - state.verified_at >= state.verify
+    outcome = guarded(fn -> bring_in_line(state, now() + 3 * @request_ms, 3, verify?) end)
     if outcome != state.outcome, do: log(outcome)
     failures = if outcome == :ok, do: 0, else: state.failures + 1
-    schedule(%{state | outcome: outcome, verified: state.verified or outcome == :ok}, failures)
+    verified_at = if outcome == :ok and verify?, do: now(), else: state.verified_at
+    schedule(%{state | outcome: outcome, verified_at: verified_at}, failures)
   end
 
   defp schedule(state, failures) do
@@ -204,13 +212,13 @@ defmodule Macus.ExOS.AgentAccess do
 
   # An agent that was removed and added again needs two exchanges: exOS has to
   # confirm the end of the first access before the next one is asked for.
-  defp bring_in_line(state, deadline, rounds) do
+  defp bring_in_line(state, deadline, rounds, verify?) do
     unsettled? =
       transaction(state, fn ->
         AgentGrants.prepare!(DateTime.utc_now())
 
         AgentGrants.unsettled?() or PolicyChanges.open?() or
-          (not state.verified and AgentGrants.open() != [])
+          (verify? and AgentGrants.open() != [])
       end)
 
     cond do
@@ -222,7 +230,7 @@ defmodule Macus.ExOS.AgentAccess do
 
       true ->
         with :ok <- exchange(state, deadline),
-             do: bring_in_line(%{state | verified: true}, deadline, rounds - 1)
+             do: bring_in_line(state, deadline, rounds - 1, false)
     end
   end
 

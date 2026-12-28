@@ -212,6 +212,15 @@ defmodule Macus.Store.BearerTokens do
   defp unexpired?(%BearerToken{expires_at: expires_at}, now),
     do: DateTime.compare(expires_at, now) == :gt
 
+  defp expire(token, system, now) do
+    Repo.transaction(fn ->
+      case Governed.transition(token, system, "expire") do
+        {:ok, _expired} -> AgentGrants.refresh!(system, now)
+        {:error, reason} -> Repo.rollback(reason)
+      end
+    end)
+  end
+
   @doc """
   Transitions every active token whose expiry has passed to `expired` as
   `system:macus`, and starts to withdraw what only they gave an agent at
@@ -233,10 +242,8 @@ defmodule Macus.Store.BearerTokens do
 
         count =
           Enum.count(due, fn token ->
-            match?({:ok, _}, Governed.transition(token, system, "expire"))
+            match?({:ok, _}, expire(token, system, now))
           end)
-
-        if count > 0, do: Repo.transaction(fn -> AgentGrants.refresh!(system, now) end)
 
         if count > 0, do: Macus.Auth.Bearer.invalidate()
         count

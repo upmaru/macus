@@ -318,12 +318,13 @@ Macus signs fixed sets for each route and never copies a token's scopes. The `ex
 - **What a lost answer means.** If `GET /policy` shows the document, exOS has it. If not, it can still arrive. So Macus calls it neither made nor refused until exOS has a later revision.
 - **A failed agreement issues no token.** The agent keeps the access it had. Only an agent that lost access is stopped until exOS confirms the withdrawal.
 - **A rollback withdraws all grants,** because no agent uses them on the direct route. After another switch the reads come back by themselves, and changes need a new agreement.
-- **If exOS has lost its policy,** the reads are written again. Changes need a new agreement.
+- **If exOS has lost its policy,** Macus notices within about five minutes, because it also compares grants that need nothing. Then the reads are written again. Changes need a new agreement.
 
 #### Outage and rollback
 
 - **exOS down.** Agents get `exos_unavailable`. Nothing goes to the old executors.
 - *Owner choice:* **rollback of the stage.** The route count goes up again, so tokens issued before the rollback reach no instance on either path. The host operations keep working. The owner connects an agent again to give it direct access, under the texts that are true for that path. Waiting exOS requests are never replayed there.
+- **Tokens from before a rollback.** For each `/mcp` call the server reads the route, the count and the token from its store together. If the token's count is not the current one, it runs only Macus's own host operations. A call or a batch with any other operation is refused whole, and the answer names the command that connects the agent again. This holds for every bearer token. `search` still describes the operations, so that the agent meets that answer. If the store does not answer, nothing runs.
 - **The switch and the rollback** cover all agents at once. Macus first stops admitting agent requests and lets the running ones end or ends them. No request moves from one path to the other.
 
 #### What the owner sees

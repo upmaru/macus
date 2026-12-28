@@ -508,6 +508,56 @@ defmodule Macus.ExOS.AgentAccessTest do
       assert allowed(ctx, "claude") == reads()
     end
 
+    test "is not half recorded when a token expires", ctx do
+      soon = DateTime.add(DateTime.utc_now(), 3_600)
+      {token, client} = add!(ctx, "claude", true, expires_at: soon)
+      complete!(ctx, "claude", client)
+      later = DateTime.add(soon, 1)
+
+      run(ctx, fn ->
+        Repo.query!(
+          "CREATE TRIGGER stuck BEFORE UPDATE ON agent_grants BEGIN SELECT RAISE(ABORT, 'x'); END"
+        )
+      end)
+
+      # The withdrawal cannot be stored, so the token does not count as expired.
+      try do
+        run(ctx, fn -> BearerTokens.expire_due(later) end)
+      catch
+        _, _ -> :failed
+      end
+
+      assert run(ctx, fn -> BearerTokens.get(token).current_state end) == "active"
+
+      run(ctx, fn ->
+        Repo.query!("DROP TRIGGER stuck")
+        assert BearerTokens.expire_due(later) >= 1
+      end)
+
+      assert {"agent:claude", "changes", "withdrawing"} in states(ctx)
+    end
+
+    test "that exOS forgot is noticed while Macus runs", ctx do
+      # Settled grants are not compared each time.
+      before = length(requests(ctx))
+      settled!(ctx)
+      assert length(requests(ctx)) == before
+
+      :ok = stop_supervised(AgentAccess)
+      access!(ctx, verify_ms: 0)
+      settled!(ctx)
+      ExOSPolicy.set(ctx.policy, current: nil)
+      settled!(ctx)
+      assert access(ctx, ctx.token) == :look_only
+      for name <- ["claude", "codex"], do: assert(allowed(ctx, name) == reads())
+
+      # Silence is no loss.
+      add!(ctx, "claude", true)
+      down!(ctx)
+      assert {:error, {:not_sent, _}} = settle(ctx)
+      assert {"agent:claude", "changes", "active"} in states(ctx)
+    end
+
     test "that exOS forgot is not given back without the owner", ctx do
       ExOSPolicy.set(ctx.policy, current: nil)
       :ok = stop_supervised(AgentAccess)
@@ -695,14 +745,15 @@ defmodule Macus.ExOS.AgentAccessTest do
     refute run(ctx, &AgentGrants.unsettled?/0)
   end
 
-  defp access!(ctx) do
-    start_supervised!(
-      {AgentAccess,
-       state: ctx.state,
-       uid: ctx.uid,
-       client: {__MODULE__, :client, [ctx.client]},
-       interval_ms: 3_600_000}
-    )
+  defp access!(ctx, opts \\ []) do
+    defaults = [
+      state: ctx.state,
+      uid: ctx.uid,
+      client: {__MODULE__, :client, [ctx.client]},
+      interval_ms: 3_600_000
+    ]
+
+    start_supervised!({AgentAccess, Keyword.merge(defaults, opts)})
   end
 
   defp up!(ctx, handler \\ nil) do

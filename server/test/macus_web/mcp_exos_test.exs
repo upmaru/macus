@@ -123,6 +123,123 @@ defmodule MacusWeb.MCPExOSTest do
     end
   end
 
+  describe "after a rollback" do
+    setup ctx do
+      Map.put(ctx, :calls, [
+        call("incus_instance_list", %{}),
+        call("incus_instance_state_update", %{"name" => "web", "action" => "stop"}),
+        call("incus_instance_exec", %{"instance" => "web", "command" => ["true"]}),
+        call("incus_instance_delete", %{"name" => "web", "confirm" => "web"}),
+        call("incus_native_get_profile_names", %{}),
+        # Whatever the index holds under another name.
+        %{"cassette" => "other", "operation_id" => "incus_instance_list", "input" => %{}}
+      ])
+    end
+
+    test "a token from before it reaches no instance, by any operation", ctx do
+      every = ~w(runtime.read incus.read incus.write incus.exec incus.delete incus.native.read)
+      early = agent!(ctx, "early", true)
+      uncounted = token!(ctx, "ci", every)
+
+      run(ctx, fn ->
+        Macus.Repo.query!("UPDATE bearer_tokens SET route_count = NULL WHERE principal = 'ci'")
+      end)
+
+      by_hand = token!(ctx, "ci-2", every)
+
+      # Each of these runs on the direct route before there was a switch.
+      for token <- [uncounted, by_hand], call <- Enum.drop(ctx.calls, -1) do
+        assert %{"operation_error" => _} = tool("execute", call, token)
+        assert_received :incus_reached
+      end
+
+      switch!(ctx, "exos")
+      through = agent!(ctx, "through", true)
+      switch!(ctx, "direct")
+
+      for {name, token} <- [early: early, through: through, ci: uncounted, ci: by_hand] do
+        for call <- ctx.calls, do: assert(ended?(tool("execute", call, token), name))
+
+        # The operation that Macus runs itself, alone and as a batch.
+        host = %{"cassette" => "macus", "operation_id" => "macus_runtime_status", "input" => %{}}
+        assert not_ended?(tool("execute", host, token))
+
+        # One other step is enough to refuse them all, wherever it stands.
+        for steps <- [[host, hd(ctx.calls)], [hd(ctx.calls), host], tl(ctx.calls)] do
+          assert ended?(tool("execute", %{"steps" => steps}, token), name)
+        end
+
+        # A search only describes, so that the agent finds out what to do.
+        assert "incus_instance_list" in ids(
+                 search(token, %{"query" => "instance", "limit" => 20})
+               )
+      end
+
+      refute_received :incus_reached
+      assert ExOSRouter.requests(ctx.router) == []
+    end
+
+    test "an agent works again once it is connected again, until the next one", ctx do
+      list = hd(ctx.calls)
+      switch!(ctx, "exos")
+      old = agent!(ctx, "claude", false)
+      switch!(ctx, "direct")
+      assert ended?(tool("execute", list, old), :claude)
+
+      new = agent!(ctx, "claude", false)
+      assert not_ended?(tool("execute", list, new))
+      assert_received :incus_reached
+      assert ended?(tool("execute", list, old), :claude)
+
+      switch!(ctx, "exos")
+      switch!(ctx, "direct")
+      for token <- [old, new], do: assert(ended?(tool("execute", list, token), :claude))
+      refute_received :incus_reached
+      assert ExOSRouter.requests(ctx.router) == []
+    end
+
+    test "a verifier that names no token gives no access either", ctx do
+      put_env(Macus.MCP.Authorization, verifier: {__MODULE__, :verify, []})
+      # It gets as far as the executor.
+      assert %{"dispatched" => true} = execute("any", "incus_instance_list", %{})
+      switch!(ctx, "exos")
+      switch!(ctx, "direct")
+      assert ended?(execute("any", "incus_instance_list", %{}), :ci)
+      refute_received :incus_reached
+    end
+  end
+
+  test "without a switch a token without a count works as before", ctx do
+    token = token!(ctx, "ci", ["incus.read"])
+    counted = token!(ctx, "ci-2", ["incus.read"])
+
+    run(ctx, fn ->
+      Macus.Repo.query!("UPDATE bearer_tokens SET route_count = NULL WHERE principal = 'ci'")
+    end)
+
+    for token <- [token, counted] do
+      assert not_ended?(execute(token, "incus_instance_list", %{}))
+      assert_received :incus_reached
+    end
+  end
+
+  defp ended?(%{"error" => error}, name) do
+    how =
+      if name == :ci,
+        do: "issue a new token: macus server token issue",
+        else: "connect this agent again: macus mcp client add #{name}"
+
+    message = "This token's access to instances has ended. The owner has to " <> how
+    assert byte_size(message) <= 256
+    details = %{"code" => "access_ended"}
+    refusal = %{"kind" => "not_found", "dispatched" => false}
+    error == Map.merge(refusal, %{"message" => message, "details" => details})
+  end
+
+  defp ended?(_answer, _name), do: false
+
+  defp not_ended?(answer), do: get_in(answer, ["error", "details", "code"]) != "access_ended"
+
   describe "both servers" do
     test "differ only in the search description and one optional field of its answer", ctx do
       token = agent!(ctx, "look", false)

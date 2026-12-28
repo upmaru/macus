@@ -84,6 +84,47 @@ defmodule Macus.Store.WorkloadRoutes do
   end
 
   @doc """
+  The path on which `token` can reach instances now: the current route, or
+  `"none"` on the direct route for a token from before a rollback. A token
+  without a count is from before the first switch.
+  """
+  @spec path(BearerToken.t()) :: String.t()
+  def path(%BearerToken{} = token) do
+    route = current()
+    if route == "direct" and (token.route_count || 0) != count(), do: "none", else: route
+  end
+
+  @doc """
+  `path/1` of the token `token_id` at `now`, read together with the route.
+  After a route change it is `"none"` on the direct route for a token that is
+  missing, not active or expired too. While there was none, no token can be
+  from before one, so none is looked up.
+  """
+  @spec path(String.t() | nil, DateTime.t()) :: String.t()
+  def path(token_id, now) do
+    {:ok, path} =
+      Repo.transaction(fn ->
+        with "direct" <- current(),
+             true <- count() > 0 do
+          case token_id && Repo.get_by(BearerToken, token_id: token_id) do
+            %BearerToken{current_state: "active"} = token ->
+              if is_nil(token.expires_at) or DateTime.compare(token.expires_at, now) == :gt,
+                do: path(token),
+                else: "none"
+
+            _ ->
+              "none"
+          end
+        else
+          "exos" -> "exos"
+          false -> "direct"
+        end
+      end)
+
+    path
+  end
+
+  @doc """
   What the token `token_id` may do through exOS at `now`: its principal and
   `:look_only` or `:changes`, or `:none`.
 
