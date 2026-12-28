@@ -712,6 +712,12 @@ Each stage:
 
 A failed stage SHALL preserve Incus data and the previous configuration. Rollback SHALL NOT grant agents direct access. A switch or rollback SHALL cover all agents at once and SHALL let running agent requests end, or end them, before the other path accepts any. After a rollback of stage 1 a token issued before it SHALL reach no workload operation on either path until the owner connects that agent again. Fixture results SHALL NOT count as hardware acceptance. A result of the first run on the direct path SHALL NOT count for stage 1, nor the reverse. The switch of stage 1 SHALL be refused until Macus has saved a first verified journal checkpoint.
 
+Only the owner SHALL switch stage 1 or roll it back, on the control socket:
+- Macus SHALL refuse the switch before it interrupts a request, and SHALL name everything that is missing. What Macus or exOS cannot do yet SHALL count as missing. A rollback SHALL work without exOS.
+- During a change Macus SHALL refuse new agent calls that take either path, and SHALL say that nothing was run. Calls of host operations alone SHALL keep running.
+- Macus SHALL change the route only when no admitted call and no work of one is left. A call that it ends SHALL be reported as possibly in effect unless it could only read.
+- If the server stops during a change, agents SHALL be on the earlier path or on the new one, with the count of that path, and no request SHALL be sent again.
+
 #### Scenario: Stage 1 create and recovery
 
 - **WHEN** the agent receives a pending execution ID, the owner approves its exact create plan with `start: true` and the gateway loses the outcome after submission
@@ -722,6 +728,17 @@ A failed stage SHALL preserve Incus data and the previous configuration. Rollbac
 
 - **WHEN** the owner starts the switch of stage 1 and Macus has no verified journal checkpoint
 - **THEN** the switch is refused with that reason, and agents stay on the direct path
+
+#### Scenario: Command running at the switch
+
+- **WHEN** the owner switches while an agent's command runs in an instance and another agent sends a request
+- **THEN** the other request is refused with nothing run, and the command ends on the direct path, by itself or because Macus ends it and says that it may have taken effect
+- **AND** only then do agents use exOS, which never receives either request
+
+#### Scenario: Server stopped during a change
+
+- **WHEN** the server stops while a switch or a rollback waits for a running request
+- **THEN** agents are on the earlier path after the restart, and the owner can repeat the command
 
 #### Scenario: Stage 1 rolled back
 

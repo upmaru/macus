@@ -327,6 +327,15 @@ Macus signs fixed sets for each route and never copies a token's scopes. The `ex
 - **Tokens from before a rollback.** For each `/mcp` call the server reads the route, the count and the token from its store together. If the token's count is not the current one, it runs only Macus's own host operations. A call or a batch with any other operation is refused whole, and the answer names the command that connects the agent again. This holds for every bearer token. `search` still describes the operations, so that the agent meets that answer. If the store does not answer, nothing runs.
 - **The switch and the rollback** cover all agents at once. Macus first stops admitting agent requests and lets the running ones end or ends them. No request moves from one path to the other.
 
+**How the switch and the rollback run (2.21).** `macus mcp client route` shows the path and what is missing. `route exos --confirm` and `route direct --confirm` change it. Without `--confirm` the command only says what would happen. It is not in the help text before the switch is offered.
+
+1. **Conditions.** The switch is refused before any request is interrupted, and the answer names everything that is missing: the connection to exOS, an answer from it, the agent projects, the reader key (2.17, 2.18), exOS's instance reads (2.5), the owner's approvals (2.11), a verified checkpoint (2.22), live data and DNS from exOS (2.2, 2.3) and an app with the new texts (2.13). What is not built yet counts as missing on every Macus, so today the switch is always refused. Each of those tasks replaces its entry with a check. A rollback has no conditions, because it is for a stage that failed.
+2. **Closing.** One process in the server admits every agent call that takes a path, and reads the route only within that. During a change it admits none: the call gets `not_ready` with the code `route_changing`, and nothing was run. Calls that name only Macus's own host operations take no path and keep running.
+3. **Running calls** have 35 seconds, a little more than the 30 seconds of an ordinary call. So only long commands and batches are ended. An ended call says that the operation may have taken effect. Activity topics of agents are ended at once.
+4. **Change.** Only when no admitted call and no process of one is left does the route change, in one transaction with its event. Then calls are admitted again, on the new path.
+
+The time between is not stored. If the server stops before the transaction, nothing has changed. After it, the new path holds. A change that has begun goes on if the owner's command is interrupted, and the same command can be repeated: it changes nothing if agents are on that path already.
+
 #### What the owner sees
 
 Today's texts are correct until the switch and must not change before it. The switch waits until both `macus` and the pinned app have the new ones.

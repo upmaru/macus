@@ -132,6 +132,31 @@ defmodule Macus.Store.RouteGateTest do
     assert Task.await(change, @patience) == {:ok, %{count: 1, ended: 0}}
   end
 
+  test "the change waits for the worker of a call whose caller was killed", ctx do
+    test = self()
+
+    request =
+      request(ctx, fn ->
+        CallLimit.run(@never, fn ->
+          # So that it outlives its caller.
+          Process.flag(:trap_exit, true)
+          send(test, {:worker, self()})
+          wait()
+        end)
+      end)
+
+    assert_receive {:worker, worker}, @patience
+    change = change(ctx, "exos")
+    closed!(ctx)
+    Process.exit(request.pid, :kill)
+    assert {:exit, :killed} = Task.yield(request.task, @patience)
+    # The gate has seen that exit, because it answers after it.
+    assert RouteGate.run(ctx.state, fn -> :open end) == :closed
+    assert route(ctx) == {"direct", 0}
+    send(worker, :release)
+    assert Task.await(change, @patience) == {:ok, %{count: 1, ended: 0}}
+  end
+
   test "a held topic is asked to end when the change begins", ctx do
     :ok = RouteGate.hold(ctx.state)
     change = change(ctx, "exos")

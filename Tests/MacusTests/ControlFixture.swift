@@ -255,7 +255,7 @@ final class ControlServerFixture: @unchecked Sendable {
       return mustJSON(200, ["projects": projects])
     case ("GET", ["control", "agent-route"]):
       return mustJSON(
-        200, ["route": route, "changes": 0, "missing": route == "exos" ? [] : missing])
+        200, ["route": route, "changes": 0, "missing": missing])
     case ("POST", ["control", "agent-route"]):
       guard let wanted = request["route"] as? String, ["exos", "direct"].contains(wanted)
       else { return invalid("route is exos or direct") }
