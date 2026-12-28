@@ -94,6 +94,7 @@ Design decision 12. Tasks 2.8 to 2.13 come before the switch, and 2.14 belongs t
   - **Outage.** Stop exOS while one create waits. Both agents get `exos_unavailable`, host operations work and Ready says why. After recovery the create ran at most once, and only if it was approved in time.
   - **Rotation.** Replace the token of `change` with the same access while a create waits, then approve it: one create. Repeat with a replacement without changes: no create. The earlier tokens are refused.
   - **Revocation.** Remove `change` while a create waits, and again while exOS is down. No create, no grant left in `GET /policy` after recovery, and `look` is unaffected.
+  - **Journal (2.22).** Upgrade the runtime: the checks continue without a warning. Restore older data: Macus warns, `look` keeps working, and after the owner accepts the state the warning ends.
   - **Rollback.** Roll stage 1 back. Neither agent reaches an instance and no waiting request runs. Connect `look` again: it works on the direct path with today's texts. Switch once more: no token gains anything.
 
   Retain a redacted record, separate from 2.6 and from the first run.
@@ -101,7 +102,7 @@ Design decision 12. Tasks 2.8 to 2.13 come before the switch, and 2.14 belongs t
 
 ### The reader key and the owner's view
 
-Design decisions 14 to 17. exOS refuses every operation and search without a reader key, so 2.15 to 2.18 come before any run against a real exOS (2.6, 2.14) and before the switch. 2.19 and 2.20 come before 2.11. Decision 17 has the complete order.
+Design decisions 14 to 18. exOS refuses every operation and search without a reader key, so 2.15 to 2.18 come before any run against a real exOS (2.6, 2.14) and before the switch. 2.19 and 2.20 come before 2.11. 2.22 comes after 2.20 and before the switch. Decision 17 has the complete order.
 
 - [x] 2.15 **Owner decision:** the choices marked in design decision 14 (the key in an owner-only file, agents stop when it is lost) and decision 15 (only waiting previews are opened), and where content is opened (`adopt-post-quantum-crypto` decision 6). Correct the requirements if a choice differs from the recommendation. Verification: strict OpenSpec validation.
   - Done: the owner accepted all of these choices as recommended on 28 December 2026 by merging upmaru/macus#162. The requirements already say the same.
@@ -111,6 +112,9 @@ Design decisions 14 to 17. exOS refuses every operation and search without a rea
 - [ ] 2.18 Server and CLI: replace the key, keep retired ones, report a missing one and stop agent requests to exOS meanwhile. Document the loss and the move to another Mac in `docs/server.md`. Verification: tests of every scenario in `exos-relay` “Reader key replacement”, a stop at each step, content of two retired keys, and zero requests to exOS while the key is missing.
 - [ ] 2.19 Server: open the preview of a waiting request for the owner. Verification: tests of every scenario in `exos-relay` “Opening sealed content for the owner” with envelopes sealed as exOS does, removed content, a retired and a missing key, and a search of the database, logs, access log, errors and a forced crash for a marker in the preview.
 - [ ] 2.20 Name `macus:owner` as approver and operator reader in the baseline and the owner grants, and sign the scopes of design decision 16. Verification: tests of the exact signed scopes of each row and of a refusal for every bearer credential. A fixture with exOS's visibility rules shows a waiting request, its preview and its end, and shows no end once the operator reader is taken away.
+- [ ] 2.22 Server, CLI and guest helper: keep and check exOS's journal checkpoints, warn the owner, and let the owner accept a restored older state (design decision 18). Pin the public signing key that the helper reports, and name `macus:owner` as operator reader for the host ID. Verification: tests of every scenario in `exos-relay` “Journal checkpoints kept by Macus” with chains and signatures made as exOS does, a server that stops between the check and the save, an accept that is not confirmed, the exact signed scopes, and a search of the store, logs and answers for a marker in an entry.
+  - Waits for: the exOS state and its signing key on the data disk, so that a runtime upgrade keeps both. No task covers this yet.
+  - Waits for exOS and its image: a reader whom the policy names for the host ID reads the checkpoint and every entry, and the image makes the signing key.
 
 ## 3. Stage 2: Docker through exos-containers-gateway
 
