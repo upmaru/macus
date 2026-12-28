@@ -558,17 +558,21 @@ defmodule MacusWeb.ActivityChannelTest do
       end)
     end
 
-    # Nothing has marked the token as expired in the store yet.
+    # Its time is over, and nothing has marked it as expired in the store.
     test "ends when the token expires", ctx do
-      expires_at = DateTime.add(DateTime.utc_now(), 3)
+      ends(ctx, fn token ->
+        {:ok, id, _} = Macus.Auth.Token.parse(token)
+        past = DateTime.utc_now() |> DateTime.add(-60) |> DateTime.truncate(:second)
 
-      ends(
-        ctx,
-        fn _token ->
-          Process.sleep(max(DateTime.diff(expires_at, DateTime.utc_now(), :millisecond), 0))
-        end,
-        fn -> token!(ctx, "ci", ["incus.read"], expires_at: expires_at) end
-      )
+        run(ctx, fn ->
+          record = Macus.Repo.get_by!(Macus.Store.BearerToken, token_id: id)
+          Macus.Repo.update!(Ecto.Changeset.change(record, expires_at: past))
+          assert record.current_state == "active"
+        end)
+      end)
+
+      assert [%{current_state: "active"}] =
+               run(ctx, fn -> Macus.Repo.all(Macus.Store.BearerToken) end)
     end
 
     # The token itself stays valid, and both changes happen between two checks.
@@ -747,8 +751,8 @@ defmodule MacusWeb.ActivityChannelTest do
     token
   end
 
-  defp token!(ctx, principal, scopes, opts \\ []) do
-    {:ok, token, _} = run(ctx, fn -> BearerTokens.issue(ctx.uid, principal, scopes, opts) end)
+  defp token!(ctx, principal, scopes) do
+    {:ok, token, _} = run(ctx, fn -> BearerTokens.issue(ctx.uid, principal, scopes) end)
     token
   end
 
