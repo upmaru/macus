@@ -1,8 +1,8 @@
 defmodule Macus.TestSupport.ExOSRouter do
   @moduledoc """
   A fixture `exos-router` on a private Unix socket. It reads the raw bytes of
-  each request, admits it from its headers as exOS does, verifies the body and
-  trailers a provider would, and refuses an assertion it has already seen.
+  each request, admits it from its headers as exOS does, verifies the body as
+  a provider would, and refuses an assertion it has already seen.
 
   `requests/1` returns every request that reached it, admitted or not, so a
   test can count what was sent. The `:handler` option answers verified
@@ -105,9 +105,9 @@ defmodule Macus.TestSupport.ExOSRouter do
   defp admitted(socket, request, rest, config) do
     with {:ok, claims} <- ExOSVerifier.admit(config.seed, request, System.os_time(:millisecond)),
          :ok <- GenServer.call(config.router, {:claim, claims["id"]}),
-         {:ok, body, trailers} <- body(socket, request.headers, rest),
-         :ok <- ExOSVerifier.body(config.seed, claims, request.headers, body, trailers) do
-      request = Map.merge(request, %{claims: claims, body: body, trailers: trailers})
+         {:ok, sent, trailers} <- body(socket, request.headers, rest),
+         {:ok, body} <- ExOSVerifier.body(config.seed, claims, request.headers, sent, trailers) do
+      request = Map.merge(request, %{claims: claims, body: body, sent: sent})
       :ok = GenServer.call(config.router, {:verified, request})
       answer(socket, config.handler.(request))
     else

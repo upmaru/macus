@@ -59,44 +59,49 @@ defmodule Macus.TestSupport.ExOSVerifier do
     end
   end
 
-  @doc "Checks the received bytes, framing and trailers against an admitted assertion."
+  @doc """
+  Checks the received bytes and framing against an admitted assertion. Returns
+  the body, without the end record of a streamed one. The contract has no
+  trailers.
+  """
   def body(seed, claims, headers, bytes, trailers) do
     chunked? = List.keymember?(headers, "transfer-encoding", 0)
-    digest = sha256(bytes)
-    length = Integer.to_string(byte_size(bytes))
 
-    valid? =
+    result =
       case claims["body"] do
-        %{"streamed" => true} ->
-          chunked? and trailers["exos-body-length"] == length and
-            trailers["exos-body-sha256"] == digest and
-            signed_body?(seed, claims, length, digest, trailers["exos-body-signature"])
-
-        %{"length" => expected, "sha256" => ^digest} ->
-          sizes = for {"content-length", size} <- headers, do: size
-
-          not chunked? and expected == byte_size(bytes) and trailers == %{} and
-            (sizes == [length] or (sizes == [] and expected == 0))
-
-        _ ->
-          false
+        %{"streamed" => true} -> if chunked?, do: streamed(seed, claims, bytes)
+        inline -> if not chunked? and sized?(inline, headers, bytes), do: bytes
       end
 
-    check(valid?, "body_integrity")
+    if is_binary(result) and trailers == %{},
+      do: {:ok, result},
+      else: {:error, "body_integrity"}
   end
 
-  defp signed_body?(_seed, _claims, _length, _digest, nil), do: false
+  defp sized?(%{"length" => expected, "sha256" => digest}, headers, bytes) do
+    sizes = for {"content-length", size} <- headers, do: size
 
-  defp signed_body?(seed, claims, length, digest, encoded) do
-    message = Enum.join(["exos-body/1", claims["id"], length, digest], <<0>>)
+    expected == byte_size(bytes) and digest == sha256(bytes) and
+      (sizes == [Integer.to_string(expected)] or (sizes == [] and expected == 0))
+  end
 
-    with {:ok, public} <- key(seed, claims),
-         {:ok, signature} <- unpadded(encoded) do
-      MLDSA65.verify(public, message, signature) == :ok
+  # The last 3,365 bytes: a name, the length, the digest and the signature.
+  defp streamed(seed, claims, bytes) when byte_size(bytes) >= 3_365 do
+    size = byte_size(bytes) - 3_365
+    <<body::binary-size(size), record::binary>> = bytes
+    digest = :crypto.hash(:sha256, body)
+
+    with <<"exos-body-end/1", 0, ^size::64, ^digest::binary-32, signature::binary>> <- record,
+         message = Enum.join(["exos-body/1", claims["id"], size, sha256(body)], <<0>>),
+         {:ok, public} <- key(seed, claims),
+         :ok <- MLDSA65.verify(public, message, signature) do
+      body
     else
-      _ -> false
+      _ -> nil
     end
   end
+
+  defp streamed(_seed, _claims, _bytes), do: nil
 
   defp assertions(headers) do
     for {name, value} <- headers, String.downcase(name) == "exos-assertion", do: value

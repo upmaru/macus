@@ -46,20 +46,18 @@ defmodule Macus.ExOS.Signer do
   @doc "The number of bytes accumulated so far."
   def sent({_key, _id, _hash, count}), do: count
 
-  @doc "Signs the final count and digest with the original assertion's key and ID."
+  @doc """
+  The end record: the last 3,365 bytes of a streamed body. It signs the final
+  count and digest with the original assertion's key and ID.
+  """
   def finish({key, id, hash, count}) do
-    length = Integer.to_string(count)
-    digest = hex(:crypto.hash_final(hash))
-    message = "exos-body/1\0" <> id <> "\0" <> length <> "\0" <> digest
+    digest = :crypto.hash_final(hash)
+    message = "exos-body/1\0" <> id <> "\0" <> Integer.to_string(count) <> "\0" <> hex(digest)
 
-    with {:ok, signature} <- MLDSA65.sign(key, message) do
-      {:ok,
-       %{
-         "exos-body-length" => length,
-         "exos-body-sha256" => digest,
-         "exos-body-signature" => encode(signature)
-       }}
-    end
+    with {:ok, signature} <- MLDSA65.sign(key, message),
+         do:
+           {:ok,
+            <<"exos-body-end/1\0", count::unsigned-big-64, digest::binary, signature::binary>>}
   end
 
   defp validate(claims) do

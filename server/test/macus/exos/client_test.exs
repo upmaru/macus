@@ -20,7 +20,7 @@ defmodule Macus.ExOS.ClientTest do
     {:ok, state} = Configuration.new(root)
     uid = File.lstat!(root).uid
     {:ok, key} = Key.create(state, uid)
-    client = client(state, uid, key)
+    client = client(state, uid, key, streamed_bodies: true)
     %{state: state, uid: uid, key: key, client: client, path: Configuration.exos_socket(state)}
   end
 
@@ -186,14 +186,32 @@ defmodule Macus.ExOS.ClientTest do
           ] do
         request = %{api: :core, method: "POST", path: "/executions", body: body}
         assert {:ok, %Response{status: 200}} = Client.request(ctx.client, @owner, request)
-        assert_receive %{body: ^bytes, claims: claims, trailers: trailers, headers: headers}
+        assert_receive %{body: ^bytes, sent: ^bytes, claims: claims, headers: headers}
         assert claims["body"]["length"] == byte_size(bytes)
-        assert trailers == %{}
         assert {"content-length", Integer.to_string(byte_size(bytes))} in headers
       end
     end
 
-    test "above the limit or of unknown length ends with signed trailers", ctx do
+    test "above the limit or of unknown length is refused before anything is sent", ctx do
+      router = router(ctx)
+      client = client(ctx.state, ctx.uid, ctx.key)
+      unread = fn -> flunk("the body was read") end
+
+      for body <- [
+            :binary.copy("x", @inline_limit + 1),
+            {:stream, @inline_limit + 1, unread},
+            {:stream, nil, unread}
+          ] do
+        request = %{api: :docker, method: "POST", path: "/images/load", body: body}
+
+        assert {:error, %Error{code: :streaming_unavailable, outcome: :not_sent}} =
+                 Client.request(client, @owner, request)
+      end
+
+      assert ExOSRouter.requests(router) == []
+    end
+
+    test "above the limit or of unknown length ends with the signed end record", ctx do
       parent = self()
       router(ctx, handler: fn request -> send(parent, request) && {200, [], ""} end)
       large = :binary.copy("x", @inline_limit + 1)
@@ -213,14 +231,12 @@ defmodule Macus.ExOS.ClientTest do
         }
 
         assert {:ok, %Response{status: 200}} = Client.request(ctx.client, @owner, request)
-        assert_receive %{claims: claims, trailers: trailers, headers: headers, body: bytes}
+        # The fixture has verified the record and removed it from the body.
+        assert_receive %{claims: claims, headers: headers, body: bytes, sent: sent}
         assert byte_size(bytes) == size
+        assert byte_size(sent) == size + 3_365
         assert claims["body"] == %{"streamed" => true}
-
-        assert Map.keys(trailers) == ~w(exos-body-length exos-body-sha256 exos-body-signature)
-
-        assert [{"trailer", "exos-body-length, exos-body-sha256, exos-body-signature"}] ==
-                 for({"trailer", _} = header <- headers, do: header)
+        refute List.keymember?(headers, "trailer", 0)
       end
     end
 
@@ -230,7 +246,7 @@ defmodule Macus.ExOS.ClientTest do
       read = fn socket ->
         read_until(socket, "", "first")
         send(parent, :first_arrived)
-        rest = read_until({elem(socket, 0), ""}, "", "exos-body-signature")
+        rest = read_until({elem(socket, 0), ""}, "", "\r\n0\r\n\r\n")
         send(parent, {:rest, rest})
         :gen_tcp.send(elem(socket, 0), "HTTP/1.1 200 OK\r\ncontent-length: 0\r\n\r\n")
       end
@@ -252,6 +268,7 @@ defmodule Macus.ExOS.ClientTest do
       assert {:ok, %Response{status: 200}} = Client.request(ctx.client, @owner, request)
       assert_receive {:rest, rest}
       assert rest =~ "second"
+      assert rest =~ "exos-body-end/1"
     end
 
     test "that fails, ends early or runs over leaves no valid end, and is not sent again", ctx do
@@ -561,20 +578,24 @@ defmodule Macus.ExOS.ClientTest do
         send(parent, {:error, error})
       end)
 
-    assert_receive %{raw: raw, trailers: trailers}
+    assert_receive %{raw: raw, sent: <<"a", _::binary-56, body_signature::binary>>}
     assert_receive {:error, error}
     [_, assertion] = Regex.run(~r/exos-assertion: (\S+)/, raw)
     ["v1", payload, signature] = String.split(assertion, ".")
     shown = log <> inspect(error) <> inspect(ctx.client, limit: :infinity)
 
-    for secret <- [payload, signature, trailers["exos-body-signature"], "BEGIN PRIVATE"],
+    # As text, and as `inspect/1` shows bytes.
+    encoded = Base.url_encode64(body_signature, padding: false)
+    bytes = body_signature |> binary_part(0, 16) |> :binary.bin_to_list() |> Enum.join(", ")
+
+    for secret <- [payload, signature, body_signature, encoded, bytes, "BEGIN PRIVATE"],
         do: refute(shown =~ secret)
 
     refute shown =~ Base.url_encode64(ctx.key.public_key, padding: false)
   end
 
-  defp client(state, uid, key) do
-    {:ok, client} = Client.new(state, uid, options(key, "macus.internal"))
+  defp client(state, uid, key, opts \\ []) do
+    {:ok, client} = Client.new(state, uid, options(key, "macus.internal") ++ opts)
     client
   end
 

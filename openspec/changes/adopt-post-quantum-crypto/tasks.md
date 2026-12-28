@@ -19,7 +19,7 @@ A pull request of its own (design decision 2). Order: 2.3, then 2.1 with 2.2 and
 
 ## 3. Formats with ExOS
 
-- [ ] 3.1 Qualify the existing Teals 0.3.0 ML-DSA-65 signer and verifier across the runtime upgrade. Check the shared assertion and trailer vectors, altered inputs, Ed25519 refusal and header values at 20,480 bytes and one byte over.
+- [ ] 3.1 Qualify the existing Teals 0.3.0 ML-DSA-65 signer and verifier across the runtime upgrade. Check the shared assertion and end record vectors, altered inputs, Ed25519 refusal and header values at 20,480 bytes and one byte over.
 - [ ] 3.2 Exercise #87’s X-Wing `exos-seal/1` against ExOS #13 vectors, with one that exOS makes for a provider key, wrong provider IDs, re-sealing and `recipient_not_post_quantum` without a provider update.
 - [ ] 3.3 X-Wing and the opening of `exos-seal/1` as in design decision 6. Verification: exOS's vector copied unchanged with its commit, content of 0 bytes to 4 MiB, another context, key, version, part count, padding, length and a changed byte in each part, one error for all of them, and no key, content or envelope in any error or log. `route-workloads-through-exos` 2.17 and 2.19 use it.
 

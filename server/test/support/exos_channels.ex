@@ -227,7 +227,7 @@ defmodule Macus.TestSupport.ExOSChannels do
 
     with :ok <- Hub.refusal(:upgrade),
          {:ok, claims} <- admit(request),
-         :ok <- ExOSVerifier.body(Hub.seed(), claims, conn.req_headers, "", %{}) do
+         {:ok, ""} <- ExOSVerifier.body(Hub.seed(), claims, conn.req_headers, "", %{}) do
       Hub.record({:upgrade, claims})
       {:ok, claims}
     else
@@ -245,7 +245,7 @@ defmodule Macus.TestSupport.ExOSChannels do
     with :ok <- Hub.refusal(kind),
          {:ok, claims} <-
            admit(%{method: "JOIN", host: upgrade["host"], path: path, headers: headers}),
-         :ok <- ExOSVerifier.body(Hub.seed(), claims, [], "", %{}),
+         {:ok, ""} <- ExOSVerifier.body(Hub.seed(), claims, [], "", %{}),
          nil <-
            Enum.find(~w(gateway principal target generation), &(claims[&1] != upgrade[&1])) do
       Hub.record({kind, claims})
