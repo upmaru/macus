@@ -429,12 +429,29 @@ defmodule Macus.Docker.GatewayDockerTest do
     end
   end
 
-  # The half_close option of every open teals connection.
-  defp half_close_states do
-    for pid <- Process.list(),
-        {:dictionary, dictionary} <- [Process.info(pid, :dictionary)],
-        dictionary[:"$initial_call"] == {Teals.Connection, :init, 1},
-        do: :sys.get_state(pid).half_close
+  # The half_close option of the gateway's connection to `client`. It is found
+  # by the client's own address among the listener's connections: a connection
+  # of an earlier test can still be closing, for up to the gateway's close
+  # timeout. Fails if the gateway has ended the connection.
+  defp half_close(client) do
+    with {:ok, address} <- :ssl.sockname(client),
+         %Teals.Socket{pid: pid} <- gateway_socket(address) do
+      :sys.get_state(pid).half_close
+    else
+      _ -> flunk("the gateway has ended the connection")
+    end
+  end
+
+  defp gateway_socket(client_address) do
+    Enum.find_value(:ranch.procs(Macus.Gateway.Listener, :connections), fn pid ->
+      with {:dictionary, dictionary} <- Process.info(pid, :dictionary),
+           {%Teals.Socket{} = socket, _certificate} <- dictionary[Teals.Ranch],
+           {:ok, ^client_address} <- :inet.peername(socket.tcp) do
+        socket
+      else
+        _ -> nil
+      end
+    end)
   end
 
   # Serves the engine through the packaged exec bridge instead of a direct
@@ -1637,7 +1654,8 @@ defmodule Macus.Docker.GatewayDockerTest do
       # CloseWrite), so stdin EOF reaches the engine and output still
       # arrives; ordinary HTTP ends on it. OTP's ssl:shutdown(write) sends
       # a TCP FIN without close_notify, so the socket option is checked.
-      assert Enum.sort(half_close_states()) == [false, true]
+      assert half_close(socket) == true
+      assert half_close(http) == false
 
       :ssl.close(socket)
       :ssl.close(http)
