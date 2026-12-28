@@ -34,6 +34,10 @@ private struct ClientFixture {
   }
 
   func cli(_ arguments: String...) async -> (status: Int32, output: String, error: String) {
+    await cli(arguments)
+  }
+
+  func cli(_ arguments: [String]) async -> (status: Int32, output: String, error: String) {
     let capture = StartCapture()
     let status = await MacusCLI.run(
       arguments: ["--state-dir", state.path, "mcp", "client"] + arguments, environment: [:],
@@ -605,4 +609,104 @@ private func withoutTimes(_ text: String) -> String {
   #expect(try jsonObject(Data(shown.output.utf8))["projects"] as? [String] == ["agents", "builds"])
   #expect(fixture.server.requests().map(\.method) == ["GET", "POST", "GET"])
   #expect(await fixture.cli("projects", "agents", "--allow-changes").status == 2)
+}
+
+@Test func theSwitchIsRefusedWithEveryReason() async throws {
+  let fixture = try ClientFixture()
+  defer { fixture.remove() }
+  fixture.server.setSwitch(missing: ["exOS does not answer.", "The app is too old."])
+  #expect(
+    await fixture.cli("route").output == """
+      How agents reach instances
+        Path: Directly
+
+        Agents cannot use exOS yet:
+        - exOS does not answer.
+        - The app is too old.
+
+      """)
+
+  for arguments in [["route", "exos"], ["route", "exos", "--confirm"]] {
+    let refused = await fixture.cli(arguments)
+    #expect(refused.status == 1 && refused.output.isEmpty)
+    #expect(refused.error.contains("nothing was changed"))
+    #expect(refused.error.contains("exOS does not answer. The app is too old."))
+  }
+  #expect(!fixture.server.requests().contains { $0.method == "POST" })
+}
+
+@Test func theOwnerConfirmsTheSwitchAndTheRollback() async throws {
+  let fixture = try ClientFixture()
+  defer { fixture.remove() }
+  let command = "macus --state-dir \(fixture.state.path) mcp client route"
+
+  let unconfirmed = await fixture.cli("route", "exos")
+  #expect(unconfirmed.status == 1 && unconfirmed.output.isEmpty)
+  #expect(unconfirmed.error.contains("Nothing was changed."))
+  #expect(unconfirmed.error.contains("\(command) exos --confirm"))
+  #expect(!fixture.server.requests().contains { $0.method == "POST" })
+
+  #expect(
+    await fixture.cli("route", "exos", "--confirm").output == """
+      Agents now use exOS
+        Every agent can only look at instances in the projects for agents. Changes need your
+        agreement again for each agent.
+
+      Next steps
+        macus mcp client list
+
+      """)
+  #expect(
+    await fixture.cli("route").output == """
+      How agents reach instances
+        Path: Through exOS
+
+      """)
+  // Repeated after a lost answer, it needs no confirmation and changes nothing.
+  #expect(
+    await fixture.cli("route", "exos").output
+      == "Agents already use exOS\n  Nothing was changed.\n")
+
+  // A rollback does not depend on what a switch needs.
+  fixture.server.setSwitch(missing: ["exOS does not answer."], ended: 2)
+  let rollback = await fixture.cli("route", "direct")
+  #expect(rollback.status == 1 && rollback.error.contains("until you connect it again"))
+  #expect(
+    await fixture.cli("route", "direct", "--confirm").output == """
+      Agents no longer use exOS
+        No agent reaches an instance until you connect it again.
+
+        Requests that were still running and were ended: 2. What they did may have taken effect.
+
+      Next steps
+        macus mcp client list
+
+      """)
+  let json = try jsonObject(
+    Data(await fixture.cli("route", "direct", "--confirm", "--json").output.utf8))
+  #expect(json["route"] as? String == "direct" && json["changed"] as? Bool == false)
+  #expect(json["ended"] as? Int == 0)
+}
+
+@Test func aLostAnswerToTheSwitchIsNotReportedAsUnchanged() async throws {
+  let fixture = try ClientFixture()
+  defer { fixture.remove() }
+  fixture.server.intercept = { method, _ in method == "POST" ? Data() : nil }
+  let lost = await fixture.cli("route", "exos", "--confirm")
+  #expect(lost.status == 1 && lost.output.isEmpty)
+  #expect(lost.error.contains("it is not known which path agents use now"))
+  #expect(!lost.error.contains("nothing was changed"))
+}
+
+@Test func theRouteCommandIsStrictAndNotInTheHelp() async throws {
+  let fixture = try ClientFixture()
+  defer { fixture.remove() }
+  for arguments in [
+    ["route", "elsewhere"], ["route", "exos", "direct"], ["route", "--confirm"],
+    ["list", "--confirm"], ["route", "exos", "--allow-changes"],
+  ] {
+    #expect(await fixture.cli(arguments).status == 2)
+  }
+  #expect(fixture.server.requests().isEmpty)
+  #expect(!(await fixture.cli("--help").output.contains("client route")))
 }

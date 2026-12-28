@@ -10,10 +10,12 @@ defmodule Macus.MCP.Tools.ExOSSearch do
 
   @impl TamaMCP.Tool
   def call(arguments, context) do
-    case Macus.MCP.Route.current() do
-      :exos -> Macus.MCP.ExOS.search(arguments, context)
-      _ -> Macus.MCP.unavailable()
-    end
+    Macus.MCP.Route.admit(fn ->
+      case Macus.MCP.Route.current() do
+        :exos -> Macus.MCP.ExOS.search(arguments, context)
+        _ -> Macus.MCP.unavailable()
+      end
+    end)
     |> Macus.MCP.DexTool.respond()
   end
 end

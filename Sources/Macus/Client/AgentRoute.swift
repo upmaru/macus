@@ -1,0 +1,154 @@
+import Foundation
+
+/// `macus mcp client route`: the path on which all agents reach instances, directly or through
+/// exOS. The server decides whether they can use exOS yet, and ends running requests before it
+/// changes the path.
+enum AgentRoute: String, Sendable {
+  case exos, direct
+
+  struct Status {
+    let route: AgentRoute
+    /// What agents still need before they can use exOS, in the server's words.
+    let missing: [(code: String, message: String)]
+    fileprivate let object: [String: Any]
+  }
+
+  struct Change {
+    /// False if agents used this path already.
+    let changed: Bool
+    /// The requests that did not end by themselves.
+    let ended: Int
+    fileprivate let object: [String: Any]
+  }
+
+  /// The server waits for running requests before it answers.
+  private static let timeout = 90
+
+  static func status(_ control: ControlClient) async throws -> Status {
+    let response = try await control.request("GET", "/control/agent-route")
+    guard let route = jsonString(response["route"]).flatMap(AgentRoute.init),
+      let records = response["missing"] as? [[String: Any]]
+    else { throw malformed }
+    let missing = try records.map { record in
+      guard let code = jsonString(record["code"]), let message = jsonString(record["message"])
+      else { throw malformed }
+      return (code, message)
+    }
+    return Status(route: route, missing: missing, object: response)
+  }
+
+  func change(directory: URL, transport: any LocalHTTPTransport = UnixHTTPClient()) async throws
+    -> Change
+  {
+    let control = ControlClient(
+      stateDirectory: directory, transport: transport, timeout: Self.timeout)
+    let response: [String: Any]
+    do {
+      response = try await control.request(
+        "POST", "/control/agent-route", body: ["route": rawValue])
+    } catch let error as RuntimeError
+      where error.code == .timeout || error.message == control.notRunning.message
+    {
+      // The server can have changed the path before its answer was lost.
+      throw RuntimeError(
+        error.code,
+        "The Macus server did not answer, so it is not known which path agents use now. See it with \(Self.command(directory))"
+      )
+    }
+    guard let changed = jsonBool(response["changed"]), let ended = response["ended"] as? Int
+    else { throw Self.malformed }
+    return Change(changed: changed, ended: ended, object: response)
+  }
+
+  static func command(_ directory: URL, _ arguments: String...) -> String {
+    shellCommand(
+      ["macus", "--state-dir", directory.standardizedFileURL.path, "mcp", "client", "route"]
+        + arguments)
+  }
+
+  private static var malformed: RuntimeError {
+    RuntimeError(.io, "The Macus server returned a malformed path of agents")
+  }
+
+  /// What the owner confirms.
+  private var consequence: String {
+    switch self {
+    case .exos:
+      "Every agent will use exOS and can then only look at instances in the projects for agents. Changes will need your agreement again for each agent."
+    case .direct:
+      "No agent will reach an instance until you connect it again."
+    }
+  }
+
+  static func run(
+    to route: AgentRoute?, confirmed: Bool, directory: URL, json: Bool, streams: MacusStreams,
+    presentation: HumanPresentation
+  ) async throws {
+    let status = try await status(ControlClient(stateDirectory: directory))
+    guard let route else {
+      if json {
+        streams.writeOutput(try jsonText(status.object))
+      } else {
+        presentation.agentRoute(status)
+      }
+      return
+    }
+
+    if status.route != route {
+      guard route == .direct || status.missing.isEmpty else {
+        throw RuntimeError(
+          .conflict,
+          "Agents cannot use exOS yet, and nothing was changed. "
+            + status.missing.map(\.message).joined(separator: " "))
+      }
+      guard confirmed else {
+        throw RuntimeError(
+          .invalidRequest,
+          "\(route.consequence) Running requests of agents get about half a minute to finish and are then ended. Nothing was changed. To do it, run \(command(directory, route.rawValue, "--confirm"))"
+        )
+      }
+    }
+    // The server says so itself if nothing is left to do.
+    let change = try await route.change(directory: directory)
+    if json {
+      streams.writeOutput(try jsonText(change.object))
+    } else {
+      presentation.changedRoute(route, change)
+    }
+  }
+}
+
+extension HumanPresentation {
+  fileprivate func agentRoute(_ status: AgentRoute.Status) {
+    heading("How agents reach instances")
+    field("Path", status.route == .exos ? "Through exOS" : "Directly")
+    guard status.route == .direct, !status.missing.isEmpty else { return }
+    text("\n  Agents cannot use exOS yet:\n")
+    for (_, message) in status.missing { text("  - \(terminalSafe(message))\n") }
+  }
+
+  fileprivate func changedRoute(_ route: AgentRoute, _ change: AgentRoute.Change) {
+    guard change.changed else {
+      heading(
+        route == .exos ? "Agents already use exOS" : "Agents already reach instances directly")
+      text("  Nothing was changed.\n")
+      return
+    }
+    switch route {
+    case .exos:
+      heading("Agents now use exOS")
+      text(
+        "  Every agent can only look at instances in the projects for agents. Changes need your\n  agreement again for each agent.\n"
+      )
+    case .direct:
+      heading("Agents no longer use exOS")
+      text("  No agent reaches an instance until you connect it again.\n")
+    }
+    if change.ended > 0 {
+      text(
+        "\n  Requests that were still running and were ended: \(change.ended). What they did may have taken effect.\n"
+      )
+    }
+    next(["macus mcp client list"])
+  }
+}

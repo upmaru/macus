@@ -23,6 +23,9 @@ final class ControlServerFixture: @unchecked Sendable {
   /// The path agents use, as the server would report it.
   private var route = "direct"
   private var projects: [String] = []
+  /// What a switch to exOS lacks, and how many requests a change ends.
+  private var missing: [[String: Any]] = []
+  private var ended = 0
   private var access: [String: [String: Any]] = [:]
   /// Runs once a trust token is recorded, before the response carries it to the client.
   var trustTokenIssued: (@Sendable () -> Void)?
@@ -69,6 +72,13 @@ final class ControlServerFixture: @unchecked Sendable {
     lock.lock()
     self.route = route
     self.access = access
+    lock.unlock()
+  }
+
+  func setSwitch(missing: [String] = [], ended: Int = 0) {
+    lock.lock()
+    self.missing = missing.map { ["code": "missing", "message": $0] }
+    self.ended = ended
     lock.unlock()
   }
 
@@ -243,6 +253,18 @@ final class ControlServerFixture: @unchecked Sendable {
     case ("POST", ["control", "agent-projects"]):
       projects = (request["projects"] as? [String] ?? []).sorted()
       return mustJSON(200, ["projects": projects])
+    case ("GET", ["control", "agent-route"]):
+      return mustJSON(
+        200, ["route": route, "changes": 0, "missing": route == "exos" ? [] : missing])
+    case ("POST", ["control", "agent-route"]):
+      guard let wanted = request["route"] as? String, ["exos", "direct"].contains(wanted)
+      else { return invalid("route is exos or direct") }
+      let changed = wanted != route
+      if changed, wanted == "exos", !missing.isEmpty {
+        return mustJSON(409, errorObject(code: "conflict", message: "Agents cannot use exOS yet"))
+      }
+      route = wanted
+      return mustJSON(200, ["route": route, "changed": changed, "ended": changed ? ended : 0])
     case ("GET", ["control", "docker"]):
       return mustJSON(200, ["engine": engine.map { $0 as Any } ?? NSNull()])
     default:

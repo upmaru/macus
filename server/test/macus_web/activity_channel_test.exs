@@ -551,6 +551,30 @@ defmodule MacusWeb.ActivityChannelTest do
       ends(ctx, fn _token -> switch!(ctx, "direct") end)
     end
 
+    test "ends before the owner's rollback, and does not come back", ctx do
+      switch!(ctx, "exos")
+      {_, socket} = join!(token!(ctx, "ci", ["incus.read"]))
+      assert_push "upsert", %{"complete" => true}, 5_000
+      closed = Process.monitor(socket.channel_pid)
+      Process.unlink(socket.channel_pid)
+      exos = Hub.channel(@topic)
+      [observer] = observers()
+      channels = :sys.get_state(observer).source_state.channels
+
+      # It is asked to end at once, not after the time that requests have.
+      put_env(Macus.Store.RouteGate, wait_ms: 3_600_000, grace_ms: 3_600_000)
+
+      assert Macus.Store.RouteGate.change(ctx.state, ctx.uid, "direct") ==
+               {:ok, %{count: 2, ended: 0}}
+
+      refute Process.alive?(channels)
+      assert_push "unavailable", %{"reason" => "exos_unavailable"}, 5_000
+      # Then the token is asked for again, which has no access any more.
+      assert_push "unavailable", %{"reason" => "not_permitted"}, 30_000
+      assert_receive {:DOWN, ^closed, :process, _, :normal}, 5_000
+      wait_until(fn -> not Process.alive?(exos) end)
+    end
+
     test "ends with the token", ctx do
       ends(ctx, fn token ->
         {:ok, id, _} = Macus.Auth.Token.parse(token)
@@ -774,15 +798,15 @@ defmodule MacusWeb.ActivityChannelTest do
   end
 
   defp kill_observers do
-    for pid <-
-          Registry.select(Observers.Registry, [
-            {{{Activity, :_}, :"$1", :_}, [], [:"$1"]}
-          ]) do
+    for pid <- observers() do
       ref = Process.monitor(pid)
       Process.exit(pid, :kill)
       receive do: ({:DOWN, ^ref, _, _, _} -> :ok)
     end
   end
+
+  defp observers,
+    do: Registry.select(Observers.Registry, [{{{Activity, :_}, :"$1", :_}, [], [:"$1"]}])
 
   defp configure(settings),
     do: put_env(Activity, Keyword.merge([refresh_ms: 60_000, timing: @fast], settings))

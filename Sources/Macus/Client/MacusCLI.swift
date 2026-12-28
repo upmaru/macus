@@ -811,6 +811,13 @@ private func parse(_ arguments: [String]) throws -> Invocation {
   } else if positionals.prefix(3) == ["mcp", "client", "projects"] {
     // Not in the help yet: it has no effect before agents use exOS.
     command = .mcpClient(.projects(Array(positionals.dropFirst(3))))
+  } else if positionals.prefix(3) == ["mcp", "client", "route"], positionals.count <= 4 {
+    // Not in the help yet either: agents cannot use exOS before all that it needs is built.
+    let route = positionals.dropFirst(3).first.map(AgentRoute.init)
+    if case .some(nil) = route {
+      throw UsageError(message: "mcp client route takes exos or direct, or nothing to show it")
+    }
+    command = .mcpClient(.route(route ?? nil, confirmed: confirm))
   } else if positionals.prefix(2) == ["mcp", "client"] {
     throw UsageError(message: "Use mcp client add NAME, mcp client list or mcp client remove NAME")
   } else if positionals == ["list"] || positionals.first == "show" {
@@ -838,6 +845,7 @@ private func parse(_ arguments: [String]) throws -> Invocation {
       message: "--discard-data-since-upgrade is only valid with runtime upgrade --rollback")
   }
   if confirm, case .runtimeBackupsPrune = command {
+  } else if confirm, case .mcpClient(.route(.some, _)) = command {
   } else if confirm {
     throw UsageError(message: "--confirm is only valid with runtime backups prune")
   }

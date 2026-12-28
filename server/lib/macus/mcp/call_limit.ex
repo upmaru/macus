@@ -17,6 +17,7 @@ defmodule Macus.MCP.CallLimit do
   so that tests stay quick.
   """
 
+  alias Macus.Store.RouteGate
   alias Opsmaru.Incus.Operations.Composite
 
   @call_ms 30_000
@@ -76,23 +77,56 @@ defmodule Macus.MCP.CallLimit do
   killed, which closes the Incus connections it owns, and `:timeout` is
   returned; nothing is retried. The process is linked to the caller, so a
   call whose client left or whose token was revoked ends with it.
+
+  In a request that `Macus.Store.RouteGate` admitted, `:ended` is returned
+  when the owner changes the route and the call has to end before its limit.
+  Its process is killed in the same way.
   """
-  @spec run(pos_integer(), (-> result)) :: {:ok, result} | :timeout when result: term()
-  def run(limit, fun) do
+  @spec run(pos_integer(), (-> result)) :: {:ok, result} | :timeout | :ended when result: term()
+  def run(limit, fun), do: if(RouteGate.ending?(), do: :ended, else: start(limit, fun))
+
+  defp start(limit, fun) do
+    {caller, admission} = {self(), RouteGate.admission()}
+
     # A failure is reported without its reason, which may quote call input.
     task =
       Task.async(fn ->
         try do
+          :ok = RouteGate.join(admission, caller)
           {:ok, fun.()}
         catch
           _kind, _reason -> :failed
         end
       end)
 
-    case Task.yield(task, limit) || Task.shutdown(task, :brutal_kill) do
-      {:ok, {:ok, result}} -> {:ok, result}
-      nil -> :timeout
-      _ -> raise "the tool call failed"
+    # Finished in the last moment is finished.
+    case await(task, limit) do
+      stopped when stopped in [:timeout, :ended] ->
+        result(Task.shutdown(task, :brutal_kill)) || stopped
+
+      finished ->
+        result(finished)
     end
   end
+
+  defp await(%Task{ref: ref}, limit) do
+    receive do
+      {^ref, answer} ->
+        Process.demonitor(ref, [:flush])
+        {:ok, answer}
+
+      {:DOWN, ^ref, _, _, reason} ->
+        {:exit, reason}
+
+      {RouteGate, :end} ->
+        RouteGate.ending()
+        :ended
+    after
+      limit -> :timeout
+    end
+  end
+
+  defp result(nil), do: nil
+  defp result({:ok, {:ok, result}}), do: {:ok, result}
+  defp result(_failed), do: raise("the tool call failed")
 end

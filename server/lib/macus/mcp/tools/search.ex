@@ -14,10 +14,12 @@ defmodule Macus.MCP.Tools.Search do
 
   @impl TamaMCP.Tool
   def call(arguments, context) do
-    case Macus.MCP.Route.current() do
-      :direct -> Macus.MCP.search(arguments, context)
-      _ -> Macus.MCP.unavailable()
-    end
+    Macus.MCP.Route.admit(fn ->
+      case Macus.MCP.Route.current() do
+        :direct -> Macus.MCP.search(arguments, context)
+        _ -> Macus.MCP.unavailable()
+      end
+    end)
     |> Macus.MCP.DexTool.respond()
   end
 end
