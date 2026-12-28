@@ -22,11 +22,14 @@ Recorded on 28 December 2026. Everything ran against fixtures and an isolated st
 | Connecting the agent again gives it access, and a second switch and rollback ends it | `an agent works again once it is connected again, until the next one` |
 | Without a switch, tokens with and without a count work as before | `without a switch a token without a count works as before` |
 | A store that does not answer runs nothing | `an unknown route runs nothing` |
+| `/live` shows an agent no activity while exOS still has a grant that was withdrawn. A topic that is open ends | `is refused to every token of an agent until exOS confirmed a withdrawal`, `ends while exOS still has a grant that was withdrawn` |
+| An open activity topic ends when the token expires, before the store marks it as expired | `ends when the token expires` |
+| After a rollback no token has the activity topic, and exOS is not asked | `is gone for every token after a rollback` |
 | A wider baseline gives an earlier agreement nothing, and other entries in the document stay | `a wider baseline …`, `everything else in the document stays` |
 | Only `macus:owner` is signed, with the one policy scope of the request | `only the owner is signed, with one policy scope for each request` |
 | The control socket shows open grants with their state and events | `the owner names the agent projects and sees what exOS has to confirm` |
 
-The tests of an upgraded store without counts came with 2.9 and still pass. 39 guards were each broken once on purpose. A test failed for 38 of them. The other is a second check of the route count that the withdrawal at a rollback already covers.
+The tests of an upgraded store without counts came with 2.9 and still pass. 39 guards were each broken once on purpose. A test failed for 38 of them. The other is a second check of the route count that the withdrawal at a rollback already covers. Five rules that end access to activity were broken in the same way, and a test failed for each.
 
 ## Not covered
 

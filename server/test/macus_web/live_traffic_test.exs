@@ -677,6 +677,7 @@ defmodule MacusWeb.LiveTrafficTest do
       AuthFixtures.token!(["runtime.read", "incus.read"], principal: "macus-local-cli")
 
     AuthFixtures.store!(context.state_dir, [record])
+    Macus.TestSupport.StoreFixtures.projects!(state, context.uid)
 
     {:ok, _} =
       Macus.Store.run(state, fn ->
