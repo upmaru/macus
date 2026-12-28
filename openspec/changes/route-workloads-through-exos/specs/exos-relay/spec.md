@@ -288,7 +288,7 @@ On the exOS route Macus SHALL sign, for a caller with a bearer credential on `/m
 - Changes allowed SHALL apply only under "Agreement to changes through exOS". Every other credential with `incus.read` SHALL be look only, whatever else it holds.
 - The principal SHALL be the credential's own, `agent:NAME` for an agent client, and SHALL stay the same when its token is replaced.
 - The target SHALL be the one this Macus runs. Macus SHALL refuse an input whose `target_id` names another target, without sending a request.
-- The owner SHALL be signed as `macus:owner`, only for requests from the control socket or another entry point that authenticates the owner. The one exception is Macus itself, which SHALL sign `GET /policy` and `PUT /policy/owner-grants` as the owner to give connected agents their reads and to withdraw grants, and nothing else. It SHALL NOT add a grant for changes without a request of the owner. No bearer credential SHALL be issued with that principal. `approvals.decide`, `policy.read` and `policy.write` SHALL be signed only for the owner. So SHALL `journal.read`, which shows the executions of every caller, and only for a view shown to the owner.
+- The owner SHALL be signed as `macus:owner`, only for requests from the control socket or another entry point that authenticates the owner. The one exception is Macus itself. It SHALL sign as the owner, without a request of the owner, only `GET /policy` and `PUT /policy/owner-grants` to give connected agents their reads and to withdraw grants, and `GET /journal` and `GET /journal/checkpoint` for the host ID to check the journal ("Journal checkpoints kept by Macus"). It SHALL NOT add a grant for changes without a request of the owner. No bearer credential SHALL be issued with that principal. `approvals.decide`, `policy.read` and `policy.write` SHALL be signed only for the owner. So SHALL `journal.read`, which shows the executions of every caller, and only for a view shown to the owner or for that check, whose answers nobody sees.
 - An operation that exOS does not offer to the caller SHALL be answered as not found, without a submission and without another path. In stage 1 this covers command execution, stop, update, snapshot and delete.
 
 #### Scenario: Look-only agent reads
@@ -523,7 +523,7 @@ Macus SHALL keep the last journal checkpoint that it verified in its own store o
 - A failed check SHALL be shown in `macus runtime status` and `macus doctor`, with the reason, the sequence and time of the saved checkpoint and the command to accept another state. It SHALL NOT stop agents, change a grant or change the route.
 - When exOS has been ready for an hour without a verified checkpoint, Macus SHALL say so and since when. An exOS that does not answer SHALL NOT be reported as an altered journal.
 - Macus SHALL accept another state only when the owner confirms it on the control socket, and only if the chain that exOS has then verifies from its first entry. It SHALL keep the replaced checkpoint with the time and the owner. It SHALL NOT accept one by itself, also not after a rollback of the runtime.
-- The appliance SHALL make the signing key, only for an empty journal, and SHALL keep the private half. Macus SHALL take the public half from the guest helper over the private channel, and SHALL pin it only when it has neither a pinned key nor a checkpoint for this host ID. Another key SHALL be pinned only with the owner's confirmation.
+- The appliance SHALL make a signing key when it starts without one, also when the journal already has entries. It SHALL NOT replace one that exists, and SHALL keep the private half. Macus SHALL take the public half from the guest helper over the private channel, and SHALL pin it only when it has neither a pinned key nor a checkpoint for this host ID. Another key SHALL be pinned only with the owner's confirmation.
 - The policy that Macus provides SHALL name `macus:owner` as operator reader for the host ID too, and SHALL give it no content grant.
 
 #### Scenario: History continues
@@ -556,6 +556,16 @@ Macus SHALL keep the last journal checkpoint that it verified in its own store o
 
 - **WHEN** the appliance reports a key other than the pinned one, and signs a correct chain with it
 - **THEN** Macus warns with `wrong_key` and does not pin it without the owner's confirmation
+
+#### Scenario: Journal older than its key
+
+- **WHEN** an image that makes the key starts for the first time on a journal that already has entries, and Macus has no pinned key
+- **THEN** Macus pins the new key, checks the chain from the first entry and saves its first checkpoint, and the switch is no longer refused for want of one
+
+#### Scenario: Key lost in the appliance
+
+- **WHEN** the key is gone and the appliance makes another one for the same journal
+- **THEN** Macus warns with `wrong_key`, and after the owner confirms the new key the checks continue
 
 #### Scenario: Checkpoints withheld
 

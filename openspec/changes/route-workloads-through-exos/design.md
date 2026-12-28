@@ -519,7 +519,7 @@ exOS counts a name only if every active document has it. So both entries stand i
 
 The policy is enough for both. No host configuration of exOS is needed, once exOS has built [its plan for approvals](https://github.com/upmaru/exos/pull/96).
 
-Macus signs these scopes as `macus:owner`, only for a request on the control socket:
+Macus signs these scopes as `macus:owner`, only for a request on the control socket or for the few requests of the server itself that `exos-relay` "Scopes signed for agents" names:
 
 | Request to exOS | Signed scopes | Shows |
 | --- | --- | --- |
@@ -604,10 +604,10 @@ exOS signs with an ML-DSA-65 host key that [somebody must provision](https://git
 
 *Owner choice:* **the appliance makes the key, and Macus pins its public half.**
 
-1. The exOS image makes the key at the first start, before exOS, and only if the journal is empty and there is no key. If the key of an existing journal is gone, it makes none.
+1. The exOS image makes the key before exOS starts, whenever there is none. It never replaces one. A journal that is older than its key is no problem: the first check reads it from its first entry.
 2. The private half stays beside the journal and never leaves the appliance. It is on the data disk, so an upgrade or a restore moves both together.
 3. The guest helper reports the raw public key in its health, over the private channel that admits only the Mac.
-4. The server pins it when it has no pin and no checkpoint for this host ID. From then on another key is `wrong_key`, never a new pin.
+4. The server pins it when it has no pin and no checkpoint for this host ID. From then on another key is `wrong_key`, never a new pin. So a key that was lost and made again gives a warning, and the owner confirms the new one with `macus exos journal accept`.
 
 The first pin trusts the appliance at that moment. Macus has just started it from a verified image, and no agent uses it yet.
 
