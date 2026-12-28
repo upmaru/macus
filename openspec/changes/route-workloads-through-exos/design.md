@@ -618,7 +618,7 @@ exOS signs with an ML-DSA-65 host key that [somebody must provision](https://git
 *Owner choice:* **the appliance makes the key, and Macus pins its public half.**
 
 1. The exOS image makes the key before exOS starts, whenever there is none. It never replaces one. A journal that is older than its key is no problem: the first check reads it from its first entry.
-2. The private half stays beside the journal and never leaves the appliance. It is on the data disk, so an upgrade or a restore moves both together.
+2. The private half stays beside the journal on the data disk, so an upgrade or a restore moves both together. No interface gives it out. But the data disk and its backups are files of the owner on the Mac and contain it, so a program that runs as the owner can read it.
 3. The guest helper reports the raw public key in its health, over the private channel that admits only the Mac.
 4. The server pins it when it has no pin and no checkpoint for this host ID. From then on another key is `wrong_key`, never a new pin. So a key that was lost and made again gives a warning, and the owner confirms the new one with `macus exos journal accept`.
 
@@ -635,8 +635,8 @@ The first pin trusts the appliance at that moment. Macus has just started it fro
 | Where | What | Today |
 | --- | --- | --- |
 | exOS | *Owner choice:* a reader whom the policy names in `operator_readers` **for the host ID** can read `GET /journal/checkpoint` and every entry of the journal, the host's own included | Only the host configuration can allow it. [A reader whom only the policy names](https://github.com/upmaru/exos/blob/94ac48f52ed40a37d4423834c69d8ade8a753931/lib/exos/journal/visibility.ex) sees the entries of the target and not those of the host. The checkpoint alone would not be enough: a chain with gaps cannot be verified |
-| exOS image | It makes the key and gives exOS its path | Nothing makes one |
-| exOS image and Macus's guest scripts | The exOS state (`/var/lib/exos`) and the key are on the data disk | They would be on the root disk, which every runtime upgrade replaces. The journal would be lost, and each upgrade would look like an attack |
+| exOS image | It makes the key and gives exOS its path | Nothing makes one. Planned in [`keep-exos-state-on-data-disk`](../keep-exos-state-on-data-disk/design.md) |
+| exOS image and Macus's guest scripts | The exOS state (`/var/lib/exos`) and the key are on the data disk | They would be on the root disk, which every runtime upgrade replaces. The journal would be lost, and each upgrade would look like an attack. Planned in [`keep-exos-state-on-data-disk`](../keep-exos-state-on-data-disk/design.md) |
 
 *Owner choice:* **the switch waits for the first verified checkpoint**, and so for every row of this table. That can delay the switch. The reason: the first checkpoint protects only what comes after it, and the pinned key can be trusted because no agent has used the appliance yet. Both hold only if the checkpoint comes before the agents.
 
