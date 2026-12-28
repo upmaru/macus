@@ -715,7 +715,7 @@ A failed stage SHALL preserve Incus data and the previous configuration. Rollbac
 Only the owner SHALL switch stage 1 or roll it back, on the control socket:
 - Macus SHALL refuse the switch before it interrupts a request, and SHALL name everything that is missing. What Macus or exOS cannot do yet SHALL count as missing. A rollback SHALL work without exOS.
 - During a change Macus SHALL refuse new agent calls that take either path, and SHALL say that nothing was run. Calls of host operations alone SHALL keep running.
-- Macus SHALL change the route only when no admitted call and no work of one is left. A call that it ends SHALL be reported as possibly in effect unless it could only read.
+- Macus SHALL change the route only when no admitted call and no work of one is left. A call that it ends SHALL be reported as dispatched, and as possibly in effect if it could change anything.
 - If the server stops during a change, agents SHALL be on the earlier path or on the new one, with the count of that path, and no request SHALL be sent again.
 
 #### Scenario: Stage 1 create and recovery
