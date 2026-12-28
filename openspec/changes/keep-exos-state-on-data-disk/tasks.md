@@ -20,7 +20,7 @@ IDs with X and A are tasks of upmaru/exos and upmaru/macus-appliance. [Design de
 
 ## 2. Guest helper
 
-- [x] 2.1 Report `state`, `image_versions`, `state_versions` and `checkpoint_key` in the exOS part of health. Verification: bridge fixtures for each state and reason, the versions of the image without a seed, a version of a provider that the image no longer has, a public key of the wrong size, an unreadable file, an image without the step, and a guest that stays healthy in all of them. A test in which the private file is a trap that fails when it is opened.
+- [x] 2.1 Report `state`, `image_versions`, `state_versions`, `refused_providers` and `checkpoint_key` in the exOS part of health. Verification: bridge fixtures for each state and reason, the versions of the image without a seed, a version of a provider that the image no longer has, one and two refused providers with each reason, unknown names and reasons that are left out, no retry for a provider alone, a public key of the wrong size, an unreadable file, an image without the step, and a guest that stays healthy in all of them. A test in which the private file is a trap that fails when it is opened.
 - [x] 2.2 After a new seed start all of exOS and not only `exos.service`, and try again every minute after a refusal that can pass. Verification: fixtures for a first seed, an unchanged seed, a retry that succeeds, one that never does, and no retry for `state_missing`, `state_unsafe`, `state_newer` and a damaged key.
 - [x] 2.3 Embed the payload again. Verification: `sync-guest-payload.py --check` and the catalog check.
 

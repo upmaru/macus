@@ -2,7 +2,7 @@
 import Foundation
 
 enum EmbeddedGuestPayload {
-  static let revision = "4043d6cbccc24140f8d0f0841efc58a8e6a5ec92e20ac852ea537781f23eece1"
+  static let revision = "a73f39aac8fedfed76c6b57310a1a041dbd9538c4ede3b8b46cf76ad97ba5a3b"
   static let files: [String: String] = [
     "bootstrap.sh": """
     IyEvYmluL3NoCnNldCAtZXUKdW1hc2sgMDc3CmJvb3Q9JHtUQU1BX0JPT1RfUk9PVDotfQpzdG9y
@@ -549,7 +549,15 @@ enum EmbeddedGuestPayload {
     ICAgcmVzdWx0LnVwZGF0ZShzdGF0ZT0ncmVmdXNlZCcsIHJlYXNvbj1maWVsZHNbJ3JlYXNvbidd
     KQogICAgdmVyc2lvbnMgPSBleG9zX3ZlcnNpb25zKGZpZWxkcy5nZXQoJ3JlY29yZCcsICcnKS5z
     cGxpdCgnLCcpLCBFWE9TX1JFQ09SRF9JVEVNKQogICAgaWYgdmVyc2lvbnM6CiAgICAgICAgcmVz
-    dWx0WydzdGF0ZV92ZXJzaW9ucyddID0gdmVyc2lvbnMKICAgIHJldHVybiByZXN1bHQKCgpkZWYg
+    dWx0WydzdGF0ZV92ZXJzaW9ucyddID0gdmVyc2lvbnMKICAgICMgT25seSBwcm92aWRlcnMgb2Yg
+    dGhpcyBpbWFnZTogYSBwcm9ibGVtIHdpdGggZXhPUyBvciBpdHMga2V5IHJlZnVzZXMgYWxsIG9m
+    IGl0IGFib3ZlLgogICAgcHJvdmlkZXJzID0gc2V0KHJlc3VsdC5nZXQoJ2ltYWdlX3ZlcnNpb25z
+    JywgKCkpKSAtIHsnZXhvcycsICdrZXlzJ30KICAgIHJlZnVzZWQgPSBkaWN0KGl0ZW0uc3BsaXQo
+    JzonLCAxKSBmb3IgaXRlbSBpbiBmaWVsZHMuZ2V0KCdyZWZ1c2VkJywgJycpLnNwbGl0KCkgaWYg
+    JzonIGluIGl0ZW0pCiAgICByZWZ1c2VkID0ge25hbWU6IHJlYXNvbiBmb3IgbmFtZSwgcmVhc29u
+    IGluIHJlZnVzZWQuaXRlbXMoKQogICAgICAgICAgICAgICBpZiBuYW1lIGluIHByb3ZpZGVycyBh
+    bmQgcmVhc29uIGluIEVYT1NfUkVGVVNBTFN9CiAgICBpZiByZWZ1c2VkOgogICAgICAgIHJlc3Vs
+    dFsncmVmdXNlZF9wcm92aWRlcnMnXSA9IHJlZnVzZWQKICAgIHJldHVybiByZXN1bHQKCgpkZWYg
     ZXhvc19jaGVja3BvaW50X2tleSgpOgogICAgIiIiVGhlIHB1YmxpYyBoYWxmIHRoYXQgdGhlIGtl
     eSBzdGVwIHdyb3RlIGluIHRoaXMgYm9vdCwgb3Igd2h5IHRoZXJlIGlzIG5vbmUuIiIiCiAgICB0
     cnk6CiAgICAgICAgd2l0aCBvcGVuKEVYT1NfQ0hFQ0tQT0lOVF9LRVksICdyYicpIGFzIHN0cmVh

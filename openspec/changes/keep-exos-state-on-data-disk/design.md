@@ -129,9 +129,12 @@ The helper adds to the `exos` part of its health:
 - `state`: `ready`, `absent` (this image has no such step, or no seed has arrived) or `refused` with a reason: `unsupported_storage`, `no_space`, `state_missing`, `state_unsafe`, `state_newer`, `root_state_present`, `mount_failed`;
 - `image_versions`: the names and versions from `/etc/macus-exos-state`, from the start and also without a seed;
 - `state_versions`: the names and versions in the record of the pool, once the step has read it. Providers that the image no longer has are in it too;
+- `refused_providers`: the name of each provider of this image whose own state was refused, with one of the reasons above. The field is missing if there is none;
 - `checkpoint_key`: `present` with the raw public key in base64url, `absent` or `damaged`.
 
 The key appears only while `state` is `ready`. The helper never opens the private file. None of this decides whether the guest is healthy.
+
+A provider that was refused alone is not tried again every minute, also not after `no_space`: that would restart an exOS that works. The step checks it again when the appliance starts or a new seed arrives.
 
 Macus turns each reason into a sentence in the exOS part of `macus runtime status` and in `macus doctor`, with what the owner can do.
 

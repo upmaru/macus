@@ -933,6 +933,37 @@ class ExosStateTests(ExosSeedTests):
                 self.result.write_text(f'state=refused\nreason={reason}\n' + self.RECORD)
                 self.assertEqual(self.health(), dict(expected, state_versions=self.POOL))
 
+    def test_a_refused_provider_is_named_with_its_reason_while_exos_runs(self):
+        self.list.write_text(self.LIST + 'exos-caddy 902 1\n')
+        self.step()
+        ready = self.health()
+        self.assertNotIn('refused_providers', ready)
+        for reason in sorted(bridge.EXOS_REFUSALS):
+            with self.subTest(reason):
+                self.result.write_text(f'state=ready\n{self.RECORD}refused=exos-incus:{reason}\n')
+                self.assertEqual(self.health(), dict(ready, refused_providers={'exos-incus': reason}))
+        self.result.write_text(
+            f'state=ready\n{self.RECORD}refused=exos-incus:state_newer exos-caddy:no_space\n')
+        self.assertEqual(self.health()['refused_providers'],
+                         {'exos-incus': 'state_newer', 'exos-caddy': 'no_space'})
+        # A retry would restart an exOS that works.
+        self.deliver(self.seed())
+        self.result.write_text(f'state=ready\n{self.RECORD}refused=exos-caddy:no_space\n')
+        self.calls.clear()
+        self.watch(3)
+        self.assertEqual(self.calls, [])
+
+    def test_unknown_providers_and_reasons_are_left_out(self):
+        for line in ('', 'exos-incus', 'exos-incus:', 'exos-incus:SECRET', 'exos-incus:no_space:x',
+                     # Not in this image, and not a provider.
+                     'exos-old:no_space', 'exos:no_space', 'keys:no_space', ':no_space'):
+            with self.subTest(line):
+                self.result.write_text(f'state=ready\n{self.RECORD}refused={line}\n')
+                self.assertNotIn('refused_providers', self.health())
+                self.result.write_text(
+                    f'state=ready\n{self.RECORD}refused={line} exos-incus:no_space\n')
+                self.assertEqual(self.health()['refused_providers'], {'exos-incus': 'no_space'})
+
     def test_the_reasons_are_those_of_the_storage_step(self):
         script = (test_bridge.BRIDGE.parent / 'storage.sh').read_text()
         for reason in bridge.EXOS_REFUSALS:

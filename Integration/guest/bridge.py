@@ -402,6 +402,13 @@ def exos_state():
     versions = exos_versions(fields.get('record', '').split(','), EXOS_RECORD_ITEM)
     if versions:
         result['state_versions'] = versions
+    # Only providers of this image: a problem with exOS or its key refuses all of it above.
+    providers = set(result.get('image_versions', ())) - {'exos', 'keys'}
+    refused = dict(item.split(':', 1) for item in fields.get('refused', '').split() if ':' in item)
+    refused = {name: reason for name, reason in refused.items()
+               if name in providers and reason in EXOS_REFUSALS}
+    if refused:
+        result['refused_providers'] = refused
     return result
 
 
