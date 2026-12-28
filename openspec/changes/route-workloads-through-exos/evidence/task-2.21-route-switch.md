@@ -15,11 +15,14 @@ Recorded on 28 December 2026 with fixtures and isolated stores. No VM, no instal
 | Server or gate stops during a change, both ways | The earlier path with its count. The change can be repeated and survives a restart | `a server that stops in a change from ... to ... has made none`, `when the gate fails, the requests that it admitted end too` |
 | Activity topic of an agent | Ends before a rollback and does not come back | `ends before the owner's rollback, and does not come back` |
 | Rollback without exOS | Works | `a rollback works without exOS` |
+| Not confirmed, also when another command was faster | Nothing changes | `changes nothing without the owner's confirmation`, `aRouteThatChangesMeanwhileIsNotChangedWithoutConfirmation` |
+| Asked while a change is under way | Told so, for both paths | `does not call the route unchanged while a switch is under way`, `aChangeUnderWayIsShownAndNotCalledUnchanged` |
+| Search that was chosen before a change | Told to try again | `a search that was chosen before the change says to try again` |
 | Command interrupted, or its answer lost | The change goes on. The command does not say that nothing changed | `a change goes on when the owner's command is gone`, `aLostAnswerToTheSwitchIsNotReportedAsUnchanged` |
 
 The server tests are in `route_gate_test.exs`, `mcp_exos_test.exs` and `activity_channel_test.exs`, those of the command in `MCPClientTests.swift`. They wait for events. The times that calls get are set to zero or to an hour, so no result depends on a short time.
 
-Each rule was also broken once, to see a test fail: 18 in the server and 5 in the command. Two of them were not noticed at first, a rollback that depends on the conditions of the switch and a call whose own process is not counted. Both have a test now.
+Each rule was also broken once, to see a test fail: 24 in the server and 8 in the command. Two of them were not noticed at first, a rollback that depends on the conditions of the switch and a call whose own process is not counted. Both have a test now.
 
 ## Not covered
 
