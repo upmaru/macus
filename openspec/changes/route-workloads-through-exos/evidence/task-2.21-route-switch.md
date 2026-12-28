@@ -23,7 +23,7 @@ Recorded on 28 December 2026 with fixtures and isolated stores. No VM, no instal
 
 The server tests are in `route_gate_test.exs`, `mcp_exos_test.exs` and `activity_channel_test.exs`, those of the command in `MCPClientTests.swift`. They wait for events. The times that calls get are set to zero or to an hour, so no result depends on a short time.
 
-Each rule was also broken once, to see a test fail: 24 in the server and 8 in the command. Two of them were not noticed at first, a rollback that depends on the conditions of the switch and a call whose own process is not counted. Both have a test now.
+Each rule was also broken once, to see a test fail: 29 in the server and 9 in the command. Two of them were not noticed at first, a rollback that depends on the conditions of the switch and a call whose own process is not counted. Both have a test now.
 
 ## Not covered
 
