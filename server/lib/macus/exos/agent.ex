@@ -1,6 +1,6 @@
 defmodule Macus.ExOS.Agent do
   @moduledoc """
-  What Macus signs for a caller with a bearer credential on `/mcp`.
+  What Macus signs for a caller with a bearer credential on `/mcp` or `/live`.
 
   The scopes come from the fixed table of the `exos-relay` requirement
   "Scopes signed for agents" and never from the token. The access is read from
@@ -13,7 +13,7 @@ defmodule Macus.ExOS.Agent do
   | --- | --- | --- |
   | `GET /catalog`, `POST /catalog/search` | `incus.read` | and `incus.write` |
   | `POST /executions` | `executions.read`, `executions.submit`, `incus.read` | and `executions.mutate`, `incus.write` |
-  | `GET /executions/{id}`, its events, joins of `executions:{id}` and `activity:{target}` | `executions.read` | the same |
+  | `GET /executions`, `GET /executions/{id}`, its events, joins of `executions:{id}` and `activity:{target}` | `executions.read` | the same |
 
   ## The owner
 
@@ -133,7 +133,7 @@ defmodule Macus.ExOS.Agent do
       {method, route} == {"POST", "/executions"} ->
         {:ok, submission(access) ++ operations(access)}
 
-      method == "GET" and Regex.match?(@execution, route) ->
+      method == "GET" and (route == "/executions" or Regex.match?(@execution, route)) ->
         {:ok, @receipts}
 
       true ->

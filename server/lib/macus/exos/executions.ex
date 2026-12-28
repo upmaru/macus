@@ -1,6 +1,7 @@
 defmodule Macus.ExOS.Executions do
   @moduledoc """
-  The catalog and execution routes of exOS for one agent call.
+  The catalog and execution routes of exOS for the holder of a token: an agent
+  call, or a `/live` topic that shows the caller's activity.
 
   Every function signs for the holder of the session's token
   (`Macus.ExOS.Agent`) and ends at the deadline it is given, a value of
@@ -17,6 +18,15 @@ defmodule Macus.ExOS.Executions do
   reached, so it can learn how an execution ended and never what it returned.
   Asking for the status starts nothing, so a failed question is asked again
   within the deadline.
+
+  ## The snapshot
+
+  `snapshot/2` reads what the caller may see on the target as of one journal
+  sequence. It comes in pages, each asked for with its own assertion, and is
+  returned only when all of them are read. exOS answers `snapshot_expired` when
+  it cannot continue. The pages read so far are discarded then and the reading
+  starts again, at most three times in all. The events of `activity:{target}`
+  after the snapshot's sequence continue it (`event/1`).
 
   ## Failures
 
@@ -45,10 +55,13 @@ defmodule Macus.ExOS.Executions do
   @open ["recorded", "running"]
   @first_pause_ms 100
   @longest_pause_ms 2_000
+  @snapshot_attempts 3
   @unreadable ["execution_not_readable", "execution_not_found"]
   @reasons ~w(approval_denied expired not_permitted plan_refused provider_refused
               provider_unavailable limit_exceeded refusal_limit restarted)
   @id ~r/\A[A-Za-z0-9_-]{1,128}\z/
+  @next ~r/\A[A-Za-z0-9._~-]{1,4096}\z/
+  @max_sequence 9_007_199_254_740_991
   @code ~r/\A[a-z][a-z0-9_]{0,63}\z/
 
   @typedoc "Who asks, and the target the agent named, if any."
@@ -76,6 +89,14 @@ defmodule Macus.ExOS.Executions do
           reason: String.t() | nil,
           result: map() | nil,
           error: map() | nil
+        }
+
+  @typedoc "The stage of an execution since the journal sequence `sequence`."
+  @type transition :: %{
+          id: String.t(),
+          stage: String.t(),
+          reason: String.t() | nil,
+          sequence: non_neg_integer()
         }
 
   @typedoc "What a submission has besides its input."
@@ -224,6 +245,69 @@ defmodule Macus.ExOS.Executions do
     do: reason
 
   defp reason(_body), do: nil
+
+  @doc "The caller's executions as of one sequence, from every page of the snapshot."
+  @spec snapshot(session(), integer()) ::
+          {:ok, %{sequence: non_neg_integer(), executions: [transition()]}} | {:error, failure()}
+  def snapshot(session, deadline), do: snapshot(session, deadline, @snapshot_attempts)
+
+  defp snapshot(session, deadline, attempts) do
+    case pages(session, deadline, "/executions", nil, []) do
+      {:error, %{code: "snapshot_expired"}} when attempts > 1 ->
+        snapshot(session, deadline, attempts - 1)
+
+      result ->
+        result
+    end
+  end
+
+  # `sequence` is that of the pages in `read`, or nil before the first.
+  defp pages(session, deadline, path, sequence, read) do
+    with {:ok, body} <- get(session, path, deadline) do
+      case page(body) do
+        {:ok, taken, _, _} when sequence not in [nil, taken] ->
+          {:error, invalid_response()}
+
+        {:ok, taken, executions, nil} ->
+          {:ok, %{sequence: taken, executions: Enum.concat(Enum.reverse([executions | read]))}}
+
+        {:ok, taken, executions, next} ->
+          pages(session, deadline, "/executions?next=" <> next, taken, [executions | read])
+
+        :error ->
+          {:error, invalid_response()}
+      end
+    end
+  end
+
+  # `next` goes into a signed path, so only what exOS makes is taken. A caller
+  # who signs `executions.read` alone is shown no approvals.
+  defp page(%{"sequence" => sequence, "executions" => executions, "next" => next})
+       when sequence in 0..@max_sequence and is_list(executions) do
+    found =
+      for body <- executions, {:ok, seen} <- [transition(body, "journal_sequence")], do: seen
+
+    if length(found) == length(executions) and
+         Enum.all?(found, &(&1.sequence <= sequence)) and
+         (is_nil(next) or (is_binary(next) and Regex.match?(@next, next))),
+       do: {:ok, sequence, found, next},
+       else: :error
+  end
+
+  defp page(_body), do: :error
+
+  @doc "The transition that an `execution` event of `activity:{target}` reports."
+  @spec event(map()) :: {:ok, transition()} | :error
+  def event(payload), do: transition(payload, "sequence")
+
+  defp transition(body, field) do
+    with {:ok, receipt} <- receipt(body),
+         sequence when sequence in 0..@max_sequence <- body[field] do
+      {:ok, receipt |> Map.take([:id, :stage, :reason]) |> Map.put(:sequence, sequence)}
+    else
+      _ -> :error
+    end
+  end
 
   @doc "Why a governed write can end as `not_submitted`."
   @spec reasons() :: [String.t()]

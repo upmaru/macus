@@ -51,6 +51,7 @@ defmodule MacusWeb.LiveSocket do
   channel "instances", MacusWeb.InstancesChannel
   channel "instance:*", MacusWeb.InstanceChannel
   channel "access", MacusWeb.AccessChannel
+  channel "activity:*", MacusWeb.ActivityChannel
 
   alias Macus.Auth.{Bearer, Streams}
   alias Macus.Live.Sockets

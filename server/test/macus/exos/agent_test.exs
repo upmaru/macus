@@ -99,7 +99,8 @@ defmodule Macus.ExOS.AgentTest do
               {"PUT", "/policy/owner-grants"},
               {"GET", "/admission"},
               {"GET", "/activity"},
-              {"GET", "/executions"},
+              {"GET", "/executions/"},
+              {"PUT", "/executions"},
               {"DELETE", "/executions/abc"},
               {"GET", "/executions/abc/journal"},
               {"GET", "/executions/../journal"},
@@ -303,6 +304,8 @@ defmodule Macus.ExOS.AgentTest do
       {"GET", "/catalog", catalog},
       {"POST", "/catalog/search", catalog},
       {"POST", "/executions", submission},
+      {"GET", "/executions", receipt},
+      {"GET", "/executions?next=XCP.a-b_c", receipt},
       {"GET", "/executions/0193-ab_c", receipt},
       {"GET", "/executions/0193-ab_c/events", receipt}
     ]

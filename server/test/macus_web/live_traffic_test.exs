@@ -16,6 +16,7 @@ defmodule MacusWeb.LiveTrafficTest do
   alias Macus.TestSupport.{
     AuthFixtures,
     DexFixtures,
+    ExOSChannels,
     IncusBackend,
     LiveClient,
     NativeBackend,
@@ -41,7 +42,8 @@ defmodule MacusWeb.LiveTrafficTest do
     MacusWeb.RuntimeChannel => "runtime",
     MacusWeb.InstancesChannel => "instances",
     MacusWeb.InstanceChannel => "instance:default:c1",
-    MacusWeb.AccessChannel => "access"
+    MacusWeb.AccessChannel => "access",
+    MacusWeb.ActivityChannel => "activity:vz-1"
   }
 
   setup context do
@@ -57,7 +59,7 @@ defmodule MacusWeb.LiveTrafficTest do
     File.chmod!(certs, 0o700)
 
     saved =
-      for key <- [Macus.Build, Macus.Proxy, IncusHost],
+      for key <- [Macus.Build, Macus.Proxy, Macus.MCP.ExOS, IncusHost],
           do: {key, Application.fetch_env(:macus, key)}
 
     Application.put_env(:macus, Macus.Build, revision: @revision)
@@ -189,7 +191,12 @@ defmodule MacusWeb.LiveTrafficTest do
   defp restore(key, :error), do: Application.delete_env(:macus, key)
 
   defp kill_observers do
-    for source <- [Macus.Live.Instance, Macus.Live.Instances, Macus.Live.Runtime],
+    for source <- [
+          Macus.Live.Activity,
+          Macus.Live.Instance,
+          Macus.Live.Instances,
+          Macus.Live.Runtime
+        ],
         pid <- Registry.select(Observers.Registry, [{{{source, :_}, :"$1", :_}, [], [:"$1"]}]) do
       ref = Process.monitor(pid)
       Process.exit(pid, :kill)
@@ -508,9 +515,9 @@ defmodule MacusWeb.LiveTrafficTest do
     end
 
     test "are refused on every joined topic and dispatch nothing", context do
-      # A certificate for the Incus topics, the owner-local credential for
-      # runtime and access.
-      ws = live(context, identity: context.incus, token: context.local_token)
+      # A certificate for the Incus topics, and for the others a credential with
+      # the owner-local principal, which may also read at exOS.
+      ws = live(context, identity: context.incus, token: exos!(context))
 
       ws =
         Enum.reduce(@channels, ws, fn {_module, topic}, ws ->
@@ -541,10 +548,14 @@ defmodule MacusWeb.LiveTrafficTest do
       wait_until(&runtime_read?/0)
       assert_receive {:exec_stdin, ""}, 5_000
 
+      # The activity observer has read its snapshot and joined at exOS.
+      wait_until(fn -> List.keymember?(ExOSChannels.Hub.log(), :join, 0) end)
+
       # Everything the observers asked for so far, and what runs now.
       requests = RuntimeEventsFixture.requests(context.daemon)
+      exos = ExOSChannels.Hub.log()
       observers = Observers.count()
-      assert observers == 3
+      assert observers == 4
       flush_incus()
 
       events = [
@@ -602,7 +613,8 @@ defmodule MacusWeb.LiveTrafficTest do
       for {topic, event} <- [
             {"phoenix", "exec"},
             {"instance:default:c2", "exec"},
-            {"access:all", "records"}
+            {"access:all", "records"},
+            {"activity:other", "exec"}
           ],
           reduce: ws do
         ws ->
@@ -613,11 +625,12 @@ defmodule MacusWeb.LiveTrafficTest do
       end
 
       # Nothing was dispatched: no Incus request, no input to the exec, no
-      # control message, no request to runtime.sock and no new observer.
+      # control message, no request to runtime.sock or exOS and no new observer.
       refute_receive {:incus, _, _, _, _}, 200
       refute_received {:exec_stdin, _}
       refute_received {:incus_control, _, _}
       assert RuntimeEventsFixture.requests(context.daemon) == requests
+      assert ExOSChannels.Hub.log() == exos
       assert Observers.count() == observers
 
       # The topics still serve.
@@ -634,6 +647,46 @@ defmodule MacusWeb.LiveTrafficTest do
       LiveClient.close(ws)
     end
   end
+
+  # Agents use a fixture exOS. Returns the token of a caller that may join
+  # every topic that takes one.
+  defp exos!(context) do
+    {:ok, state} = Macus.Configuration.new(context.state_dir)
+    {:ok, key} = Macus.ExOS.Key.create(state, context.uid)
+    names = [gateway: "macus", audience: "vz", target: "vz-1", domain: "macus.internal"]
+    {:ok, client} = Macus.ExOS.Client.new(state, context.uid, [key: key] ++ names)
+    Application.put_env(:macus, Macus.MCP.ExOS, client: {__MODULE__, :exos, [client]})
+
+    seed = %{
+      "version" => 1,
+      "host_id" => "vz",
+      "domain" => "macus.internal",
+      "targets" => ["vz-1"],
+      "gateways" => [%{"id" => "macus", "keys" => [Macus.ExOS.Key.seed_entry(key)]}]
+    }
+
+    start_supervised!({ExOSChannels.Hub, seed})
+    endpoint = ExOSChannels.start(Macus.Configuration.exos_socket(state))
+
+    on_exit(fn ->
+      kill_observers()
+      if Process.alive?(endpoint), do: Supervisor.stop(endpoint, :shutdown, 5_000)
+    end)
+
+    {token, record} =
+      AuthFixtures.token!(["runtime.read", "incus.read"], principal: "macus-local-cli")
+
+    AuthFixtures.store!(context.state_dir, [record])
+
+    {:ok, _} =
+      Macus.Store.run(state, fn ->
+        Macus.Store.WorkloadRoutes.change(context.uid, "exos")
+      end)
+
+    token
+  end
+
+  def exos(client), do: {:ok, client}
 
   # The runtime observer has finished the Incus read it starts when access
   # opens: its value no longer says it is reading.
