@@ -27,7 +27,7 @@ defmodule Macus.Control.Router do
       POST /control/agent-projects           name them {projects}, before a switch
       GET  /control/agent-route              the path of agents to instances, and what a
                                              switch to exOS still needs
-      POST /control/agent-route              change it {route: "exos" | "direct"}
+      POST /control/agent-route              change it {route: "exos" | "direct", confirm}
       GET  /control/agent-grants             what exOS has, or has to confirm, for each agent
       GET  /control/docker                   the Docker engine record, or null
       GET  /control/events?record=KIND&id=ID a record's events, oldest first
@@ -217,7 +217,13 @@ defmodule Macus.Control.Router do
         missing =
           for code <- status.missing, do: %{"code" => code, "message" => Switch.describe(code)}
 
-        {:ok, 200, %{"route" => status.route, "changes" => status.count, "missing" => missing}}
+        {:ok, 200,
+         %{
+           "route" => status.route,
+           "changes" => status.count,
+           "changing_to" => status.changing,
+           "missing" => missing
+         }}
       end
     end)
   end
@@ -227,7 +233,10 @@ defmodule Macus.Control.Router do
     :ok = MacusWeb.IdleTimeout.cover(conn, RouteGate.longest())
 
     run(conn, fn store ->
-      with {:ok, change} <- Switch.change(store.state, store.uid, conn.body_params["route"]) do
+      %{"route" => route} = params = Map.merge(%{"route" => nil}, conn.body_params)
+      confirmed = params["confirm"] == true
+
+      with {:ok, change} <- Switch.change(store.state, store.uid, route, confirmed) do
         {:ok, 200,
          %{"route" => change.route, "changed" => change.changed, "ended" => change.ended}}
       end
@@ -439,6 +448,11 @@ defmodule Macus.Control.Router do
     reasons = Enum.map_join(missing, " ", &Switch.describe/1)
     {409, "conflict", "Agents cannot use exOS yet, and nothing was changed. #{reasons}"}
   end
+
+  def describe(:route_not_confirmed),
+    do:
+      {400, "invalid_request",
+       "This changes how every agent reaches instances, and it was not confirmed. Nothing was changed"}
 
   def describe(:route_changing),
     do: {409, "conflict", "Another command is changing how agents reach instances; retry"}

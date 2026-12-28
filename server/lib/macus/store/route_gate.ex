@@ -146,9 +146,23 @@ defmodule Macus.Store.RouteGate do
   end
 
   @doc """
+  The route, how often it changed, and the route that a change which waits for
+  requests will bring.
+  """
+  @spec status(Configuration.t()) ::
+          {:ok, %{route: String.t(), count: non_neg_integer(), changing: String.t() | nil}}
+          | {:error, :store_unavailable}
+  def status(state) do
+    GenServer.call(name(state), :status, :infinity)
+  catch
+    :exit, _ -> {:error, :store_unavailable}
+  end
+
+  @doc """
   Changes the route as the owner of `uid`, as `Macus.Store.WorkloadRoutes.change/2`
   does, after every admitted request has ended. Returns the new count and how
-  many requests did not end by themselves.
+  many requests did not end by themselves. If the route is `route` already, no
+  request is interrupted.
   """
   @spec change(Configuration.t(), non_neg_integer(), String.t()) ::
           {:ok, %{count: pos_integer(), ended: non_neg_integer()}} | {:error, term()}
@@ -189,15 +203,43 @@ defmodule Macus.Store.RouteGate do
     {:reply, :ok, gone(state, pid)}
   end
 
+  def handle_call(:status, _from, state) do
+    changing = state.change && state.change.route
+
+    answer =
+      with {:ok, {route, count}} <- current(state),
+           do: {:ok, %{route: route, count: count, changing: changing}}
+
+    {:reply, answer, state}
+  end
+
   def handle_call({:change, uid, route}, from, %{change: nil} = state) do
-    ask(state, :held)
-    timer = :erlang.start_timer(setting(:wait_ms, @wait_ms), self(), :ask)
-    change = %{from: from, uid: uid, route: route, timer: timer, ended: 0}
-    {:noreply, proceed(%{state | change: change})}
+    case current(state) do
+      {:ok, {^route, _count}} -> {:reply, {:error, :unchanged}, state}
+      {:ok, _other} -> {:noreply, close(state, uid, route, from)}
+      error -> {:reply, error, state}
+    end
   end
 
   def handle_call({:change, _uid, _route}, _from, state),
     do: {:reply, {:error, :route_changing}, state}
+
+  defp close(state, uid, route, from) do
+    ask(state, :held)
+    timer = :erlang.start_timer(setting(:wait_ms, @wait_ms), self(), :ask)
+    change = %{from: from, uid: uid, route: route, timer: timer, ended: 0}
+    proceed(%{state | change: change})
+  end
+
+  # Only this process changes the route, so this holds until it does.
+  defp current(state) do
+    case Store.run(state.state, fn -> {WorkloadRoutes.current(), WorkloadRoutes.count()} end) do
+      {:error, _} -> {:error, :store_unavailable}
+      current -> {:ok, current}
+    end
+  catch
+    _, _ -> {:error, :store_unavailable}
+  end
 
   @impl true
   def handle_info({:timeout, timer, :ask}, %{change: %{timer: timer}} = state) do

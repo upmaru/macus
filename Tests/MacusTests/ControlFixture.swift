@@ -26,6 +26,7 @@ final class ControlServerFixture: @unchecked Sendable {
   /// What a switch to exOS lacks, and how many requests a change ends.
   private var missing: [[String: Any]] = []
   private var ended = 0
+  private var changingTo: String?
   private var access: [String: [String: Any]] = [:]
   /// Runs once a trust token is recorded, before the response carries it to the client.
   var trustTokenIssued: (@Sendable () -> Void)?
@@ -75,8 +76,9 @@ final class ControlServerFixture: @unchecked Sendable {
     lock.unlock()
   }
 
-  func setSwitch(missing: [String] = [], ended: Int = 0) {
+  func setSwitch(missing: [String] = [], ended: Int = 0, changingTo: String? = nil) {
     lock.lock()
+    self.changingTo = changingTo
     self.missing = missing.map { ["code": "missing", "message": $0] }
     self.ended = ended
     lock.unlock()
@@ -255,11 +257,21 @@ final class ControlServerFixture: @unchecked Sendable {
       return mustJSON(200, ["projects": projects])
     case ("GET", ["control", "agent-route"]):
       return mustJSON(
-        200, ["route": route, "changes": 0, "missing": missing])
+        200,
+        [
+          "route": route, "changes": 0, "missing": missing,
+          "changing_to": changingTo.map { $0 as Any } ?? NSNull(),
+        ])
     case ("POST", ["control", "agent-route"]):
       guard let wanted = request["route"] as? String, ["exos", "direct"].contains(wanted)
       else { return invalid("route is exos or direct") }
       let changed = wanted != route
+      if changingTo != nil {
+        return mustJSON(409, errorObject(code: "conflict", message: "Another command changes it"))
+      }
+      if changed, jsonBool(request["confirm"]) != true {
+        return invalid("It was not confirmed. Nothing was changed")
+      }
       if changed, wanted == "exos", !missing.isEmpty {
         return mustJSON(409, errorObject(code: "conflict", message: "Agents cannot use exOS yet"))
       }

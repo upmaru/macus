@@ -60,6 +60,26 @@ defmodule Macus.Store.RouteGateTest do
     end
   end
 
+  test "a change to the same route interrupts nothing", ctx do
+    request = request(ctx, &wait/0)
+    assert RouteGate.change(ctx.state, ctx.uid, "direct") == {:error, :unchanged}
+    assert RouteGate.run(ctx.state, fn -> :open end) == {:ok, :open}
+    release(request)
+    assert Task.await(request.task, @patience) == {:ok, :released}
+  end
+
+  test "the change that waits is told with the route", ctx do
+    status = %{route: "direct", count: 0, changing: nil}
+    assert RouteGate.status(ctx.state) == {:ok, status}
+    request = request(ctx, &wait/0)
+    change = change(ctx, "exos")
+    closed!(ctx)
+    assert RouteGate.status(ctx.state) == {:ok, %{status | changing: "exos"}}
+    release(request)
+    assert {:ok, _} = Task.await(change, @patience)
+    assert RouteGate.status(ctx.state) == {:ok, %{route: "exos", count: 1, changing: nil}}
+  end
+
   test "a call that does not end is ended, and its process is gone before the change", ctx do
     test = self()
 
@@ -226,6 +246,7 @@ defmodule Macus.Store.RouteGateTest do
     stop!(ctx)
     assert RouteGate.run(ctx.state, fn -> flunk("ran") end) == :unavailable
     assert RouteGate.hold(ctx.state) == :unavailable
+    assert RouteGate.status(ctx.state) == {:error, :store_unavailable}
     assert RouteGate.change(ctx.state, ctx.uid, "exos") == {:error, :store_unavailable}
   end
 

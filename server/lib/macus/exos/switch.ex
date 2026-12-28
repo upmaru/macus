@@ -24,7 +24,7 @@ defmodule Macus.ExOS.Switch do
 
   alias Macus.{Configuration, Store}
   alias Macus.ExOS.{AgentAccess, Client}
-  alias Macus.Store.{AgentProjects, RouteGate, WorkloadRoutes}
+  alias Macus.Store.{AgentProjects, RouteGate}
 
   # Codes of what does not exist yet, with the task that builds it.
   @not_built [
@@ -99,36 +99,51 @@ defmodule Macus.ExOS.Switch do
   def describe(:app_texts),
     do: "The Macus app would still describe what agents could do before the switch."
 
-  @doc "The current route, how often it changed, and what the switch still needs."
+  @doc """
+  The current route, how often it changed, the route that a change under way
+  will bring, and what the switch still needs.
+  """
   @spec status(Configuration.t()) ::
-          {:ok, %{route: String.t(), count: non_neg_integer(), missing: [requirement()]}}
+          {:ok,
+           %{
+             route: String.t(),
+             count: non_neg_integer(),
+             changing: String.t() | nil,
+             missing: [requirement()]
+           }}
           | {:error, :store_unavailable}
   def status(state) do
-    case Store.run(state, fn -> {WorkloadRoutes.current(), WorkloadRoutes.count()} end) do
-      {:error, _} = error -> error
-      {"exos", count} -> {:ok, %{route: "exos", count: count, missing: []}}
-      {route, count} -> {:ok, %{route: route, count: count, missing: missing(state)}}
+    with {:ok, status} <- RouteGate.status(state) do
+      missing = if status.route == "exos", do: [], else: missing(state)
+      {:ok, Map.put(status, :missing, missing)}
     end
   end
 
   @doc """
   Moves all agents to `route` as the owner of `uid`. `changed` is false when
   they use it already, so a command that lost its answer can be repeated.
+
+  Without `confirmed` nothing is ever changed. The command cannot check that
+  alone, because another one may change the route after it has looked. While a
+  change is under way every answer is `:route_changing`: agents are not on the
+  earlier route for good, also when the command that began it is gone.
   """
-  @spec change(Configuration.t(), non_neg_integer(), term()) ::
+  @spec change(Configuration.t(), non_neg_integer(), term(), boolean()) ::
           {:ok, %{route: String.t(), changed: boolean(), ended: non_neg_integer()}}
           | {:error, {:switch_refused, [requirement()]} | term()}
-  def change(state, uid, route) when route in ["exos", "direct"] do
+  def change(state, uid, route, confirmed) when route in ["exos", "direct"] do
     with {:ok, status} <- status(state) do
       cond do
+        status.changing != nil -> {:error, :route_changing}
         status.route == route -> {:ok, unchanged(route)}
         route == "exos" and status.missing != [] -> {:error, {:switch_refused, status.missing}}
+        not confirmed -> {:error, :route_not_confirmed}
         true -> move(state, uid, route)
       end
     end
   end
 
-  def change(_state, _uid, _route), do: {:error, :invalid_route}
+  def change(_state, _uid, _route, _confirmed), do: {:error, :invalid_route}
 
   defp move(state, uid, route) do
     case RouteGate.change(state, uid, route) do

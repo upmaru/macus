@@ -1523,6 +1523,54 @@ defmodule MacusWeb.MCPExOSTest do
       refute_received :incus_reached
     end
 
+    test "changes nothing without the owner's confirmation", ctx do
+      for unconfirmed <- [%{}, %{"confirm" => false}, %{"confirm" => "true"}] do
+        # Both for the switch and, as when another command was faster, back.
+        for {from, to} <- [{"direct", "exos"}, {"exos", "direct"}] do
+          {200, _} = control(ctx, from)
+          before = run(ctx, &WorkloadRoutes.count/0)
+          body = Map.put(unconfirmed, "route", to)
+          assert {400, %{"error" => %{"message" => message}}} = owner(ctx, "POST", body)
+          assert message =~ "it was not confirmed. Nothing was changed"
+          assert run(ctx, &WorkloadRoutes.count/0) == before
+          # On that route already, there is nothing to confirm.
+          assert {200, %{"changed" => false}} =
+                   owner(ctx, "POST", Map.put(unconfirmed, "route", from))
+        end
+      end
+    end
+
+    test "does not call the route unchanged while a switch is under way", ctx do
+      hold_incus!()
+      call = begin(ctx.look, "incus_instance_list", %{})
+      switch = Task.async(fn -> control(ctx, "exos") end)
+      closed!(ctx.look)
+      assert {200, %{"route" => "direct", "changing_to" => "exos"}} = owner(ctx, "GET", %{})
+
+      # Agents still use the direct path, but not for long.
+      for route <- ["direct", "exos"] do
+        assert {409, %{"error" => %{"message" => message}}} = control(ctx, route)
+        assert message =~ "Another command is changing how agents reach instances"
+      end
+
+      release(call)
+      answer(call)
+      assert {200, %{"changed" => true}} = Task.await(switch, 60_000)
+      assert {200, %{"route" => "exos", "changing_to" => nil}} = owner(ctx, "GET", %{})
+      assert {200, %{"changed" => true}} = control(ctx, "direct")
+    end
+
+    test "a search that was chosen before the change says to try again", ctx do
+      asked = fn tool ->
+        {:ok, response} = tool.call(%{"query" => "instance"}, nil)
+        code(response.structured_content)
+      end
+
+      assert asked.(Macus.MCP.Tools.ExOSSearch) == "route_changing"
+      {200, _} = control(ctx, "exos")
+      assert asked.(Macus.MCP.Tools.Search) == "route_changing"
+    end
+
     test "lets a running command end on its path before the switch", ctx do
       hold_incus!()
       input = %{"instance" => "web", "command" => ["sleep", "60"], "timeout_seconds" => 60}
@@ -1659,7 +1707,7 @@ defmodule MacusWeb.MCPExOSTest do
 
   defp gate(times), do: put_env(Macus.Store.RouteGate, times)
 
-  defp control(ctx, route), do: owner(ctx, "POST", %{"route" => route})
+  defp control(ctx, route), do: owner(ctx, "POST", %{"route" => route, "confirm" => true})
 
   defp missing(ctx) do
     {200, %{"missing" => missing}} = owner(ctx, "GET", %{})

@@ -8,6 +8,8 @@ enum AgentRoute: String, Sendable {
 
   struct Status {
     let route: AgentRoute
+    /// The path that a change under way brings once running requests have ended.
+    let changingTo: AgentRoute?
     /// What agents still need before they can use exOS, in the server's words.
     let missing: [(code: String, message: String)]
     fileprivate let object: [String: Any]
@@ -34,18 +36,24 @@ enum AgentRoute: String, Sendable {
       else { throw malformed }
       return (code, message)
     }
-    return Status(route: route, missing: missing, object: response)
+    var changingTo: AgentRoute?
+    if let name = jsonString(response["changing_to"]) {
+      guard let route = AgentRoute(rawValue: name) else { throw malformed }
+      changingTo = route
+    }
+    return Status(route: route, changingTo: changingTo, missing: missing, object: response)
   }
 
-  func change(directory: URL, transport: any LocalHTTPTransport = UnixHTTPClient()) async throws
-    -> Change
-  {
+  /// Without `confirmed` the server changes nothing, also if the path is another one by then.
+  func change(
+    confirmed: Bool, directory: URL, transport: any LocalHTTPTransport = UnixHTTPClient()
+  ) async throws -> Change {
     let control = ControlClient(
       stateDirectory: directory, transport: transport, timeout: Self.timeout)
     let response: [String: Any]
     do {
       response = try await control.request(
-        "POST", "/control/agent-route", body: ["route": rawValue])
+        "POST", "/control/agent-route", body: ["route": rawValue, "confirm": confirmed])
     } catch let error as RuntimeError
       where error.code == .timeout || error.message == control.notRunning.message
     {
@@ -94,7 +102,8 @@ enum AgentRoute: String, Sendable {
       return
     }
 
-    if status.route != route {
+    // The server refuses anything while a change is under way.
+    if status.route != route, status.changingTo == nil {
       guard route == .direct || status.missing.isEmpty else {
         throw RuntimeError(
           .conflict,
@@ -109,11 +118,11 @@ enum AgentRoute: String, Sendable {
       }
     }
     // The server says so itself if nothing is left to do.
-    let change = try await route.change(directory: directory)
+    let change = try await route.change(confirmed: confirmed, directory: directory)
     if json {
       streams.writeOutput(try jsonText(change.object))
     } else {
-      presentation.changedRoute(route, change)
+      presentation.changedRoute(route, change, directory: directory)
     }
   }
 }
@@ -122,12 +131,18 @@ extension HumanPresentation {
   fileprivate func agentRoute(_ status: AgentRoute.Status) {
     heading("How agents reach instances")
     field("Path", status.route == .exos ? "Through exOS" : "Directly")
+    if let next = status.changingTo {
+      text(
+        "\n  Agents are changing \(next == .exos ? "to exOS" : "to the direct path") now. Macus is waiting for their running requests.\n"
+      )
+      return
+    }
     guard status.route == .direct, !status.missing.isEmpty else { return }
     text("\n  Agents cannot use exOS yet:\n")
     for (_, message) in status.missing { text("  - \(terminalSafe(message))\n") }
   }
 
-  fileprivate func changedRoute(_ route: AgentRoute, _ change: AgentRoute.Change) {
+  fileprivate func changedRoute(_ route: AgentRoute, _ change: AgentRoute.Change, directory: URL) {
     guard change.changed else {
       heading(
         route == .exos ? "Agents already use exOS" : "Agents already reach instances directly")
@@ -149,6 +164,10 @@ extension HumanPresentation {
         "\n  Requests that were still running and were ended: \(change.ended). What they did may have taken effect.\n"
       )
     }
-    next(["macus mcp client list"])
+    next([
+      shellCommand([
+        "macus", "--state-dir", directory.standardizedFileURL.path, "mcp", "client", "list",
+      ])
+    ])
   }
 }

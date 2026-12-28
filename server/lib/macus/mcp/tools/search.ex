@@ -17,7 +17,9 @@ defmodule Macus.MCP.Tools.Search do
     Macus.MCP.Route.admit(fn ->
       case Macus.MCP.Route.current() do
         :direct -> Macus.MCP.search(arguments, context)
-        _ -> Macus.MCP.unavailable()
+        # The route changed after this tool was chosen. Its own is chosen next time.
+        :exos -> Macus.MCP.route_changing()
+        :unknown -> Macus.MCP.unavailable()
       end
     end)
     |> Macus.MCP.DexTool.respond()

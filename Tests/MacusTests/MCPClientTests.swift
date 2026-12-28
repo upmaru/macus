@@ -653,7 +653,7 @@ private func withoutTimes(_ text: String) -> String {
         agreement again for each agent.
 
       Next steps
-        macus mcp client list
+        macus --state-dir \(fixture.state.path) mcp client list
 
       """)
   #expect(
@@ -679,13 +679,47 @@ private func withoutTimes(_ text: String) -> String {
         Requests that were still running and were ended: 2. What they did may have taken effect.
 
       Next steps
-        macus mcp client list
+        macus --state-dir \(fixture.state.path) mcp client list
 
       """)
   let json = try jsonObject(
     Data(await fixture.cli("route", "direct", "--confirm", "--json").output.utf8))
   #expect(json["route"] as? String == "direct" && json["changed"] as? Bool == false)
   #expect(json["ended"] as? Int == 0)
+}
+
+@Test func aRouteThatChangesMeanwhileIsNotChangedWithoutConfirmation() async throws {
+  let fixture = try ClientFixture()
+  defer { fixture.remove() }
+  // Another command switches after this one has looked.
+  fixture.server.intercept = { [server = fixture.server] method, _ in
+    if method == "POST" { server.setRoute("exos") }
+    return nil
+  }
+  let refused = await fixture.cli("route", "direct")
+  #expect(refused.status == 1 && refused.output.isEmpty)
+  #expect(refused.error.contains("It was not confirmed. Nothing was changed"))
+  fixture.server.intercept = nil
+  #expect(await fixture.cli("route").output.contains("Path: Through exOS"))
+}
+
+@Test func aChangeUnderWayIsShownAndNotCalledUnchanged() async throws {
+  let fixture = try ClientFixture()
+  defer { fixture.remove() }
+  fixture.server.setSwitch(missing: ["exOS does not answer."], changingTo: "exos")
+  #expect(
+    await fixture.cli("route").output == """
+      How agents reach instances
+        Path: Directly
+
+        Agents are changing to exOS now. Macus is waiting for their running requests.
+
+      """)
+  for arguments in [["route", "direct"], ["route", "direct", "--confirm"], ["route", "exos"]] {
+    let refused = await fixture.cli(arguments)
+    #expect(refused.status == 1 && refused.output.isEmpty)
+    #expect(refused.error.contains("Another command changes it"))
+  }
 }
 
 @Test func aLostAnswerToTheSwitchIsNotReportedAsUnchanged() async throws {
