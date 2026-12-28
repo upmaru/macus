@@ -8,6 +8,11 @@ defmodule Macus.TestSupport.ExOSChannels do
   closes a channel at its assertion's deadline. After a cut it refuses an
   activity cursor below it, and ends a joined activity topic that it overtook.
 
+  `GET /executions` answers the snapshot of what was published for the caller, in
+  pages, as `docs/execution-intake.md` of upmaru/exos describes it at commit
+  `91e7f0c000a3b5566ed22e5a76ca8636f7495862`. A continuation names the sequence
+  of its first page and works only for the caller who got it.
+
   The hub outlives the endpoint, so a test can stop and start the endpoint and
   publish while nothing is connected.
   """
@@ -18,7 +23,7 @@ defmodule Macus.TestSupport.ExOSChannels do
 
     def start_link(seed) do
       state = %{seed: seed, used: MapSet.new(), log: [], events: [], channels: %{}, refuse: []}
-      state = Map.put(state, :cut, 0)
+      state = Map.merge(state, %{cut: 0, history: [], page: 32, answered: []})
       Agent.start_link(fn -> state end, name: __MODULE__)
     end
 
@@ -36,13 +41,17 @@ defmodule Macus.TestSupport.ExOSChannels do
       end)
     end
 
-    @doc "Answers the next requests of `kind` with these errors, or not at all for `:silent`."
+    @doc """
+    Answers the next requests of `kind` with these errors, or not at all for
+    `:silent`, or as usual for `:ok`.
+    """
     def refuse(kind, errors),
       do: Agent.update(__MODULE__, &%{&1 | refuse: &1.refuse ++ for(e <- errors, do: {kind, e})})
 
     def refusal(kind) do
       Agent.get_and_update(__MODULE__, fn state ->
         case List.keytake(state.refuse, kind, 0) do
+          {{^kind, :ok}, rest} -> {:ok, %{state | refuse: rest}}
           {{^kind, error}, rest} -> {{:error, error}, %{state | refuse: rest}}
           nil -> {:ok, state}
         end
@@ -50,18 +59,23 @@ defmodule Macus.TestSupport.ExOSChannels do
     end
 
     @doc "Registers a joined channel. Returns its position and the events after its cursor."
-    def attach(topic, cursor) do
+    def attach(topic, cursor, principal) do
       pid = self()
 
       Agent.get_and_update(__MODULE__, fn state ->
         missed =
-          for {^topic, event} <- state.events, cursor && event["sequence"] > cursor, do: event
+          for {^topic, owner, event} <- state.events,
+              owner in [nil, principal],
+              cursor && event["sequence"] > cursor,
+              do: event
 
-        latest = for {_, %{"sequence" => sequence}} <- state.events, do: sequence
-        position = cursor || Enum.max([state.cut | latest])
-        {{position, missed}, put_in(state.channels[topic], pid)}
+        joined = [{pid, principal} | state.channels[topic] || []]
+        {{cursor || position(state), missed}, put_in(state.channels[topic], joined)}
       end)
     end
+
+    defp position(state),
+      do: Enum.max([state.cut | for({_, _, event} <- state.events, do: event["sequence"])])
 
     def cut, do: Agent.get(__MODULE__, & &1.cut)
 
@@ -69,23 +83,105 @@ defmodule Macus.TestSupport.ExOSChannels do
     def prune(through) do
       pids =
         Agent.get_and_update(__MODULE__, fn state ->
-          events = Enum.reject(state.events, fn {_, event} -> event["sequence"] <= through end)
-          {Map.values(state.channels), %{state | cut: through, events: events}}
+          events = Enum.reject(state.events, fn {_, _, e} -> e["sequence"] <= through end)
+          pids = for {_, joined} <- state.channels, {pid, _} <- joined, do: pid
+          {pids, %{state | cut: through, events: events}}
         end)
 
       for pid <- pids, do: send(pid, {:cut, through})
       :ok
     end
 
-    def channel(topic), do: Agent.get(__MODULE__, & &1.channels[topic])
+    @doc "The channel that joined the topic last."
+    def channel(topic) do
+      with [{pid, _} | _] <- Agent.get(__MODULE__, & &1.channels[topic]), do: pid
+    end
 
-    @doc "Commits an event, and pushes it if the topic is joined."
-    def publish(topic, sequence) do
-      event = %{"sequence" => sequence, "stage" => "running"}
-      Agent.update(__MODULE__, &%{&1 | events: &1.events ++ [{topic, event}]})
-      pid = channel(topic)
-      if pid, do: send(pid, {:push, "execution", event})
+    @doc """
+    Commits an event for `principal`, or for everyone, and pushes it to its
+    channels. `fields` are those of the event besides its sequence.
+    """
+    def publish(topic, sequence, fields \\ %{}, principal \\ nil) do
+      event = Map.merge(%{"sequence" => sequence, "stage" => "running"}, fields)
+      entry = {topic, principal, event}
+
+      joined =
+        Agent.get_and_update(__MODULE__, fn state ->
+          state = %{state | events: state.events ++ [entry], history: state.history ++ [entry]}
+          {state.channels[topic] || [], state}
+        end)
+
+      for {pid, reader} <- joined,
+          principal in [nil, reader],
+          do: send(pid, {:push, "execution", event})
+
       :ok
+    end
+
+    @doc "The most executions in a page of the snapshot."
+    def page(size), do: Agent.update(__MODULE__, &%{&1 | page: size})
+
+    @doc "Runs one of these after each of the next pages was read and before it is sent."
+    def answered(funs), do: Agent.update(__MODULE__, &%{&1 | answered: &1.answered ++ funs})
+
+    @doc "Shows an execution to nobody any more, in snapshots."
+    def forget(id) do
+      Agent.update(__MODULE__, fn state ->
+        history = Enum.reject(state.history, fn {_, _, event} -> event["execution_id"] == id end)
+        %{state | history: history}
+      end)
+    end
+
+    @doc "One page of what `principal` may see, as of the sequence of the first page."
+    def snapshot(principal, continuation) do
+      {answer, answered} =
+        Agent.get_and_update(__MODULE__, fn state ->
+          {now, later} = Enum.split(state.answered, 1)
+          {{read(state, principal, continuation), now}, %{state | answered: later}}
+        end)
+
+      for fun <- answered, do: fun.()
+      answer
+    end
+
+    defp read(state, principal, nil), do: read(state, principal, position(state), 0)
+
+    defp read(state, principal, "next=XCP." <> continuation) do
+      case continuation |> Base.url_decode64!(padding: false) |> Jason.decode!() do
+        [^principal, sequence, from] -> read(state, principal, sequence, from)
+        _ -> {:error, "snapshot_expired"}
+      end
+    end
+
+    defp read(state, principal, sequence, from) do
+      seen =
+        for {_, owner, %{"execution_id" => id} = event} <- state.history,
+            owner in [nil, principal] and event["sequence"] <= sequence,
+            into: %{},
+            do: {id, event}
+
+      seen = seen |> Map.values() |> Enum.sort_by(& &1["sequence"]) |> Enum.drop(from)
+      {page, rest} = Enum.split(seen, state.page)
+      next = Jason.encode!([principal, sequence, from + state.page])
+
+      {:ok,
+       %{
+         "sequence" => sequence,
+         "approvals" => [],
+         "executions" => Enum.map(page, &receipt/1),
+         "next" => if(rest != [], do: "XCP." <> Base.url_encode64(next, padding: false))
+       }}
+    end
+
+    defp receipt(event) do
+      event
+      |> Map.take(~w(execution_id stage reason))
+      |> Map.merge(%{
+        "journal_sequence" => event["sequence"],
+        "deadline" => 1_798_335_134_543,
+        "correlation_id" => event["execution_id"],
+        "steps" => [%{"step_id" => "1", "stage" => event["stage"]}]
+      })
     end
   end
 
@@ -102,7 +198,7 @@ defmodule Macus.TestSupport.ExOSChannels do
 
       with {:ok, claims} <- ExOSChannels.admit_join(:join, topic, params, socket),
            :ok <- continuous(topic, params["after"], Hub.cut()) do
-        {position, missed} = Hub.attach(topic, params["after"])
+        {position, missed} = Hub.attach(topic, params["after"], claims["principal"])
         for event <- missed, do: send(self(), {:push, "execution", event})
         {:ok, socket |> assign(:position, position) |> expire(claims)}
       end
@@ -186,15 +282,37 @@ defmodule Macus.TestSupport.ExOSChannels do
     def call(conn, opts) do
       Hub.record({:request, {conn.method, conn.request_path}})
 
-      case ExOSChannels.admit_upgrade(conn) do
+      kind = if conn.request_path == "/executions", do: :snapshot, else: :upgrade
+
+      case ExOSChannels.admit_request(conn, kind) do
+        {:ok, claims} when kind == :snapshot ->
+          snapshot(conn, claims)
+
         {:ok, claims} ->
           conn = Plug.Conn.fetch_query_params(conn)
           super(%{conn | params: Map.put(conn.params, :upgrade, claims)}, opts)
 
         {:error, {status, code}} ->
-          body = Jason.encode!(ExOSChannels.error(code))
-          conn |> Plug.Conn.send_resp(status, body) |> Plug.Conn.halt()
+          refuse(conn, status, code)
       end
+    end
+
+    defp snapshot(conn, claims) do
+      query = if conn.query_string != "", do: conn.query_string
+
+      with {_, "GET", "1", ["executions.read"]} <-
+             {:claims, conn.method, claims["api_version"], claims["scopes"]},
+           {:ok, page} <- Hub.snapshot(claims["principal"], query) do
+        conn |> Plug.Conn.send_resp(200, Jason.encode!(page)) |> Plug.Conn.halt()
+      else
+        {:error, code} -> refuse(conn, 410, code)
+        _claims -> refuse(conn, 403, "execution_forbidden")
+      end
+    end
+
+    defp refuse(conn, status, code) do
+      body = Jason.encode!(ExOSChannels.error(code))
+      conn |> Plug.Conn.send_resp(status, body) |> Plug.Conn.halt()
     end
   end
 
@@ -220,15 +338,16 @@ defmodule Macus.TestSupport.ExOSChannels do
     pid
   end
 
-  def admit_upgrade(conn) do
+  def admit_request(conn, kind) do
     [host] = Plug.Conn.get_req_header(conn, "host")
-    path = conn.request_path <> "?" <> conn.query_string
+    query = if conn.query_string != "", do: "?" <> conn.query_string, else: ""
+    path = conn.request_path <> query
     request = %{method: conn.method, host: host, path: path, headers: conn.req_headers}
 
-    with :ok <- Hub.refusal(:upgrade),
+    with :ok <- Hub.refusal(kind),
          {:ok, claims} <- admit(request),
          :ok <- ExOSVerifier.body(Hub.seed(), claims, conn.req_headers, "", %{}) do
-      Hub.record({:upgrade, claims})
+      Hub.record({kind, claims})
       {:ok, claims}
     else
       {:error, {status, code}} when is_integer(status) -> {:error, {status, code}}
