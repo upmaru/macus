@@ -6,20 +6,21 @@ IDs with X and A are tasks of upmaru/exos and upmaru/macus-appliance. [Design de
 
 ## 0. Decision
 
-- [ ] 0.1 **Owner decision:** the choices in design decisions 5, 7 and 8: a damaged key, the reserved room and the limit, ext4, and the copy of the whole disk. Verification: strict OpenSpec validation after the answers are recorded in the design and the requirements agree with them.
+- [x] 0.1 **Owner decision:** the choices in design decisions 5, 7 and 8: a damaged key, the reserved room and the limit, ext4, and the copy of the whole disk. Verification: strict OpenSpec validation after the answers are recorded in the design and the requirements agree with them.
+  - Decided by the merge of [upmaru/macus pull request 172](https://github.com/upmaru/macus/pull/172), with every choice as proposed.
 - [ ] 0.2 Agree X1 to X5 with upmaru/exos and A1 to A3 with upmaru/macus-appliance. X4 reverses a decision there. Verification: a link here to the change in each repository.
 
 ## 1. Guest storage
 
-- [ ] 1.1 Add the action `exos` to `storage.sh`: read `/etc/macus-exos-state`, create, check and mount the datasets with owner, mode, reservation and quota, and record names and versions in the property of `tama-data`. Verification: storage fixtures for a new pool, an adopted pool, a second start without any change, a new provider, a removed provider whose name and version stay, an interruption after each step, a lost dataset, a lost `tama-data/exos` with its record still there, a record that cannot be read, a raised version that is on record before anything is mounted, `state_missing`, `state_unsafe`, `state_newer`, `root_state_present`, `no_space`, ext4, a file without `exos` or without `keys`, `keys` with another number than 0, and lines with a bad or repeated name. The fixture for a good file checks that `keys` is mounted at `/var/lib/tama-exos`. Each refusal leaves the calls to `zfs` that change something at zero.
-- [ ] 1.2 Export the pool with these mounts at a stop, and look for programs that hold them. Verification: stop fixtures with a holder in an exOS directory, with a running Incus, and with the datasets not mounted.
-- [ ] 1.3 Show that the storage of Incus does not depend on it. Verification: the existing storage and bootstrap fixtures pass unchanged, and `start`, `ready` and `mark-ready` make the same calls as before.
+- [x] 1.1 Add the action `exos` to `storage.sh`: read `/etc/macus-exos-state`, create, check and mount the datasets with owner, mode, reservation and quota, and record names and versions in the property of `tama-data`. Verification: storage fixtures for a new pool, an adopted pool, a second start without any change, a new provider, a removed provider whose name and version stay, an interruption after each step, a lost dataset, a lost `tama-data/exos` with its record still there, a record that cannot be read, a raised version that is on record before anything is mounted, `state_missing`, `state_unsafe`, `state_newer`, `root_state_present`, `no_space`, ext4, a file without `exos` or without `keys`, `keys` with another number than 0, and lines with a bad or repeated name. The fixture for a good file checks that `keys` is mounted at `/var/lib/tama-exos`. Each refusal leaves the calls to `zfs` that change something at zero.
+- [x] 1.2 Export the pool with these mounts at a stop, and look for programs that hold them. Verification: stop fixtures with a holder in an exOS directory, with a running Incus, and with the datasets not mounted.
+- [x] 1.3 Show that the storage of Incus does not depend on it. Verification: the existing storage and bootstrap fixtures pass unchanged, and `start`, `ready` and `mark-ready` make the same calls as before.
 
 ## 2. Guest helper
 
-- [ ] 2.1 Report `state`, `image_versions`, `state_versions` and `checkpoint_key` in the exOS part of health. Verification: bridge fixtures for each state and reason, the versions of the image without a seed, a version of a provider that the image no longer has, a public key of the wrong size, an unreadable file, an image without the step, and a guest that stays healthy in all of them. A test in which the private file is a trap that fails when it is opened.
-- [ ] 2.2 After a new seed start all of exOS and not only `exos.service`, and try again every minute after a refusal that can pass. Verification: fixtures for a first seed, an unchanged seed, a retry that succeeds, one that never does, and no retry for `state_missing`, `state_unsafe`, `state_newer` and a damaged key.
-- [ ] 2.3 Embed the payload again. Verification: `sync-guest-payload.py --check` and the catalog check.
+- [x] 2.1 Report `state`, `image_versions`, `state_versions` and `checkpoint_key` in the exOS part of health. Verification: bridge fixtures for each state and reason, the versions of the image without a seed, a version of a provider that the image no longer has, a public key of the wrong size, an unreadable file, an image without the step, and a guest that stays healthy in all of them. A test in which the private file is a trap that fails when it is opened.
+- [x] 2.2 After a new seed start all of exOS and not only `exos.service`, and try again every minute after a refusal that can pass. Verification: fixtures for a first seed, an unchanged seed, a retry that succeeds, one that never does, and no retry for `state_missing`, `state_unsafe`, `state_newer` and a damaged key.
+- [x] 2.3 Embed the payload again. Verification: `sync-guest-payload.py --check` and the catalog check.
 
 ## 3. Host
 

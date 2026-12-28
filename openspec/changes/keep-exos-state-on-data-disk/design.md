@@ -1,6 +1,6 @@
 # Design
 
-**Status: proposed. The owner accepts the choices marked *Owner choice* by merging the pull request that adds this change.**
+**Status: accepted. The owner accepted the choices marked *Owner choice* by merging [the pull request that added this change](https://github.com/upmaru/macus/pull/172).**
 
 The facts about other repositories are from upmaru/exos at [`cc6299f`](https://github.com/upmaru/exos/tree/cc6299f7d6a942cc35093171534ee4e95de10c69) and upmaru/macus-appliance at [`b5ee1e8`](https://github.com/upmaru/macus-appliance/tree/b5ee1e8b2807a91a8afc7b64132f79f20a474e43). They were read, not run.
 

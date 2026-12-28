@@ -218,6 +218,53 @@ esac
         self.assertEqual(recorded.count('zpool export'), 2)
         self.assertIn('TAMA_ZFS_EXPORT_OK', log)
 
+    # The exOS datasets, in an image that keeps the state of exOS on the data disk.
+    def exos_mounts(self):
+        with self.mounts.open('a') as mounts:
+            for name, directory in (('exos', 'exos'), ('keys', 'tama-exos'), ('exos-incus', 'exos-incus')):
+                mounts.write(f'tama-data/exos/{name} /var/lib/{directory} zfs rw 0 0\n')
+
+    def test_a_program_left_in_an_exos_directory_is_released_then_exported(self):
+        self.exos_mounts()
+        self.process(700, 'exos', fds=['/dev/null', '/var/lib/exos/exos.db-wal'])
+        self.process(701, 'exos-incus', cwd='/var/lib/exos-incus')
+        self.process(702, 'key-step', fds=['/var/lib/tama-exos/checkpoint.der'])
+        # Neither a similar name nor the seed is on the pool.
+        self.process(703, 'other', cwd='/var/lib/exos-seed', fds=['/var/lib/exos.old/file'])
+        result, log, recorded = self.stop_systemd(1, active=False, main_pid='0')
+        self.assertEqual(result.returncode, 0, log)
+        kills = [line for line in recorded.splitlines() if line.startswith('kill')]
+        self.assertEqual(kills, ['kill -TERM 700', 'kill -TERM 701', 'kill -TERM 702'])
+        self.assertIn('TAMA_STORAGE_HOLDER 700 exos', log)
+        self.assertEqual(recorded.count('zpool export'), 2)
+        # The export unmounts the datasets themselves.
+        self.assertFalse([line for line in recorded.splitlines()
+                          if line.startswith('umount') and '/var/lib/' in line])
+        self.assertIn('TAMA_ZFS_EXPORT_OK', log)
+
+    def test_a_clean_export_leaves_programs_in_exos_directories_alone(self):
+        self.exos_mounts()
+        self.process(700, 'exos', fds=['/var/lib/exos/exos.db'])
+        result, log, recorded = self.stop_systemd(0, active=False, main_pid='0')
+        self.assertEqual(result.returncode, 0, log)
+        self.assertNotIn('kill', recorded)
+
+    def test_nothing_in_exos_is_released_while_incus_runs(self):
+        self.exos_mounts()
+        self.process(700, 'exos', fds=['/var/lib/exos/exos.db'])
+        result, log, recorded = self.stop_systemd(1, active=True, main_pid='0')
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('TAMA_ZFS_EXPORT_FAILED: still busy: 700', log)
+        self.assertNotIn('kill', recorded)
+
+    def test_directories_that_are_not_mounted_hold_nothing(self):
+        # The same paths on the root disk, as in an image from before.
+        self.process(700, 'exos', fds=['/var/lib/exos/exos.db'])
+        result, log, recorded = self.stop_systemd(1, active=False, main_pid='0')
+        self.assertEqual(result.returncode, 0, log)
+        self.assertNotIn('kill', recorded)
+        self.assertEqual(recorded.count('zpool export'), 2)
+
     def test_export_still_busy_reports_holders_and_fails(self):
         self.process(3267, 'dnsmasq', fds=[f'{self.metadata}/networks/x'])
         result, log, recorded = self.stop(2)
