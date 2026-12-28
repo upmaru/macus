@@ -21,6 +21,9 @@ public struct RuntimeRoutes: Sendable {
       case ("GET", "/runtime/capabilities"):
         return try HTTPResponse(value: await service.capabilities())
       case ("GET", "/runtime/health"): return try HTTPResponse(value: await service.runtimeHealth())
+      // Private, like the socket: the server delivers its own seed here and publishes no such route.
+      case ("PUT", "/exos/seed"):
+        return try HTTPResponse(value: await service.deliverExosSeed(request.body))
       case ("GET", "/runtime/config"): return try HTTPResponse(value: await service.config())
       case ("POST", "/runtime/create"):
         return try HTTPResponse(

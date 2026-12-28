@@ -1,3 +1,4 @@
+import CryptoKit
 import Darwin
 import Foundation
 import Testing
@@ -23,12 +24,22 @@ private final class BridgeGuest: @unchecked Sendable {
     bridge.INCUS_SOCKET, bridge.EXOS_ROUTER_SOCKET = root + "/i", root + "/r"
     bridge.relay_ready.set()
     bridge.exos_ready.set()
+    bridge.EXOS_SEED, bridge.EXOS_RESTART_PENDING = root + "/seed/seed.json", root + "/pending"
+    bridge.load_exos_seed()
     report = bridge.exos_health
     bridge.exos_health = lambda: {**report(), "relay_version": exos} if exos else None
+    if "8449" not in ports:
+        reported = bridge.exos_health
+        bridge.exos_health = lambda: {k: v for k, v in reported().items() if k != "seed"} if exos else None
     lock = threading.Lock()
     def log(line):
         with lock, open(root + "/log", "a") as stream:
             stream.write(line + "\\n")
+    def restart():
+        log("restart")
+        if os.path.exists(root + "/stuck"):
+            raise bridge.subprocess.SubprocessError()
+    bridge.restart_exos = restart
     pool = "/1.0/storage-pools/default/volumes"
     names = {
         "/1.0": {"environment": {"server_version": "7.0.1"}, "api_extensions": ["instance_oci"]},
@@ -61,7 +72,7 @@ private final class BridgeGuest: @unchecked Sendable {
         daemon_threads, request_queue_size = True, 128
     threading.Thread(target=Server(root + "/i", Incus).serve_forever, daemon=True).start()
     handlers = {"8443": bridge.flow_relay, "8444": bridge.health, "8446": bridge.exos_relay,
-                "8448": bridge.inventory}
+                "8448": bridge.inventory, "8449": bridge.exos_seed}
     def accept(listener, port):
         while True:
             client, _ = listener.accept()
@@ -84,15 +95,17 @@ private final class BridgeGuest: @unchecked Sendable {
     """
 
   /// `exos` is the relay version the helper reports. Without one it is an old appliance, which
-  /// serves neither of the ports that came with exOS.
-  init(exos: Int? = 1) async throws {
+  /// serves neither of the ports that came with exOS. `takesSeed` is false for the helpers that
+  /// came after it and before the seed port.
+  init(exos: Int? = 1, takesSeed: Bool = true) async throws {
     directory = URL(fileURLWithPath: "/private/tmp/mxr-\(UUID().uuidString.prefix(8))")
     try FileManager.default.createDirectory(
       at: directory, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
     process.executableURL = URL(fileURLWithPath: "/usr/bin/env")
     process.arguments = [
       "python3", "-c", Self.script, BridgeInterop.bridgePath, directory.path,
-      exos == nil ? "8443,8444" : "8443,8444,8446,8448", "\(exos ?? 0)",
+      (exos == nil ? "8443,8444" : "8443,8444,8446,8448") + (takesSeed ? ",8449" : ""),
+      "\(exos ?? 0)",
     ]
     process.standardInput = input
     try process.run()
@@ -108,9 +121,12 @@ private final class BridgeGuest: @unchecked Sendable {
   func count(_ line: String) -> Int { log.filter { $0 == line }.count }
   func router() throws -> FixtureRouter { try FixtureRouter(directory: directory) }
   /// Whether Incus fails to list instances.
-  func setBroken(_ broken: Bool) {
-    let file = directory.appendingPathComponent("broken")
-    if broken {
+  func setBroken(_ broken: Bool) { set("broken", broken) }
+  /// Whether exOS fails to restart.
+  func setStuck(_ stuck: Bool) { set("stuck", stuck) }
+  private func set(_ name: String, _ present: Bool) {
+    let file = directory.appendingPathComponent(name)
+    if present {
       FileManager.default.createFile(atPath: file.path, contents: nil)
     } else {
       try? FileManager.default.removeItem(at: file)
@@ -200,10 +216,11 @@ private struct ExosRuntime {
   let server: APIServer
 
   init(
-    exos: Int? = 1, startLimit: Duration = .seconds(120), probeTimeout: Duration = .seconds(10)
+    exos: Int? = 1, takesSeed: Bool = true, startLimit: Duration = .seconds(120),
+    probeTimeout: Duration = .seconds(10)
   ) async throws {
     state = try Fixture()
-    guest = try await BridgeGuest(exos: exos)
+    guest = try await BridgeGuest(exos: exos, takesSeed: takesSeed)
     service = try RuntimeService(
       driver: BridgeVM(guest),
       store: StateStore(paths: state.paths), stallLimit: .seconds(300),
@@ -223,6 +240,22 @@ private struct ExosRuntime {
     }
     #expect(response.status == 200)
     return try #require(try JSONSerialization.jsonObject(with: response.body) as? [String: Any])
+  }
+  /// `PUT /exos/seed` on the daemon's private socket, as the server sends it.
+  func deliver(_ seed: Data) async throws -> (status: Int, text: String, value: [String: Any]) {
+    let socket = try client(state.paths.controlSocket)
+    let answer = try await SocketIO.run {
+      try socket.write(
+        Data("PUT /exos/seed HTTP/1.1\r\nContent-Length: \(seed.count)\r\n\r\n".utf8) + seed)
+      return try readAll(socket)
+    }
+    let text = String(decoding: answer, as: UTF8.self)
+    let body = try #require(text.range(of: "\r\n\r\n")).upperBound
+    let value = try JSONSerialization.jsonObject(with: Data(text[body...].utf8)) as? [String: Any]
+    return (try #require(Int(text.dropFirst(9).prefix(3))), text, value ?? [:])
+  }
+  func installedSeed() async throws -> [String: String]? {
+    try await json("/runtime/health")["exos_seed"] as? [String: String]
   }
   func close() async {
     await server.stop()
@@ -551,7 +584,7 @@ func applianceWithoutThisRelayIsIncompatibleAndGetsNoRequest(relay: Int?) async 
 }
 
 @Test(arguments: [
-  (#""exos":{"relay_version":1,"router":"available","gateway_keys":"absent"}"#, true),
+  (#""exos":{"relay_version":1,"router":"available","seed":{"state":"absent"}}"#, true),
   (#""exos":{"relay_version":2,"router":"available"}"#, false),
   (#""exos":{"relay_version":"one"}"#, false), (#""exos":7"#, false), (#""kvm":true"#, false),
 ]) func exosReportNeverFailsGuestHealth(field: String, relays: Bool) throws {
@@ -561,6 +594,111 @@ func applianceWithoutThisRelayIsIncompatibleAndGetsNoRequest(relay: Int?) async 
   let health = try GuestHealthProbe.decode(body)
   #expect(health.incusVersion == "7.0.1")
   #expect((health.exos?.servesRelay == true) == relays)
+}
+
+// MARK: Seed
+
+/// A seed of public values made for one test. Nobody has the private half of either key.
+private func madeSeed(extra: String = "") -> (bytes: Data, sha256: String, readerKeyID: String) {
+  func encoded(_ data: Data) -> String {
+    data.base64EncodedString().replacingOccurrences(of: "+", with: "-")
+      .replacingOccurrences(of: "/", with: "_").replacingOccurrences(of: "=", with: "")
+  }
+  func random(_ count: Int) -> Data { Data((0..<count).map { _ in UInt8.random(in: 0...255) }) }
+  func hex(_ data: Data) -> String {
+    SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
+  }
+  let reader = Data(count: 1152) + random(32) + Data([9]) + Data(count: 31)
+  let seed = Data(
+    #"{"domain":"macus.internal","gateways":[{"id":"macus","keys":[{"key_id":"k1","public_key":"\#(encoded(random(1952)))"}]}],"host_id":"host-1",\#(extra)"reader":{"alg":"X-Wing","public_key":"\#(encoded(reader))"},"version":1}"#
+      .utf8)
+  return (seed, hex(seed), hex(reader))
+}
+
+@Test func seedReachesTheApplianceOnceAndHealthNamesIt() async throws {
+  let runtime = try await ExosRuntime()
+  let refused = try await runtime.deliver(madeSeed().bytes)
+  #expect(refused.status == 503)  // Not started.
+  try await runtime.start()
+  #expect(try await runtime.installedSeed() == ["state": "absent"])
+
+  let first = madeSeed()
+  let second = madeSeed()
+  for (index, seed) in [first, second].enumerated() {
+    let installed = [
+      "state": "installed", "sha256": seed.sha256, "reader_key_id": seed.readerKeyID,
+    ]
+    let sent = try await runtime.deliver(seed.bytes)
+    #expect(sent.status == 200 && sent.value as? [String: String] == installed)
+    #expect(try await runtime.installedSeed() == installed)
+    let again = try await runtime.deliver(seed.bytes)
+    #expect(again.status == 200 && again.value["state"] as? String == "unchanged")
+    #expect(runtime.guest.count("restart") == index + 1)
+    #expect(
+      try Data(contentsOf: runtime.guest.directory.appendingPathComponent("seed/seed.json"))
+        == seed.bytes)
+  }
+  // Status keeps its two fields, and the daemon keeps no copy.
+  let status = try await runtime.json("/runtime/status")
+  #expect(Set(try #require(status["exos"] as? [String: Any]).keys) == ["state", "detail"])
+  #expect(!"\(status)".contains(second.sha256))
+  let files = FileManager.default.enumerator(
+    at: runtime.state.paths.directory, includingPropertiesForKeys: nil)
+  while let file = files?.nextObject() as? URL {
+    guard let data = try? Data(contentsOf: file) else { continue }
+    #expect(data.range(of: second.bytes.prefix(200)) == nil, "\(file.lastPathComponent)")
+  }
+  await runtime.close()
+}
+
+@Test func refusedSeedKeepsTheInstalledOneAndIsNotQuoted() async throws {
+  let runtime = try await ExosRuntime()
+  try await runtime.start()
+  let good = madeSeed()
+  #expect(try await runtime.deliver(good.bytes).status == 200)
+  let installed = try await runtime.installedSeed()
+  let withPrivateField = madeSeed(extra: #""private_key":"SECRET","#).bytes
+  for seed in [withPrivateField, Data(), Data("SECRET".utf8)] {
+    let answer = try await runtime.deliver(seed)
+    #expect(answer.status == 400 && !answer.text.contains("SECRET"))
+  }
+  // One byte too long is not sent to the guest at all.
+  let asked = runtime.guest.count("port 8449")
+  #expect(try await runtime.deliver(Data(repeating: 32, count: 65_537)).status == 400)
+  #expect(runtime.guest.count("port 8449") == asked)
+  #expect(try await runtime.installedSeed() == installed)
+  #expect(runtime.guest.count("restart") == 1)
+  await runtime.close()
+}
+
+@Test func exosThatDoesNotRestartLeavesTheSeedToBeSentAgain() async throws {
+  let runtime = try await ExosRuntime()
+  try await runtime.start()
+  runtime.guest.setStuck(true)
+  let seed = madeSeed()
+  let answer = try await runtime.deliver(seed.bytes)
+  #expect(answer.status == 503 && answer.text.contains("exOS did not restart"))
+  #expect(
+    try await runtime.installedSeed() == [
+      "state": "pending", "sha256": seed.sha256, "reader_key_id": seed.readerKeyID,
+    ])
+  #expect(await runtime.service.status().state == .ready)
+  runtime.guest.setStuck(false)
+  #expect(try await runtime.deliver(seed.bytes).value["state"] as? String == "installed")
+  #expect(try await runtime.installedSeed()?["state"] == "installed")
+  await runtime.close()
+}
+
+@Test(arguments: [Int?.none, 1])
+func applianceWithoutTheSeedPortIsNotSentOne(relay: Int?) async throws {
+  let runtime = try await ExosRuntime(exos: relay, takesSeed: false)
+  try await runtime.start()
+  let answer = try await runtime.deliver(madeSeed().bytes)
+  #expect(answer.status == 503 && answer.text.contains("macus runtime upgrade"))
+  #expect(runtime.guest.count("port 8449") == 0)
+  let health = try await runtime.json("/runtime/health")
+  #expect(health["exos_seed"] == nil && health["exos"] != nil)
+  await runtime.close()
 }
 
 // MARK: Upgrade inventory

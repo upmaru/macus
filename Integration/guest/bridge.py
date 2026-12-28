@@ -8,6 +8,8 @@ import http.client
 import json
 import os
 import errno
+import glob
+import hashlib
 import re
 import struct
 import subprocess
@@ -47,6 +49,10 @@ INVENTORY_TIMEOUT = 30
 INVENTORY_ANSWER_TIMEOUT = 10
 INVENTORY_LIMIT = 16 * 1048576
 INVENTORY_POOL = 'default'
+# The exOS seed, sent by the Mac to the running guest. The creation seed cannot carry it: all
+# installations of one user share it, and it is read only on the first boot of a root.
+EXOS_SEED_PORT = 8449
+EXOS_SEED_REQUEST = b'PUT /seed HTTP/1.1'
 FLOW_VERSION = 1
 WINDOW = 262144
 MAX_PAYLOAD = 65536
@@ -61,15 +67,26 @@ GUEST_CONTRACT = 1
 GUEST_RECORD = '/etc/macus-guest'
 STORAGE_IDENTITY = '/etc/tama-storage'
 STORAGE_BACKEND = '/run/tama-storage-backend'
-# Optional in the seed: an exOS seed document (version 1) naming this host and the public
-# keys of the gateways that may sign requests to it. exOS reads the installed copy.
-EXOS_SEED_RECORD = '/etc/macus-exos-seed.json'
+# Holds public values only. systemd hands exOS a copy of it at each start.
 EXOS_SEED = '/var/lib/exos-seed/seed.json'
 EXOS_SEED_LIMIT = 65536
+EXOS_SEED_TEMPORARY = '.seed-'
+# Exists from before a new seed is installed until exOS has restarted with it. A reboot
+# clears it, because exOS then starts with the installed seed anyway.
+EXOS_RESTART_PENDING = '/run/macus-exos-restart'
+# Longer than systemd gives exOS to stop.
+EXOS_RESTART_TIMEOUT = 120
 EXOS_IDENTIFIER = re.compile(r'[A-Za-z0-9._:-]{1,128}')
 EXOS_DOMAIN = re.compile(r'(?=.{1,253}\Z)[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?'
                          r'(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)*')
 MLDSA65_PUBLIC_KEY_BYTES = 1952
+XWING_PUBLIC_KEY_BYTES = 1216
+MLKEM_MODULUS = 3329
+X25519_PRIME = 2 ** 255 - 19
+X25519_LOW_ORDER = {
+    0, 1, X25519_PRIME - 1,
+    325606250916557431795983626356110631294008115727848805560023387167927233504,
+    39382357235489614581723060781553021112529911719440698176882885853963445705823}
 PACKAGE_RETRY_SECONDS = 60
 REVISION = re.compile(r'[0-9a-f]{64}')
 APPLIANCE_ID = re.compile(r'[A-Za-z0-9][A-Za-z0-9._-]{0,127}')
@@ -79,7 +96,8 @@ POOL_GUID = re.compile(r'[0-9]{1,20}')
 TOKEN = re.compile(r'[a-z0-9][a-z0-9-]{0,31}')
 package_lock = threading.Lock()
 package_cache = {'value': None}
-exos_seed_state = {'value': 'absent'}
+exos_seed_lock = threading.Lock()
+exos_seed_state = {'value': {'state': 'absent'}}
 
 
 def host_peer(peer):
@@ -203,27 +221,61 @@ def require_unique(values, pattern):
         raise ValueError('invalid identifiers')
 
 
-def require_gateway_key(key):
-    require_fields(key, ('key_id', 'public_key'), ('not_before', 'not_after'))
-    encoded = key['public_key']
+def public_key_bytes(encoded, size):
+    """The key in `encoded`, which must be exactly how exOS would encode it."""
     if not isinstance(encoded, str):
         raise ValueError('invalid public key')
     try:
         raw = base64.b64decode(encoded + '=' * (-len(encoded) % 4), altchars=b'-_', validate=True)
     except (binascii.Error, ValueError):
         raise ValueError('invalid public key') from None
-    if len(raw) != MLDSA65_PUBLIC_KEY_BYTES or \
-            base64.urlsafe_b64encode(raw).rstrip(b'=').decode() != encoded:
+    if len(raw) != size or base64.urlsafe_b64encode(raw).rstrip(b'=').decode() != encoded:
         raise ValueError('invalid public key')
+    return raw
+
+
+def require_gateway_key(key):
+    require_fields(key, ('key_id', 'public_key'), ('not_before', 'not_after'))
+    public_key_bytes(key['public_key'], MLDSA65_PUBLIC_KEY_BYTES)
     window = [key[name] for name in ('not_before', 'not_after') if name in key]
     if not all(type(value) is int and value >= 0 for value in window) or window != sorted(window):
         raise ValueError('invalid key window')
 
 
+def require_reader(reader):
+    """An X-Wing public key: ML-KEM-768 (1,184 bytes), then X25519 (32 bytes). exOS seals once
+    to prove that a key works, and takes no seed at all if that fails. These are the two
+    reasons why it can fail for a key of the right size."""
+    require_fields(reader, ('alg', 'public_key'))
+    if reader['alg'] != 'X-Wing':
+        raise ValueError('unsupported reader key')
+    raw = public_key_bytes(reader['public_key'], XWING_PUBLIC_KEY_BYTES)
+    # FIPS 203: 768 packed 12-bit numbers, each below the modulus.
+    for index in range(0, 1152, 3):
+        low, middle, high = raw[index:index + 3]
+        if (low | (middle & 15) << 8) >= MLKEM_MODULUS or (middle >> 4 | high << 4) >= MLKEM_MODULUS:
+            raise ValueError('invalid reader key')
+    # X25519 ignores the top bit, and a point of low order gives everybody the same secret.
+    point = (int.from_bytes(raw[1184:], 'little') & (1 << 255) - 1) % X25519_PRIME
+    if point in X25519_LOW_ORDER:
+        raise ValueError('invalid reader key')
+
+
+def unique_names(pairs):
+    """An object with a name twice could show this check one value and exOS the other."""
+    result = dict(pairs)
+    if len(result) != len(pairs):
+        raise ValueError('repeated field')
+    return result
+
+
 def parse_exos_seed(data):
     """At least as strict as exOS is with its seed, and no field beyond the ones used here."""
-    document = json.loads(data)
-    require_fields(document, ('version', 'host_id', 'domain', 'gateways'), ('targets',))
+    try:
+        document = json.loads(data.decode('ascii'), object_pairs_hook=unique_names)
+    except RecursionError:
+        raise ValueError('nested too deeply') from None
+    require_fields(document, ('version', 'host_id', 'domain', 'gateways'), ('targets', 'reader'))
     if type(document['version']) is not int or document['version'] != 1:
         raise ValueError('unsupported version')
     require_unique([document['host_id']], EXOS_IDENTIFIER)
@@ -240,17 +292,38 @@ def parse_exos_seed(data):
             require_gateway_key(key)
         require_unique([key['key_id'] for key in gateway['keys']], EXOS_IDENTIFIER)
     require_unique([gateway['id'] for gateway in document['gateways']], EXOS_IDENTIFIER)
+    if 'reader' in document:
+        require_reader(document['reader'])
     return document
 
 
-def write_exos_seed(document):
+def describe_exos_seed(data):
+    """What the Mac compares with its own seed. exOS uses the same ID for its reader key."""
+    document = parse_exos_seed(data)
+    result = {'state': 'installed', 'sha256': hashlib.sha256(data).hexdigest()}
+    if 'reader' in document:
+        raw = public_key_bytes(document['reader']['public_key'], XWING_PUBLIC_KEY_BYTES)
+        result['reader_key_id'] = hashlib.sha256(raw).hexdigest()
+    return result
+
+
+def read_exos_seed():
+    """The installed seed's bytes, or None. A longer file is cut and so never a valid seed."""
+    try:
+        with open(EXOS_SEED, 'rb') as stream:
+            return stream.read(EXOS_SEED_LIMIT + 1)
+    except FileNotFoundError:
+        return None
+
+
+def write_exos_seed(data):
     directory = os.path.dirname(EXOS_SEED)
     os.makedirs(directory, mode=0o700, exist_ok=True)
     # mkstemp creates the file readable by its owner only; the rename shows it complete.
-    descriptor, temporary = tempfile.mkstemp(prefix='.seed-', dir=directory)
+    descriptor, temporary = tempfile.mkstemp(prefix=EXOS_SEED_TEMPORARY, dir=directory)
     try:
-        with os.fdopen(descriptor, 'w', encoding='ascii') as stream:
-            json.dump(document, stream, separators=(',', ':'), sort_keys=True)
+        with os.fdopen(descriptor, 'wb') as stream:
+            stream.write(data)
             stream.flush()
             os.fsync(stream.fileno())
         os.replace(temporary, EXOS_SEED)
@@ -259,31 +332,64 @@ def write_exos_seed(document):
         raise
 
 
-def read_exos_seed():
+def load_exos_seed():
+    """Reports what an earlier run of this helper installed. Nothing here may stop the guest."""
     try:
-        with open(EXOS_SEED_RECORD, 'rb') as stream:
-            data = stream.read(EXOS_SEED_LIMIT + 1)
-    except FileNotFoundError:
-        return None
-    if len(data) > EXOS_SEED_LIMIT:
-        raise ValueError('record too large')
-    return parse_exos_seed(data)
-
-
-def install_exos_seed():
-    """Installs the seed's gateway keys where exOS reads them. Nothing here may stop the
-    guest: a seed without the record is an older one, and a bad record installs nothing."""
-    try:
-        document = read_exos_seed()
-        state = 'absent'
-        if document is not None:
-            write_exos_seed(document)
-            state = 'installed'
+        for temporary in glob.glob(os.path.join(os.path.dirname(EXOS_SEED),
+                                                EXOS_SEED_TEMPORARY + '*')):
+            os.unlink(temporary)
+        data = read_exos_seed()
+        if data is None:
+            result = {'state': 'absent'}
+        else:
+            result = describe_exos_seed(data)
+            if os.path.lexists(EXOS_RESTART_PENDING):
+                result['state'] = 'pending'
     except Exception as error:
-        state = 'failed' if isinstance(error, OSError) else 'invalid'
-        # The kind only: the record's contents never reach a log.
-        print(f'TAMA_EXOS_SEED_{state.upper()}: {type(error).__name__}', flush=True)
-    exos_seed_state['value'] = state
+        result = {'state': 'failed' if isinstance(error, OSError) else 'invalid'}
+        # The kind only: the seed's contents never reach a log.
+        print(f'TAMA_EXOS_SEED_{result["state"].upper()}: {type(error).__name__}', flush=True)
+    exos_seed_state['value'] = result
+
+
+def restart_exos():
+    quiet = {'stdin': subprocess.DEVNULL, 'stdout': subprocess.DEVNULL,
+             'stderr': subprocess.DEVNULL}
+    try:
+        # Without a seed file the unit fails until systemd stops trying, and would refuse this
+        # start.
+        subprocess.run(['systemctl', 'reset-failed', 'exos.service'], check=False, timeout=5, **quiet)
+        subprocess.run(['systemctl', 'restart', 'exos.service'], check=True,
+                       timeout=EXOS_RESTART_TIMEOUT, **quiet)
+    except OSError:
+        raise subprocess.SubprocessError('systemctl did not run') from None
+
+
+def install_exos_seed(data):
+    """Installs a checked seed and restarts exOS once, or does nothing if exOS already runs
+    with these bytes. If exOS did not restart, the seed stays `pending`, so the Mac sends it
+    again and the restart is tried again."""
+    description = describe_exos_seed(data)
+    with exos_seed_lock:
+        pending = os.path.lexists(EXOS_RESTART_PENDING)
+        same = read_exos_seed() == data
+        if same and not pending:
+            exos_seed_state['value'] = description
+            return dict(description, state='unchanged')
+        if not pending:
+            os.close(os.open(EXOS_RESTART_PENDING, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600))
+        if not same:
+            try:
+                write_exos_seed(data)
+            except BaseException:
+                if not pending:
+                    os.unlink(EXOS_RESTART_PENDING)
+                raise
+        exos_seed_state['value'] = dict(description, state='pending')
+        restart_exos()
+        os.unlink(EXOS_RESTART_PENDING)
+        exos_seed_state['value'] = description
+        return description
 
 
 def exos_router_answers():
@@ -300,7 +406,7 @@ def exos_health():
     """The exOS side of this appliance. It never decides whether the guest is healthy."""
     return {'relay_version': FLOW_VERSION,
             'router': 'available' if exos_router_answers() else 'unavailable',
-            'gateway_keys': exos_seed_state['value']}
+            'seed': exos_seed_state['value']}
 
 
 def incus_health():
@@ -683,6 +789,52 @@ def inventory(client):
     respond(client, code, result)
 
 
+def seed_length(head):
+    """The body's length for the one accepted request, or None."""
+    line, *headers = head.split(b'\r\n')
+    fields = [(name.strip().lower(), value.strip()) for name, _, value in
+              (header.partition(b':') for header in headers)]
+    lengths = [value for name, value in fields if name == b'content-length']
+    if line != EXOS_SEED_REQUEST or len(lengths) != 1 or not re.fullmatch(rb'[0-9]{1,7}', lengths[0]) \
+            or {name for name, _ in fields} & {b'transfer-encoding', b'upgrade', b'expect'}:
+        return None
+    return int(lengths[0])
+
+
+def exos_seed(client):
+    request = read_request(client)
+    if request is None:
+        return
+    head, _, body = request.partition(b'\r\n\r\n')
+    length = seed_length(head)
+    if length is None or len(body) > length:
+        respond(client, '404 Not Found', {'error': 'unknown seed route'})
+        return
+    if length > EXOS_SEED_LIMIT:
+        respond(client, '413 Content Too Large', {'error': 'seed_too_large'})
+        return
+    while len(body) < length:
+        chunk = client.recv(length - len(body))
+        # A seed that ends early is none.
+        if not chunk:
+            return
+        body += chunk
+    try:
+        code, result = '200 OK', install_exos_seed(body)
+    except ValueError as error:
+        code, result, failure = '400 Bad Request', {'error': 'invalid_seed'}, error
+    except subprocess.SubprocessError as error:
+        code, result, failure = '503 Service Unavailable', {'error': 'exos_not_restarted'}, error
+    except OSError as error:
+        code, result, failure = '503 Service Unavailable', {'error': 'seed_not_installed'}, error
+    if 'error' in result:
+        # The kind only: the seed's contents never reach a log or an answer.
+        print(f'TAMA_EXOS_SEED_REFUSED: {result["error"]} {type(failure).__name__}', flush=True)
+    elif result['state'] == 'installed':
+        print('TAMA_EXOS_SEED_INSTALLED', flush=True)
+    respond(client, code, result)
+
+
 def serve(port, handler, ready=None):
     with socket.socket(socket.AF_VSOCK, socket.SOCK_STREAM) as listener:
         listener.bind((socket.VMADDR_CID_ANY, port))
@@ -738,11 +890,12 @@ def run_or_exit(port, handler, ready=None):
 
 
 def main():
-    install_exos_seed()
+    load_exos_seed()
     threading.Thread(target=watch_incus_package, daemon=True).start()
     for port, handler, ready in ((RELAY_PORT, flow_relay, relay_ready),
                                  (EXOS_RELAY_PORT, exos_relay, exos_ready),
-                                 (INVENTORY_PORT, inventory, None)):
+                                 (INVENTORY_PORT, inventory, None),
+                                 (EXOS_SEED_PORT, exos_seed, None)):
         threading.Thread(target=run_or_exit, args=(port, handler, ready), daemon=True).start()
     # A failure specific to the optional port listener must not stop Incus or health.
     threading.Thread(target=serve, args=(PORT_RELAY_PORT, port_relay), daemon=True).start()

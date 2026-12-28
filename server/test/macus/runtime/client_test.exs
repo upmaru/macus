@@ -51,7 +51,9 @@ defmodule Macus.Runtime.ClientTest do
            "confirm" => false
          })
        end, "POST", "/runtime/backups/prune",
-       ~s({"backup_id":"20261124T120000Z-0a1b2c3d","confirm":false})}
+       ~s({"backup_id":"20261124T120000Z-0a1b2c3d","confirm":false})},
+      {fn -> Runtime.deliver_exos_seed(context.client, ~s({"version":1})) end, "PUT",
+       "/exos/seed", ~s({"version":1})}
     ]
 
     for {call, _, _, _} <- calls do

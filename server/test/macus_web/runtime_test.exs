@@ -242,6 +242,13 @@ defmodule MacusWeb.RuntimeTest do
     assert {404, _, _} = call(:get, "/runtime/status/extra", read)
     # The private events stream has no public route.
     assert {404, _, _} = call(:get, "/runtime/events", read)
+    # Neither has the exOS seed, under any name and for any token.
+    for path <- ["/exos/seed", "/runtime/exos/seed", "/runtime/exos_seed"],
+        method <- [:put, :get],
+        token <- Map.values(context.tokens) do
+      assert {404, _, _} = call(method, path, token)
+    end
+
     assert {405, _, conn} = call(:post, "/runtime/status", read)
     assert Plug.Conn.get_resp_header(conn, "allow") == ["GET"]
     assert {405, _, conn} = call(:get, "/runtime", read)

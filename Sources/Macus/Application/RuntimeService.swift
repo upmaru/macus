@@ -829,6 +829,25 @@ public actor RuntimeService {
     return try await openClientStream(port: ExosRelay.port, unavailable: "exOS is not available")
   }
 
+  /// Gives the appliance the exOS seed. The helper decides whether it is valid and whether exOS
+  /// has to restart for it, so sending one again is harmless.
+  func deliverExosSeed(_ seed: Data) async throws -> GuestExosSeed {
+    guard seed.count <= ExosSeedDelivery.maximum else {
+      throw RuntimeError(
+        .invalidRequest, "An exOS seed has at most \(ExosSeedDelivery.maximum) bytes")
+    }
+    guard state == .ready, let guestHealth else {
+      throw RuntimeError(.unavailable, "The runtime is not ready")
+    }
+    guard guestHealth.exos?.seed != nil else {
+      throw RuntimeError(
+        .unavailable, "This appliance does not take an exOS seed. \(Self.upgradeRemedy).")
+    }
+    let stream = try await openClientStream(
+      port: ExosSeedDelivery.port, unavailable: "The runtime is not ready")
+    return try await ExosSeedDelivery.send(seed, on: stream)
+  }
+
   // MARK: exOS readiness
 
   /// Asks the router whether exOS is ready. It runs once for all callers waiting at the same

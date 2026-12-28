@@ -7,11 +7,30 @@ public struct GuestExos: Codable, Sendable, Equatable {
   public let relayVersion: Int
   /// `"available"` when the socket of `exos-router` accepted a connection.
   public let router: String
-  public init(relayVersion: Int, router: String) {
+  /// The exOS seed the helper installed. Absent from helpers that take none.
+  public let seed: GuestExosSeed?
+  public init(relayVersion: Int, router: String, seed: GuestExosSeed? = nil) {
     self.relayVersion = relayVersion
     self.router = router
+    self.seed = seed
   }
   var servesRelay: Bool { relayVersion == FlowRelayProtocol.version }
+}
+
+/// Which exOS seed the appliance has, never what is in it.
+public struct GuestExosSeed: Codable, Sendable, Equatable {
+  /// `absent`, `installed`, `pending` (exOS has not restarted with it), `invalid` or `failed`.
+  /// The answer to a delivery is `installed` or `unchanged`.
+  public let state: String
+  /// The SHA-256 of the installed seed's bytes.
+  public let sha256: String?
+  /// exOS's ID of the reader key in that seed.
+  public let readerKeyId: String?
+  public init(state: String, sha256: String? = nil, readerKeyId: String? = nil) {
+    self.state = state
+    self.sha256 = sha256
+    self.readerKeyId = readerKeyId
+  }
 }
 
 /// exOS readiness in runtime health and status, apart from the state of the runtime itself.
@@ -22,21 +41,51 @@ public struct ExosStatus: Codable, Sendable, Equatable {
   public let detail: String?
 }
 
-/// `GET /runtime/health`: the guest's own health, with exOS readiness beside it.
+/// `GET /runtime/health`: the guest's own health, with exOS readiness and the installed seed's
+/// digest beside it.
 public struct RuntimeHealth: Encodable, Sendable {
   public let guest: GuestHealth
   public let exos: ExosStatus
-  private enum CodingKeys: String, CodingKey { case exos }
+  private enum CodingKeys: String, CodingKey { case exos, exosSeed }
   public func encode(to encoder: any Encoder) throws {
     try guest.encode(to: encoder)
     var container = encoder.container(keyedBy: CodingKeys.self)
     try container.encode(exos, forKey: .exos)
+    try container.encodeIfPresent(guest.exos?.seed, forKey: .exosSeed)
   }
 }
 
 /// The relay to `exos-router`: bytes only. The server signs what it sends before it gets here.
 enum ExosRelay {
   static let port: UInt32 = 8446
+}
+
+/// The guest helper's port for the exOS seed. The daemon passes the bytes on: the server built
+/// them and the helper checks them. Neither they nor a part of them is kept, logged or named in
+/// an error.
+enum ExosSeedDelivery {
+  static let port: UInt32 = 8449
+  static let path = "/seed"
+  static let maximum = 65_536
+  /// Longer than the helper gives exOS to restart (120 s).
+  static let timeout = Duration.seconds(135)
+
+  static func send(_ seed: Data, on stream: GuestStream) async throws -> GuestExosSeed {
+    let (status, body) = try await GuestHelperRequest.send(
+      "PUT", path, body: seed, on: stream, timeout: timeout, maximum: 4096, name: "exOS seed")
+    switch status {
+    case 200: return try JSON.decoder().decode(GuestExosSeed.self, from: body)
+    case 400, 413: throw RuntimeError(.invalidRequest, "The appliance refused the exOS seed")
+    default:
+      struct Refusal: Decodable { let error: String }
+      let refusal = try? JSON.decoder().decode(Refusal.self, from: body)
+      throw RuntimeError(
+        .unavailable,
+        refusal?.error == "exos_not_restarted"
+          ? "exOS did not restart with its new seed"
+          : "The appliance could not install the exOS seed")
+    }
+  }
 }
 
 /// The readiness route of `exos-router` (design decision 13), read through the same relay as
