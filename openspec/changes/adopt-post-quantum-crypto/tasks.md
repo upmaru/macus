@@ -9,15 +9,21 @@ Record portable checks and opt-in hardware acceptance separately.
 
 ## 2. Runtime
 
+A pull request of its own (design decision 2). Order: 2.3, then 2.1 with 2.2 and 2.4, then 2.5. Task 1.2 and section 3 come after it.
+
 - [ ] 2.1 Pin OTP 28.4+ and OpenSSL 3.5+ in development, CI and the release. Verify library linkage, capabilities and the recorded OpenSSL version on a clean installation.
 - [ ] 2.2 Gate startup before store changes. Stub each missing algorithm separately and assert `crypto_not_post_quantum` with the missing name and unchanged state.
+- [ ] 2.3 In `kritama/tama-mcp`, under its own change: keep tool schemas usable on OTP 28, add OTP 28 to its CI, and release. Then update the locked version here. Verification: its tests on OTP 27 and 28, with a tool whose schema has a `pattern`, compiled and run in separate processes. The owner releases it.
+- [ ] 2.4 Keep the answers that change with the runtime. An operator certificate that spells out its curve still gives `unnamed_curve`. Verification: the canonical checks on the new versions, with no test changed to accept a new answer.
+- [ ] 2.5 On one isolated state, install the previous package, the new one and the previous one again. Verify that tokens, clients, keys and the Docker context stay valid each time and that the store is unchanged by the runtime.
 
 ## 3. Formats with ExOS
 
 - [ ] 3.1 Qualify the existing Teals 0.3.0 ML-DSA-65 signer and verifier across the runtime upgrade. Check the shared assertion and trailer vectors, altered inputs, Ed25519 refusal and header values at 20,480 bytes and one byte over.
-- [ ] 3.2 Exercise #87’s X-Wing `exos-seal/1` against ExOS #13 vectors, wrong provider IDs, re-sealing and `recipient_not_post_quantum` without a provider update.
+- [ ] 3.2 Exercise #87’s X-Wing `exos-seal/1` against ExOS #13 vectors, with one that exOS makes for a provider key, wrong provider IDs, re-sealing and `recipient_not_post_quantum` without a provider update.
+- [ ] 3.3 X-Wing and the opening of `exos-seal/1` as in design decision 6. Verification: exOS's vector copied unchanged with its commit, content of 0 bytes to 4 MiB, another context, key, version, part count, padding, length and a changed byte in each part, one error for all of them, and no key, content or envelope in any error or log. `route-workloads-through-exos` 2.17 and 2.19 use it.
 
 ## 4. Documentation and acceptance
 
 - [ ] 4.1 Document certificate exceptions, client group ordering and the separate runtime milestone in `docs/server.md`.
-- [ ] 4.2 On explicitly selected isolated hardware, test the installed release with OpenSSL 3.5, Incus and Docker. Record actual negotiated groups and each client’s offered preferences, existing enrollment and the assertion interoperability results.
+- [ ] 4.2 On explicitly selected isolated hardware, test the installed release with OpenSSL 3.5, Incus and Docker, with the streams listed in design decision 2. Record actual negotiated groups and each client’s offered preferences, existing enrollment and the assertion interoperability results.

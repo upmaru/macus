@@ -376,6 +376,151 @@ An appliance without a router is not asked, so status takes no longer than today
 
 **The private socket path.** Swift's private status names `exos.sock` as `exos_socket`. The server removes it, like `incus_socket`, from every status that it publishes.
 
+### 14. The reader key
+
+**Status: proposed. Merging this section accepts the choices marked *Owner choice*.**
+
+exOS seals the arguments, previews and results in its journal to a [reader key](https://github.com/upmaru/exos/blob/2907257894ef03ae7efde2b8863ea046ab02ebda/docs/gateway-access.md#provision-a-journal-reader-key) that it cannot open itself. Macus holds the private half. **Without a reader key exOS refuses every operation, dry run and catalog search** with `reader_key_unavailable`. So stage 1 needs the key as a whole, not only the approvals of task 2.11.
+
+#### When Macus makes it
+
+The server makes the reader key together with the signing key of decision 3, the first time a ready guest reports an exOS relay. Neither key switches anything. Agents, Docker and `/1.0` stay on their paths.
+
+It makes a reader key only if its store has no record of one **and** the appliance reports none. In every other case a missing key is an error to report. A new key would hide that the old content is lost.
+
+The order is fixed: write the private key and sync it to disk, load it again and test it with one encapsulation, record it, and only then send the public key to the appliance. exOS therefore never seals to a key that Macus does not have on disk.
+
+#### Where the private key lives
+
+*Owner choice:* **an owner-only file, like the signing key.** `<state-dir>/server/exos-reader/<key ID>.key`, mode 0600, in a directory of mode 0700. The key ID is exOS's: the lowercase hex SHA-256 of the raw public key.
+
+- The [design of the exOS journal](https://github.com/upmaru/exos/blob/2907257894ef03ae7efde2b8863ea046ab02ebda/openspec/changes/add-execution-journal/design.md#3-seal-content-to-the-reader-key) names the owner's Keychain. It is not yet known whether the headless server job can reach it (task 1.3). A program that runs as the owner can read the file, but it can also read the signing key and ask exOS as the owner. The Keychain for this key alone would protect little.
+- If task 1.3 finds the Keychain reachable, both keys can move there under a change of their own.
+
+The file is one JSON object with `version`, `alg` (`X-Wing`), `public_key`, `mlkem768` and `x25519`. It holds the expanded ML-KEM key of 2,400 bytes. OTP makes that form and cannot load a key from the 32-byte X-Wing seed (tried with OTP 28.5.0.10 and 29.1.3).
+
+A load refuses the key unless all of this holds:
+
+- The directory and the file belong to the owner, with the modes above. The file is a regular file, not a link, and at most 8 KiB.
+- The object has exactly these fields, and each key has its exact length.
+- The public key matches both private parts, and its SHA-256 matches the file name.
+
+An error names the file and one of `missing`, `unsafe` or `invalid`. It never contains bytes of the file.
+
+#### How the public key reaches exOS
+
+The seed ISO cannot carry it. All installations of one user share that ISO, and cloud-init reads it only on the first boot of a root. An installed appliance would never get a key, and a replaced key would never arrive.
+
+So Macus sends the seed to the running appliance:
+
+1. The server builds the complete seed: host ID, domain, target, the signing keys and the `reader` object. All values are public.
+2. It gives the seed to the daemon with `PUT /exos/seed` on the private `runtime.sock`. The gateway does not publish this route.
+3. The daemon passes the bytes to a new host-only port of the guest helper (proposed: 8449), which admits only CID 2, like the others.
+4. The helper checks the seed at least as strictly as exOS does and compares it with the installed one. If they are equal it does nothing. Otherwise it replaces the file atomically and restarts `exos.service`, because systemd hands exOS a copy at each start.
+5. Health reports the SHA-256 of the installed seed and the ID of its reader key. The server sends the seed again whenever the reported value differs from its own, for example after an upgrade has replaced the root.
+
+**The helper must change first.** Today it refuses a seed with any field that it does not know, so a `reader` object makes the whole seed invalid, with the signing keys in it. The record `/etc/macus-exos-seed.json`, which nothing writes, goes when this route lands.
+
+#### Replacing it
+
+`macus exos reader-key replace` makes a new key, sends it and marks the old one as retired. The steps are recorded in the server's store as state changes through Eventful, so a stopped server continues where it was. The new key counts as current only when the appliance reports it.
+
+- **Old content stays readable**, because Macus keeps every retired key. exOS keeps sealed content for 30 days by default, and today it removes none because no gateway can acknowledge a removal. Macus never deletes a retired key by itself, and this change adds no command that does. A key is about 5 KB.
+- **exOS restarts.** Requests that wait for approval end as `not_submitted` with the reason `restarted`, and agents have to ask again. The command says so and asks before it continues.
+- Macus never replaces the key on a schedule. The reason to do it is a key that somebody else may have read. That person can still open copies of the old content that they have.
+
+#### If it is lost
+
+**Whatever exOS sealed to a lost key can never be opened again.** Not by Macus, exOS or its authors. There is no second copy and no recovery.
+
+| Lost for good | Not affected |
+| --- | --- |
+| What agents sent, the plans the owner approved and the results, for everything sealed to that key | Who asked for which operation, when, and how it ended |
+| The previews that wait at that moment, so they cannot be approved | Instances, volumes, networks and images |
+| | Everything after a new key |
+
+- **Macus says it when it finds the key missing or invalid**, in `macus runtime status` and `macus doctor`, with the command that makes a new one. The key can be lost without the journal if only the disks are moved to another Mac, or if somebody deletes the file.
+- *Owner choice:* **agents stop until the owner has decided.** Without a usable key Macus sends no search and no submission of an agent to exOS. exOS itself would go on, because it knows only the public key, and would write a record that nobody can ever read. The cost: agents cannot use instances until the owner runs one command. Host operations keep working.
+- **A replacement without the old key needs a second, explicit confirmation.** `replace` refuses, says what will be lost and names the option `--lose-sealed-content`. If the file can be brought back from a backup of the Mac, that is the better way, and the text says so.
+- `docs/server.md` says that a move to another Mac must take the whole state directory, and that Macus's own runtime backups hold the appliance's disks and not this key.
+
+**Alternatives considered:**
+- *The key in the creation seed.* Rejected for the reasons above.
+- *Make a new key silently when the old one is missing.* Rejected: nobody would learn that the old content is lost.
+- *Let exOS or the appliance keep a copy.* Rejected: exOS must not be able to open its journal.
+- *Print a recovery key for the owner.* Not now. It is another secret to protect, for content that is kept for about a month.
+
+### 15. Opening sealed content
+
+The server opens `exos-seal/1` with X-Wing as [`adopt-post-quantum-crypto`](../adopt-post-quantum-crypto/design.md) decision 6 defines. This section says for whom.
+
+| Content | Who gets it | When |
+| --- | --- | --- |
+| The preview of a create that waits for the owner's decision | The owner, on the control socket | Stage 1, with task 2.11 |
+| What an agent sent, or the result of an execution that has ended | The owner, on the control socket | Later, under a change of its own |
+| Anything sealed | An agent, any bearer token, `/mcp`, `/live`, the gateway port, Macus.app | Never in this change |
+
+*Owner choice:* **stage 1 opens only the waiting previews.** That is all the owner needs to decide. Everything else would need the [content grant](https://github.com/upmaru/exos/blob/2907257894ef03ae7efde2b8863ea046ab02ebda/docs/execution-intake.md#read-the-journal), which only the host configuration of exOS can give, and it can show passwords that an agent sent. How a create ended is visible without it (decision 16).
+
+**One request, one opening.** Macus opens content only while it answers the owner's request for exactly that item:
+
+1. Read the content at the item's sequence, signed as `macus:owner` with `approvals.decide`.
+2. Check the envelope against `content_sha256`, and choose the private key by the key ID in the entry. A retired key counts too.
+3. Open it with the context `journal/<host ID>/<content ID>`, from Macus's own host ID.
+4. Compare the preview with the waiting item: gateway, target, execution, operation, contract version and expiry. If one differs, show nothing and offer no decision.
+5. Show it. The decision then carries the `plan_sha256` of that same item. Macus cannot recompute that digest, because it is keyed in exOS.
+
+**Opened content exists only in memory, for that one answer.** It is not written to the store, a cache, a log, the access log, an error, telemetry or a crash report. The process that holds it is marked as sensitive, and the answer has `Cache-Control: no-store`. Content that does not open gives one error, `content_unreadable`, whatever the cause. A private key that is gone gives `reader_key_missing`, and content that exOS has removed gives `content_removed`.
+
+**The preview comes from an agent.** The CLI shows control characters escaped, so a name cannot rewrite what the owner sees on the terminal. It also names the values that exOS left out of the preview.
+
+**Alternatives considered:**
+- *Give an agent the lost result of its own read.* exOS would allow it. Rejected: calling the read again is safe and simpler, and no agent then has a way to opened content.
+- *Keep opened previews for a history.* Rejected: it would undo the sealing. exOS keeps them sealed.
+- *Open in Swift with CryptoKit.* See the choice in `adopt-post-quantum-crypto` decision 6.
+
+### 16. What the owner may see and decide in exOS
+
+exOS shows a waiting request to an approver, but only while they can decide it. After the decision it disappears from the approver's view, so an approver alone never learns how the create ended. **The policy therefore names `macus:owner` twice:**
+
+- in `approvers`, for the create and the agent projects;
+- in `operator_readers`, for this Mac's target.
+
+exOS counts a name only if every active document has it. So both entries stand in the baseline **and** in the owner grants. Macus writes them with every new version of the owner grants, also when it removes the last agent. Otherwise the owner would no longer see how earlier requests ended.
+
+The policy is enough for both. No host configuration of exOS is needed, once exOS has built [its plan for approvals](https://github.com/upmaru/exos/pull/96).
+
+Macus signs these scopes as `macus:owner`, only for a request on the control socket:
+
+| Request to exOS | Signed scopes | Shows |
+| --- | --- | --- |
+| `GET /executions`, `GET /activity`, a join of `activity:{target}` | `approvals.decide`, `journal.read` | What waits, what runs, and how each execution ended, with its `reason` |
+| `GET /journal` | `journal.read` | The cause that an agent is not told, such as `no_approver` |
+| `GET /journal/{sequence}/content` of a waiting request | `approvals.decide` | The sealed preview (decision 15) |
+| `POST /executions/{id}/approvals` | `approvals.decide` | Whether the decision was recorded |
+| `GET /policy` | `policy.read` | The active policy |
+| `PUT /policy/owner-grants` | `policy.write` | |
+| Anything else | Nothing is sent | |
+
+- `journal.content.read` is never signed in this change.
+- A decision that was recorded does not mean that the create worked. After it the CLI follows the execution for a short time and then shows its stage: running, succeeded, failed, not submitted with the reason, or not known.
+- An agent sees its own executions with `executions.read`, as decision 12 says. It never gets a scope from this table.
+
+### 17. What waits for what
+
+| Step | Waits for | What waits for it |
+| --- | --- | --- |
+| A. A `tama_mcp` release that works on OTP 28 (`adopt-post-quantum-crypto` 2.3) | The owner's release | B |
+| B. The runtime upgrade (`adopt-post-quantum-crypto` 2.1, 2.2, 2.4 and 2.5) | A | C |
+| C. X-Wing and `exos-seal/1` (`adopt-post-quantum-crypto` 3.3) | B | D, F |
+| D. The reader key (2.17, 2.18) | C, and E to deliver it | Any search, read or create on a real exOS: 2.6, 2.14 and the switch |
+| E. Sending the seed to the appliance (2.16) | Nothing | D, and any signed request to a real exOS |
+| F. Opening previews (2.19) | D, and the approval plan of exOS accepted | H |
+| G. The owner in the policy (2.20) | The approval plan of exOS accepted, and 2.10, which writes the owner grants | H |
+| H. The owner's decisions (2.11) | F, G | 2.6, 2.14 and the switch |
+
+**What does not wait:** creates with fixtures (2.1), the rest of 2.10, 2.12, and `/live` with fixtures (2.2). E can start now, beside A and B. No step switches a path. Only the switch itself does, after 2.6 and 2.14.
+
 ## Risks and trade-offs
 
 - **exOS is a single point of management failure.** This is accepted by design. Readiness, the `exos_unavailable` errors and `/runtime` recovery keep it diagnosable and recoverable, and workloads keep running.
@@ -383,6 +528,7 @@ An appliance without a router is not asked, so status takes no longer than today
 - **Port 443 already held** by another local server. Names report unavailable and the gateway port still works.
 - **Leaf pinning by Incus.** Rotation breaks pins. Leaves are long-lived, rotated only explicitly, and doctor reports pins that no longer match.
 - **Name constraints cannot exclude the apex.** The SNI split covers it. Clients that ignore name constraints get only the SNI protection.
+- **A lost reader key** makes the sealed part of the journal unreadable for good. Macus reports it, never hides it with a new key, and keeps retired keys (decision 14).
 - **Cross-repository ordering.** Each stage depends on exOS work landing first. Stages are gated by exOS readiness reporting a protocol version, so an older appliance reports `incompatible` instead of failing obscurely.
 
 ## Migration
