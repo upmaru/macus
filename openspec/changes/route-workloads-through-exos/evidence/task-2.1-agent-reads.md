@@ -29,8 +29,8 @@ Each important guard was broken once on purpose, and a test failed each time.
 
 ## Not covered
 
-- **exOS has not built the reads.** They are specified in its change `add-governed-incus-providers`. Its registry at this commit also accepts only operation IDs that contain a dot, so it could not offer `incus_instance_list` yet.
-- **`project_required`.** exOS is to name the projects, and does not say in which field or with which status. Macus passes on every field of exOS's error, whichever it is.
-- **`read_own`.** exOS still takes it from host configuration for each agent. Without it, exOS refuses every read.
+- **exOS does not dispatch the reads yet.** At exOS `2907257` its [Incus provider](https://github.com/upmaru/exos/blob/2907257894ef03ae7efde2b8863ea046ab02ebda/docs/incus-provider.md) serves them. Core is still to accept their operation IDs at the intake and dispatch them ([task 2.15](https://github.com/upmaru/exos/blob/2907257894ef03ae7efde2b8863ea046ab02ebda/openspec/changes/add-governed-incus-providers/tasks.md)).
+- **`project_required`.** exOS has [specified it since](https://github.com/upmaru/exos/blob/2907257894ef03ae7efde2b8863ea046ab02ebda/openspec/changes/add-governed-incus-providers/specs/governed-provider-execution/spec.md): HTTP 400 without an execution, with at most 32 names in `error.projects` and `error.more` when there are others. It is not built. The fixture here answers with a failed execution instead. Macus passes on every field of the error in both forms.
+- **`read_own`.** Today exOS takes it from host configuration for each agent. Without it, exOS refuses every read. It has [specified](https://github.com/upmaru/exos/blob/2907257894ef03ae7efde2b8863ea046ab02ebda/openspec/changes/add-governed-incus-providers/specs/governed-provider-execution/spec.md) that the signed `executions.read` is enough for governed executions, and has not built that yet.
 - **Creates.** `execute` answers `not_found` for them, and `search` does not show them. They are to follow, and the route must not be switched before they do.
 - **The exOS client's configuration.** Its key, gateway, host, target and domain have to come from the appliance seed (section 1 and the switch). Without them the exOS route answers `exos_unavailable`.

@@ -20,6 +20,6 @@ The fixture answers and pushes the error in the form that the contract shows. It
 
 ## Still missing
 
-- **The snapshot.** exOS does not offer `GET /executions` yet. Until it does, recovery replays the events after the cut, which contain each retained execution from its start. A topic joined without a cursor still shows nothing from before its join.
+- **The snapshot.** exOS has served [`GET /executions`](https://github.com/upmaru/exos/blob/2907257894ef03ae7efde2b8863ea046ab02ebda/docs/execution-intake.md#read-a-snapshot) since. Macus does not read it yet (task 2.2). Until then recovery replays the events after the cut, which contain each retained execution from its start. A topic joined without a cursor still shows nothing from before its join.
 - **The view.** Macus builds none from activity yet. The `/live` relay of task 2.2 must discard its view on `{:gap, _}` and pass the gap on to its subscriber.
 - **A real exOS.** Task 2.6 covers a journal gap with the real exOS, without a repeated submission.

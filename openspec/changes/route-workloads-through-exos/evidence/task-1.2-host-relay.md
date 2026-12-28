@@ -17,10 +17,9 @@ Fixture evidence only. The guest is the real guest helper (`Integration/guest/br
 
 ## Open
 
-- **The readiness route is a proposal** (design decision 13). exOS serves none, so only the fixture router is ever `ready`.
+- **A run on a real appliance with a real router.** exOS serves the [readiness route](https://github.com/upmaru/exos/blob/2907257894ef03ae7efde2b8863ea046ab02ebda/docs/router.md#readiness) of design decision 13 since, with the answers that the fixture router gives here. Only the fixture has been asked so far.
 
 ## For later stages
 
 - Whether Incus still runs operations is read through `RelayIncusQuery`. Design decision 13 proposes a count from the guest helper before stage 3 removes that relay.
 - The writer of the exOS seed record is missing (task 1.1). Nothing in this task needs it, because the readiness check is not signed.
-- A run on a real appliance with a real router.

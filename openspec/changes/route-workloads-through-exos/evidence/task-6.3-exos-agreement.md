@@ -15,4 +15,4 @@ Task 6.3 compares the [relay requirements](../specs/exos-relay/spec.md) and [sco
 
 ## Remaining dependencies
 
-Confirm the readiness route and version negotiation, inventory transport and shared-folder provisioning route before implementing their clients. Reconcile the preview tunnel with the ingress provider before stage 5. The [staged DNS agreement](../../add-container-dns/design.md) still applies.
+exOS serves the [readiness route](https://github.com/upmaru/exos/blob/2907257894ef03ae7efde2b8863ea046ab02ebda/docs/router.md#readiness) with its protocol version. Confirm the inventory transport and shared-folder provisioning route before implementing their clients. Reconcile the preview tunnel with the ingress provider before stage 5. The [staged DNS agreement](../../add-container-dns/design.md) still applies.

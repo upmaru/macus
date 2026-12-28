@@ -243,7 +243,7 @@ On the exOS route Macus SHALL sign, for a caller with a bearer credential on `/m
 | --- | --- | --- |
 | `GET /catalog`, `POST /catalog/search` | `incus.read` | `incus.read`, `incus.write` |
 | `POST /executions` | `executions.read`, `executions.submit`, `incus.read` | `executions.mutate`, `executions.read`, `executions.submit`, `incus.read`, `incus.write` |
-| `GET /executions/{id}`, its events, and joins of `executions:{id}` and `activity:{target}` | `executions.read` | `executions.read` |
+| `GET /executions` and its further pages, `GET /executions/{id}`, its events, and joins of `executions:{id}` and `activity:{target}` | `executions.read` | `executions.read` |
 | Any other route or topic | Nothing is sent | Nothing is sent |
 
 - A credential without `incus.read` SHALL get no exOS request at all. Its Macus host operations SHALL depend on its `runtime.*` scopes as before.
@@ -500,7 +500,7 @@ The deployment policy that Macus provides SHALL name `macus:owner` as approver f
   - `workload:{target}:{project}/{name}` for one instance;
   - `activity:{target}` for activity.
 - The `workloads:{target}` and `workload:{target}:{project}/{name}` joins SHALL carry the `workloads.read` scope.
-- For `activity:{target}`, Macus SHALL sign a fresh join for the socket's principal and target with `executions.read` and `api_version` set to `"1"` only when authorized for execution reads. exOS checks the current `read_own` grant for the gateway, principal and target and filters visible events. Macus SHALL NOT substitute its own identity or widen the caller's access.
+- For `activity:{target}`, Macus SHALL sign a fresh join for the socket's principal and target with `executions.read` and `api_version` set to `"1"` only when authorized for execution reads. exOS decides which events are visible. For executions of exOS itself it checks the current `read_own` grant for the gateway, principal and target. Macus SHALL NOT substitute its own identity or widen the caller's access.
 - The runtime topic SHALL remain Macus's.
 - Macus SHALL NOT observe Incus itself for `/live`.
 - When exOS becomes unavailable, workload topics SHALL report it and resume by resubscribing, without inventing state.
