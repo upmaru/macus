@@ -627,6 +627,8 @@ func daemonStartUndoesAnInterruptedRollback(point: String) async throws {
   let restored = try #require(try GuestRecordStore.loadStorageIdentity(paths: fixture.paths))
   #expect(restored.poolGuid == "999")
   #expect(restored.source == StorageIdentityRecord.backupSource)
+  // The record that belonged to this disk is gone, so its state versions are not known.
+  #expect(restored.stateVersionsUnknown == true)
   #expect(BackupCatalog.currentPool(paths: fixture.paths) == "999")
   let safety = fixture.paths.backup(result.safetyBackupId)
   #expect(try Data(contentsOf: safety.appendingPathComponent("storage-identity.json")) == replaced)

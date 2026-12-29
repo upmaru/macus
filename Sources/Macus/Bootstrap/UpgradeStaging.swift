@@ -189,7 +189,9 @@ enum UpgradeStaging {
     try requireOwnedRegular(creationSeed)
     let decoded = try JSON.decoder().decode(
       ApplianceManifest.self, from: Data(contentsOf: manifest))
-    guard decoded.id == entry.id, decoded.sha256 == entry.rawSHA256 else {
+    guard decoded.id == entry.id, decoded.sha256 == entry.rawSHA256,
+      decoded.exosStateVersions == entry.exosStateVersions
+    else {
       throw RuntimeError(.conflict, "The appliance cache manifest does not match this package")
     }
     return StagedUpgrade(

@@ -110,6 +110,7 @@ enum DraftQualification {
       entry.build = nil
       entry.qualifiedPackages = [:]
       entry.prebuiltIdentity = identity
+      entry.exosStateVersions = pins.exosStateVersions
       return (entry, DraftArchiveReader())
     #else
       throw RuntimeError(
@@ -136,6 +137,8 @@ enum DraftQualification {
     let nixosRelease: String?
     let systemPath: String?
     let closureSha256: String?
+    /// Absent for an image that keeps no exOS state on the data disk.
+    let exosStateVersions: [String: Int]?
 
     func validate() throws -> PrebuiltImageIdentity {
       let digest = /[a-f0-9]{64}/
@@ -153,7 +156,8 @@ enum DraftQualification {
         archiveBytes > 0, archiveBytes < 2 * 1024 * 1024 * 1024,
         rawBytes > 0, rawBytes <= 16 * 1024 * 1024 * 1024,
         archiveSha512.wholeMatch(of: /[a-f0-9]{128}/) != nil,
-        rawSha256.wholeMatch(of: digest) != nil
+        rawSha256.wholeMatch(of: digest) != nil,
+        exosStateVersions.map(ExosStateVersions.describeImage) ?? true
       else {
         throw RuntimeError(
           .invalidConfiguration, "Draft qualification requires valid exOS format 2 pins")

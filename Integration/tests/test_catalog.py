@@ -48,6 +48,34 @@ class CatalogTests(unittest.TestCase):
             with self.subTest(field=field, value=value), self.assertRaises(ValueError):
                 CATALOG.validate(dict(entry, **{field: value}))
 
+    def test_state_versions_reach_swift_and_are_optional(self):
+        entry = CATALOG.load_catalog([LTS])
+        self.assertNotIn("exos_state_versions", entry)
+        self.assertNotIn("exosStateVersions", CATALOG.render(entry))
+        entry["exos_state_versions"] = {"keys": 1, "exos-incus": 1_000, "exos": 2}
+        CATALOG.validate(entry)
+        self.assertTrue(CATALOG.render(entry).endswith(
+            f'''      kernelRelease: "{entry["kernel_release"]}"),
+    exosStateVersions: [
+      "exos": 2,
+      "exos-incus": 1_000,
+      "keys": 1,
+    ])
+}}
+'''))
+
+    def test_malformed_state_versions_are_rejected(self):
+        entry = CATALOG.load_catalog([LTS])
+        good = {"exos": 1, "keys": 1}
+        for versions in [
+            None, {}, [], "exos=1", {"exos": 1}, {"keys": 1},
+            *(dict(good, exos=version) for version in (0, -1, True, "1", 1.0, 10**9)),
+            *(dict(good, **{name: 1}) for name in
+              ("incus", "exos-seed", "exos-", "exos-Incus", "exos_incus", "exos-a\n", "exos-" + "a" * 27)),
+        ]:
+            with self.subTest(versions=versions), self.assertRaises(ValueError):
+                CATALOG.validate(dict(entry, exos_state_versions=versions))
+
     def test_duplicate_channel_is_rejected(self):
         with self.assertRaisesRegex(ValueError, "Duplicate catalog channel"):
             CATALOG.load_catalog([LTS, LTS])

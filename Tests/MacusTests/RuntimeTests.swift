@@ -70,6 +70,7 @@ struct Fixture {
       at: paths.runtimeDirectory, withIntermediateDirectories: false)
     try Data([1, 2, 3]).write(to: paths.rootDisk)
     try StateStore.growDisk(paths.dataDisk, bytes: 1024 * 1024 * 1024, create: true)
+    try PrivateFile.write(Data(), to: paths.newDataDisk)
     var configuration = RuntimeConfiguration(
       applianceManifestPath: root.appendingPathComponent("manifest.json").path)
     configuration.dataDiskGib = 1

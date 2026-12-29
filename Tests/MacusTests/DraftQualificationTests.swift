@@ -196,7 +196,22 @@ import Testing
     #expect(entry.id == "exos-26.05-lts-1")
     #expect(entry.prebuiltIdentity?.isExos == true)
     #expect(entry.prebuiltIdentity?.systemPath == base["system_path"] as? String)
+    #expect(entry.exosStateVersions == nil)
+    // A build report without the field gives null.
+    for (name, value) in [
+      ("null", NSNull()), ("state", ["exos": 2, "keys": 1, "exos-incus": 1]),
+    ] as [(String, Any)] {
+      var pins = base
+      pins["exos_state_versions"] = value
+      let loaded = try #require(try load(pins, name: "\(name).json"))
+      #expect(loaded.exosStateVersions == value as? [String: Int])
+    }
     var bad: [[String: Any]] = []
+    for versions in malformedStateVersions {
+      var pins = base
+      pins["exos_state_versions"] = versions
+      bad.append(pins)
+    }
     for (key, value) in [
       ("appliance_id", "exos-26.05-stable-1"), ("appliance_id", "exos-25.11-lts-1"),
       ("system_path", "/tmp/system"), ("closure_sha256", "c"), ("alpine_branch", "v3.24"),
@@ -216,7 +231,7 @@ import Testing
     legacyPins["image_format"] = 1
     bad.append(legacyPins)
     for (index, pins) in bad.enumerated() {
-      #expect(throws: RuntimeError.self) { try load(pins, name: "bad-\(index).json") }
+      #expect(throws: (any Error).self) { try load(pins, name: "bad-\(index).json") }
     }
   }
 #endif
