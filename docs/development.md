@@ -120,8 +120,8 @@ mise exec -- openspec --version
 mise run spec:validate
 ```
 
-`mise.toml` pins Node.js 26.10.0, OpenSpec 1.14.0, Elixir 1.19.5 (OTP 27 build)
-and Erlang/OTP 27.3.4.16. OpenSpec is installed through mise's npm backend
+`mise.toml` pins Node.js 26.10.0, OpenSpec 1.14.0, Elixir 1.19.7 (OTP 28 build)
+and Erlang/OTP 28.5.0.10. OpenSpec is installed through mise's npm backend
 independently of any global npm installation. CI also pins OpenSpec 1.14.0.
 Go 1.25.14 is pinned for the official Incus reference checks and to build
 the Linux arm64 native OCI init shim during release assembly. Run

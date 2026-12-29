@@ -215,6 +215,11 @@ test "$(shasum -a 256 "$shim" | cut -d ' ' -f 1)" = \
 test "$(plutil -extract opsmaru_containers.init_shim.target raw -o - "$manifest")" = linux/arm64
 test -x "$prefix/libexec/macus/bin/macus"
 ls -d "$prefix"/libexec/macus/erts-* >/dev/null
+# The installed runtime answers for itself, without an Erlang, Elixir or OpenSSL on its path:
+# it has both post-quantum algorithms, from the OpenSSL its build recorded.
+test "$(env -i HOME="$work" PATH=/usr/bin:/bin LANG=en_US.UTF-8 "$prefix/libexec/macus/bin/macus" eval \
+  ':ok = Macus.PostQuantum.check(); IO.puts(Macus.PostQuantum.openssl())')" = \
+  "$(plutil -extract openssl raw -o - "$manifest")"
 test -z "$(ls -A "$prefix/libexec" | grep -v '^macus$' || true)"
 "$prefix/bin/macus" --help | grep -q 'runtime status'
 "$prefix/bin/macus" --help | grep -q 'serve'

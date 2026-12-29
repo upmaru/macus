@@ -276,8 +276,8 @@ defmodule Macus.Gateway do
   # Accepted sockets take over these options:
   # a probe every 30 s, and the end after 6 without an answer. They don't
   # take over an idle time (`TCP_KEEPALIVE`), so the first probe follows
-  # after the system's default of 2 hours. OTP 27 has no names for the
-  # macOS options `TCP_KEEPINTVL` and `TCP_KEEPCNT`.
+  # after the system's default of 2 hours. The raw options are macOS's
+  # `TCP_KEEPINTVL` and `TCP_KEEPCNT`, which OTP names only since 28.
   @keepalive [
     {:keepalive, true},
     {:raw, 6, 0x101, <<30::native-32>>},

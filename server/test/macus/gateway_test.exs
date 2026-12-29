@@ -455,6 +455,52 @@ defmodule Macus.GatewayTest do
       assert prepare(context) == {:error, :unnamed_curve}
     end
 
+    test "a spelled-out curve in the certificate, or in either form of key, is named as such",
+         context do
+      host = "macus.example.net"
+      explicit = TLSIdentity.explicit_curve(context.root, "explicit", host)
+      named = TLSIdentity.self_signed(context.root, "named", host)
+      pkcs8 = Path.join(context.root, "pkcs8.key")
+
+      {_, 0} =
+        System.cmd("openssl", ~w(pkcs8 -topk8 -nocrypt -in) ++ [explicit.keyfile, "-out", pkcs8])
+
+      File.chmod!(pkcs8, 0o600)
+
+      load = fn certfile, keyfile ->
+        files = %{certfile: certfile, keyfile: keyfile}
+        Certificate.load(files, context.uid, host, DateTime.utc_now())
+      end
+
+      for {certfile, keyfile} <- [
+            {explicit.certfile, explicit.keyfile},
+            {explicit.certfile, pkcs8},
+            {explicit.certfile, named.keyfile},
+            {named.certfile, explicit.keyfile},
+            {named.certfile, pkcs8}
+          ] do
+        assert load.(certfile, keyfile) == {:error, :unnamed_curve}
+      end
+
+      assert {:ok, _} = load.(named.certfile, named.keyfile)
+
+      # Unsafe files and files that hold nothing readable keep their answers.
+      File.chmod!(explicit.keyfile, 0o640)
+      assert load.(explicit.certfile, explicit.keyfile) == {:error, :unsafe_key}
+
+      broken = Path.join(context.root, "broken.pem")
+
+      for {type, reason, files} <- [
+            {:Certificate, :invalid_certificate, &{&1, named.keyfile}},
+            {:ECPrivateKey, :invalid_key, &{named.certfile, &1}}
+          ] do
+        File.write!(broken, :public_key.pem_encode([{type, "not DER", :not_encrypted}]))
+        File.chmod!(broken, 0o600)
+        {certfile, keyfile} = files.(broken)
+        assert load.(certfile, keyfile) == {:error, reason}
+      end
+    end
+
     test "the default identity names only loopback", context do
       configure!(context, %{
         "bind_address" => "192.168.1.20",

@@ -15,6 +15,9 @@ defmodule Macus.Release do
 
     * the build runs on `aarch64-apple-darwin`, and exactly one bundled
       `erts-*` holds an ARM64 `bin/beam.smp`, so no host Erlang is used;
+    * the bundled `:crypto` is the one this build runs with, which has the
+      algorithms of `Macus.PostQuantum`. Its OpenSSL is linked into its NIF
+      and its version is recorded;
     * a valid source revision (`MACUS_SOURCE_REVISION`) was recorded;
     * `lib/` holds exactly the locked `opsmaru_incus` and `tama_dex`;
     * the opsmaru_incus cassette for the locked version is the only file in
@@ -167,8 +170,8 @@ defmodule Macus.Release do
   @doc """
   Verifies the assembled release at `path`. Returns what the manifest
   records, or `{:error, message}`. `:architecture` overrides the build
-  host's `system_architecture` and `:native_init_sha256` overrides the listed
-  digest for synthetic test fixtures.
+  host's `system_architecture`, `:native_init_sha256` the listed digest and
+  `:supports` this build's `:crypto.supports/1`, for synthetic test fixtures.
   """
   @spec verify(String.t(), keyword()) ::
           {:ok,
@@ -178,6 +181,7 @@ defmodule Macus.Release do
              teals_nif: %{file: String.t(), sha256: String.t()},
              native_init: %{file: String.t(), sha256: String.t(), target: String.t()},
              erts: String.t(),
+             openssl: String.t(),
              target: String.t()
            }}
           | {:error, String.t()}
@@ -192,6 +196,7 @@ defmodule Macus.Release do
     with :ok <- target(architecture),
          :ok <- revision(),
          {:ok, erts} <- erts(path),
+         {:ok, openssl} <- openssl(path, Keyword.get(opts, :supports, &:crypto.supports/1)),
          :ok <- library(path, :opsmaru_incus),
          :ok <- library(path, :tama_dex),
          {:ok, cassette} <- cassette(path),
@@ -208,6 +213,7 @@ defmodule Macus.Release do
          teals_nif: teals_nif,
          native_init: native_init,
          erts: erts,
+         openssl: openssl,
          target: @target
        }}
     end
@@ -232,6 +238,31 @@ defmodule Macus.Release do
     else
       {:ok, _} -> {:error, "it must bundle exactly one ERTS"}
       error -> error
+    end
+  end
+
+  # This build's `:crypto` answers for the bundled one when both load the
+  # same NIF, with OpenSSL linked into it.
+  defp openssl(path, supports) do
+    nif = Path.join(["priv", "lib", "crypto.so"])
+
+    with {:ok, [app]} <- matching(Path.join(path, "lib"), "crypto-"),
+         file = Path.join([path, "lib", app, nif]),
+         {:ok, %File.Stat{type: :regular}} <- File.lstat(file),
+         :ok <- arm64(file, "the crypto NIF"),
+         true <- sha256(file) == sha256(Application.app_dir(:crypto, nif)),
+         :ok <- Macus.PostQuantum.check(supports) do
+      {:ok, Macus.PostQuantum.openssl()}
+    else
+      {:error, {:crypto_not_post_quantum, _} = reason} ->
+        {:error, Macus.PostQuantum.describe(reason)}
+
+      {:error, message} when is_binary(message) ->
+        {:error, message}
+
+      _ ->
+        {:error,
+         "it must bundle exactly one crypto library, the one of the Erlang that builds it"}
     end
   end
 

@@ -178,6 +178,7 @@ defmodule Macus.Gateway.Certificate do
     with {:ok, chain} <- read_certificate(certfile, uid),
          {:ok, key} <- read_key(keyfile, uid),
          [leaf | _] = chain,
+         :ok <- parsed_curve(leaf, key),
          :ok <- matches(leaf, key),
          :ok <- named_curve(leaf, key),
          true <- Trust.valid_at?(leaf, now) || {:error, :certificate_not_current},
@@ -245,7 +246,19 @@ defmodule Macus.Gateway.Certificate do
       _ -> :error
     end
   rescue
-    _ -> :error
+    _ -> if Trust.explicit_curve?(elem(entry, 1)), do: {:ok, :explicit_curve}, else: :error
+  end
+
+  # OTP 28 cannot parse a certificate or key that spells out its curve, so
+  # it can be neither matched nor looked into. OTP 27 parsed both, and
+  # `named_curve/2` refused them.
+  defp parsed_curve(_leaf, :explicit_curve), do: {:error, :unnamed_curve}
+
+  defp parsed_curve(leaf, _key) do
+    _ = :public_key.pkix_decode_cert(leaf, :otp)
+    :ok
+  rescue
+    _ -> {:error, :unnamed_curve}
   end
 
   # The key belongs to the leaf when a signature it makes verifies under

@@ -5,7 +5,7 @@ defmodule Macus.MixProject do
     [
       app: :macus,
       version: "0.1.0",
-      elixir: "~> 1.19.5",
+      elixir: "~> 1.19.7",
       elixirc_paths: elixirc_paths(Mix.env()),
       start_permanent: Mix.env() == :prod,
       aliases: aliases(),
@@ -69,7 +69,7 @@ defmodule Macus.MixProject do
       {:mint_web_socket, "1.0.6"},
       {:plug_cowboy, "2.9.0"},
       {:cowboy, "2.21.0"},
-      {:tama_mcp, "0.2.1"},
+      {:tama_mcp, "0.2.3"},
       # Shared Incus client, native gateway relay and operation descriptors.
       # A pure library: no application callback, listener or process. Hex is
       # its only distribution route; mix.lock records the exact checksum.

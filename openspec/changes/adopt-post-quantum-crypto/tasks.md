@@ -11,11 +11,17 @@ Record portable checks and opt-in hardware acceptance separately.
 
 A pull request of its own (design decision 2). Order: 2.3, then 2.1 with 2.2 and 2.4, then 2.5. Task 1.2 and section 3 come after it.
 
-- [ ] 2.1 Pin OTP 28.4+ and OpenSSL 3.5+ in development, CI and the release. Verify library linkage, capabilities and the recorded OpenSSL version on a clean installation.
-- [ ] 2.2 Gate startup before store changes. Stub each missing algorithm separately and assert `crypto_not_post_quantum` with the missing name and unchanged state.
-- [ ] 2.3 In `kritama/tama-mcp`, under its own change: keep tool schemas usable on OTP 28, add OTP 28 to its CI, and release. Then update the locked version here. Verification: its tests on OTP 27 and 28, with a tool whose schema has a `pattern`, compiled and run in separate processes. The owner releases it.
-- [ ] 2.4 Keep the answers that change with the runtime. An operator certificate that spells out its curve still gives `unnamed_curve`. Verification: the canonical checks on the new versions, with no test changed to accept a new answer.
+- [x] 2.1 Pin OTP 28.4+ and OpenSSL 3.5+ in development, CI and the release. Verify library linkage, capabilities and the recorded OpenSSL version on a clean installation.
+  - Done: Erlang 28.5.0.10 and Elixir 1.19.7 in `mise.toml`, which development, CI and the release all use. The release build refuses a `crypto` that is not its own or lacks an algorithm, and records the OpenSSL version in `macus-build.json`. The install test asks the installed release for both, without an Erlang on its path, and `candidate.py` asks the installed bottle.
+  - Clean installation: the [Homebrew candidate job on `2384ee5`](https://github.com/upmaru/macus/actions/runs/52522500686) (2026-12-29) removed the source build and installed the bottle. Its log: `Installed server release crypto: OpenSSL 3.5.8 25 Aug 2026, with ML-KEM-768 and ML-DSA-65`. The job fails unless the installed release has both algorithms, reports the version its build recorded, and links nothing outside the system.
+  - Release build: the [native checks on `2384ee5`](https://github.com/upmaru/macus/actions/runs/52522500546) started the built release in isolation in the release smoke test, with the same OpenSSL 3.5.8.
+- [x] 2.2 Gate startup before store changes. Stub each missing algorithm separately and assert `crypto_not_post_quantum` with the missing name and unchanged state.
+- [x] 2.3 In `kritama/tama-mcp`, under its own change: keep tool schemas usable on OTP 28, add OTP 28 to its CI, and release. Then update the locked version here. Verification: its tests on OTP 27 and 28, with a tool whose schema has a `pattern`, compiled and run in separate processes. The owner releases it.
+  - Done: `tama_mcp` 0.2.3 is released and locked here. No other package moved.
+- [x] 2.4 Keep the answers that change with the runtime. An operator certificate that spells out its curve still gives `unnamed_curve`. Verification: the canonical checks on the new versions, with no test changed to accept a new answer.
+  - Done, with one answer that cannot be kept: see "What breaks" in design decision 2 for a client certificate that spells out its curve.
 - [ ] 2.5 On one isolated state, install the previous package, the new one and the previous one again. Verify that tokens, clients, keys and the Docker context stay valid each time and that the store is unchanged by the runtime.
+  - Not done. It needs the owner's agreement to install three packages. The fixture install test covers only a build, an install and a reinstall of the new release in a temporary prefix, without a state. This change adds no store migration.
 
 ## 3. Formats with ExOS
 

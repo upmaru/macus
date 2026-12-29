@@ -318,6 +318,41 @@ defmodule Macus.Proxy.IdentityTrustTest do
       refute_received {:backend, _, _}
     end
 
+    test "an enrolled certificate with a spelled-out curve locks out nobody else", context do
+      certs = Path.dirname(context.admin.certfile)
+      explicit = TLSIdentity.explicit_curve(certs, "explicit", "client")
+      path = trust!(context.store, [explicit, context.admin])
+      fingerprint = Trust.fingerprint(explicit.der)
+
+      # OTP 27 enrolled such certificates, and OTP 28 cannot parse them.
+      assert {200, listed, _} = request(:get, "/1.0/certificates", certificate: context.admin.der)
+      assert "/1.0/certificates/#{fingerprint}" in listed["metadata"]
+      assert {403, _, _} = request(:get, "/1.0/certificates", certificate: explicit.der)
+
+      # Enrolling one again would give a client that can never connect.
+      trust!(context.store, [context.admin])
+      before = File.read!(path)
+
+      assert {400, _, _} =
+               request(:post, "/1.0/certificates",
+                 certificate: context.admin.der,
+                 body: %{"certificate" => explicit.pem}
+               )
+
+      assert File.read!(path) == before
+
+      # The owner can still remove the one that is there.
+      trust!(context.store, [explicit, context.admin])
+
+      assert {200, _, _} =
+               request(:delete, "/1.0/certificates/#{fingerprint}",
+                 certificate: context.admin.der
+               )
+
+      assert {:ok, [entry]} = Trust.entries(context.store)
+      assert entry["fingerprint"] == Trust.fingerprint(context.admin.der)
+    end
+
     test "the grant is rechecked against the current store", context do
       request = %Opsmaru.Incus.Gateway.Request{
         protocol: :http,

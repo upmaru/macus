@@ -79,6 +79,8 @@ defmodule Macus.Proxy.Trust do
   @scopes ["incus", "docker"]
   @max_bytes 1_048_576
   @max_entries 1_024
+  # The DER of an OID 1.2.840.10045.1.x (ANSI X9.62 id-fieldType).
+  @field_type <<0x06, 0x07, 0x2A, 0x86, 0x48, 0xCE, 0x3D, 0x01>>
   @fingerprint ~r/\A[0-9a-f]{64}\z/
 
   @revalidate_interval 30_000
@@ -553,13 +555,29 @@ defmodule Macus.Proxy.Trust do
 
   def der(_pem), do: :error
 
-  @doc "Whether `der` parses as an X.509 certificate."
+  @doc """
+  Whether `der` is an X.509 certificate: it parses, or only its spelled-out
+  curve keeps OTP from parsing it (`explicit_curve?/1`). The second kind
+  stays readable in the store, so one such entry, enrolled on OTP 27, does
+  not make the store malformed for every other client. It is never valid
+  (`valid_at?/2`), so it is neither enrolled nor trusted.
+  """
   def certificate?(der) do
     _ = :public_key.pkix_decode_cert(der, :otp)
     true
   rescue
-    _ -> false
+    _ -> explicit_curve?(der)
   end
+
+  @doc """
+  Whether the DER certificate or EC private key spells out the parameters
+  of its curve instead of naming it, as `openssl req -newkey ec` on macOS
+  writes them. OTP 28 cannot parse either. The parameters start with the
+  kind of their field, an OID below 1.2.840.10045.1 that appears nowhere
+  else.
+  """
+  @spec explicit_curve?(binary()) :: boolean()
+  def explicit_curve?(der) when is_binary(der), do: :binary.match(der, @field_type) != :nomatch
 
   @doc "Whether `now` is within the certificate's validity period."
   @spec valid_at?(binary(), DateTime.t()) :: boolean()
