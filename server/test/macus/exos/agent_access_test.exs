@@ -876,6 +876,23 @@ defmodule Macus.ExOS.AgentAccessTest do
       assert ExOSPolicy.revision(ctx.policy) == before
     end
 
+    test "in a project that the baseline adds while it takes another away", ctx do
+      ExOSPolicy.set(ctx.policy, baseline: baseline([{@reads, ["agents"], "restricted"}]))
+      add!(ctx, "look", false)
+      settled!(ctx)
+
+      # The entry that exOS has still fits the first of these.
+      bounds = [{@reads, ["agents", "builds"], "restricted"}, {@reads, ["agents"], "always"}]
+      ExOSPolicy.set(ctx.policy, baseline: baseline(bounds))
+      assert reach(ctx, "look") == %{"agents" => "refused", "builds" => "waiting"}
+      :ok = stop_supervised(AgentAccess)
+      access!(ctx)
+      settled!(ctx)
+      assert reach(ctx, "look") == %{"agents" => "refused", "builds" => "working"}
+      assert reads?(ctx, "look", "builds") == [true, true, true]
+      assert [%{"projects" => ["builds"]}] = entries(ctx, "look")
+    end
+
     test "only with all three reads", ctx do
       for missing <- @reads do
         ExOSPolicy.set(ctx.policy,

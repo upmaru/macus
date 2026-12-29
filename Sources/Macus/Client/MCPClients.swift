@@ -40,7 +40,7 @@ struct MCPClient: Sendable, Equatable {
     let withdrawalOutstanding: Bool
     let answers: Bool
 
-    init?(_ record: [String: Any], allowChanges: Bool) {
+    init?(_ record: [String: Any], allowChanges: Bool, active: Bool) {
       guard let projects = record["projects"] as? [String],
         let outstanding = jsonBool(record["withdrawal_outstanding"]),
         let answers = jsonBool(record["exos_answers"])
@@ -48,9 +48,9 @@ struct MCPClient: Sendable, Equatable {
       self.projects = projects
       withdrawalOutstanding = outstanding
       self.answers = answers
-      // A server without the field does not say what works.
+      // A server without the field does not say what works. A token that is over has no access.
       guard let listed = record["project_access"] else {
-        access = projects.map {
+        access = (active ? projects : []).map {
           ProjectAccess(project: $0, look: .unknown, create: allowChanges ? .unknown : nil)
         }
         return
@@ -114,7 +114,10 @@ struct MCPClient: Sendable, Equatable {
     case "direct": route = .direct
     case "none": route = .ended
     case "exos":
-      guard let access = ExOSAccess(record, allowChanges: allowChanges) else { return nil }
+      guard
+        let access = ExOSAccess(
+          record, allowChanges: allowChanges, active: tokenState == "active")
+      else { return nil }
       route = .exos(access)
     default: return nil
     }

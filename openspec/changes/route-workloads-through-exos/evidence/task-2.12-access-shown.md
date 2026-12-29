@@ -35,7 +35,7 @@ Added on 29 December 2026 for [upmaru/macus#174](https://github.com/upmaru/macus
 
 `exactly where exOS runs all three reads, for any policy` compares `Macus.ExOS.Permitted` with a second version of exOS's rules in the fixture, for 243 combinations of overlapping grants. `is what each of the three reads finds, in every project` runs the three reads and a search through `/mcp` for four policies, and compares the answers with what the owner is told. Both use the fixture's version of the rules, which was written from exOS at `9140a3a` and is no evidence about a running exOS.
 
-35 rules of this part were each broken once on purpose, and a test failed for each. Seven of them had no such test at first and got one.
+37 rules of this part were each broken once on purpose, and a test failed for each. Nine of them had no such test at first and got one.
 
 ## Not covered
 

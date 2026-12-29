@@ -80,11 +80,12 @@ defmodule Macus.ExOS.OwnerGrants do
     {kept ++ Enum.flat_map(wider ++ built, &elem(&1, 1)), unmet}
   end
 
-  # The entries of a grant for reads, if the baseline now gives it more than exOS has.
+  # The entries of a grant for reads, if the baseline now gives it something that
+  # exOS does not have. What the same baseline took away is not in them.
   defp wider(%{access: "look"} = grant, policy, gateway, target) do
     entries = build(grant, policy.baseline, gateway, target)
     has = for %{"id" => id} = entry <- grants(policy.document), entry_of?(id, grant), do: entry
-    if pairs(has) -- pairs(entries) == [] and pairs(entries) -- pairs(has) != [], do: entries
+    if pairs(entries) -- pairs(has) != [], do: entries
   end
 
   defp wider(_grant, _policy, _gateway, _target), do: nil

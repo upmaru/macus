@@ -714,6 +714,11 @@ private func told(_ text: String, _ name: String) -> [String] {
     #expect(!output.contains("This agent can"))
   }
   #expect(states(try await fixture.listed()["claude"]) == ["agents unknown -", "builds unknown -"])
+
+  fixture.server.setRoute("exos", ["claude": ["token_state": "expired"]])
+  let over = try await fixture.listed()["claude"]
+  #expect((over?["project_access"] as? [Any])?.isEmpty == true)
+  #expect(await fixture.cli("list").output.contains("Access: No access to instances"))
 }
 
 @Test func whatTheOwnerHasToKnowAfterARouteChangeIsShown() async throws {
