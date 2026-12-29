@@ -59,6 +59,24 @@ Show the current configuration:
 macus server config show
 ```
 
+### Data disk, backups and reset
+
+Nothing in `server/` is on a VM disk:
+
+| | Contains | Deleting the runtime (`DELETE /runtime`) |
+| --- | --- | --- |
+| `<state-dir>/server/` | The gateway's identity and trust, `macus.db` and the local CLI token | Keeps it, so tokens and enrolled certificates stay valid |
+| `<state-dir>/runtime/` | The Linux system and the data disk with everything in Incus | Deletes it |
+| `<state-dir>/backups/` | Earlier Linux systems, and a copy of the whole data disk where an upgrade or a rollback kept one | Keeps it |
+
+The runtime's backups contain no file of `server/`, and a rollback does not
+bring back earlier tokens or trust. `DELETE /runtime` needs the
+`runtime.delete` scope, a stopped VM and `{"confirm":"delete-runtime"}`.
+
+*Not available yet:* an appliance that keeps the journal of exOS and the private
+key that signs it on the data disk. Both are then in each data copy, are deleted
+with the runtime, and never enter `server/`. No released appliance does this.
+
 ## LAN or remote HTTPS
 
 LAN access is never automatic. The gateway never binds `0.0.0.0` or `::`,

@@ -612,6 +612,29 @@ func daemonStartUndoesAnInterruptedRollback(point: String) async throws {
   #expect(paired[0].dataFrom == own)
 }
 
+@Test func rollbackNeverPairsARootWithACopyOfAnotherIncusPackage() async throws {
+  // Between the backup and the data on the disk, a copy at the root's package was pruned.
+  let fixture = try UpgradeFixture()
+  defer { fixture.clean() }
+  try fixture.record(package: packageQ)
+  let earlier = backupID(0)
+  try writeBackup(fixture, id: earlier, root: "A", package: packageP, data: nil)
+  try writeBackup(
+    fixture, id: backupID(100), root: "B", package: "\(packageP)-other", data: "data-other")
+  let service = try fixture.service(UpgradeVM())
+  #expect(try await service.backups()[0].restorable == false)
+  let before = try fixture.snapshot()
+  let error = await #expect(throws: RuntimeError.self) {
+    _ = try await service.rollback(backupID: earlier, discardDataSinceUpgrade: true)
+  }
+  #expect(error?.message.contains("no data disk copy at \(packageP) remains") == true)
+  #expect(try fixture.snapshot() == before)
+  // A copy at the root's own package is still used.
+  let fitting = backupID(200)
+  try writeBackup(fixture, id: fitting, root: "C", package: packageP, data: "data-at-P")
+  #expect(try await service.backups()[0].dataFrom == fitting)
+}
+
 @Test func rollbackRestoresTheStorageIdentityWithTheDataDisk() async throws {
   // The runtime was deleted and created again: the backup holds the earlier pool's disks.
   let fixture = try UpgradeFixture()

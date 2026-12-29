@@ -369,6 +369,25 @@ macus runtime backups prune ID --confirm
 | --- | --- |
 | `--confirm` | Remove the backup. Without it, nothing is removed, and you see which other backups need this one |
 
+### What your data disk and backups contain
+
+Your *data disk* is one file on your Mac, `runtime/data.raw` in the [state directory](#state-directory). It holds everything you keep in Incus: containers, virtual machines, images, volumes, snapshots, networks and settings. The Linux system is on a disk of its own. An appliance upgrade replaces that one and keeps your data disk.
+
+A backup with a copy of your data contains the whole data disk, with all passwords and keys in your containers. Macus doesn't encrypt it. Only your user account can open the files, but any program that you run can read them. Protect your own copies of the state directory in the same way.
+
+**Not available yet:** a later appliance also keeps the state of exOS on the data disk: its journal, the key that signs the journal, and the records of its providers. From then on, each new copy of the data disk contains that signing key too. No appliance in a released Macus does this today.
+
+#### Delete everything
+
+No `macus` command deletes your Linux system and data. `macus services remove` and uninstalling Macus keep them. A program or agent can delete them through the [runtime API](api.md) if you gave it the `runtime.delete` permission, but only while Linux is stopped.
+
+| Deleted | Kept |
+| --- | --- |
+| The data disk, with all your containers, virtual machines and images | Backups, with their copies of your data |
+| The Linux system and its settings, such as memory and disk size | Your Macus tokens and certificates, and the downloaded appliances |
+
+This can't be undone. To delete the copies too, remove each backup with `macus runtime backups prune ID --confirm`.
+
 ## Outer runtime and the standard Incus CLI
 
 ### macus client setup

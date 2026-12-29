@@ -65,6 +65,8 @@ elif command in ('create', 'set'):
     save()
     changed = True
 elif command == 'mount':
+    if name == os.environ.get('ZFS_MOUNTS_NOTHING'):
+        sys.exit(0)
     path = pool[name]['mountpoint']
     if name in mounted() or (os.path.isdir(path) and os.listdir(path)):
         sys.exit(1)
@@ -110,7 +112,8 @@ class ExosStorageTests(unittest.TestCase):
         (bin_dir / 'zfs').write_text(ZFS)
         (bin_dir / 'zfs').chmod(0o755)
         write_stub(bin_dir, 'zpool', 'echo "${POOL_GUID:-120}"\n')
-        write_stub(bin_dir, 'sync', 'exit 0\n')
+        # How many calls came before each sync.
+        write_stub(bin_dir, 'sync', 'wc -l < "$FIXTURE/calls" >> "$FIXTURE/syncs"\n')
         write_stub(bin_dir, 'chown', 'target=$2\n' + OWNERS + 'printf "%s %s\\n" "$key" "${1%%:*}" >> "$owners"\n'
                    'printf "chown %s %s\\n" "$1" "$2" >> "$FIXTURE/calls"\n')
         write_stub(bin_dir, 'stat', 'target=$3\n' + OWNERS + f'''
@@ -233,6 +236,13 @@ esac
         for call in self.changes:
             self.assertRegex(call, r'\Achown |tama-data/exos|zfs set tama:exos-state=\S+ tama-data\Z')
 
+    def test_new_directories_are_on_disk_before_the_record_names_them(self):
+        self.assertEqual(self.step(), 0)
+        made = max(i for i, call in enumerate(self.calls) if call.startswith(('zfs create', 'chown')))
+        named = self.calls.index(f'zfs set tama:exos-state={RECORD} tama-data')
+        syncs = [int(count) for count in (self.root / 'syncs').read_text().split()]
+        self.assertTrue(any(made < count <= named for count in syncs), (made, syncs, named))
+
     def test_a_second_start_changes_nothing(self):
         self.step()
         (self.path('exos') / 'exos.db').write_text('journal')
@@ -329,6 +339,27 @@ esac
                                                  'refused': f'exos-incus:{reason}'})
                 self.assertEqual((self.changes, self.mounted()), ([], {'exos', 'tama-exos'}))
 
+    def test_a_refused_provider_that_cannot_be_unmounted_stops_exos(self):
+        self.step()
+        self.set_record('exos=1,keys=1,exos-incus=2')
+        self.assertEqual(self.step(ZFS_FAILS='unmount tama-data/exos/exos-incus'), 1)
+        self.assertEqual((self.result()['state'], self.result()['reason']), ('refused', 'mount_failed'))
+        self.assertEqual(self.mounted(), {'exos-incus'})
+
+    def test_a_mount_that_did_not_happen_is_not_believed(self):
+        for again in (False, True):
+            with self.subTest(again=again):
+                self.setUp()
+                if again:
+                    self.step()
+                    self.boot()
+                self.assertEqual(self.step(ZFS_MOUNTS_NOTHING='tama-data/exos/exos-incus'), 0)
+                self.assertEqual((self.result()['refused'], self.mounted()),
+                                 ('exos-incus:mount_failed', {'exos', 'tama-exos'}))
+                self.boot()
+                self.assertEqual(self.step(ZFS_MOUNTS_NOTHING='tama-data/exos/exos'), 1)
+                self.assertEqual((self.result()['reason'], self.mounted()), ('mount_failed', set()))
+
     def test_a_provider_without_room_does_not_stop_exos(self):
         self.step()
         self.boot()
@@ -357,6 +388,14 @@ esac
         self.assertEqual(self.step(ZFS_FAILS='set tama:'), 1)
         self.assertEqual(self.result(), {'state': 'refused', 'reason': 'mount_failed', 'record': RECORD})
         self.assertEqual((self.mounted(), self.record()), (set(), RECORD))
+
+    def test_a_record_is_never_replaced_by_an_unusable_one(self):
+        self.step()
+        self.boot()
+        # The program that joins the raised record gives nothing.
+        write_stub(self.root / 'bin', 'paste', 'exit 1\n')
+        self.assert_refused('mount_failed', self.step(), RECORD)
+        self.assertEqual(self.record(), RECORD)
 
     def test_a_newer_state_is_refused(self):
         for record in ('exos=2,keys=1,exos-incus=1', 'exos=1,keys=10,exos-incus=1'):
@@ -391,7 +430,7 @@ esac
         self.boot()
         self.assert_refused('state_unsafe', self.step(ZFS_FAILS='get -H -o value tama:'))
         for record in ('', 'exos', 'exos=0', 'exos=01', 'exos=1,exos=2', 'exos=1,', 'exos=1,other=1', 'exos=1,exos-seed=1',
-                       'exos=1=1', 'exos=1 keys=1', 'exos=1234567890'):
+                       'exos=1=1', 'exos=1 keys=1', 'exos=1234567890', 'exos=1,keys=1\nexos-incus=1'):
             with self.subTest(record):
                 self.boot()
                 self.set_record(record)
@@ -420,6 +459,15 @@ esac
         self.boot()
         self.change('tama-data/exos/keys', mountpoint='/somewhere')
         self.assert_refused('state_unsafe', self.step(), RECORD)
+
+    def test_a_directory_that_others_could_open_is_closed_again(self):
+        self.step()
+        self.boot()
+        directory = self.root / 'data/tama-data/exos/keys'
+        directory.chmod(0o755)
+        self.assertEqual(self.step(), 0)
+        self.assert_ready()
+        self.assertEqual(directory.stat().st_mode & 0o777, 0o700)
 
     def test_files_on_the_root_disk_are_left_alone(self):
         for again in (False, True):

@@ -34,8 +34,8 @@ IDs with X and A are tasks of upmaru/exos and upmaru/macus-appliance. [Design de
 
 ## 4. Documentation and checks
 
-- [ ] 4.1 Update `docs/cli.md`, `docs/development.md` and `docs/server.md`: what is on the data disk, that backups contain the signing key, and what a reset deletes.
-- [ ] 4.2 Run `Integration/scripts/check.sh` and strict OpenSpec validation. For each guard in 1.1, 2.1, 3.2 and 3.3, break it once and confirm that a test fails.
+- [x] 4.1 Update `docs/cli.md`, `docs/development.md` and `docs/server.md`: what is on the data disk, that backups contain the signing key, and what a reset deletes. The parts that need an image with exOS state are marked as not available yet.
+- [x] 4.2 Run `Integration/scripts/check.sh` and strict OpenSpec validation. For each guard in 1.1, 2.1, 3.2 and 3.3, break it once and confirm that a test fails. [Evidence](evidence/task-4.2-guards.md).
 
 ## 5. Image
 
