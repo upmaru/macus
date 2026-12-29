@@ -18,15 +18,19 @@ defmodule Macus.ExOS.OwnerGrants do
   target, those operations and the agent projects.
 
     * `look`: nothing else. The baseline grant must have no limits, because
-      exOS uses no grant with limits for a read.
+      exOS uses no grant with limits for a read. A project for which any such
+      baseline grant asks for an approval is left out, because exOS then refuses
+      the read (`Macus.ExOS.Permitted`). The other projects still get theirs.
     * `changes`: the images, profiles, networks, limits and so on of the
       baseline grant, and `"approval": "always"`.
 
-  Entries that exOS has in force are not written again from a newer baseline,
-  so a wider baseline gives no agent more than the owner agreed to.
+  Entries for changes that exOS has in force are not written again from a newer
+  baseline, so a wider baseline gives no agent more than the owner agreed to.
+  Reads need no agreement. Once the baseline allows them in more of the agent
+  projects, their entries are written again.
   """
 
-  alias Macus.ExOS.Agent
+  alias Macus.ExOS.{Agent, Permitted}
   alias Macus.Store.AgentGrant
 
   @prefix "macus:"
@@ -61,6 +65,8 @@ defmodule Macus.ExOS.OwnerGrants do
           {[map()], [AgentGrant.t()]}
   def next(policy, open, gateway, target) do
     active = Enum.filter(open, &(&1.current_state == "active"))
+    wider = for grant <- active, wider = wider(grant, policy, gateway, target), do: {grant, wider}
+    active = active -- Enum.map(wider, &elem(&1, 0))
     ending = for grant <- open, ending?(grant), do: grant.principal
 
     kept =
@@ -71,8 +77,18 @@ defmodule Macus.ExOS.OwnerGrants do
     requested = Enum.filter(open, &(&1.current_state == "requested"))
     built = Enum.map(requested, &{&1, build(&1, policy.baseline, gateway, target)})
     unmet = for {grant, []} <- built, do: grant
-    {kept ++ Enum.flat_map(built, &elem(&1, 1)), unmet}
+    {kept ++ Enum.flat_map(wider ++ built, &elem(&1, 1)), unmet}
   end
+
+  # The entries of a grant for reads, if the baseline now gives it something that
+  # exOS does not have. What the same baseline took away is not in them.
+  defp wider(%{access: "look"} = grant, policy, gateway, target) do
+    entries = build(grant, policy.baseline, gateway, target)
+    has = for %{"id" => id} = entry <- grants(policy.document), entry_of?(id, grant), do: entry
+    if pairs(entries) -- pairs(has) != [], do: entries
+  end
+
+  defp wider(_grant, _policy, _gateway, _target), do: nil
 
   defp keep(%{"id" => @prefix <> _ = id} = entry, active, _ending),
     do: if(Enum.any?(active, &entry_of?(id, &1)), do: entry)
@@ -90,32 +106,48 @@ defmodule Macus.ExOS.OwnerGrants do
   # A client's name has no colon, so no name can be the start of another.
   defp id(%{access: access, principal: "agent:" <> name}), do: "#{@prefix}#{access}:#{name}:"
 
-  # Nothing, unless together the entries cover every operation in every project.
-  defp build(grant, baseline, gateway, target) do
-    entries =
-      for {bound, index} <- Enum.with_index(baseline["grants"] || []),
-          names?(bound, grant.principal, gateway) and target in bound["targets"],
-          entry = narrow(grant, bound, target),
-          entry["operations"] != [] and entry["projects"] != [],
-          do: Map.put(entry, "id", id(grant) <> Integer.to_string(index))
+  # An owner agrees to changes in every project or in none. Reads are in each
+  # project where the baseline allows all of them.
+  defp build(%{access: "look"} = grant, baseline, gateway, target) do
+    bounds = bounds(grant, baseline, gateway, target)
+    {asking, free} = Enum.split_with(bounds, fn {bound, _} -> bound["approval"] == "always" end)
+    usable = pairs(entries(grant, free, target)) -- pairs(entries(grant, asking, target))
 
-    covered = for e <- entries, o <- e["operations"], p <- e["projects"], do: {o, p}
+    projects =
+      for project <- grant.projects,
+          Enum.all?(grant.operations, &({&1, project} in usable)),
+          do: project
+
+    entries(%{grant | projects: projects}, free, target)
+  end
+
+  defp build(%{access: "changes"} = grant, baseline, gateway, target) do
+    entries = entries(grant, bounds(grant, baseline, gateway, target), target)
     needed = for o <- grant.operations, p <- grant.projects, do: {o, p}
-    if needed != [] and needed -- covered == [], do: entries, else: []
+    if needed != [] and needed -- pairs(entries) == [], do: entries, else: []
   end
 
-  defp names?(bound, principal, gateway) do
-    principal in (bound["principals"] || []) or
-      Enum.any?(bound["new_principals"] || [], fn new ->
-        new["gateway"] == gateway and String.starts_with?(principal, new["prefix"])
-      end)
+  # The baseline grants that exOS could use for it, with their places.
+  defp bounds(grant, baseline, gateway, target) do
+    for {bound, index} <- Enum.with_index(baseline["grants"] || []),
+        Permitted.names?(bound, %{principal: grant.principal, gateway: gateway}),
+        target in bound["targets"],
+        grant.access != "look" or Permitted.unlimited?(bound),
+        do: {bound, index}
   end
 
-  defp narrow(%{access: "look"} = grant, bound, target) do
-    if (bound["limits"] || %{}) == %{},
-      do: %{"approval" => bound["approval"]} |> Map.merge(common(grant, bound, target)),
-      else: %{"operations" => [], "projects" => []}
+  defp entries(grant, bounds, target) do
+    for {bound, index} <- bounds,
+        entry = narrow(grant, bound, target),
+        entry["operations"] != [] and entry["projects"] != [],
+        do: Map.put(entry, "id", id(grant) <> Integer.to_string(index))
   end
+
+  defp pairs(entries),
+    do: for(e <- entries, o <- e["operations"], p <- e["projects"], uniq: true, do: {o, p})
+
+  defp narrow(%{access: "look"} = grant, bound, target),
+    do: Map.put(common(grant, bound, target), "approval", bound["approval"])
 
   defp narrow(%{access: "changes"} = grant, bound, target) do
     bound

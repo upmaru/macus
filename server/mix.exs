@@ -64,7 +64,7 @@ defmodule Macus.MixProject do
       {:telemetry_metrics, "~> 1.0"},
       {:telemetry_poller, "~> 1.0"},
       {:jason, "~> 1.4"},
-      {:mint, "1.12.0"},
+      {:mint, "1.12.2"},
       # The exOS Channels client upgrades its Mint connection with it.
       {:mint_web_socket, "1.0.6"},
       {:plug_cowboy, "2.9.0"},

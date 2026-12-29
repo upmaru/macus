@@ -34,6 +34,7 @@ defmodule Macus.TestSupport.ExOSIntake do
 
   use Agent
 
+  alias Macus.TestSupport.ExOSPolicy
   alias Opsmaru.Incus.Operations.Composite
 
   @reads ~w(incus_instance_get incus_instance_list incus_instance_state_get)
@@ -45,7 +46,9 @@ defmodule Macus.TestSupport.ExOSIntake do
   @doc """
   Options: `:submitted`; `:run`, the provider, a function of the operation
   and input that returns `{:ok, result}`, `{:error, code}` or `{:error, code,
-  fields}`; `:projects`, those the policy allows (`["agents"]`); `:readable`,
+  fields}`; `:projects`, those the policy allows (`["agents"]`); `:policy`, a
+  `Macus.TestSupport.ExOSPolicy` that decides instead what an agent finds and
+  where it reads; `:readable`,
   whether callers may read their executions (`true`); `:answer`:
 
     * `:whole`, the receipt with its result;
@@ -59,6 +62,7 @@ defmodule Macus.TestSupport.ExOSIntake do
         {:ok, %{"items" => [], "count" => 0, "truncated" => false}}
       end,
       projects: ["agents"],
+      policy: nil,
       readable: true,
       answer: :whole,
       waiting: "awaiting_approval",
@@ -183,8 +187,11 @@ defmodule Macus.TestSupport.ExOSIntake do
   end
 
   defp visible(intake, claims) do
-    for {_id, contract} <- Enum.sort(Agent.get(intake, & &1.offered)),
+    %{offered: offered, policy: policy} = Agent.get(intake, & &1)
+
+    for {id, contract} <- Enum.sort(offered),
         contract.permissions -- claims["scopes"] == [],
+        is_nil(policy) or ExOSPolicy.lists?(policy, claims, id),
         do: contract
   end
 
@@ -355,6 +362,9 @@ defmodule Macus.TestSupport.ExOSIntake do
       # `write/3` has checked it.
       id == @create ->
         %{stage: state.waiting, code: nil, waits: true, write: true}
+
+      state.policy ->
+        read(%{state | projects: ExOSPolicy.readable(state.policy, claims, id)}, id, input)
 
       true ->
         read(state, id, input)

@@ -9,6 +9,10 @@ defmodule Macus.TestSupport.ExOSPolicy do
   `lib/exos/web/policy_controller.ex`. It checks the fields that Macus writes
   and knows no clock or validity window.
 
+  `lists?/3` and `reads?/4` are what exOS makes of the policy when an agent
+  searches and when it reads (`lib/exos/policy.ex` at commit `9140a3a`,
+  `listed?/3` and `evaluate/4`). With `stopped: status` it has none in force.
+
   `:put` says what happens to the next `PUT`s:
 
     * `:answered`;
@@ -37,7 +41,8 @@ defmodule Macus.TestSupport.ExOSPolicy do
       used: nil,
       held: [],
       put: :answered,
-      get: :ok
+      get: :ok,
+      stopped: nil
     }
 
     Agent.start_link(fn -> Map.merge(defaults, Map.new(opts)) end)
@@ -67,6 +72,55 @@ defmodule Macus.TestSupport.ExOSPolicy do
         project <- grant["projects"],
         uniq: true,
         do: {operation, project}
+  end
+
+  @doc "Whether the agent of `claims` finds `operation`, which asks for no project."
+  def lists?(policy, claims, operation),
+    do: judge(policy, fn layer -> Enum.any?(layer, &names?(&1, claims, operation)) end)
+
+  @doc "Whether exOS runs the read `operation` in `project` for the agent of `claims`."
+  def reads?(policy, claims, operation, project) do
+    judge(policy, fn layer ->
+      covering =
+        for grant <- layer,
+            names?(grant, claims, operation),
+            project in (grant["projects"] || []),
+            Map.get(grant, "limits", %{}) == %{},
+            do: grant["approval"]
+
+      covering != [] and "always" not in covering
+    end)
+  end
+
+  @doc "The projects of all grants in which exOS runs the read."
+  def readable(policy, claims, operation) do
+    for grant <- Agent.get(policy, & &1.baseline)["grants"],
+        project <- grant["projects"] || [],
+        reads?(policy, claims, operation, project),
+        uniq: true,
+        do: project
+  end
+
+  defp judge(policy, verdict) do
+    case Agent.get(policy, & &1) do
+      %{stopped: nil, current: %{"grants" => own}, baseline: %{"grants" => bounds}} ->
+        verdict.(own) and verdict.(bounds)
+
+      _ ->
+        false
+    end
+  end
+
+  defp names?(grant, claims, operation) do
+    %{"principal" => principal, "gateway" => gateway, "target" => target} = claims
+
+    new =
+      for %{"gateway" => ^gateway, "prefix" => prefix} <- grant["new_principals"] || [],
+          do: prefix
+
+    target in grant["targets"] and operation in grant["operations"] and
+      (principal in grant["principals"] or
+         (principal not in new and String.starts_with?(principal, new)))
   end
 
   @doc "A baseline as a provisioner could write it for this Mac."
@@ -164,7 +218,7 @@ defmodule Macus.TestSupport.ExOSPolicy do
     json(200, %{
       "mode" => "baseline",
       "target" => "vz-1",
-      "status" => if(state.current, do: "active", else: "policy_incomplete"),
+      "status" => state.stopped || if(state.current, do: "active", else: "policy_incomplete"),
       "policy" => nil,
       "baseline" => full(state.baseline),
       "owner_grants" =>

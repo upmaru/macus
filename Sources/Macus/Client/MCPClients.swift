@@ -33,10 +33,64 @@ struct MCPClient: Sendable, Equatable {
   }
 
   struct ExOSAccess: Sendable, Equatable {
+    /// What the owner named. An agent has access only where `access` says `working`.
     let projects: [String]
+    let access: [ProjectAccess]
     /// exOS has not confirmed yet that an earlier access of this agent ended.
     let withdrawalOutstanding: Bool
     let answers: Bool
+
+    init?(_ record: [String: Any], allowChanges: Bool, active: Bool) {
+      guard let projects = record["projects"] as? [String],
+        let outstanding = jsonBool(record["withdrawal_outstanding"]),
+        let answers = jsonBool(record["exos_answers"])
+      else { return nil }
+      self.projects = projects
+      withdrawalOutstanding = outstanding
+      self.answers = answers
+      // A server without the field does not say what works. A token that is over has no access.
+      guard let listed = record["project_access"] else {
+        access = (active ? projects : []).map {
+          ProjectAccess(project: $0, look: .unknown, create: allowChanges ? .unknown : nil)
+        }
+        return
+      }
+      let access = (listed as? [[String: Any]])?.map(ProjectAccess.init)
+      guard let access, !access.contains(nil) else { return nil }
+      self.access = access.compactMap { $0 }
+    }
+  }
+
+  struct ProjectAccess: Sendable, Equatable {
+    let project: String
+    let look: Reach
+    /// Nil unless changes are allowed.
+    let create: Reach?
+
+    init(project: String, look: Reach, create: Reach?) {
+      self.project = project
+      self.look = look
+      self.create = create
+    }
+
+    init?(_ record: [String: Any]) {
+      guard let project = jsonString(record["project"]), let look = jsonString(record["look"])
+      else { return nil }
+      let create = jsonString(record["create"])
+      self.init(project: project, look: Reach(look), create: create.map(Reach.init))
+    }
+
+    var jsonObject: [String: Any] {
+      ["project": project, "look": look.rawValue, "create": create?.rawValue ?? NSNull()]
+    }
+  }
+
+  /// What exOS lets an agent do in one project, as the server found out.
+  enum Reach: String, Sendable {
+    case working, waiting, refused, unknown
+
+    /// A state that this version does not know is no promise.
+    init(_ name: String) { self = Reach(rawValue: name) ?? .unknown }
   }
 
   init?(_ record: [String: Any]?) {
@@ -60,12 +114,11 @@ struct MCPClient: Sendable, Equatable {
     case "direct": route = .direct
     case "none": route = .ended
     case "exos":
-      guard let projects = record["projects"] as? [String],
-        let outstanding = jsonBool(record["withdrawal_outstanding"]),
-        let answers = jsonBool(record["exos_answers"])
+      guard
+        let access = ExOSAccess(
+          record, allowChanges: allowChanges, active: tokenState == "active")
       else { return nil }
-      route = .exos(
-        ExOSAccess(projects: projects, withdrawalOutstanding: outstanding, answers: answers))
+      route = .exos(access)
     default: return nil
     }
   }
@@ -79,6 +132,7 @@ struct MCPClient: Sendable, Equatable {
     ]
     if case .exos(let access) = route {
       object["projects"] = access.projects
+      object["project_access"] = access.access.map(\.jsonObject)
       object["withdrawal_outstanding"] = access.withdrawalOutstanding
       object["exos_answers"] = access.answers
     }
@@ -135,7 +189,8 @@ struct MCPClients: Sendable {
   // MARK: Commands
 
   /// Issues a token with the access asked for, whatever the client had before, and puts it in
-  /// the client's file. `replaced` says whether the client had a token.
+  /// the client's file. Returns the access that the client has once its earlier token is
+  /// revoked. `replaced` says whether it had one.
   func add(name: String, allowChanges: Bool, expiresAt: Date?) async throws -> (
     client: MCPClient, replaced: Bool
   ) {
@@ -172,18 +227,25 @@ struct MCPClients: Sendable {
         throw error
       }
 
+      let completed: [String: Any]
       do {
         // A crash must not bring back the old file once its token is revoked.
         try GatewayDocument.syncDirectory(directory)
-        let response = try await control.request(
+        completed = try await control.request(
           "POST", "/control/agent-clients/\(name)/complete", body: ["token_id": client.tokenID])
-        return (client, (response["replaced"] as? [Any])?.isEmpty == false)
       } catch let error as RuntimeError {
         throw RuntimeError(
           error.code,
           "The new token is in \(tokenFile(name).path), but an earlier token of \(name) may still be valid. \(sentence(error)) Add the client again to revoke it"
         )
       }
+      let replaced = (completed["replaced"] as? [Any])?.isEmpty == false
+      // An earlier server says there only what it recorded, and no access.
+      guard let record = completed["client"] as? [String: Any], record["workload_route"] != nil
+      else { return (client, replaced) }
+      guard let current = MCPClient(record), current.tokenID == client.tokenID
+      else { throw malformed }
+      return (current, replaced)
     }
   }
 
@@ -462,9 +524,19 @@ extension HumanPresentation {
     case .direct: client.allowChanges ? "Changes allowed" : "Look only"
     case .exos(let access) where access.withdrawalOutstanding || client.tokenState != "active":
       "No access to instances"
-    case .exos: client.allowChanges ? "Changes with approval" : "Look only"
+    case .exos(let access): self.access(access.access, allowed: client.allowChanges)
     case .ended: "No access to instances"
     }
+  }
+
+  /// What works somewhere, else what the owner chose, if exOS may still confirm it.
+  private func access(_ projects: [MCPClient.ProjectAccess], allowed changes: Bool) -> String {
+    if projects.contains(where: { $0.create == .working }) { return "Changes with approval" }
+    if projects.contains(where: { $0.look == .working }) { return "Look only" }
+    if projects.allSatisfy({ $0.look == .refused && [nil, .refused].contains($0.create) }) {
+      return "No access to instances"
+    }
+    return (changes ? "Changes with approval" : "Look only") + ", not confirmed by exOS"
   }
 
   /// What the agent can do through exOS, or nil on another route and for a token that is not
@@ -479,19 +551,45 @@ extension HumanPresentation {
         """
     }
     guard client.tokenState == "active" else { return nil }
-    let projects = terminalSafe(access.projects.joined(separator: ", "))
-    return client.allowChanges
-      ? """
-        This agent can ask to create instances in these projects: \(projects).
-        You approve each one, within 5 minutes. It cannot change, stop or delete instances or run
-        commands in them.
+    var text = ""
+    if client.allowChanges {
+      text += reach(
+        access.access, { $0.create }, "ask to create instances",
+        working: """
+            You approve each one, within 5 minutes. It cannot change, stop or delete instances or run
+            commands in them.
 
-      """
-      : """
-        This agent can look at the instances in these projects: \(projects).
-        It can change nothing. It can see the names of their settings, but not a password stored
-        there.
+          """)
+    }
+    // An agent that may ask for changes looks in the same projects, unless something is missing.
+    if !client.allowChanges || access.access.contains(where: { $0.look != .working }) {
+      text += reach(
+        access.access, { $0.look }, "look at the instances",
+        working: client.allowChanges
+          ? ""
+          : """
+            It can change nothing. It can see the names of their settings, but not a password stored
+            there.
 
-      """
+          """)
+    }
+    return text
+  }
+
+  /// One sentence for the projects in each state. `working` follows the one that is a promise.
+  private func reach(
+    _ projects: [MCPClient.ProjectAccess],
+    _ state: (MCPClient.ProjectAccess) -> MCPClient.Reach?, _ action: String, working: String
+  ) -> String {
+    func sentence(_ reach: MCPClient.Reach, _ start: String, _ more: String = "") -> String {
+      let names = projects.filter { state($0) == reach }.map(\.project)
+      if names.isEmpty { return "" }
+      let list = terminalSafe(names.joined(separator: ", "))
+      return "  \(start) \(action) in these projects: \(list).\n" + more
+    }
+    return sentence(.working, "This agent can", working)
+      + sentence(.waiting, "exOS has not confirmed yet that this agent can")
+      + sentence(.refused, "exOS does not let this agent")
+      + sentence(.unknown, "Macus cannot find out now whether this agent can")
   }
 }

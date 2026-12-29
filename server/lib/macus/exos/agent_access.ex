@@ -42,13 +42,14 @@ defmodule Macus.ExOS.AgentAccess do
   require Logger
 
   alias Macus.{Configuration, Repo, Store}
-  alias Macus.ExOS.{Client, OwnerGrants, Policy}
+  alias Macus.ExOS.{Client, OwnerGrants, Permitted, Policy}
 
   alias Macus.Store.{
     Actor,
     AgentClient,
     AgentClients,
     AgentGrants,
+    AgentProjects,
     PolicyChanges,
     WorkloadRoutes
   }
@@ -60,6 +61,7 @@ defmodule Macus.ExOS.AgentAccess do
   @request_ms 5_000
   @verify_ms 300_000
   @shown_ms 2_000
+  @settle_ms 5_000
 
   @typedoc """
   Why exOS does not have the grants: nothing left this Mac, exOS refused with
@@ -120,22 +122,105 @@ defmodule Macus.ExOS.AgentAccess do
   def kick(state), do: GenServer.cast(name(state), :check)
 
   @doc """
-  Whether exOS answers now, for the owner who asks what agents can do. It
-  reads the policy, and a refusal is an answer too.
+  Compares with exOS now and waits for it, for a few seconds at most. So the
+  owner is told what became of a change that exOS confirms at once. What it
+  waited for goes on after that. Does nothing on the direct route.
   """
-  @spec exos_answers?({module(), atom(), list()} | nil) :: boolean()
-  def exos_answers?(client \\ Application.get_env(:macus, Macus.MCP.ExOS, [])[:client]) do
+  @spec settle(Configuration.t(), timeout()) :: :ok
+  def settle(state, wait_ms \\ @settle_ms) do
+    if WorkloadRoutes.current() == "exos", do: GenServer.call(name(state), :check, wait_ms)
+    :ok
+  catch
+    :exit, _ -> :ok
+  end
+
+  @typedoc """
+  What an agent can do in one project:
+
+    * `working`: the policy that exOS has in force allows it.
+    * `waiting`: exOS does not allow it yet. Macus asks for it, and it would.
+    * `refused`: exOS does not allow it, and with its policy as it is that stays
+      so. Or it refused the last grants that Macus sent.
+    * `unknown`: exOS did not say.
+  """
+  @type reach :: String.t()
+
+  @typedoc """
+  What exOS says when the owner asks what agents can do. `reach` takes a
+  principal and `look` or `changes`, and gives the state of each agent project.
+  """
+  @type view :: %{
+          answers: boolean(),
+          reach: (String.t(), String.t() -> %{String.t() => reach()})
+        }
+
+  @doc """
+  Asks exOS for its policy, once for all agents. A refusal is an answer too, but
+  says nothing about an agent. `reach` runs in the caller's `Macus.Store.run/2`.
+  """
+  @spec view({module(), atom(), list()} | nil) :: view()
+  def view(client \\ Application.get_env(:macus, Macus.MCP.ExOS, [])[:client]) do
     with {module, function, args} <- client,
          {:ok, %Client{} = client} <- apply(module, function, args) do
       case Policy.read(client, @shown_ms) do
-        {:ok, _policy} -> true
-        {:error, {outcome, _code}} -> outcome == :refused
+        {:ok, policy} -> %{answers: true, reach: &reach(client, policy, &1, &2)}
+        {:error, {outcome, _code}} -> %{answers: outcome == :refused, reach: &unknown/2}
       end
     else
-      _ -> false
+      _ -> %{answers: false, reach: &unknown/2}
     end
   catch
-    _, _ -> false
+    _, _ -> %{answers: false, reach: &unknown/2}
+  end
+
+  @doc "Whether exOS answers now (`view/1`)."
+  @spec exos_answers?({module(), atom(), list()} | nil) :: boolean()
+  def exos_answers?(client \\ Application.get_env(:macus, Macus.MCP.ExOS, [])[:client]),
+    do: view(client).answers
+
+  defp unknown(_principal, _access), do: Map.new(AgentProjects.list(), &{&1, "unknown"})
+
+  # Grants in a form that Macus does not know say nothing.
+  defp reach(client, policy, principal, access) do
+    states(client, policy, principal, access)
+  rescue
+    _ -> unknown(principal, access)
+  end
+
+  defp states(client, policy, principal, access) do
+    wanted = AgentGrants.wanted(principal, access)
+    caller = %{gateway: client.gateway, principal: principal, target: client.target}
+    allowed = &Permitted.projects(&1, access, caller, wanted.operations)
+    working = allowed.(policy)
+
+    coming =
+      if PolicyChanges.refused?(), do: [], else: allowed.(expected(policy, wanted, client))
+
+    Map.new(wanted.projects, fn project ->
+      cond do
+        project in working -> {project, "working"}
+        project in coming -> {project, "waiting"}
+        true -> {project, "refused"}
+      end
+    end)
+  end
+
+  # The policy that exOS has once it took the next document. Without owner
+  # grants it has none in force yet.
+  defp expected(policy, wanted, client) do
+    open = AgentGrants.open()
+    kind = &{&1.principal, &1.access}
+
+    # The next comparison asks for the reads of a new agent.
+    open =
+      if wanted.access == "look" and kind.(wanted) not in Enum.map(open, kind),
+        do: open ++ [wanted],
+        else: open
+
+    {entries, _unmet} = OwnerGrants.next(policy, open, client.gateway, client.target)
+    first? = policy.status == "policy_incomplete" and is_nil(policy.document)
+    status = if first?, do: "active", else: policy.status
+    %{policy | status: status, document: %{"grants" => entries}}
   end
 
   @impl true
@@ -169,6 +254,8 @@ defmodule Macus.ExOS.AgentAccess do
   def handle_info(_message, state), do: {:noreply, state}
 
   @impl true
+  def handle_call(:check, _from, state), do: {:reply, :ok, check(state)}
+
   def handle_call({:agree, name, opts, deadline}, _from, state) do
     answer =
       if now() < deadline,
