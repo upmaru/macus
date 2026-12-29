@@ -234,7 +234,7 @@ class ExosHealthTests(ExosCase):
         self.assertEqual(code, 200)
         self.assertEqual(body.pop('exos'), {'relay_version': 1, 'router': 'unavailable',
                                             'seed': {'state': 'absent'}, 'state': 'absent',
-                                            'incus_access': {'state': 'waiting'}})
+                                            'incus_access': {'state': 'unknown'}})
         self.assertEqual(body, {'protocol_version': 1, 'flow_relay_version': 1,
                                 'guest_contract': 1})
 
@@ -1170,7 +1170,7 @@ class ExosAccessTests(ExosCase):
         self.patch('EXOS_STATE_LIST', str(self.root / 'state-list'))
         self.load_state = b'loaded\n'
         self.patch('subprocess', types.SimpleNamespace(**{**vars(subprocess), 'run': self.systemctl}))
-        state = mock.patch.dict(bridge.exos_access_state, {'value': {'state': 'waiting'}})
+        state = mock.patch.dict(bridge.exos_access_state, {'value': {'state': 'unknown'}})
         state.start()
         self.addCleanup(state.stop)
         self.requests = []
@@ -1370,7 +1370,8 @@ class ExosAccessTests(ExosCase):
 
     def test_a_guest_without_a_seed_waits(self):
         self.seed.unlink()
-        self.assertEqual(self.health(), {'state': 'waiting'})
+        # Nobody has asked yet, and this is not the same.
+        self.assertEqual(self.health(), {'state': 'unknown'})
         self.assertEqual(self.refreshed(), {'state': 'waiting'})
         self.assertEqual(self.deliver(b'v1.a.b'), (503, {'error': 'access_unavailable'}))
 
@@ -1409,9 +1410,31 @@ class ExosAccessTests(ExosCase):
         self.assertEqual(self.health(), self.READY)
 
     def test_a_failing_check_does_not_end_the_thread(self):
+        self.program()
+        self.status = (200, self.READY)
+        self.assertEqual(self.refreshed(), self.READY)
         with mock.patch.object(bridge, 'read_exos_access', side_effect=RuntimeError('SECRET')):
             self.assertEqual(self.watch(2), [5, 5])
         self.assertEqual(self.log, 'TAMA_EXOS_ACCESS_FAILED: RuntimeError\n' * 2)
+        # What it said before the failure does not stay.
+        self.assertEqual(self.health(), {'state': 'unavailable'})
+
+    def current(self, head=b''):
+        return self.request(bridge.exos_delivery, b'GET /incus-access HTTP/1.1\r\nHost: guest\r\n' + head + b'\r\n')
+
+    def test_the_mac_can_ask_for_what_is_true_now(self):
+        self.program()
+        self.status = (200, self.READY)
+        self.assertEqual(self.refreshed(), self.READY)
+        self.status = (200, dict(self.WAITING, state='refused', reason='not_valid'))
+        self.assertEqual(self.health(), self.READY)
+        self.assertEqual(self.current(), self.status)
+        self.assertEqual(self.health(), self.status[1])
+        # A program that stops answering takes the last report with it.
+        self.status = b''
+        self.assertEqual(self.current(b'Content-Length: 0\r\n'), (200, {'state': 'unavailable'}))
+        self.load_state = b'not-found\n'
+        self.assertEqual(self.current(), (200, {'state': 'absent'}))
 
     def test_an_image_without_the_program_is_asked_once(self):
         self.load_state = b'not-found\n'

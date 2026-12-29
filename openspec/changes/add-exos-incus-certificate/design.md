@@ -34,10 +34,10 @@ The owner names the agent projects with `macus mcp client projects`. The server 
 
 The server signs the list with the key with which it signs requests for exOS. The VM knows its public half from the seed. The format is that of the exOS plan: a number that rises (`revision`), the projects, the certificate that Macus wants (`generation`), the fingerprints of earlier certificates that must not work any more (`revoked`), and the value of the present start of the VM (`start`).
 
-- **`revision`** goes up when the projects, `generation` or `revoked` change, and only then. A new `start` is no change. If the server's store is new, it goes on above the number that health reports.
-- **`generation`** goes up only with the owner's command (decision 5). A new store goes on with the one that health reports, so nothing is replaced without need.
-- **`revoked`** has every certificate that health has named before and that is not the present one, at most the newest 64. So a certificate whose files were lost in the VM cannot stay in Incus.
-- **`start`** comes from health. The program makes a new one at each start of the VM and takes only a list that names it. So the server signs again after each start, and a list from before a restored backup is never valid. The number stays the same.
+- **`revision`** goes up when the projects, `generation` or `revoked` change, and only then. A new `start` is no change. If the server's store is new, it goes on above the number that the VM reports.
+- **`generation`** goes up only with the owner's command (decision 5). A new store goes on with the one that the VM reports, at the top of its report and not at the certificate, so nothing is replaced without need.
+- **`revoked`** has every certificate that the VM has named before and that is not the present one, at most the newest 64. So a certificate whose files were lost in the VM cannot stay in Incus.
+- **`start`** comes from the same report. The program makes a new one at each start of the VM and takes only a list that names it. So the server signs again after each start, and a list from before a restored backup is never valid. The number stays the same.
 
 The list does not depend on the path of agents. It is also in force before the switch, so that the switch can check it, and after going back, when exOS has no grants.
 
@@ -50,8 +50,10 @@ server ── signed list ──► daemon ──► guest helper ──► cont
 
 - The daemon gets a private route like the one for the seed. It refuses it while the runtime is not ready, or an upgrade, a rollback or a reset runs. The gateway does not publish it.
 - The helper takes it on the port of the seed and hands the exact bytes to the program. Neither the daemon nor the helper reads or changes the list. **If one of them changed it, the signature would be wrong.**
-- The helper asks the program for its status once a minute and after each list, and puts it into health as `incus_access`. An image without the program gives `absent`. Without a seed the program does not run, and health says `waiting`. Doctor then speaks only of the missing seed. A program that should run and does not answer gives `unavailable`.
-- **Runtime health of the daemon has only the state and the reason**, as `exos_incus_access`. The gateway and `/mcp` pass this health on to every token with `runtime.read`, so the names of projects and the fingerprint must not be in it. The server reads the whole report with `GET` on the same private route. Where this design says that the server reads health, it means this report.
+- The helper asks the program for its status once a minute and after each list, and puts it into health as `incus_access`. An image without the program gives `absent`. Without a seed the program does not run, and health says `waiting`. Doctor then speaks only of the missing seed. A program that should run and does not answer gives `unavailable`, and before the first check it is `unknown`. An earlier report never stays when a check fails.
+- **Runtime health of the daemon has only the state and the reason**, as `exos_incus_access`. The gateway and `/mcp` pass this health on to every token with `runtime.read`. The daemon builds the field from its own fixed words and copies nothing from the guest: an unknown state becomes `unavailable`, and an unknown reason `other`. So a field that is added to the report later cannot come through.
+- **The server reads the full report** with `GET` on the same private route. The helper then asks the program at that moment, because the server decides from the answer. A report that is up to a minute old would not do. An appliance without the feature answers `absent`. While the runtime is not ready, an operation runs or the guest does not answer, there is an error and no report.
+- A list is in force when the report has its `revision` and the state is not `waiting`. The program reports the highest `revision` and `generation` that it accepted while it waits, too.
 - The server compares the report with its list at intervals, as it does for the seed, and sends again if they differ. So a lost answer needs nothing special.
 
 `incus.sock` is not used. It goes away in stage 3 of `route-workloads-through-exos`, and a list over it would need no signature.
@@ -90,7 +92,7 @@ Instances in a closed project keep running and belong to the owner. If the VM is
 
 `macus exos incus-certificate replace` is for a certificate near its end, a damaged, exchanged or removed one, and a key that somebody else may have read. It shows why it is needed, says that a create that is running can end as "not known", and asks for a confirmation. `--json` needs `--confirm` instead.
 
-It raises `generation` by one and sends the list. The program does the rest. The command waits until health names another fingerprint. If the VM is off, the replacement is recorded and happens at the next start. A second call while one is outstanding changes nothing.
+It raises `generation` by one and sends the list. The program does the rest. The command waits until the full report names another fingerprint. If the VM is off, the replacement is recorded and happens at the next start. A second call while one is outstanding changes nothing.
 
 ### 6. The listener of Incus
 
@@ -125,6 +127,7 @@ A firewall rule for users was considered and left out. It would stop only those 
 | `not_valid`, or soon | "… its certificate has expired, or the clock of the VM is wrong", "… ends on DATE" | The same |
 | `listener_conflict` | "… Incus has the network address ADDRESS, which Macus did not set." | `incus config unset core.https_address` with their own Incus client, then restart the runtime |
 | `listener_unavailable` | "… Incus does not answer on its address in the VM, or another program uses it." | Stop publishing port 18443, then restart the runtime |
+| `unavailable` for more than a minute | "… its program in the VM does not answer." | `macus runtime restart` |
 | `incus_unavailable`, `no_authority` | "… Incus does not answer", "… the VM does not have Macus's key" | As for Incus and for the seed today |
 | `corrected` | "Somebody changed the rights of exOS in Incus on DATE. They are back to your list." | |
 | A new certificate without a command | "exOS has a new certificate for Incus since DATE, because the old one was missing." | |
@@ -132,7 +135,7 @@ A firewall rule for users was considered and left out. It would stop only those 
 
 `entry_exchanged` also says that somebody inside the VM may have the old key, because only its holder or an administrator can do that.
 
-- **Agents never see this.** The public `/runtime` status and health have only the state and the reason, no project, no fingerprint and no address, because a look-only agent can read it.
+- **Agents never see this.** The public `/runtime` status and health have only the state and the reason, no project, no fingerprint and no address, because a look-only agent can read them. `macus runtime status` and `macus doctor` therefore get the rest from the server, for the owner only, and not from this health. The gateway refuses the private route for every token, and no MCP operation uses it.
 - **Access shown for each agent.** `project_access` calls a project `working` only if the certificate covers it too. A project that was left out is `refused`, one that the list has not reached yet is `waiting`, and one that the VM does not report is `unknown`. The four words and the JSON output stay as they are, so the app needs no change.
 - **The switch** gets one more condition: `incus_access` is `ready` and every agent project is in force.
 
@@ -145,7 +148,7 @@ On the Mac, in the server's store. Every state changes only through Eventful, ea
 | Agent project (exists) | `active` → `removed` | The owner opens or closes a project |
 | Agent grant (exists) | as today | Its projects get fewer |
 | **Project list**: revision, generation, projects, revoked fingerprints | `sent` → `confirmed` or `superseded`; `confirmed` → `altered` → `confirmed`; `confirmed`, `altered` → `superseded` | Before it is sent, when the VM confirms it, and when the program had to correct Incus |
-| **Certificate**: fingerprint, generation, end | `current` → `replacing` → `replaced`; `current` → `gone` → `current` | When health first names it, when the owner replaces it, and when a reset, lost files or a restored backup bring another one |
+| **Certificate**: fingerprint, generation, end | `current` → `replacing` → `replaced`; `current` → `gone` → `current` | When the full report first names it, when the owner replaces it, and when a reset, lost files or a restored backup bring another one |
 
 A start of the VM sends the same number again, signed for that start, and makes no record. No record has a key. If the store is lost, the server no longer knows earlier certificates and revokes none, the same as for its other records. Task 2.5 says that in the guide.
 

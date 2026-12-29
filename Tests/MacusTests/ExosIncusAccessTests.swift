@@ -41,6 +41,11 @@ private actor Attempts {
       _ = try await service.deliverIncusAccess(Data("v1.a.b".utf8))
       answers.insert("taken")
     } catch { answers.insert(error.localizedDescription) }
+    // A report of a root that may be replaced is none either.
+    do {
+      _ = try await service.exosIncusAccess()
+      answers.insert("reported")
+    } catch { answers.insert(error.localizedDescription) }
   }
   func take() -> (moments: [String], answers: Set<String>) {
     defer { (moments, answers) = ([], []) }
@@ -81,7 +86,7 @@ private func accessHealth(_ payload: String, _ appliance: String) -> GuestHealth
   // Between operations it goes to the guest.
   await attempts.send(to: service, "ready")
   #expect(await attempts.take().answers == ["No stream in fake"])
-  #expect(await driver.opened == [ExosSeedDelivery.port])
+  #expect(await driver.opened == [ExosSeedDelivery.port, ExosSeedDelivery.port])
 
   box.value = service
   await driver.during { await attempts.send(to: service, $0) }
@@ -105,20 +110,6 @@ private func accessHealth(_ payload: String, _ appliance: String) -> GuestHealth
 
   #expect(try await service.delete(confirm: true).state == .absent)
   #expect(await attempts.take() == (["running"], refused))
-}
-
-/// The gateway publishes runtime health to every token that may look.
-@Test(arguments: [
-  ("ready", String?.none, "ready", String?.none), ("refused", "not_valid", "refused", "not_valid"),
-  ("refused", "https://127.0.0.2:18443", "refused", nil), ("refused", "Builds", "refused", nil),
-  ("project builds", nil, "unavailable", nil), ("", "", "unavailable", nil),
-])
-func publishedAccessIsOneWordAndItsReason(
-  state: String, reason: String?, published: String, publishedReason: String?
-) {
-  #expect(
-    GuestIncusAccess(state: state, reason: reason).published
-      == ExosIncusAccess(state: published, reason: publishedReason))
 }
 
 @Test(arguments: [

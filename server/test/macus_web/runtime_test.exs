@@ -39,7 +39,8 @@ defmodule MacusWeb.RuntimeTest do
             read: ["runtime.read"],
             write: ["runtime.read", "runtime.write"],
             admin: ["runtime.read", "runtime.write", "runtime.delete"],
-            incus: ["incus.read", "incus.write"]
+            incus: ["incus.read", "incus.write"],
+            all: Macus.Auth.Token.scopes()
           ],
           into: %{} do
         {token, record} = AuthFixtures.token!(scopes, principal: Atom.to_string(name))

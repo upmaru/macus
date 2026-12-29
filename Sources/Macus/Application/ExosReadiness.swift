@@ -114,7 +114,8 @@ public struct RuntimeHealth: Encodable, Sendable {
     var container = encoder.container(keyedBy: CodingKeys.self)
     try container.encode(exos, forKey: .exos)
     try container.encodeIfPresent(guest.exos?.seed, forKey: .exosSeed)
-    try container.encodeIfPresent(guest.exos?.incusAccess?.published, forKey: .exosIncusAccess)
+    try container.encodeIfPresent(
+      guest.exos?.incusAccess.map(ExosIncusAccess.init), forKey: .exosIncusAccess)
   }
 }
 

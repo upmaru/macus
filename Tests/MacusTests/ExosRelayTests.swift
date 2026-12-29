@@ -85,7 +85,11 @@ private final class BridgeGuest: @unchecked Sendable {
             self.send_header("Content-Length", str(len(body)))
             self.end_headers()
             self.wfile.write(body)
-        def do_GET(self): self.answer(200, access)
+        def do_GET(self):
+            log("status")
+            if os.path.exists(root + "/report"):
+                return self.answer(200, json.load(open(root + "/report")))
+            self.answer(200, access)
         def do_PUT(self):
             log("list")
             data = self.rfile.read(int(self.headers["Content-Length"]))
@@ -158,6 +162,10 @@ private final class BridgeGuest: @unchecked Sendable {
   func setBroken(_ broken: Bool) { set("broken", broken) }
   /// Whether exOS fails to restart.
   func setStuck(_ stuck: Bool) { set("stuck", stuck) }
+  /// What the program reports from now on, whatever that is.
+  func setReport(_ report: String) throws {
+    try Data(report.utf8).write(to: directory.appendingPathComponent("report"))
+  }
   /// The error with which the program refuses each list.
   func setRefusal(_ error: String) throws {
     try Data(error.utf8).write(to: directory.appendingPathComponent("refusal"))
@@ -774,16 +782,6 @@ private let accessPath = "/exos/incus-access"
   #expect(answer.value as NSDictionary == expected)
   #expect(try await runtime.json(accessPath) as NSDictionary == expected)
 
-  // Everything that the gateway passes on has the state alone.
-  let health = try await runtime.json("/runtime/health")
-  #expect(health["exos_incus_access"] as? [String: String] == ["state": "ready"])
-  var events = try await runtime.service.openEvents().makeAsyncIterator()
-  var published = String(decoding: try JSON.encoder().encode(await events.next()), as: UTF8.self)
-  for path in ["health", "status", "capabilities", "progress"] {
-    published += "\(try await runtime.json("/runtime/\(path)"))"
-  }
-  for secret in ["agents", "builds", "cdcd", start] { #expect(!published.contains(secret)) }
-
   // The daemon keeps no copy.
   let files = FileManager.default.enumerator(
     at: runtime.state.paths.directory, includingPropertiesForKeys: nil)
@@ -794,10 +792,83 @@ private let accessPath = "/exos/incus-access"
   await runtime.close()
 }
 
+/// Everything that the gateway passes on is made of the daemon's own words.
+@Test(arguments: [
+  ("ready", String?.none, ["state": "ready"]),
+  ("refused", "not_valid", ["state": "refused", "reason": "not_valid"]),
+  ("refused", "MARK-reason", ["state": "refused", "reason": "other"]),
+  ("refused", "mark_reason", ["state": "refused", "reason": "other"]),
+  ("mark_state", nil, ["state": "unavailable"]),
+])
+func publicHealthHasNothingOfTheReportButTwoKnownWords(
+  state: String, reason: String?, published: [String: String]
+) async throws {
+  let runtime = try await ExosRuntime()
+  let word = reason.map { #""reason":"\#($0)","# } ?? ""
+  try runtime.guest.setReport(
+    #"""
+    {"state":"\#(state)",\#(word)"start":"MARK-start","revision":7770001,"generation":7770002,
+     "certificate":{"fingerprint":"MARK-print","generation":7770003,"not_after":7770004},
+     "projects":["MARK-project"],"skipped":[{"project":"MARK-left","reason":"MARK-why"}],
+     "corrected":{"at":7770005,"kind":"MARK-kind"},"later":{"MARK-field":"MARK-value"}}
+    """#)
+  try await runtime.start()
+  // The marks did arrive on the Mac.
+  let full = try await runtime.json(accessPath)
+  #expect(full["projects"] as? [String] == ["MARK-project"] && full["state"] as? String == state)
+  #expect((full["certificate"] as? [String: Any])?["fingerprint"] as? String == "MARK-print")
+  // Until the helper's next check, health has what it said at the start.
+  let guest = try await runtime.service.health()
+  #expect(guest.exos?.incusAccess?.start == "MARK-start")
+
+  let health = try await runtime.json("/runtime/health")
+  #expect(health["exos_incus_access"] as? [String: String] == published)
+  var events = try await runtime.service.openEvents().makeAsyncIterator()
+  var texts = [String(decoding: try JSON.encoder().encode(await events.next()), as: UTF8.self)]
+  for path in ["health", "status", "capabilities", "progress"] {
+    texts.append("\(try await runtime.json("/runtime/\(path)"))")
+  }
+  for text in texts {
+    #expect(!text.isEmpty && !text.lowercased().contains("mark") && !text.contains("777000"))
+  }
+  await runtime.close()
+}
+
+/// The server decides from this report, so it is asked for anew each time.
+@Test func reportOnAccessIsNeverAnEarlierOne() async throws {
+  let runtime = try await ExosRuntime()
+  try runtime.guest.setReport(#"{"state":"ready","projects":["agents"]}"#)
+  await #expect(throws: RuntimeError.self) { try await runtime.service.exosIncusAccess() }
+  try await runtime.start()
+  #expect(try await runtime.service.exosIncusAccess().projects == ["agents"])
+  let asked = runtime.guest.count("status")
+  try runtime.guest.setReport(#"{"state":"refused","reason":"not_valid","projects":[]}"#)
+  let changed = try await runtime.service.exosIncusAccess()
+  #expect(changed.state == "refused" && changed.projects == [])
+  #expect(runtime.guest.count("status") == asked + 1)
+  // A program that gives no report, although the guest has a seed.
+  #expect(try await runtime.deliver(madeSeed().bytes).status == 200)
+  try runtime.guest.setReport("[]")
+  #expect(try await runtime.service.exosIncusAccess() == GuestIncusAccess(state: "unavailable"))
+  // One whose report cannot be understood.
+  try runtime.guest.setReport(#"{"state":"ready","revision":"three"}"#)
+  let unclear = await #expect(throws: RuntimeError.self) {
+    try await runtime.service.exosIncusAccess()
+  }
+  #expect(unclear?.message == "The guest gave no valid answer about exOS and Incus")
+  // A guest that does not answer, while the daemon still has its last health.
+  runtime.guest.stop()
+  let silent = await #expect(throws: RuntimeError.self) {
+    try await runtime.service.exosIncusAccess()
+  }
+  #expect(silent?.code == .unavailable && silent?.message.contains("not ready") == false)
+  await runtime.close()
+}
+
 @Test func refusedListIsNamedByTheWordOfTheProgramOnly() async throws {
   let runtime = try await ExosRuntime()
   try await runtime.start()
-  for (error, shown) in [("wrong_start", true), ("project SECRET", false)] {
+  for (error, shown) in [("wrong_start", true), ("agents_project", false)] {
     try runtime.guest.setRefusal(error)
     let answer = try await runtime.deliver(Data("v1.LIST.b".utf8), to: accessPath)
     #expect(answer.status == 400 && answer.text.contains("exOS refused the list"))
@@ -826,6 +897,8 @@ func applianceWithoutTheProgramIsNotSentAList(access: String) async throws {
   #expect(
     health["exos_incus_access"] as? [String: String]
       == (access == "old" ? nil : ["state": "absent"]))
+  // For the server this is an answer, and not an error like that of a silent guest.
+  #expect(try await runtime.json(accessPath) as? [String: String] == ["state": "absent"])
   // The seed has nothing to do with it.
   #expect(try await runtime.deliver(madeSeed().bytes).status == 200)
   await runtime.close()

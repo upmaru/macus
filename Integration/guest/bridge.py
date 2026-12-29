@@ -55,6 +55,8 @@ EXOS_SEED_PORT = 8449
 EXOS_SEED_REQUEST = b'PUT /seed HTTP/1.1'
 # On the same port: the signed list of the projects that exOS may use in Incus.
 EXOS_ACCESS_REQUEST = b'PUT /incus-access HTTP/1.1'
+# What the program says now, and not what it said up to a minute ago as in health.
+EXOS_ACCESS_STATUS_REQUEST = b'GET /incus-access HTTP/1.1'
 FLOW_VERSION = 1
 WINDOW = 262144
 MAX_PAYLOAD = 65536
@@ -133,7 +135,8 @@ exos_seed_lock = threading.Lock()
 exos_seed_state = {'value': {'state': 'absent'}}
 # Held for a request and for keeping its result, so an earlier status never replaces a later one.
 exos_access_lock = threading.Lock()
-exos_access_state = {'value': {'state': 'waiting'}}
+# `unknown` until the first check.
+exos_access_state = {'value': {'state': 'unknown'}}
 
 
 def host_peer(peer):
@@ -696,10 +699,19 @@ def read_exos_access():
     return {'state': 'unavailable' if os.path.lexists(EXOS_SEED) else 'waiting'}
 
 
+def update_exos_access():
+    """Under the lock. Whatever goes wrong, an earlier report never stays."""
+    value = {'state': 'unavailable'}
+    try:
+        value = read_exos_access()
+    finally:
+        exos_access_state['value'] = value
+    return value
+
+
 def refresh_exos_access():
     with exos_access_lock:
-        exos_access_state['value'] = read_exos_access()
-        return exos_access_state['value']
+        return update_exos_access()
 
 
 def watch_exos_access(sleep=time.sleep):
@@ -721,7 +733,7 @@ def deliver_exos_access(data):
         try:
             return ask_exos_access('PUT', '/list', EXOS_ACCESS_LIST_TIMEOUT, data)
         finally:
-            exos_access_state['value'] = read_exos_access()
+            update_exos_access()
 
 
 class ProtocolError(Exception):
@@ -1007,7 +1019,10 @@ def delivery(head):
     fields = [(name.strip().lower(), value.strip()) for name, _, value in
               (header.partition(b':') for header in headers)]
     lengths = [value for name, value in fields if name == b'content-length']
-    if line not in (EXOS_SEED_REQUEST, EXOS_ACCESS_REQUEST) or len(lengths) != 1 \
+    if line == EXOS_ACCESS_STATUS_REQUEST and not lengths:
+        lengths = [b'0']
+    if line not in (EXOS_SEED_REQUEST, EXOS_ACCESS_REQUEST, EXOS_ACCESS_STATUS_REQUEST) \
+            or len(lengths) != 1 \
             or not re.fullmatch(rb'[0-9]{1,7}', lengths[0]) \
             or {name for name, _ in fields} & {b'transfer-encoding', b'upgrade', b'expect'}:
         return None, None
@@ -1020,8 +1035,11 @@ def exos_delivery(client):
         return
     head, _, body = request.partition(b'\r\n\r\n')
     line, length = delivery(head)
-    if length is None or len(body) > length:
+    if length is None or len(body) > length or (line == EXOS_ACCESS_STATUS_REQUEST and length):
         respond(client, '404 Not Found', {'error': 'unknown seed route'})
+        return
+    if line == EXOS_ACCESS_STATUS_REQUEST:
+        respond(client, '200 OK', refresh_exos_access())
         return
     limit, error, answer = \
         (EXOS_SEED_LIMIT, 'seed_too_large', answer_exos_seed) if line == EXOS_SEED_REQUEST else \

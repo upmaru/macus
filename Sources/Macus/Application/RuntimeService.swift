@@ -874,12 +874,19 @@ public actor RuntimeService {
     return try await IncusAccessDelivery.send(list, on: stream)
   }
 
-  /// All that the guest reports about exOS's access to Incus, read now.
+  /// What exOS may do in Incus now, asked anew each time: an earlier report is never given out.
+  /// `absent` means that the appliance has no such feature. All else without a report is an error.
   func exosIncusAccess() async throws -> GuestIncusAccess {
-    guard let access = try await health().exos?.incusAccess else {
-      throw IncusAccessDelivery.unsupported
+    // A root that is being replaced says nothing about the next one.
+    guard state == .ready, !mutationActive, let guestHealth else {
+      throw RuntimeError(.unavailable, "The runtime is not ready")
     }
-    return access
+    guard guestHealth.exos?.incusAccess != nil else {
+      return GuestIncusAccess(state: GuestIncusAccess.absent)
+    }
+    let stream = try await openClientStream(
+      port: ExosSeedDelivery.port, unavailable: "The runtime is not ready")
+    return try await IncusAccessDelivery.read(on: stream)
   }
 
   /// Compares the state versions of the running image with those of its catalog entry and raises
