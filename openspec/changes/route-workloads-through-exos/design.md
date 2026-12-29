@@ -314,7 +314,7 @@ Macus signs fixed sets for each route and never copies a token's scopes. The `ex
 **How Macus writes the grants.** One process makes every policy change, because exOS replaces the whole document at once. It reads the policy, changes only the entries of agents, and sends the result under a higher revision.
 
 - **What is stored.** The store keeps a record of each agent's grant for reads and for changes, with its operations and projects, and one of each document sent, with its revision and digest. A token that ends and the withdrawal it causes are written in one transaction.
-- **What an entry allows.** An entry is one baseline grant, narrowed to one agent, the agent projects and the agreed operations. For changes it always asks for an approval. If the baseline does not cover every agent project, the agreement is refused. Entries are not rewritten when the baseline gets wider.
+- **What an entry allows.** An entry is one baseline grant, narrowed to one agent, the agent projects and the agreed operations. For changes it always asks for an approval. If the baseline does not cover every agent project, the agreement is refused. Its entries are not rewritten when the baseline gets wider. For reads no agreement is needed, so an agent gets them in each agent project where the baseline allows all three, also if that is only some of them. A baseline grant that asks for an approval of a read takes that project away, whatever other grants say, because exOS then refuses the read and nobody can approve it. Once the baseline allows reads in more agent projects, Macus writes those entries again.
 - **What a lost answer means.** If `GET /policy` shows the document, exOS has it. If not, it can still arrive. So Macus calls it neither made nor refused until exOS has a later revision.
 - **A failed agreement issues no token.** The agent keeps the access it had. Only an agent that lost access is stopped until exOS confirms the withdrawal.
 - **A rollback withdraws all grants,** because no agent uses them on the direct route. After another switch the reads come back by themselves, and changes need a new agreement.
@@ -342,15 +342,31 @@ The time between is not stored. If the server stops before the transaction, noth
 
 Today's texts are correct until the switch and must not change before it. The switch waits until both `macus` and the pinned app have the new ones.
 
+The texts after the switch are for access that works. "What counts as access" below has those for every other case.
+
 | | Before the switch | After the switch |
 | --- | --- | --- |
 | Look only | Look only | Look only. "This agent can look at the instances in these projects: `agents`. It can change nothing. It can see the names of their settings, but not a password stored there." |
 | Changes allowed | Changes allowed. "This agent can create, change and stop your containers and virtual machines and run commands in them. Macus does not ask you before each step." | Changes with approval. "This agent can ask to create instances in these projects: `agents`. You approve each one, within 5 minutes. It cannot change, stop or delete instances or run commands in them." |
 | Changes allowed, not agreed again | Does not occur | Look only. "Changes need your agreement again", with the command |
-| exOS does not answer | Does not occur | The access as above, and "exOS does not answer. Agents cannot use instances until it does." |
+| exOS does not answer | Does not occur | "Macus cannot find out now whether this agent can …", and once for all agents "exOS does not answer. Agents cannot use instances until it does." |
 | Connected before a rollback | Does not occur | No access to instances. "Connect this agent again to give it access", with the command |
 
 The look-only text says that passwords are not shown because [exOS returns the values](https://github.com/upmaru/exos/blob/0d6b4792c8cc80cc857555bb88f33c2ba36e9d6f/openspec/changes/add-governed-incus-providers/specs/governed-provider-execution/spec.md) of `boot.*`, `image.*`, `limits.*` and `security.*` only. Of every other setting it returns the name. Before the switch an agent reads instances from Incus itself, and there it does see a password that is stored in a setting.
+
+**What counts as access.** The projects that the owner named are only what an agent is meant to reach. That exOS answers proves nothing either. So Macus reads exOS's policy when the owner asks, and applies [exOS's own rules](https://github.com/upmaru/exos/blob/9140a3a75e1d68877e5474e950e0f2fa4abe09e0/lib/exos/policy.ex) to it for each project:
+
+| State | When | Text for a look-only agent |
+| --- | --- | --- |
+| `working` | The policy in force allows all three reads there | "This agent can look at the instances in these projects: …" |
+| `waiting` | It does not yet. Macus asks for it, and the baseline allows it. Also while the end of an earlier access is outstanding | "exOS has not confirmed yet that this agent can look at …" |
+| `refused` | The policy does not allow it and that does not change by itself: the baseline leaves the project out, a grant asks for an approval, the policy is not in force, or exOS did not take the last grants | "exOS does not let this agent look at …" |
+| `unknown` | exOS does not answer, or does not show the policy | "Macus cannot find out now whether this agent can look at …" |
+
+- **For creates** the same four states and texts say where an agent with changes allowed can ask: "ask to create instances in these projects". Here the project has to be in a grant of both documents. Whether exOS takes the plan and the owner approves it comes later. Task 2.20 adds that `macus:owner` is an approver there, without which exOS refuses each create.
+- **The access in one line** is what works in at least one project. If nothing does, it is "Look only, not confirmed by exOS" or "Changes with approval, not confirmed by exOS", and "No access to instances" if exOS refuses everything.
+- **`working` is about the policy.** It does not say that exOS's Incus provider runs or that Incus answers. The switch waits for the reads themselves (2.5).
+- **`add` shows the access after it is done.** The earlier token ends in its last step, and with it can go a grant that exOS then has to confirm as gone. So the answer to that step has the access, and the server first waits up to 5 seconds for exOS. `list` right after it says the same.
 
 **Follow-up in `upmaru/opsmaru-desktop`**, under its own change. These texts become wrong at the switch:
 
@@ -363,9 +379,9 @@ The look-only text says that passwords are not shown because [exOS returns the v
 | Map, agent details | "It can look at every instance and change nothing.", "Its current token can look at every instance and change nothing." and "It can create, change and stop every instance and run commands in them." |
 | `docs/overview.md`, `docs/macus.md` and the `add-macus-agent-connection` requirement | The same statements, and that an agent can use any image Macus already holds |
 
-New there: agreement needed again, waiting for approval, exOS does not answer, and no access after a rollback.
+New there: agreement needed again, waiting for approval, exOS does not answer, no access after a rollback, and the four states of access in each project.
 
-The app must also read the access differently. Today it accepts only the two sets of scopes and refuses an answer whose `allow_changes` does not match them. After the switch an earlier token can hold `incus.write` with `allow_changes` `false`, and a new one has no `incus.exec`. Before the switch the two new JSON fields do not disturb it.
+The app must also read the access differently. Today it accepts only the two sets of scopes and refuses an answer whose `allow_changes` does not match them. After the switch an earlier token can hold `incus.write` with `allow_changes` `false`, and a new one has no `incus.exec`. `projects` and `exos_answers` promise nothing. Where an agent can look and ask is in `project_access`, and only `working` counts. Before the switch the two new JSON fields do not disturb it.
 
 #### What exOS must provide first
 

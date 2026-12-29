@@ -28,6 +28,8 @@ final class ControlServerFixture: @unchecked Sendable {
   private var ended = 0
   private var changingTo: String?
   private var access: [String: [String: Any]] = [:]
+  /// Answers as a server from before `project_access` and the access in `complete`.
+  private var earlier = false
   /// Runs once a trust token is recorded, before the response carries it to the client.
   var trustTokenIssued: (@Sendable () -> Void)?
   /// Answers a request instead of the store when it returns a response. Empty data closes the
@@ -73,6 +75,12 @@ final class ControlServerFixture: @unchecked Sendable {
     lock.lock()
     self.route = route
     self.access = access
+    lock.unlock()
+  }
+
+  func answerAsEarlierServer() {
+    lock.lock()
+    earlier = true
     lock.unlock()
   }
 
@@ -242,7 +250,10 @@ final class ControlServerFixture: @unchecked Sendable {
       return mustJSON(201, ["token": token, "client": client(clients[clients.count - 1])])
     case ("POST", ["control", "agent-clients", ":id", "complete"]):
       let ended = end(id, to: "rotated") { $0 != request["token_id"] as? String }
-      return mustJSON(200, ["replaced": ended])
+      let record = clients.first { $0["token_id"] as? String == request["token_id"] as? String }
+      var completed = record.map(client) ?? [:]
+      if earlier { completed["workload_route"] = nil }
+      return mustJSON(200, ["client": completed, "replaced": ended])
     case ("POST", ["control", "agent-clients", ":id", "remove"]):
       let only = request["token_id"] as? String
       let ended = end(id, to: "removed") { only == nil || $0 == only }
@@ -304,6 +315,12 @@ final class ControlServerFixture: @unchecked Sendable {
       client["exos_answers"] = true
     }
     client.merge(access[record["name"] as? String ?? ""] ?? [:]) { $1 }
+    if route == "exos", !earlier, client["project_access"] == nil {
+      let create: Any = jsonBool(client["allow_changes"]) == true ? "working" : NSNull()
+      client["project_access"] = ["agents", "builds"].map {
+        ["project": $0, "look": "working", "create": create] as [String: Any]
+      }
+    }
     return client
   }
 

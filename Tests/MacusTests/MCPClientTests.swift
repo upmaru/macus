@@ -538,8 +538,182 @@ private func withoutTimes(_ text: String) -> String {
   #expect(client["workload_route"] as? String == "exos")
   #expect(client["allow_changes"] as? Bool == true)
   #expect(client["projects"] as? [String] == ["agents", "builds"])
+  #expect(states(client) == ["agents working working", "builds working working"])
+  #expect(states(try await fixture.listed()["codex"]) == ["agents working -", "builds working -"])
   #expect(client["withdrawal_outstanding"] as? Bool == false)
   #expect(client["exos_answers"] as? Bool == true)
+}
+
+/// `project_access` of a client in the JSON output: the project, `look` and `create`.
+private func states(_ client: [String: Any]?) -> [String] {
+  (client?["project_access"] as? [[String: Any]] ?? []).map {
+    let create = $0["create"] is NSNull ? "-" : $0["create"] as? String ?? "missing"
+    return "\($0["project"] ?? "") \($0["look"] ?? "") \(create)"
+  }
+}
+
+private func reach(_ states: [(String, String?)]) -> [String: Any] {
+  let projects = zip(["agents", "builds"], states).map { project, state -> [String: Any] in
+    ["project": project, "look": state.0, "create": state.1.map { $0 as Any } ?? NSNull()]
+  }
+  return ["project_access": projects]
+}
+
+/// The part of `text` about the access of `name`, from `add` or from `list`.
+private func told(_ text: String, _ name: String) -> [String] {
+  let entry: Substring
+  if text.hasPrefix("Agent clients\n") {
+    let rest = text.components(separatedBy: "\n\n\(name)\n")
+    entry = rest.count == 2 ? rest[1][...] : ""
+  } else {
+    entry = text[...]
+  }
+  let lines = entry.components(separatedBy: "\n")
+  let next = lines.firstIndex { !$0.isEmpty && !$0.hasPrefix(" ") && !$0.hasPrefix("Agent") }
+  return lines[..<(next ?? lines.count)].filter {
+    $0.contains("Access:") || $0.contains("agent") && $0.contains("project")
+      || $0.contains("earlier access") || $0.contains("instances until")
+  }
+}
+
+@Test func onlyWhatExOSConfirmedIsShownAsAccess() async throws {
+  let fixture = try ClientFixture()
+  defer { fixture.remove() }
+  let look = "look at the instances in these projects:"
+  let ask = "ask to create instances in these projects:"
+  let waiting = "  exOS has not confirmed yet that this agent can"
+  let refused = "  exOS does not let this agent"
+  let unknown = "  Macus cannot find out now whether this agent can"
+  let cases: [(states: [(String, String?)], access: String, lines: [String])] = [
+    (
+      [("waiting", nil), ("waiting", nil)], "Look only, not confirmed by exOS",
+      ["\(waiting) \(look) agents, builds."]
+    ),
+    (
+      [("refused", nil), ("refused", nil)], "No access to instances",
+      ["\(refused) \(look) agents, builds."]
+    ),
+    (
+      [("unknown", nil), ("unknown", nil)], "Look only, not confirmed by exOS",
+      ["\(unknown) \(look) agents, builds."]
+    ),
+    (
+      [("working", nil), ("refused", nil)], "Look only",
+      ["  This agent can \(look) agents.", "\(refused) \(look) builds."]
+    ),
+    (
+      [("waiting", nil), ("refused", nil)], "Look only, not confirmed by exOS",
+      ["\(waiting) \(look) agents.", "\(refused) \(look) builds."]
+    ),
+    (
+      [("working", "working"), ("waiting", "working")], "Changes with approval",
+      [
+        "  This agent can \(ask) agents, builds.", "  This agent can \(look) agents.",
+        "\(waiting) \(look) builds.",
+      ]
+    ),
+    (
+      [("working", "refused"), ("working", "refused")], "Look only",
+      ["\(refused) \(ask) agents, builds."]
+    ),
+    (
+      [("unknown", "unknown"), ("unknown", "unknown")],
+      "Changes with approval, not confirmed by exOS",
+      ["\(unknown) \(ask) agents, builds.", "\(unknown) \(look) agents, builds."]
+    ),
+    // From a later server.
+    (
+      [("paused", nil), ("working", nil)], "Look only",
+      ["  This agent can \(look) builds.", "\(unknown) \(look) agents."]
+    ),
+  ]
+  for (states, access, lines) in cases {
+    let changes = states[0].1 != nil
+    fixture.server.setRoute("exos", ["claude": reach(states)])
+    let added = await fixture.cli(["add", "claude"] + (changes ? ["--allow-changes"] : [])).output
+    #expect(told(added, "claude") == ["  Access: \(access)"] + lines)
+    #expect(told(await fixture.cli("list").output, "claude") == told(added, "claude"))
+    // Only a promise is followed by what it means.
+    #expect(added.contains("You approve each one") == states.contains { $0.1 == "working" })
+    #expect(
+      added.contains("It can change nothing.")
+        == (!changes && states.contains { $0.0 == "working" }))
+  }
+
+  fixture.server.setRoute("exos", ["claude": ["project_access": [["project": "agents"]]]])
+  let malformed = await fixture.cli("list")
+  #expect(malformed.status == 1 && malformed.output.isEmpty)
+}
+
+@Test func addShowsTheAccessOnceTheEarlierTokenIsRevoked() async throws {
+  let fixture = try ClientFixture()
+  defer { fixture.remove() }
+  let server = fixture.server
+  server.setRoute("exos")
+  _ = await fixture.cli("add", "claude", "--allow-changes")
+
+  // The first answer still says look only. The end of the earlier token takes that away.
+  server.intercept = { _, path in
+    if path.hasSuffix("/complete") {
+      let held = reach([("waiting", nil), ("waiting", nil)])
+      server.setRoute("exos", ["claude": held.merging(["withdrawal_outstanding": true]) { $1 }])
+    }
+    return nil
+  }
+  let added = await fixture.cli("add", "claude").output
+  #expect(added.contains("Access: No access to instances") && !added.contains("can look at"))
+  #expect(added.contains("exOS has not confirmed yet that this agent's earlier access ended."))
+  #expect(told(await fixture.cli("list").output, "claude") == told(added, "claude"))
+
+  server.setRoute("exos")
+  let json = try await fixture.add("claude")
+  #expect(json["withdrawal_outstanding"] as? Bool == true)
+  #expect(states(json) == ["agents waiting -", "builds waiting -"])
+  let listed = try #require(try await fixture.listed()["claude"])
+  for key in listed.keys where key != "in_token_file" {
+    #expect("\(listed[key] ?? "")" == "\(json[key] ?? "")", "\(key)")
+  }
+
+  // exOS confirms it.
+  server.intercept = nil
+  server.setRoute("exos")
+  let after = await fixture.cli("add", "claude").output
+  #expect(after.contains("Access: Look only\n") && after.contains("can look at the instances"))
+  #expect(told(await fixture.cli("list").output, "claude") == told(after, "claude"))
+}
+
+@Test func theAccessOfAnotherTokenIsNotShownAsThisOne() async throws {
+  let fixture = try ClientFixture()
+  defer { fixture.remove() }
+  fixture.server.setRoute("exos")
+  _ = await fixture.cli("add", "codex")
+  let codex = try #require(try await fixture.listed()["codex"])
+  let answer = mustJSON(200, ["client": codex, "replaced": [String]()])
+  fixture.server.intercept = { _, path in path.hasSuffix("/complete") ? answer : nil }
+  let (status, output, _) = await fixture.cli("add", "claude")
+  #expect(status == 1 && output.isEmpty)
+}
+
+@Test func anEarlierServerWithoutTheNewFieldsStillWorks() async throws {
+  let fixture = try ClientFixture()
+  defer { fixture.remove() }
+  let direct = withoutTimes(await fixture.cli("add", "claude", "--allow-changes").output)
+  let again = withoutTimes(await fixture.cli("add", "claude", "--allow-changes").output)
+  let list = withoutTimes(await fixture.cli("list").output)
+  fixture.server.answerAsEarlierServer()
+  #expect(withoutTimes(await fixture.cli("add", "claude", "--allow-changes").output) == again)
+  #expect(withoutTimes(await fixture.cli("list").output) == list)
+  _ = await fixture.cli("remove", "claude")
+  #expect(withoutTimes(await fixture.cli("add", "claude", "--allow-changes").output) == direct)
+
+  // It does not say what works, so nothing is promised.
+  fixture.server.setRoute("exos")
+  for output in [await fixture.cli("add", "claude").output, await fixture.cli("list").output] {
+    #expect(output.contains("Access: Look only, not confirmed by exOS"))
+    #expect(output.contains("Macus cannot find out now whether this agent can look at"))
+    #expect(!output.contains("This agent can"))
+  }
+  #expect(states(try await fixture.listed()["claude"]) == ["agents unknown -", "builds unknown -"])
 }
 
 @Test func whatTheOwnerHasToKnowAfterARouteChangeIsShown() async throws {
@@ -550,7 +724,9 @@ private func withoutTimes(_ text: String) -> String {
   }
   let again = "  macus --state-dir \(fixture.state.path) mcp client add"
 
-  let silent: [String: Any] = ["exos_answers": false]
+  let silent: [String: Any] = ["exos_answers": false].merging(
+    reach([("unknown", nil), ("unknown", nil)])
+  ) { $1 }
   fixture.server.setRoute(
     "exos",
     [
@@ -564,7 +740,9 @@ private func withoutTimes(_ text: String) -> String {
   let list = await fixture.cli("list").output
   let entries = list.components(separatedBy: "\n\n")
   let claude = try #require(entries.first { $0.hasPrefix("claude\n") })
-  #expect(claude.contains("Access: Look only") && claude.contains("can look at the instances"))
+  #expect(claude.contains("Access: Look only, not confirmed by exOS"))
+  #expect(claude.contains("Macus cannot find out now whether this agent can look at"))
+  #expect(!claude.contains("This agent can"))
   #expect(
     claude.hasSuffix("  Changes need your agreement again:\n\(again) claude --allow-changes"))
   let codex = try #require(entries.first { $0.hasPrefix("codex\n") })

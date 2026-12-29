@@ -22,6 +22,13 @@ defmodule Macus.Store.PolicyChanges do
   @spec open?() :: boolean()
   def open?, do: Repo.exists?(from c in PolicyChange, where: c.current_state in @open)
 
+  @doc "Whether exOS did not take the last document. Macus tries again."
+  @spec refused?() :: boolean()
+  def refused? do
+    last = from c in PolicyChange, order_by: [desc: c.id], limit: 1
+    match?(%{current_state: "refused"}, Repo.one(last))
+  end
+
   @doc """
   A revision above `current`, the one exOS has, and all that Macus sent. exOS
   remembers used revisions even when it lost its policy, and Macus's store can
