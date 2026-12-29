@@ -34,7 +34,7 @@ The owner names the agent projects with `macus mcp client projects`. The server 
 
 The server signs the list with the key with which it signs requests for exOS. The VM knows its public half from the seed. The format is that of the exOS plan: a number that rises (`revision`), the projects, the certificate that Macus wants (`generation`), the fingerprints of earlier certificates that must not work any more (`revoked`), and the value of the present start of the VM (`start`).
 
-- **`revision`** goes up with each change of the list, also of the last two fields. If the server's store is new, it goes on above the number that health reports.
+- **`revision`** goes up when the projects, `generation` or `revoked` change, and only then. A new `start` is no change. If the server's store is new, it goes on above the number that health reports.
 - **`generation`** goes up only with the owner's command (decision 5). A new store goes on with the one that health reports, so nothing is replaced without need.
 - **`revoked`** has every certificate that health has named before and that is not the present one, at most the newest 64. So a certificate whose files were lost in the VM cannot stay in Incus.
 - **`start`** comes from health. The program makes a new one at each start of the VM and takes only a list that names it. So the server signs again after each start, and a list from before a restored backup is never valid. The number stays the same.
@@ -143,7 +143,7 @@ On the Mac, in the server's store. Every state changes only through Eventful, ea
 | --- | --- | --- |
 | Agent project (exists) | `active` → `removed` | The owner opens or closes a project |
 | Agent grant (exists) | as today | Its projects get fewer |
-| **Project list**: revision, generation, projects | `sent` → `confirmed` or `superseded`; `confirmed` → `altered` → `confirmed`; `confirmed`, `altered` → `superseded` | Before it is sent, when the VM confirms it, and when the program had to correct Incus |
+| **Project list**: revision, generation, projects, revoked fingerprints | `sent` → `confirmed` or `superseded`; `confirmed` → `altered` → `confirmed`; `confirmed`, `altered` → `superseded` | Before it is sent, when the VM confirms it, and when the program had to correct Incus |
 | **Certificate**: fingerprint, generation, end | `current` → `replacing` → `replaced`; `current` → `gone` → `current` | When health first names it, when the owner replaces it, and when a reset, lost files or a restored backup bring another one |
 
 A start of the VM sends the same number again, signed for that start, and makes no record. No record has a key. If the store is lost, the server no longer knows earlier certificates and revokes none, the same as for its other records. Task 2.5 says that in the guide.
