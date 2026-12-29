@@ -35,7 +35,7 @@ The owner names the agent projects with `macus mcp client projects`. The server 
 The server signs the list with the key with which it signs requests for exOS. The VM knows its public half from the seed. The format is that of the exOS plan: a number that rises (`revision`), the projects, the certificate that Macus wants (`generation`), the fingerprints of earlier certificates that must not work any more (`revoked`), and the value of the present start of the VM (`start`).
 
 - **`revision`** goes up when the projects, `generation` or `revoked` change, and only then. A new `start` is no change. If the server's store is new, it goes on above the number that health reports.
-- **`generation`** goes up only with the owner's command (decision 5). A new store goes on with the one that health reports, so nothing is replaced without need.
+- **`generation`** goes up only with the owner's command (decision 5). A new store goes on with the one that health reports, so nothing is replaced without need. A list always asks for a higher one than that of every certificate that the owner replaced. So a replacement that was recorded while the VM was off is not lost if a restored backup then brings an older certificate of the same generation.
 - **`revoked`** has every certificate that health has named before and that is not the present one, at most the newest 64. So a certificate whose files were lost in the VM cannot stay in Incus.
 - **`start`** comes from health. The program makes a new one at each start of the VM and takes only a list that names it. So the server signs again after each start, and a list from before a restored backup is never valid. The number stays the same.
 
