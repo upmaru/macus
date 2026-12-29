@@ -329,6 +329,7 @@ enum MCPClientCommand: Sendable {
   case list
   case remove(name: String)
   case projects([String])
+  case route(AgentRoute?, confirmed: Bool)
 
   func run(
     directory: URL, json: Bool, streams: MacusStreams, presentation: HumanPresentation,
@@ -379,6 +380,10 @@ enum MCPClientCommand: Sendable {
       } else {
         presentation.agentProjects(projects)
       }
+    case .route(let route, let confirmed):
+      try await AgentRoute.run(
+        to: route, confirmed: confirmed, directory: directory, json: json, streams: streams,
+        presentation: presentation)
     }
   }
 }

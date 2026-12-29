@@ -7,16 +7,18 @@ defmodule Macus.MCP.Route do
   route for a token from before a rollback, which reaches no workload until the
   owner connects the agent again.
 
-  It is read from the store for every request. Nothing in the server changes
-  it yet (`Macus.Store.WorkloadRoutes`), so it is `:direct` on every installed
-  Macus.
+  It is read from the store for every request. Only the owner changes it
+  (`Macus.ExOS.Switch`). That is refused until everything it needs is built, so
+  it is `:direct` on every installed Macus.
+
+  `admit/1` runs a call for which the route must stay the same until it ends.
 
   `:unknown` means that the store did not say. No Incus operation runs then,
   since after a switch the direct path would go around exOS.
   """
 
   alias Macus.Store
-  alias Macus.Store.WorkloadRoutes
+  alias Macus.Store.{RouteGate, WorkloadRoutes}
 
   @type t :: :direct | :exos | :unknown
 
@@ -27,6 +29,26 @@ defmodule Macus.MCP.Route do
     token_id = with %{"token_id" => id} when is_binary(id) <- claims, do: id, else: (_ -> nil)
     now = DateTime.utc_now()
     ask(fn -> WorkloadRoutes.path(token_id, now) end)
+  end
+
+  @doc """
+  Runs `fun` as a request that takes the route (`Macus.Store.RouteGate`). The
+  route is read within it. While the owner changes the route nothing runs, and
+  the answer says so.
+  """
+  @spec admit((-> map())) :: map()
+  def admit(fun) do
+    case Macus.Auth.owner() do
+      {:ok, state, _uid} ->
+        case RouteGate.run(state, fun) do
+          {:ok, answer} -> answer
+          :closed -> Macus.MCP.route_changing()
+          :unavailable -> Macus.MCP.unavailable()
+        end
+
+      :error ->
+        fun.()
+    end
   end
 
   @doc "The current route. Without a configured state there is only the direct one."

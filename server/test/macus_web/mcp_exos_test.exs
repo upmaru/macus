@@ -77,7 +77,7 @@ defmodule MacusWeb.MCPExOSTest do
 
   describe "an installed Macus" do
     test "keeps every agent on today's path, with exOS running and configured", ctx do
-      # The route of a new store. Nothing in the server changes it.
+      # The route of a new store. Only the owner's switch changes it, which is refused.
       assert run(ctx, &WorkloadRoutes.current/0) == "direct"
 
       for {name, changes} <- [{"look", false}, {"change", true}],
@@ -893,7 +893,10 @@ defmodule MacusWeb.MCPExOSTest do
 
       ExOSIntake.set(ctx.intake, answer: :whole)
       dir = Configuration.gateway_dir(ctx.state)
-      for child <- [Macus.Store.Expiry, Macus.Repo], do: :ok = stop_supervised({child, dir})
+
+      for child <- [Macus.Store.RouteGate, Macus.Store.Expiry, Macus.Repo],
+          do: :ok = stop_supervised({child, dir})
+
       StoreFixtures.start!(ctx.state, ctx.uid)
 
       assert {_id, "awaiting_approval"} = stage(execute(ctx.token, @create, ctx.keyed))
@@ -1428,6 +1431,293 @@ defmodule MacusWeb.MCPExOSTest do
     end)
   end
 
+  # The owner's command as `macus` sends it, over the control socket.
+  describe "the owner's switch and rollback" do
+    setup ctx do
+      StoreFixtures.projects!(ctx.state, ctx.uid)
+      [spec] = Macus.Control.child_specs(%Store{state: ctx.state, uid: ctx.uid, path: ""})
+      start_supervised!(spec)
+      look = agent!(ctx, "look", false)
+      change = agent!(ctx, "change", true)
+      built!()
+      gate(wait_ms: 3_600_000, grace_ms: 3_600_000)
+      Map.merge(ctx, %{look: look, change: change})
+    end
+
+    test "refuses the switch on every Macus of today, whatever is in place", ctx do
+      Application.delete_env(:macus, Macus.ExOS.Switch)
+      # exOS runs and answers, and the projects are named.
+      codes = ~w(reader_key instance_reads owner_approvals journal_checkpoint live_data app_texts)
+      assert missing(ctx) == codes
+      refused!(ctx, "Macus has not verified exOS's journal yet.")
+      refused!(ctx, "The Macus app would still describe what agents could do before the switch.")
+
+      # Each of the others is named too, before the first of these.
+      replace_router!(ctx, fn _request -> :close end)
+      assert missing(ctx) == ["exos_answers" | codes]
+      put_env(Macus.MCP.ExOS, [])
+      assert missing(ctx) == ["exos_connection" | codes]
+      refused!(ctx, "This Macus is not connected to exOS.")
+
+      # No request was interrupted for it.
+      hold_incus!()
+      call = begin(ctx.look, "incus_instance_list", %{})
+      refused!(ctx, "nothing was changed")
+      release(call)
+      assert %{"operation_error" => _} = answer(call)
+    end
+
+    test "refuses the switch without projects", ctx do
+      put_env(Macus.ExOS.Switch, [])
+
+      Store.run(ctx.state, fn ->
+        owner = Macus.Store.Actor.owner(ctx.uid)
+
+        for project <- Macus.Repo.all(Macus.Store.AgentProject),
+            do: {:ok, _} = Macus.Store.Governed.transition(project, owner, "remove")
+      end)
+
+      assert ["agent_projects" | _] = missing(ctx)
+      # The store checks it once more in the transaction of the change.
+      built!()
+      refused!(ctx, "You have not named the projects that agents may use.")
+    end
+
+    test "gives no token more than it had, at any change", ctx do
+      assert control(ctx, "exos") ==
+               {200, %{"route" => "exos", "changed" => true, "cancelled" => false, "ended" => 0}}
+
+      assert control(ctx, "exos") ==
+               {200, %{"route" => "exos", "changed" => false, "cancelled" => false, "ended" => 0}}
+
+      assert missing(ctx) == []
+
+      for token <- [ctx.look, ctx.change] do
+        assert %{"result" => _} = execute(token, "incus_instance_list", %{})
+        assert %{"error" => %{"kind" => "not_found"}} = execute(token, @create, create())
+      end
+
+      assert control(ctx, "elsewhere") |> elem(0) == 400
+      # Nothing is needed for a rollback.
+      put_env(Macus.ExOS.Switch, [])
+      through = agent!(ctx, "through", false)
+      sent = length(requests(ctx))
+      assert {200, %{"route" => "direct", "changed" => true}} = control(ctx, "direct")
+
+      for token <- [ctx.look, ctx.change, through],
+          operation <- ["incus_instance_list", @create] do
+        assert %{"error" => %{"details" => %{"code" => "access_ended"}}} =
+                 execute(token, operation, %{})
+      end
+
+      assert length(requests(ctx)) == sent
+      refute_received :incus_reached
+      again = agent!(ctx, "look", false)
+      assert %{"operation_error" => _} = execute(again, "incus_instance_list", %{})
+      assert_received :incus_reached
+
+      built!()
+      StoreFixtures.withdrawn!(ctx.state)
+      assert {200, %{"changed" => true}} = control(ctx, "exos")
+
+      for token <- [ctx.look, ctx.change, through, again],
+          do: assert(%{"error" => _} = execute(token, @create, create()))
+
+      assert ExOSIntake.created(ctx.intake) == []
+      refute_received :incus_reached
+    end
+
+    test "changes nothing without the owner's confirmation", ctx do
+      for unconfirmed <- [%{}, %{"confirm" => false}, %{"confirm" => "true"}] do
+        # Both for the switch and, as when another command was faster, back.
+        for {from, to} <- [{"direct", "exos"}, {"exos", "direct"}] do
+          {200, _} = control(ctx, from)
+          before = run(ctx, &WorkloadRoutes.count/0)
+          body = Map.put(unconfirmed, "route", to)
+          assert {400, %{"error" => %{"message" => message}}} = owner(ctx, "POST", body)
+          assert message =~ "it was not confirmed. Nothing was changed"
+          assert run(ctx, &WorkloadRoutes.count/0) == before
+          # On that route already, there is nothing to confirm.
+          assert {200, %{"changed" => false}} =
+                   owner(ctx, "POST", Map.put(unconfirmed, "route", from))
+        end
+      end
+    end
+
+    test "keeps agents direct after a rollback, also when a switch still waited", ctx do
+      hold_incus!()
+      call = begin(ctx.look, "incus_instance_list", %{})
+      switch = Task.async(fn -> control(ctx, "exos") end)
+      closed!(ctx.look)
+      assert {200, %{"route" => "direct", "changing_to" => "exos"}} = owner(ctx, "GET", %{})
+
+      # Agents still use the direct path, but not for good.
+      assert {409, %{"error" => %{"message" => message}}} = control(ctx, "exos")
+      assert message =~ "Another command is changing how agents reach instances"
+      assert {409, _} = owner(ctx, "POST", %{"route" => "direct"})
+
+      assert {200, %{"route" => "direct", "changed" => false, "cancelled" => true}} =
+               control(ctx, "direct")
+
+      assert {409, %{"error" => %{"message" => message}}} = Task.await(switch, 60_000)
+      assert message =~ "The switch to exOS was cancelled. Agents stay on the direct path"
+
+      release(call)
+      assert %{"operation_error" => _} = answer(call)
+      assert {200, %{"route" => "direct", "changing_to" => nil}} = owner(ctx, "GET", %{})
+      assert run(ctx, &WorkloadRoutes.count/0) == 0
+      # The tokens keep their access.
+      again = begin(ctx.look, "incus_instance_list", %{})
+      release(again)
+      assert %{"operation_error" => _} = answer(again)
+    end
+
+    test "keeps agents direct after a rollback, also when a switch still checked", ctx do
+      put_env(Macus.ExOS.Switch, missing: {__MODULE__, :checking, [self()]})
+      switch = Task.async(fn -> control(ctx, "exos") end)
+      assert_receive {:checking, checking}, 60_000
+      built!()
+
+      assert {200, %{"changed" => false, "cancelled" => false}} = control(ctx, "direct")
+      send(checking, :release)
+      assert {409, %{"error" => %{"message" => message}}} = Task.await(switch, 60_000)
+      assert message =~ "The switch to exOS was cancelled"
+      assert run(ctx, &WorkloadRoutes.current/0) == "direct"
+    end
+
+    test "a search takes the path that agents have when it is admitted", ctx do
+      look = agent!(ctx, "look", false)
+      {:ok, bearer} = Macus.Auth.Bearer.verify(look)
+      fields = Map.take(bearer, [:principal, :owner_key, :scopes, :claims])
+      context = struct!(TamaMCP.Context, Map.put(fields, :request_id, 1))
+
+      # Each tool on the other path: its request arrived before the change.
+      asked = fn tool, arguments ->
+        {:ok, response} = tool.call(Map.put(arguments, "query", "instance"), context)
+        response.structured_content
+      end
+
+      direct = asked.(Macus.MCP.Tools.Search, %{})
+      assert [_ | _] = direct["results"]
+      assert asked.(Macus.MCP.Tools.ExOSSearch, %{}) == direct
+
+      {200, _} = control(ctx, "exos")
+      exos = asked.(Macus.MCP.Tools.ExOSSearch, %{})
+      assert exos != direct
+      assert asked.(Macus.MCP.Tools.Search, %{}) == exos
+
+      # The answer of the direct tool cannot say that exOS is missing.
+      replace_router!(ctx, fn _request -> :close end)
+      assert %{"unavailable" => [_]} = asked.(Macus.MCP.Tools.ExOSSearch, %{})
+      assert code(asked.(Macus.MCP.Tools.Search, %{})) == "route_changing"
+    end
+
+    test "lets a running command end on its path before the switch", ctx do
+      hold_incus!()
+      input = %{"instance" => "web", "command" => ["sleep", "60"], "timeout_seconds" => 60}
+      command = begin(ctx.change, "incus_instance_exec", input)
+      switch = Task.async(fn -> control(ctx, "exos") end)
+      closed!(ctx.look)
+
+      # A new request runs on neither path, and one that needs none still runs.
+      for answer <- [
+            execute(ctx.look, "incus_instance_list", %{}),
+            search(ctx.look, %{"query" => "instance"})
+          ] do
+        assert %{"error" => error} = answer
+        assert %{"kind" => "not_ready", "dispatched" => false} = error
+        assert error["message"] =~ "Nothing was run. Try again shortly."
+      end
+
+      assert code(host(ctx.look)) != "route_changing"
+      assert Task.yield(switch, 0) == nil
+      assert run(ctx, &WorkloadRoutes.current/0) == "direct"
+
+      release(command)
+      assert %{"operation_error" => _} = answer(command)
+
+      assert Task.await(switch, 60_000) ==
+               {200, %{"route" => "exos", "changed" => true, "cancelled" => false, "ended" => 0}}
+
+      # exOS never saw the command, nor the requests that were refused.
+      assert ExOSIntake.submissions(ctx.intake) == []
+      assert %{"result" => _} = execute(ctx.look, "incus_instance_list", %{})
+      assert length(ExOSIntake.submissions(ctx.intake)) == 1
+      refute_received {:incus, _}
+    end
+
+    test "ends a command that takes too long, and says that it may have run", ctx do
+      hold_incus!()
+      input = %{"instance" => "web", "command" => ["sleep", "300"], "timeout_seconds" => 300}
+      command = begin(ctx.change, "incus_instance_exec", input)
+      ref = Process.monitor(command.worker)
+      gate(wait_ms: 0, grace_ms: 3_600_000)
+
+      assert control(ctx, "exos") ==
+               {200, %{"route" => "exos", "changed" => true, "cancelled" => false, "ended" => 1}}
+
+      assert_received {:DOWN, ^ref, _, _, :killed}
+
+      assert %{"error" => error} = answer(command)
+      assert %{"kind" => "dispatch_failed", "dispatched" => true} = error
+      assert error["message"] =~ "The operation may have taken effect."
+      assert error["details"] == %{"code" => "route_changing"}
+      assert ExOSIntake.submissions(ctx.intake) == []
+    end
+
+    test "never sends a waiting create to the other path", ctx do
+      {200, _} = control(ctx, "exos")
+      change = agent!(ctx, "change", true)
+      # One waits for the owner after its call has returned.
+      keyed = Map.put(create(), "idempotency_key", "first")
+      assert {_id, "awaiting_approval"} = stage(execute(change, @create, keyed))
+      # The call of the other one still waits for exOS.
+      ExOSIntake.set(ctx.intake, waiting: "recorded", submitted: self())
+      other = Map.put(create(), "idempotency_key", "second")
+      call = Task.async(fn -> execute(change, @create, other) end)
+      asked!(ctx, "/executions/")
+
+      gate(wait_ms: 0, grace_ms: 3_600_000)
+
+      assert {200, %{"changed" => true, "cancelled" => false, "ended" => 1}} =
+               control(ctx, "direct")
+
+      assert %{"error" => error} = Task.await(call, 60_000)
+      assert %{"kind" => "dispatch_failed", "dispatched" => true} = error
+      assert error["message"] =~ "It is not known whether the instance was created."
+      refute error["message"] =~ "idempotency_key"
+      assert %{"execution" => %{"stage" => "recorded"}} = error["details"]
+
+      # Asking again reaches neither path, and neither does the owner's agent
+      # once it is connected again: its create is a new one.
+      for input <- [keyed, other],
+          do: assert(code(execute(change, @create, input)) == "access_ended")
+
+      assert length(ExOSIntake.submissions(ctx.intake)) == 2
+      assert ExOSIntake.created(ctx.intake) == []
+      refute_received :incus_reached
+    end
+
+    test "ends a read through exOS at a rollback", ctx do
+      {200, _} = control(ctx, "exos")
+      ExOSIntake.set(ctx.intake, answer: {:late, 1_000_000})
+      call = Task.async(fn -> execute(ctx.look, "incus_instance_list", %{}) end)
+      asked!(ctx, "/executions/")
+      gate(wait_ms: 0, grace_ms: 3_600_000)
+      assert {200, %{"ended" => 1}} = control(ctx, "direct")
+      assert %{"error" => %{"message" => message}} = Task.await(call, 60_000)
+      assert message =~ "Nothing was changed."
+      refute_received :incus_reached
+    end
+
+    test "a rollback works without exOS", ctx do
+      {200, _} = control(ctx, "exos")
+      :ok = stop_supervised(ExOSRouter)
+      assert {200, %{"changed" => true}} = control(ctx, "direct")
+      assert code(execute(ctx.look, "incus_instance_list", %{})) == "access_ended"
+    end
+  end
+
   test "the client that forwards requests also brings the grants in line", ctx do
     gateway = struct(Macus.Gateway, state: ctx.state, uid: ctx.uid)
     assert [spec] = Macus.ExOS.AgentAccess.child_specs(gateway)
@@ -1457,6 +1747,100 @@ defmodule MacusWeb.MCPExOSTest do
   end
 
   defp exos(ctx), do: switch!(ctx, "exos")
+
+  # As if everything that the switch needs were built and in place.
+  defp built!, do: put_env(Macus.ExOS.Switch, missing: {__MODULE__, :nothing, []})
+  def nothing(_state), do: []
+
+  def checking(_state, test) do
+    send(test, {:checking, self()})
+    receive do: (:release -> [])
+  end
+
+  defp gate(times), do: put_env(Macus.Store.RouteGate, times)
+
+  defp control(ctx, route), do: owner(ctx, "POST", %{"route" => route, "confirm" => true})
+
+  defp missing(ctx) do
+    {200, %{"missing" => missing}} = owner(ctx, "GET", %{})
+    for %{"code" => code, "message" => <<_, _::binary>>} <- missing, do: code
+  end
+
+  defp refused!(ctx, reason) do
+    before = run(ctx, fn -> {WorkloadRoutes.current(), WorkloadRoutes.count()} end)
+    assert {409, %{"error" => %{"code" => "conflict", "message" => said}}} = control(ctx, "exos")
+    assert said =~ "nothing was changed"
+    assert said =~ reason
+    assert run(ctx, fn -> {WorkloadRoutes.current(), WorkloadRoutes.count()} end) == before
+  end
+
+  defp owner(ctx, method, body) do
+    path = Macus.Control.path(ctx.state)
+    {:ok, socket} = :gen_tcp.connect({:local, path}, 0, [:binary, active: false])
+    body = Jason.encode!(body)
+
+    :ok =
+      :gen_tcp.send(socket, [
+        "#{method} /control/agent-route HTTP/1.1\r\nhost: localhost\r\nconnection: close\r\n",
+        "content-type: application/json\r\ncontent-length: #{byte_size(body)}\r\n\r\n",
+        body
+      ])
+
+    ["HTTP/1.1 " <> <<status::binary-size(3)>> <> _, answer] =
+      socket |> received("") |> String.split("\r\n\r\n", parts: 2)
+
+    {String.to_integer(status), Jason.decode!(answer)}
+  end
+
+  defp received(socket, read) do
+    case :gen_tcp.recv(socket, 0, 60_000) do
+      {:ok, data} -> received(socket, read <> data)
+      {:error, :closed} -> read
+    end
+  end
+
+  # Macus's own executors stop before Incus until the test lets them go on.
+  defp hold_incus! do
+    config = Application.get_env(:macus, IncusHost)
+    put_env(IncusHost, Keyword.put(config, :ready, {__MODULE__, :held, [self()]}))
+  end
+
+  def held(test) do
+    send(test, {:incus, self()})
+    receive do: (:release -> false)
+  end
+
+  defp begin(token, operation, input) do
+    task = Task.async(fn -> execute(token, operation, input) end)
+    assert_receive {:incus, worker}, 60_000
+    %{task: task, worker: worker}
+  end
+
+  defp release(call), do: send(call.worker, :release)
+  defp answer(call), do: Task.await(call.task, 60_000)
+  defp code(answer), do: get_in(answer, ["error", "details", "code"])
+
+  defp create, do: %{"project" => "agents", "name" => "web", "image" => %{"alias" => "debian/13"}}
+
+  defp host(token) do
+    call = %{"cassette" => "macus", "operation_id" => "macus_runtime_status", "input" => %{}}
+    tool("execute", call, token)
+  end
+
+  # An agent sees that no request is admitted. A search holds nothing.
+  defp closed!(token),
+    do: until(fn -> code(search(token, %{"query" => "instance"})) == "route_changing" end)
+
+  defp asked!(ctx, path),
+    do: until(fn -> Enum.any?(requests(ctx), &String.starts_with?(&1.path, path)) end)
+
+  defp until(check, left \\ 6_000) do
+    cond do
+      check.() -> :ok
+      left == 0 -> flunk("it did not happen")
+      true -> Process.sleep(10) && until(check, left - 1)
+    end
+  end
 
   # One token that sees both sources, as an agent with host access has.
   defp both!(ctx), do: token!(ctx, "ci", ["incus.read", "runtime.read"])

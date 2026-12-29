@@ -177,6 +177,7 @@ defmodule Macus.MCP.ExOS do
       {:ok, {:error, %{code: code}}} -> unavailable("exos_unavailable", code)
       {:ok, {:invalid, _more}} -> unavailable("exos_unavailable", "invalid_response")
       :timeout -> unavailable("exos_unavailable", "timeout")
+      :ended -> unavailable("exos_unavailable", "route_changing")
     end
   end
 
@@ -297,6 +298,7 @@ defmodule Macus.MCP.ExOS do
     case ended do
       {:ok, response} -> response
       :timeout -> known
+      :ended -> ended_by_owner(operation, known)
     end
   end
 
@@ -691,6 +693,28 @@ defmodule Macus.MCP.ExOS do
   end
 
   defp not_found, do: error("not_found", "No such operation is available to this caller.")
+
+  # The owner takes agents off exOS, so repeating the call finds nothing out.
+  defp ended_by_owner(operation, known) do
+    message =
+      "The owner is changing how agents reach instances, so Macus ended this call. " <>
+        if(operation in @reads,
+          do: "Nothing was changed.",
+          else:
+            "It is not known whether the instance was created. Ask the owner before you ask for it again."
+        )
+
+    # What exOS had accepted, wherever that answer names it.
+    execution =
+      get_in(known, ["error", "details", "execution"]) || get_in(known, ["result", "governance"])
+
+    details = %{"code" => "route_changing"}
+    details = if execution, do: Map.put(details, "execution", execution), else: details
+
+    "dispatch_failed"
+    |> error(message, details)
+    |> put_in(["error", "dispatched"], true)
+  end
 
   defp unknown(@create, code, _governance),
     do:

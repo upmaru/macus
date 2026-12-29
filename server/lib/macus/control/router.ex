@@ -25,6 +25,9 @@ defmodule Macus.Control.Router do
                                              revoke and remove {token_id?}
       GET  /control/agent-projects           the projects agents may use through exOS
       POST /control/agent-projects           name them {projects}, before a switch
+      GET  /control/agent-route              the path of agents to instances, and what a
+                                             switch to exOS still needs
+      POST /control/agent-route              change it {route: "exos" | "direct", confirm}
       GET  /control/agent-grants             what exOS has, or has to confirm, for each agent
       GET  /control/docker                   the Docker engine record, or null
       GET  /control/events?record=KIND&id=ID a record's events, oldest first
@@ -39,7 +42,7 @@ defmodule Macus.Control.Router do
 
   alias Macus.Auth.Token
   alias Macus.Docker.State
-  alias Macus.ExOS.AgentAccess
+  alias Macus.ExOS.{AgentAccess, Switch}
   alias Macus.{Repo, Store}
 
   alias Macus.Store.{
@@ -51,6 +54,7 @@ defmodule Macus.Control.Router do
     BearerToken,
     BearerTokens,
     DockerEngine,
+    RouteGate,
     SetupRun,
     TrustToken,
     TrustTokens
@@ -204,6 +208,43 @@ defmodule Macus.Control.Router do
     run(conn, fn store ->
       with {:ok, projects} <- AgentProjects.set(store.uid, conn.body_params["projects"]),
            do: {:ok, 200, %{"projects" => projects}}
+    end)
+  end
+
+  get "/control/agent-route" do
+    run(conn, fn store ->
+      with {:ok, status} <- Switch.status(store.state) do
+        missing =
+          for code <- status.missing, do: %{"code" => code, "message" => Switch.describe(code)}
+
+        {:ok, 200,
+         %{
+           "route" => status.route,
+           "changes" => status.count,
+           "changing_to" => status.changing,
+           "missing" => missing
+         }}
+      end
+    end)
+  end
+
+  post "/control/agent-route" do
+    # Running requests may take that long to end.
+    :ok = MacusWeb.IdleTimeout.cover(conn, RouteGate.longest())
+
+    run(conn, fn store ->
+      %{"route" => route} = params = Map.merge(%{"route" => nil}, conn.body_params)
+      confirmed = params["confirm"] == true
+
+      with {:ok, change} <- Switch.change(store.state, store.uid, route, confirmed) do
+        {:ok, 200,
+         %{
+           "route" => change.route,
+           "changed" => change.changed,
+           "cancelled" => change.cancelled,
+           "ended" => change.ended
+         }}
+      end
     end)
   end
 
@@ -405,6 +446,29 @@ defmodule Macus.Control.Router do
 
   def describe(:projects_in_use),
     do: {409, "conflict", "Agents use exOS already, so their projects can no longer change"}
+
+  def describe(:invalid_route), do: {400, "invalid_request", "route is exos or direct"}
+
+  def describe({:switch_refused, missing}) do
+    reasons = Enum.map_join(missing, " ", &Switch.describe/1)
+    {409, "conflict", "Agents cannot use exOS yet, and nothing was changed. #{reasons}"}
+  end
+
+  def describe(:route_not_confirmed),
+    do:
+      {400, "invalid_request",
+       "This changes how every agent reaches instances, and it was not confirmed. Nothing was changed"}
+
+  def describe(:switch_cancelled),
+    do: {409, "conflict", "The switch to exOS was cancelled. Agents stay on the direct path"}
+
+  def describe(:route_changing),
+    do: {409, "conflict", "Another command is changing how agents reach instances; retry"}
+
+  def describe(:route_change_unknown),
+    do:
+      {503, "store_unavailable",
+       "It is not known whether agents changed to the other path. Look at it before you try again"}
 
   def describe(:agreement_needed),
     do:

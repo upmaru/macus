@@ -53,6 +53,10 @@ defmodule Macus.Live.Activity do
   direct route both end the topic within the bound of `Macus.Auth.Streams`. The
   reason is then `not_permitted/0`.
 
+  When the owner changes the route, the source fails with `exos_unavailable`
+  before the change is made (`Macus.Store.RouteGate`), and what follows it is
+  decided after it.
+
   Configuration: `config :macus, Macus.Live.Activity, check_ms: 4_000,
   refresh_ms: 120_000, snapshot_ms: 30_000, timing: []`, the last for
   `Macus.ExOS.Channels`.
@@ -62,6 +66,7 @@ defmodule Macus.Live.Activity do
 
   alias Macus.ExOS.{Agent, Channels, Client, Executions}
   alias Macus.MCP.Route
+  alias Macus.Store.RouteGate
 
   @defaults [check_ms: 4_000, refresh_ms: 120_000, snapshot_ms: 30_000, timing: []]
   @not_permitted "not_permitted"
@@ -102,7 +107,19 @@ defmodule Macus.Live.Activity do
   def topic({token_id, topic}), do: topic <> " for token " <> token_id
 
   @impl true
-  def init({_token_id, topic} = key, _opts) do
+  def init(key, _opts) do
+    with {:ok, state, _uid} <- Macus.Auth.owner(),
+         :ok <- RouteGate.hold(state) do
+      with {:error, _} = failure <- start(key) do
+        RouteGate.release(state)
+        failure
+      end
+    else
+      _ -> {:error, "exos_unavailable"}
+    end
+  end
+
+  defp start({_token_id, topic} = key) do
     case admit(key) do
       {:ok, session, caller} ->
         {:ok, channels} =
@@ -151,6 +168,8 @@ defmodule Macus.Live.Activity do
   def handle_info({:timeout, timer, :refresh}, %{refresh: timer} = state),
     do: {:noreply, read(%{state | refresh: nil})}
 
+  def handle_info({RouteGate, :end}, state), do: {:error, "exos_unavailable", state}
+
   def handle_info({ref, result}, %{task: %Task{ref: ref}} = state) do
     Process.demonitor(ref, [:flush])
 
@@ -176,7 +195,7 @@ defmodule Macus.Live.Activity do
     # It may be waiting for exOS, and its socket closes with it.
     Process.unlink(state.channels)
     Process.exit(state.channels, :kill)
-    :ok
+    RouteGate.release(state.session.state)
   end
 
   defp read(%{session: session} = state) do

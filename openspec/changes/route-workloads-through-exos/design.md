@@ -327,6 +327,17 @@ Macus signs fixed sets for each route and never copies a token's scopes. The `ex
 - **Tokens from before a rollback.** For each `/mcp` call the server reads the route, the count and the token from its store together. If the token's count is not the current one, it runs only Macus's own host operations. A call or a batch with any other operation is refused whole, and the answer names the command that connects the agent again. This holds for every bearer token. `search` still describes the operations, so that the agent meets that answer. If the store does not answer, nothing runs.
 - **The switch and the rollback** cover all agents at once. Macus first stops admitting agent requests and lets the running ones end or ends them. No request moves from one path to the other.
 
+**How the switch and the rollback run (2.21).** `macus mcp client route` shows the path and what is missing. `route exos --confirm` and `route direct --confirm` change it. Without `--confirm` the command only says what would happen. The server checks the confirmation too, because another command can change the route after this one has looked. The command is not in the help text before the switch is offered.
+
+1. **Conditions.** The switch is refused before any request is interrupted, and the answer names everything that is missing: the connection to exOS, an answer from it, the agent projects, the reader key (2.17, 2.18), exOS's instance reads (2.5), the owner's approvals (2.11), a verified checkpoint (2.22), live data and DNS from exOS (2.2, 2.3) and an app with the new texts (2.13). What is not built yet counts as missing on every Macus, so today the switch is always refused. Each of those tasks replaces its entry with a check. A rollback has no conditions, because it is for a stage that failed.
+2. **Closing.** One process in the server admits every agent call that takes a path, and reads the route only within that. During a change it admits none: the call gets `not_ready` with the code `route_changing`, and nothing was run. Calls that name only Macus's own host operations take no path and keep running.
+3. **Running calls** have 35 seconds, a little more than the 30 seconds of an ordinary call. So only long commands and batches are ended. An ended call says that the operation may have taken effect. Activity topics of agents are ended at once.
+4. **Change.** Only when no admitted call and no process of one is left does the route change, in one transaction with its event. Then calls are admitted again, on the new path.
+
+The time between is not stored. If the server stops before the transaction, nothing has changed. After it, the new path holds. A change that has begun goes on if the owner's command is interrupted, and the same command can be repeated: it changes nothing if agents are on that path already. While a change waits, the command shows it.
+
+**After a confirmed rollback agents stay on the direct path** until the owner starts another switch. A rollback cancels a switch that still waits for running calls, and one that is still checking its conditions. The calls that are left go on, and tokens keep their access. The command for the switch says that it was cancelled. The one for the rollback says so if the switch already waited. A switch that is still checking is not known to the server, so then the rollback says that agents are on the direct path already and that an unfinished switch will not go on. A switch does not cancel a rollback, and is refused while one waits.
+
 #### What the owner sees
 
 Today's texts are correct until the switch and must not change before it. The switch waits until both `macus` and the pinned app have the new ones.
@@ -554,7 +565,7 @@ Macus signs these scopes as `macus:owner`, only for a request on the control soc
 
 ### 18. Checkpoints of the journal
 
-**Status: proposed. The owner accepts the choices marked *Owner choice* by merging the pull request that adds this decision.**
+**Status: decided. The owner accepted the four choices marked *Owner choice* on 28 December 2026, by merging [upmaru/macus#170](https://github.com/upmaru/macus/pull/170).**
 
 The journal says what agents asked for and what was done. It lies in the appliance, so whoever controls the appliance could rewrite it. exOS chains its entries by hash and [signs a checkpoint](https://github.com/upmaru/exos/blob/94ac48f52ed40a37d4423834c69d8ade8a753931/openspec/changes/add-execution-journal/design.md#4-make-the-journal-tamper-evident): the host ID, the latest sequence and the hash there. That protects nothing unless somebody outside keeps the last checkpoint. exOS gives this task to Macus (task 6.1 of its `add-execution-journal`), and until now no task here covered it.
 

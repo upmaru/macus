@@ -53,6 +53,7 @@ defmodule Macus.MCP do
     case result do
       {:ok, response} -> response
       :timeout -> unavailable()
+      :ended -> route_changing()
     end
   end
 
@@ -64,6 +65,7 @@ defmodule Macus.MCP do
   The call may take `Macus.MCP.CallLimit.execute/1`. One that reaches its
   limit is ended and answered with `dispatch_failed` and `"dispatched" =>
   true`, since the operation may have taken effect. It is never sent again.
+  The same holds for one that ends because the owner changes the route.
   `executors` are the only ones that can run it.
   """
   @spec execute(map(), TamaMCP.Context.t(), GenServer.server(), map()) :: map()
@@ -85,6 +87,7 @@ defmodule Macus.MCP do
     case result do
       {:ok, response} -> response
       :timeout -> timed_out(limit)
+      :ended -> ended()
     end
   end
 
@@ -101,6 +104,17 @@ defmodule Macus.MCP do
       do: connect_again(context.principal),
       else: execute(arguments, context, index, Map.take(executors(), [@host]))
   end
+
+  @doc """
+  Whether a call names nothing but Macus's own operations. It needs no route
+  then, and runs in the same way on each.
+  """
+  @spec host_only?(map()) :: boolean()
+  def host_only?(%{"steps" => [_ | _] = steps} = arguments),
+    do: not is_map_key(arguments, "cassette") and Enum.all?(steps, &host_only?/1)
+
+  def host_only?(%{"cassette" => @host} = arguments), do: not is_map_key(arguments, "steps")
+  def host_only?(_arguments), do: false
 
   defp workload?(%{"steps" => steps}) when is_list(steps), do: Enum.any?(steps, &workload?/1)
   defp workload?(%{"cassette" => cassette}), do: cassette != @host
@@ -137,6 +151,33 @@ defmodule Macus.MCP do
         "message" =>
           "No result within #{div(limit, 1_000)} seconds. The operation may have taken effect. " <>
             "Check its state before trying again."
+      }
+    }
+  end
+
+  defp ended do
+    %{
+      "error" => %{
+        "kind" => "dispatch_failed",
+        "dispatched" => true,
+        "message" =>
+          "The owner is changing how agents reach instances, so Macus ended this call. " <>
+            "The operation may have taken effect. Check its state before trying again.",
+        "details" => %{"code" => "route_changing"}
+      }
+    }
+  end
+
+  @doc "The answer while the owner changes the route. Nothing was asked or run."
+  @spec route_changing() :: map()
+  def route_changing do
+    %{
+      "error" => %{
+        "kind" => "not_ready",
+        "dispatched" => false,
+        "message" =>
+          "The owner is changing how agents reach instances. Nothing was run. Try again shortly.",
+        "details" => %{"code" => "route_changing"}
       }
     }
   end
