@@ -53,7 +53,10 @@ defmodule Macus.Runtime.ClientTest do
        end, "POST", "/runtime/backups/prune",
        ~s({"backup_id":"20261124T120000Z-0a1b2c3d","confirm":false})},
       {fn -> Runtime.deliver_exos_seed(context.client, ~s({"version":1})) end, "PUT",
-       "/exos/seed", ~s({"version":1})}
+       "/exos/seed", ~s({"version":1})},
+      {fn -> Runtime.exos_incus_access(context.client) end, "GET", "/exos/incus-access", ""},
+      {fn -> Runtime.deliver_incus_access(context.client, "v1.a.b") end, "PUT",
+       "/exos/incus-access", "v1.a.b"}
     ]
 
     for {call, _, _, _} <- calls do
