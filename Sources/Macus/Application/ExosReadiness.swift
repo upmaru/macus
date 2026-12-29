@@ -16,10 +16,12 @@ public struct GuestExos: Codable, Sendable, Equatable {
   public let stateVersions: [String: Int]?
   /// What the guest refused on the data disk: exOS as a whole, or single providers.
   public let problems: [ExosProblem]
+  /// What exOS may do in Incus. Nil for a helper that takes no list of agent projects.
+  public let incusAccess: GuestIncusAccess?
   public init(
     relayVersion: Int, router: String, seed: GuestExosSeed? = nil,
     imageVersions: [String: Int]? = nil, stateVersions: [String: Int]? = nil,
-    problems: [ExosProblem] = []
+    problems: [ExosProblem] = [], incusAccess: GuestIncusAccess? = nil
   ) {
     self.relayVersion = relayVersion
     self.router = router
@@ -27,9 +29,10 @@ public struct GuestExos: Codable, Sendable, Equatable {
     self.imageVersions = imageVersions
     self.stateVersions = stateVersions
     self.problems = problems
+    self.incusAccess = incusAccess
   }
   private enum CodingKeys: String, CodingKey {
-    case relayVersion, router, seed, imageVersions, stateVersions, problems
+    case relayVersion, router, seed, imageVersions, stateVersions, problems, incusAccess
   }
   /// What the helper reports and `problems` holds. It has `checkpoint_key` exactly for the
   /// images that have a list.
@@ -49,7 +52,10 @@ public struct GuestExos: Codable, Sendable, Equatable {
       router: try values.decode(String.self, forKey: .router),
       seed: try values.decodeIfPresent(GuestExosSeed.self, forKey: .seed),
       imageVersions: hasList ? versions(.imageVersions) ?? [:] : nil,
-      stateVersions: versions(.stateVersions), problems: Self.problems(report))
+      stateVersions: versions(.stateVersions), problems: Self.problems(report),
+      incusAccess: values.contains(.incusAccess)
+        ? (try? values.decode(GuestIncusAccess.self, forKey: .incusAccess))
+          ?? GuestIncusAccess(state: GuestIncusAccess.unavailable) : nil)
   }
 
   /// None of it can make the report unreadable: a part that is not as expected is left out.
@@ -97,17 +103,18 @@ public struct ExosStatus: Codable, Sendable, Equatable {
   public var problems: [ExosProblem]? = nil
 }
 
-/// `GET /runtime/health`: the guest's own health, with exOS readiness and the installed seed's
-/// digest beside it.
+/// `GET /runtime/health`: the guest's own health, with exOS readiness, the installed seed's
+/// digest and the state of exOS's access to Incus beside it. The gateway publishes it.
 public struct RuntimeHealth: Encodable, Sendable {
   public let guest: GuestHealth
   public let exos: ExosStatus
-  private enum CodingKeys: String, CodingKey { case exos, exosSeed }
+  private enum CodingKeys: String, CodingKey { case exos, exosSeed, exosIncusAccess }
   public func encode(to encoder: any Encoder) throws {
     try guest.encode(to: encoder)
     var container = encoder.container(keyedBy: CodingKeys.self)
     try container.encode(exos, forKey: .exos)
     try container.encodeIfPresent(guest.exos?.seed, forKey: .exosSeed)
+    try container.encodeIfPresent(guest.exos?.incusAccess?.published, forKey: .exosIncusAccess)
   }
 }
 

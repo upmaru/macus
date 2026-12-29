@@ -50,8 +50,9 @@ server ── signed list ──► daemon ──► guest helper ──► cont
 
 - The daemon gets a private route like the one for the seed. It refuses it while the runtime is not ready, or an upgrade, a rollback or a reset runs. The gateway does not publish it.
 - The helper takes it on the port of the seed and hands the exact bytes to the program. Neither the daemon nor the helper reads or changes the list. **If one of them changed it, the signature would be wrong.**
-- The helper asks the program for its status once a minute and after each list, and puts it into health as `incus_access`. An image without the program gives `absent`. Without a seed the program does not run, and health says `waiting`. Doctor then speaks only of the missing seed.
-- The server compares health with its list at intervals, as it does for the seed, and sends again if they differ. So a lost answer needs nothing special.
+- The helper asks the program for its status once a minute and after each list, and puts it into health as `incus_access`. An image without the program gives `absent`. Without a seed the program does not run, and health says `waiting`. Doctor then speaks only of the missing seed. A program that should run and does not answer gives `unavailable`.
+- **Runtime health of the daemon has only the state and the reason**, as `exos_incus_access`. The gateway and `/mcp` pass this health on to every token with `runtime.read`, so the names of projects and the fingerprint must not be in it. The server reads the whole report with `GET` on the same private route. Where this design says that the server reads health, it means this report.
+- The server compares the report with its list at intervals, as it does for the seed, and sends again if they differ. So a lost answer needs nothing special.
 
 `incus.sock` is not used. It goes away in stage 3 of `route-workloads-through-exos`, and a list over it would need no signature.
 
@@ -131,7 +132,7 @@ A firewall rule for users was considered and left out. It would stop only those 
 
 `entry_exchanged` also says that somebody inside the VM may have the old key, because only its holder or an administrator can do that.
 
-- **Agents never see this.** The public `/runtime` status has only the state and the reason, no project, no fingerprint and no address, because a look-only agent can read it.
+- **Agents never see this.** The public `/runtime` status and health have only the state and the reason, no project, no fingerprint and no address, because a look-only agent can read it.
 - **Access shown for each agent.** `project_access` calls a project `working` only if the certificate covers it too. A project that was left out is `refused`, one that the list has not reached yet is `waiting`, and one that the VM does not report is `unknown`. The four words and the JSON output stay as they are, so the app needs no change.
 - **The switch** gets one more condition: `incus_access` is `ready` and every agent project is in force.
 

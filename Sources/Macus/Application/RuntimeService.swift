@@ -854,6 +854,34 @@ public actor RuntimeService {
     return try await ExosSeedDelivery.send(seed, on: stream)
   }
 
+  /// Gives exOS the signed list of agent projects. The program in the appliance decides whether
+  /// it is valid, so sending one again is harmless.
+  func deliverIncusAccess(_ list: Data) async throws -> GuestIncusAccess {
+    guard list.count <= IncusAccessDelivery.maximum else {
+      throw RuntimeError(
+        .invalidRequest,
+        "A list of agent projects has at most \(IncusAccessDelivery.maximum) bytes")
+    }
+    // Before an upgrade is committed the new root gets no list.
+    guard state == .ready, !mutationActive, let guestHealth else {
+      throw RuntimeError(.unavailable, "The runtime is not ready")
+    }
+    guard let access = guestHealth.exos?.incusAccess, access.state != GuestIncusAccess.absent else {
+      throw IncusAccessDelivery.unsupported
+    }
+    let stream = try await openClientStream(
+      port: ExosSeedDelivery.port, unavailable: "The runtime is not ready")
+    return try await IncusAccessDelivery.send(list, on: stream)
+  }
+
+  /// All that the guest reports about exOS's access to Incus, read now.
+  func exosIncusAccess() async throws -> GuestIncusAccess {
+    guard let access = try await health().exos?.incusAccess else {
+      throw IncusAccessDelivery.unsupported
+    }
+    return access
+  }
+
   /// Compares the state versions of the running image with those of its catalog entry and raises
   /// the record of the data disk to them. An image without such state leaves the record as it is.
   private func recordStateVersions(_ health: GuestHealth) throws {

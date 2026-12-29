@@ -53,6 +53,8 @@ INVENTORY_POOL = 'default'
 # installations of one user share it, and it is read only on the first boot of a root.
 EXOS_SEED_PORT = 8449
 EXOS_SEED_REQUEST = b'PUT /seed HTTP/1.1'
+# On the same port: the signed list of the projects that exOS may use in Incus.
+EXOS_ACCESS_REQUEST = b'PUT /incus-access HTTP/1.1'
 FLOW_VERSION = 1
 WINDOW = 262144
 MAX_PAYLOAD = 65536
@@ -94,6 +96,18 @@ EXOS_RETRIED_REFUSALS = {'no_space', 'mount_failed'}
 EXOS_RETRY_SECONDS = 60
 EXOS_LIST_LINE = re.compile(r'([a-z][a-z0-9-]{0,30}) [0-9]{1,5} ([1-9][0-9]{0,8})')
 EXOS_RECORD_ITEM = re.compile(r'([a-z][a-z0-9-]{0,30})=([1-9][0-9]{0,8})')
+# exos-incus-access, the program of exOS that alone changes what exOS may do in Incus. It checks
+# the signature of a list itself. Nothing here reads or changes one.
+EXOS_ACCESS_SOCKET = '/run/exos-incus-access/control.sock'
+EXOS_ACCESS_UNIT = 'exos-incus-access.service'
+EXOS_ACCESS_LIMIT = 65536
+EXOS_ACCESS_ANSWER_LIMIT = 65536
+# For a whole request. With the first list the program makes a key and talks to Incus.
+EXOS_ACCESS_LIST_TIMEOUT = 30
+EXOS_ACCESS_STATUS_TIMEOUT = 5
+EXOS_ACCESS_SECONDS = 60
+# While the program does not answer, for example because it is starting.
+EXOS_ACCESS_RETRY_SECONDS = 5
 QUIET = {'stdin': subprocess.DEVNULL, 'stdout': subprocess.DEVNULL, 'stderr': subprocess.DEVNULL}
 EXOS_IDENTIFIER = re.compile(r'[A-Za-z0-9._:-]{1,128}')
 EXOS_DOMAIN = re.compile(r'(?=.{1,253}\Z)[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?'
@@ -117,6 +131,9 @@ package_lock = threading.Lock()
 package_cache = {'value': None}
 exos_seed_lock = threading.Lock()
 exos_seed_state = {'value': {'state': 'absent'}}
+# Held for a request and for keeping its result, so an earlier status never replaces a later one.
+exos_access_lock = threading.Lock()
+exos_access_state = {'value': {'state': 'waiting'}}
 
 
 def host_peer(peer):
@@ -519,7 +536,8 @@ def exos_health():
     """The exOS side of this appliance. It never decides whether the guest is healthy."""
     result = {'relay_version': FLOW_VERSION,
               'router': 'available' if exos_router_answers() else 'unavailable',
-              'seed': exos_seed_state['value'], **exos_state()}
+              'seed': exos_seed_state['value'], 'incus_access': exos_access_state['value'],
+              **exos_state()}
     if result['state'] == 'ready':
         result['checkpoint_key'] = exos_checkpoint_key()
     return result
@@ -558,7 +576,7 @@ class DeadlineSocket(socket.socket):
     def limit(self):
         remaining = self.deadline - time.monotonic()
         if remaining <= 0:
-            raise TimeoutError('inventory deadline')
+            raise TimeoutError('deadline')
         self.settimeout(remaining)
 
     def recv_into(self, *args):
@@ -570,18 +588,19 @@ class DeadlineSocket(socket.socket):
         return super().sendall(*args)
 
 
-class IncusConnection(http.client.HTTPConnection):
-    """Incus on its Unix socket, also when a kept-alive connection has to be reopened."""
+class LocalConnection(http.client.HTTPConnection):
+    """HTTP on a Unix socket, also when a kept-alive connection has to be reopened."""
 
-    def __init__(self, deadline):
+    def __init__(self, path, deadline):
         super().__init__('localhost')
+        self.path = path
         self.deadline = deadline
 
     def connect(self):
         self.sock = DeadlineSocket(socket.AF_UNIX, socket.SOCK_STREAM)
         self.sock.deadline = self.deadline
         self.sock.limit()
-        self.sock.connect(INCUS_SOCKET)
+        self.sock.connect(self.path)
 
 
 def incus_names(urls, prefix):
@@ -598,7 +617,7 @@ def incus_names(urls, prefix):
 
 def incus_inventory():
     """Names only, one level per project, as the host's upgrade reads them today."""
-    connection = IncusConnection(time.monotonic() + INVENTORY_TIMEOUT)
+    connection = LocalConnection(INCUS_SOCKET, time.monotonic() + INVENTORY_TIMEOUT)
 
     def get(path):
         connection.request('GET', path)
@@ -629,6 +648,80 @@ def incus_inventory():
     finally:
         connection.close()
     return {'schema_version': 1, 'projects': sorted(projects, key=lambda project: project['name'])}
+
+
+def ask_exos_access(method, path, timeout, body=None):
+    """The status code and the bytes of the program's answer, which is always a JSON object."""
+    connection = LocalConnection(EXOS_ACCESS_SOCKET, time.monotonic() + timeout)
+    try:
+        connection.request(method, path, body)
+        response = connection.getresponse()
+        answer = response.read(EXOS_ACCESS_ANSWER_LIMIT + 1)
+        # `length` is what is missing of an answer that was cut short.
+        if len(answer) > EXOS_ACCESS_ANSWER_LIMIT or response.length or \
+                not isinstance(json.loads(answer), dict):
+            raise ValueError('unexpected answer')
+        return response.status, answer
+    except (http.client.HTTPException, RecursionError):
+        raise ValueError('unexpected answer') from None
+    finally:
+        connection.close()
+
+
+def exos_access_in_image():
+    """Whether the image has the program. An unclear answer never counts as an image without it."""
+    try:
+        state = subprocess.run(
+            ['systemctl', 'show', EXOS_ACCESS_UNIT, '-p', 'LoadState', '--value'], check=True,
+            timeout=5, **dict(QUIET, stdout=subprocess.PIPE)).stdout.strip()
+    except FileNotFoundError:
+        return False
+    except (OSError, subprocess.SubprocessError):
+        return True
+    return state != b'not-found'
+
+
+def read_exos_access():
+    """What the program reports, or why it does not."""
+    try:
+        code, answer = ask_exos_access('GET', '/status', EXOS_ACCESS_STATUS_TIMEOUT)
+        status = json.loads(answer)
+        if code == 200 and isinstance(status.get('state'), str):
+            return status
+    except (OSError, ValueError):
+        pass
+    if not exos_access_in_image():
+        return {'state': 'absent'}
+    # Without a seed the program does not run.
+    return {'state': 'unavailable' if os.path.lexists(EXOS_SEED) else 'waiting'}
+
+
+def refresh_exos_access():
+    with exos_access_lock:
+        exos_access_state['value'] = read_exos_access()
+        return exos_access_state['value']
+
+
+def watch_exos_access(sleep=time.sleep):
+    while True:
+        try:
+            state = refresh_exos_access()['state']
+            if state == 'absent':
+                # The image never changes while it runs.
+                return
+        except Exception as error:
+            state = 'unavailable'
+            print(f'TAMA_EXOS_ACCESS_FAILED: {type(error).__name__}', flush=True)
+        sleep(EXOS_ACCESS_RETRY_SECONDS if state == 'unavailable' else EXOS_ACCESS_SECONDS)
+
+
+def deliver_exos_access(data):
+    """Hands over exactly these bytes, and has the new state in health before it returns."""
+    with exos_access_lock:
+        try:
+            return ask_exos_access('PUT', '/list', EXOS_ACCESS_LIST_TIMEOUT, data)
+        finally:
+            exos_access_state['value'] = read_exos_access()
 
 
 class ProtocolError(Exception):
@@ -851,7 +944,10 @@ def read_request(client):
 
 
 def respond(client, code, result):
-    body = json.dumps(result, separators=(',', ':')).encode()
+    send_answer(client, code, json.dumps(result, separators=(',', ':')).encode())
+
+
+def send_answer(client, code, body):
     client.sendall(f'HTTP/1.1 {code}\r\nContent-Length: {len(body)}\r\nConnection: close\r\n\r\n'.encode() + body)
 
 
@@ -905,36 +1001,44 @@ def inventory(client):
     respond(client, code, result)
 
 
-def seed_length(head):
-    """The body's length for the one accepted request, or None."""
+def delivery(head):
+    """The request line of an accepted delivery and its body's length, or None twice."""
     line, *headers = head.split(b'\r\n')
     fields = [(name.strip().lower(), value.strip()) for name, _, value in
               (header.partition(b':') for header in headers)]
     lengths = [value for name, value in fields if name == b'content-length']
-    if line != EXOS_SEED_REQUEST or len(lengths) != 1 or not re.fullmatch(rb'[0-9]{1,7}', lengths[0]) \
+    if line not in (EXOS_SEED_REQUEST, EXOS_ACCESS_REQUEST) or len(lengths) != 1 \
+            or not re.fullmatch(rb'[0-9]{1,7}', lengths[0]) \
             or {name for name, _ in fields} & {b'transfer-encoding', b'upgrade', b'expect'}:
-        return None
-    return int(lengths[0])
+        return None, None
+    return line, int(lengths[0])
 
 
-def exos_seed(client):
+def exos_delivery(client):
     request = read_request(client)
     if request is None:
         return
     head, _, body = request.partition(b'\r\n\r\n')
-    length = seed_length(head)
+    line, length = delivery(head)
     if length is None or len(body) > length:
         respond(client, '404 Not Found', {'error': 'unknown seed route'})
         return
-    if length > EXOS_SEED_LIMIT:
-        respond(client, '413 Content Too Large', {'error': 'seed_too_large'})
+    limit, error, answer = \
+        (EXOS_SEED_LIMIT, 'seed_too_large', answer_exos_seed) if line == EXOS_SEED_REQUEST else \
+        (EXOS_ACCESS_LIMIT, 'list_too_large', answer_exos_access)
+    if length > limit:
+        respond(client, '413 Content Too Large', {'error': error})
         return
     while len(body) < length:
         chunk = client.recv(length - len(body))
-        # A seed that ends early is none.
+        # One that ends early is none.
         if not chunk:
             return
         body += chunk
+    answer(client, body)
+
+
+def answer_exos_seed(client, body):
     try:
         code, result = '200 OK', install_exos_seed(body)
     except ValueError as error:
@@ -949,6 +1053,20 @@ def exos_seed(client):
     elif result['state'] == 'installed':
         print('TAMA_EXOS_SEED_INSTALLED', flush=True)
     respond(client, code, result)
+
+
+def answer_exos_access(client, body):
+    """The answer is the program's own. If there is none, the Mac reads health and sends again."""
+    try:
+        code, answer = deliver_exos_access(body)
+    except (OSError, ValueError) as error:
+        state = exos_access_state['value']['state']
+        reason = 'access_absent' if state == 'absent' else 'access_unavailable'
+        print(f'TAMA_EXOS_ACCESS_NOT_ANSWERED: {reason} {type(error).__name__}', flush=True)
+        respond(client, '503 Service Unavailable', {'error': reason})
+        return
+    print(f'TAMA_EXOS_ACCESS_ANSWERED: {code}', flush=True)
+    send_answer(client, f'{code} {http.client.responses.get(code, "Answer")}', answer)
 
 
 def serve(port, handler, ready=None):
@@ -1008,12 +1126,13 @@ def run_or_exit(port, handler, ready=None):
 def main():
     load_exos_seed()
     threading.Thread(target=watch_incus_package, daemon=True).start()
+    threading.Thread(target=watch_exos_access, daemon=True).start()
     if os.path.lexists(EXOS_STATE_LIST):
         threading.Thread(target=watch_exos_state, daemon=True).start()
     for port, handler, ready in ((RELAY_PORT, flow_relay, relay_ready),
                                  (EXOS_RELAY_PORT, exos_relay, exos_ready),
                                  (INVENTORY_PORT, inventory, None),
-                                 (EXOS_SEED_PORT, exos_seed, None)):
+                                 (EXOS_SEED_PORT, exos_delivery, None)):
         threading.Thread(target=run_or_exit, args=(port, handler, ready), daemon=True).start()
     # A failure specific to the optional port listener must not stop Incus or health.
     threading.Thread(target=serve, args=(PORT_RELAY_PORT, port_relay), daemon=True).start()

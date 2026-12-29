@@ -12,8 +12,10 @@ Evidence is recorded in three separate kinds: fixtures on any Mac (1 and 2), the
 
 ## 1. Way into the VM
 
-- [ ] 1.1 Let the helper hand a list to the program on the port of the seed, and report `incus_access` in health. Embed the payload again. Verification: bridge fixtures with a scripted program: the same bytes arrive, another peer than the Mac, a list over the size limit, a program that does not answer, an image without it, a guest without a seed, each state and reason, and a guest that stays healthy in all of them.
-- [ ] 1.2 Add the private route to the daemon. Verification: Swift tests for a runtime that is not ready, an upgrade, a rollback and a reset under way, a guest without the feature, and a size over the limit. The gateway refuses the route.
+- [x] 1.1 Let the helper hand a list to the program on the port of the seed, and report `incus_access` in health. Embed the payload again. Verification: bridge fixtures with a scripted program: the same bytes arrive, another peer than the Mac, a list over the size limit, a program that does not answer, an image without it, a guest without a seed, each state and reason, and a guest that stays healthy in all of them.
+  - `ExosAccessTests` in `Integration/tests/test_exos_bridge.py`, against a scripted program with the socket, limits and status of [design decision 10 in upmaru/exos](https://github.com/upmaru/exos/blob/develop/openspec/changes/add-incus-access-program/design.md). Not yet run with the program itself, which has no image yet. The name of its unit, `exos-incus-access.service`, is to be confirmed there.
+- [x] 1.2 Add the private route to the daemon. Verification: Swift tests for a runtime that is not ready, an upgrade, a rollback and a reset under way, a guest without the feature, and a size over the limit. The gateway refuses the route.
+  - `ExosIncusAccessTests.swift`, `ExosRelayTests.swift` with the real guest helper, and `runtime_test.exs` for the gateway. The same private route also gives the whole report with `GET`, and runtime health has only the state and the reason.
 
 ## 2. Server and commands
 

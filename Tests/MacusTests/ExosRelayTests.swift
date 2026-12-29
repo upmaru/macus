@@ -32,6 +32,12 @@ private final class BridgeGuest: @unchecked Sendable {
         reported = bridge.exos_health
         bridge.exos_health = lambda: {k: v for k, v in reported().items() if k != "seed"} if exos else None
     lock = threading.Lock()
+    program = sys.argv[5]
+    if program == "old":
+        described = bridge.exos_health
+        bridge.exos_health = lambda: {k: v for k, v in (described() or {}).items() if k != "incus_access"} or None
+    bridge.EXOS_ACCESS_SOCKET = root + "/a"
+    bridge.exos_access_in_image = lambda: program == "present"
     def log(line):
         with lock, open(root + "/log", "a") as stream:
             stream.write(line + "\\n")
@@ -68,11 +74,38 @@ private final class BridgeGuest: @unchecked Sendable {
             self.send_header("Content-Length", str(len(body)))
             self.end_headers()
             self.wfile.write(body)
+    access = {"state": "waiting", "start": "ab" * 16, "projects": [], "skipped": []}
+    class Program(http.server.BaseHTTPRequestHandler):
+        protocol_version = "HTTP/1.1"
+        def address_string(self): return "program"
+        def log_message(self, *arguments): pass
+        def answer(self, code, value):
+            body = json.dumps(value).encode()
+            self.send_response(code)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+        def do_GET(self): self.answer(200, access)
+        def do_PUT(self):
+            log("list")
+            data = self.rfile.read(int(self.headers["Content-Length"]))
+            if os.path.exists(root + "/refusal"):
+                return self.answer(422, {"error": open(root + "/refusal").read()})
+            with open(root + "/list", "wb") as stream:
+                stream.write(data)
+            access.update(state="ready", revision=12, generation=1, projects=["agents"],
+                skipped=[{"project": "builds", "reason": "unrestricted"}],
+                certificate={"fingerprint": "cd" * 32, "generation": 1, "not_after": 2113862400000},
+                corrected={"at": 1798502400000, "kind": "projects"})
+            self.answer(200, access)
     class Server(socketserver.ThreadingMixIn, socketserver.UnixStreamServer):
         daemon_threads, request_queue_size = True, 128
     threading.Thread(target=Server(root + "/i", Incus).serve_forever, daemon=True).start()
+    if program == "present":
+        threading.Thread(target=Server(root + "/a", Program).serve_forever, daemon=True).start()
+    bridge.refresh_exos_access()
     handlers = {"8443": bridge.flow_relay, "8444": bridge.health, "8446": bridge.exos_relay,
-                "8448": bridge.inventory, "8449": bridge.exos_seed}
+                "8448": bridge.inventory, "8449": bridge.exos_delivery}
     def accept(listener, port):
         while True:
             client, _ = listener.accept()
@@ -96,8 +129,9 @@ private final class BridgeGuest: @unchecked Sendable {
 
   /// `exos` is the relay version the helper reports. Without one it is an old appliance, which
   /// serves neither of the ports that came with exOS. `takesSeed` is false for the helpers that
-  /// came after it and before the seed port.
-  init(exos: Int? = 1, takesSeed: Bool = true) async throws {
+  /// came after it and before the seed port. `access` is the program that takes the list of
+  /// agent projects: in the image, `absent` from it, or `old` for a helper that takes no list.
+  init(exos: Int? = 1, takesSeed: Bool = true, access: String = "present") async throws {
     directory = URL(fileURLWithPath: "/private/tmp/mxr-\(UUID().uuidString.prefix(8))")
     try FileManager.default.createDirectory(
       at: directory, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
@@ -105,7 +139,7 @@ private final class BridgeGuest: @unchecked Sendable {
     process.arguments = [
       "python3", "-c", Self.script, BridgeInterop.bridgePath, directory.path,
       (exos == nil ? "8443,8444" : "8443,8444,8446,8448") + (takesSeed ? ",8449" : ""),
-      "\(exos ?? 0)",
+      "\(exos ?? 0)", access,
     ]
     process.standardInput = input
     try process.run()
@@ -124,6 +158,10 @@ private final class BridgeGuest: @unchecked Sendable {
   func setBroken(_ broken: Bool) { set("broken", broken) }
   /// Whether exOS fails to restart.
   func setStuck(_ stuck: Bool) { set("stuck", stuck) }
+  /// The error with which the program refuses each list.
+  func setRefusal(_ error: String) throws {
+    try Data(error.utf8).write(to: directory.appendingPathComponent("refusal"))
+  }
   private func set(_ name: String, _ present: Bool) {
     let file = directory.appendingPathComponent(name)
     if present {
@@ -216,11 +254,12 @@ private struct ExosRuntime {
   let server: APIServer
 
   init(
-    exos: Int? = 1, takesSeed: Bool = true, startLimit: Duration = .seconds(120),
+    exos: Int? = 1, takesSeed: Bool = true, access: String = "present",
+    startLimit: Duration = .seconds(120),
     probeTimeout: Duration = .seconds(10)
   ) async throws {
     state = try Fixture()
-    guest = try await BridgeGuest(exos: exos, takesSeed: takesSeed)
+    guest = try await BridgeGuest(exos: exos, takesSeed: takesSeed, access: access)
     service = try RuntimeService(
       driver: BridgeVM(guest),
       store: StateStore(paths: state.paths), stallLimit: .seconds(300),
@@ -242,11 +281,13 @@ private struct ExosRuntime {
     return try #require(try JSONSerialization.jsonObject(with: response.body) as? [String: Any])
   }
   /// `PUT /exos/seed` on the daemon's private socket, as the server sends it.
-  func deliver(_ seed: Data) async throws -> (status: Int, text: String, value: [String: Any]) {
+  func deliver(_ seed: Data, to path: String = "/exos/seed") async throws -> (
+    status: Int, text: String, value: [String: Any]
+  ) {
     let socket = try client(state.paths.controlSocket)
     let answer = try await SocketIO.run {
       try socket.write(
-        Data("PUT /exos/seed HTTP/1.1\r\nContent-Length: \(seed.count)\r\n\r\n".utf8) + seed)
+        Data("PUT \(path) HTTP/1.1\r\nContent-Length: \(seed.count)\r\n\r\n".utf8) + seed)
       return try readAll(socket)
     }
     let text = String(decoding: answer, as: UTF8.self)
@@ -698,6 +739,95 @@ func applianceWithoutTheSeedPortIsNotSentOne(relay: Int?) async throws {
   #expect(runtime.guest.count("port 8449") == 0)
   let health = try await runtime.json("/runtime/health")
   #expect(health["exos_seed"] == nil && health["exos"] != nil)
+  await runtime.close()
+}
+
+// MARK: Agent projects
+
+private let accessPath = "/exos/incus-access"
+
+@Test func signedListReachesTheProgramUnchangedAndOnlyTheServerSeesTheProjects() async throws {
+  let runtime = try await ExosRuntime()
+  // Any bytes: nothing on the way may read or change them.
+  let list = Data("v1.".utf8) + Data((0..<20_000).map { UInt8(truncatingIfNeeded: $0 &* 7) })
+  let refused = try await runtime.deliver(list, to: accessPath)
+  #expect(refused.status == 503)  // Not started.
+  try await runtime.start()
+  let waiting = try await runtime.json(accessPath)
+  let start = String(repeating: "ab", count: 16)
+  let unset: NSDictionary = ["state": "waiting", "start": start, "projects": [], "skipped": []]
+  #expect(waiting as NSDictionary == unset)
+
+  let answer = try await runtime.deliver(list, to: accessPath)
+  #expect(answer.status == 200)
+  #expect(
+    try Data(contentsOf: runtime.guest.directory.appendingPathComponent("list")) == list)
+  let expected: NSDictionary = [
+    "state": "ready", "start": start, "revision": 12, "generation": 1, "projects": ["agents"],
+    "skipped": [["project": "builds", "reason": "unrestricted"]],
+    "certificate": [
+      "fingerprint": String(repeating: "cd", count: 32), "generation": 1,
+      "not_after": 2_113_862_400_000,
+    ],
+    "corrected": ["at": 1_798_502_400_000, "kind": "projects"],
+  ]
+  #expect(answer.value as NSDictionary == expected)
+  #expect(try await runtime.json(accessPath) as NSDictionary == expected)
+
+  // Everything that the gateway passes on has the state alone.
+  let health = try await runtime.json("/runtime/health")
+  #expect(health["exos_incus_access"] as? [String: String] == ["state": "ready"])
+  var events = try await runtime.service.openEvents().makeAsyncIterator()
+  var published = String(decoding: try JSON.encoder().encode(await events.next()), as: UTF8.self)
+  for path in ["health", "status", "capabilities", "progress"] {
+    published += "\(try await runtime.json("/runtime/\(path)"))"
+  }
+  for secret in ["agents", "builds", "cdcd", start] { #expect(!published.contains(secret)) }
+
+  // The daemon keeps no copy.
+  let files = FileManager.default.enumerator(
+    at: runtime.state.paths.directory, includingPropertiesForKeys: nil)
+  while let file = files?.nextObject() as? URL {
+    guard let data = try? Data(contentsOf: file) else { continue }
+    #expect(data.range(of: list.prefix(200)) == nil, "\(file.lastPathComponent)")
+  }
+  await runtime.close()
+}
+
+@Test func refusedListIsNamedByTheWordOfTheProgramOnly() async throws {
+  let runtime = try await ExosRuntime()
+  try await runtime.start()
+  for (error, shown) in [("wrong_start", true), ("project SECRET", false)] {
+    try runtime.guest.setRefusal(error)
+    let answer = try await runtime.deliver(Data("v1.LIST.b".utf8), to: accessPath)
+    #expect(answer.status == 400 && answer.text.contains("exOS refused the list"))
+    #expect(answer.text.contains(error) == shown && !answer.text.contains("LIST"))
+  }
+  #expect(try await runtime.json(accessPath)["state"] as? String == "waiting")
+  // One byte too long is not sent to the guest at all, and the longest is.
+  let asked = runtime.guest.count("port 8449")
+  let longest = Data(repeating: 65, count: 65_536)
+  #expect(try await runtime.deliver(longest + Data([65]), to: accessPath).status == 400)
+  #expect(runtime.guest.count("port 8449") == asked && runtime.guest.count("list") == 2)
+  #expect(try await runtime.deliver(longest, to: accessPath).text.contains("exOS refused"))
+  #expect(runtime.guest.count("list") == 3)
+  #expect(await runtime.service.status().state == .ready)
+  await runtime.close()
+}
+
+@Test(arguments: ["absent", "old"])
+func applianceWithoutTheProgramIsNotSentAList(access: String) async throws {
+  let runtime = try await ExosRuntime(access: access)
+  try await runtime.start()
+  let answer = try await runtime.deliver(Data("v1.a.b".utf8), to: accessPath)
+  #expect(answer.status == 503 && answer.text.contains("macus runtime upgrade"))
+  #expect(runtime.guest.count("port 8449") == 0)
+  let health = try await runtime.json("/runtime/health")
+  #expect(
+    health["exos_incus_access"] as? [String: String]
+      == (access == "old" ? nil : ["state": "absent"]))
+  // The seed has nothing to do with it.
+  #expect(try await runtime.deliver(madeSeed().bytes).status == 200)
   await runtime.close()
 }
 

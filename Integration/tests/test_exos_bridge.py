@@ -233,7 +233,8 @@ class ExosHealthTests(ExosCase):
             code, body = self.health()
         self.assertEqual(code, 200)
         self.assertEqual(body.pop('exos'), {'relay_version': 1, 'router': 'unavailable',
-                                            'seed': {'state': 'absent'}, 'state': 'absent'})
+                                            'seed': {'state': 'absent'}, 'state': 'absent',
+                                            'incus_access': {'state': 'waiting'}})
         self.assertEqual(body, {'protocol_version': 1, 'flow_relay_version': 1,
                                 'guest_contract': 1})
 
@@ -507,7 +508,7 @@ class ExosSeedTests(ExosCase):
         body = seed if isinstance(seed, bytes) else json.dumps(seed).encode()
         with contextlib.redirect_stdout(io.StringIO()) as log:
             answer = self.request(
-                bridge.exos_seed, head + b'Content-Length: %d\r\n\r\n' % len(body) + body)
+                bridge.exos_delivery, head + b'Content-Length: %d\r\n\r\n' % len(body) + body)
         self.log = log.getvalue()
         return answer
 
@@ -759,7 +760,7 @@ b.install_exos_seed(sys.stdin.buffer.read())
 
     def test_an_oversized_or_unfinished_seed_installs_nothing(self):
         head = b'PUT /seed HTTP/1.1\r\nContent-Length: %d\r\n\r\n'
-        self.assertEqual(self.request(bridge.exos_seed, head % (bridge.EXOS_SEED_LIMIT + 1)),
+        self.assertEqual(self.request(bridge.exos_delivery, head % (bridge.EXOS_SEED_LIMIT + 1)),
                          (413, {'error': 'seed_too_large'}))
         seed = json.dumps(self.seed()).encode()
         # A valid seed of exactly the limit is taken.
@@ -767,7 +768,7 @@ b.install_exos_seed(sys.stdin.buffer.read())
         self.installed.unlink()
         self.calls.clear()
         # The connection ends one byte early, so there is no answer either.
-        self.assertEqual(self.request(bridge.exos_seed, head % len(seed) + seed[:-1]), (None, None))
+        self.assertEqual(self.request(bridge.exos_delivery, head % len(seed) + seed[:-1]), (None, None))
         self.assertFalse(self.installed.exists())
         self.assertEqual(self.calls, [])
 
@@ -784,7 +785,7 @@ b.install_exos_seed(sys.stdin.buffer.read())
             b'PUT /seed HTTP/1.1\r\nTransfer-Encoding: chunked\r\n' + length,
         ):
             with self.subTest(head[:60]):
-                self.assertEqual(self.request(bridge.exos_seed, head + b'\r\n' + seed),
+                self.assertEqual(self.request(bridge.exos_delivery, head + b'\r\n' + seed),
                                  (404, {'error': 'unknown seed route'}))
         self.assertFalse(self.installed.parent.exists())
         self.assertEqual(self.calls, [])
@@ -798,7 +799,7 @@ b.install_exos_seed(sys.stdin.buffer.read())
             guest.sendall(request)
         # A nested instance, the hypervisor, the guest itself and a wildcard.
         accepted = [(end, (cid, 9)) for (_, end), cid in zip(guests, (3, 0, 1, 0xffffffff))]
-        with self.serve(bridge.EXOS_SEED_PORT, bridge.exos_seed, accepted):
+        with self.serve(bridge.EXOS_SEED_PORT, bridge.exos_delivery, accepted):
             for guest, _ in guests:
                 with contextlib.suppress(ConnectionResetError):
                     self.assertEqual(guest.recv(1), b'')
@@ -806,7 +807,7 @@ b.install_exos_seed(sys.stdin.buffer.read())
         host, vsock = self.pair()
         host.sendall(request)
         with contextlib.redirect_stdout(io.StringIO()), \
-                self.serve(bridge.EXOS_SEED_PORT, bridge.exos_seed, [(vsock, (2, 9))]):
+                self.serve(bridge.EXOS_SEED_PORT, bridge.exos_delivery, [(vsock, (2, 9))]):
             self.assertTrue(test_bridge.read_all(host).startswith(b'HTTP/1.1 200'))
         self.assertEqual(self.installed.read_bytes(), seed)
 
@@ -890,7 +891,8 @@ class ExosStateTests(ExosSeedTests):
         # Whatever state exOS is in, the guest is healthy.
         self.assertEqual((code, body['protocol_version']), (200, 1))
         exos = body['exos']
-        return {name: exos[name] for name in exos if name not in ('relay_version', 'router', 'seed')}
+        shown_elsewhere = ('relay_version', 'router', 'seed', 'incus_access')
+        return {name: exos[name] for name in exos if name not in shown_elsewhere}
 
     # The one seed test that names the command: here it covers all of exOS.
     def test_installs_a_seed_for_root_only_and_restarts_exos_once(self):
@@ -1146,6 +1148,304 @@ class ExosStateTests(ExosSeedTests):
                 bridge.main()
             targets = [call.kwargs['target'] for call in threads.call_args_list]
             self.assertEqual(bridge.watch_exos_state in targets, present)
+
+
+class ExosAccessTests(ExosCase):
+    """The list of agent projects on the seed port, over a scripted program on its control
+    socket. No exos-incus-access, no Incus and no systemd take part."""
+    WAITING = {'state': 'waiting', 'start': 'ab' * 16, 'projects': [], 'skipped': []}
+    READY = {'state': 'ready', 'start': 'ab' * 16, 'revision': 12, 'generation': 1,
+             'projects': ['agents'], 'skipped': [{'project': 'builds', 'reason': 'unrestricted'}],
+             'certificate': {'fingerprint': 'cd' * 32, 'generation': 1, 'not_after': 2113862400000}}
+    REASONS = ('state_damaged', 'not_valid', 'entry_removed', 'entry_exchanged', 'listener_conflict',
+               'listener_unavailable', 'incus_unavailable', 'no_authority')
+
+    def setUp(self):
+        super().setUp()
+        self.path = self.root / 'control.sock'
+        self.patch('EXOS_ACCESS_SOCKET', str(self.path))
+        self.seed = self.root / 'seed.json'
+        self.seed.touch()
+        self.patch('EXOS_SEED', str(self.seed))
+        self.patch('EXOS_STATE_LIST', str(self.root / 'state-list'))
+        self.load_state = b'loaded\n'
+        self.patch('subprocess', types.SimpleNamespace(**{**vars(subprocess), 'run': self.systemctl}))
+        state = mock.patch.dict(bridge.exos_access_state, {'value': {'state': 'waiting'}})
+        state.start()
+        self.addCleanup(state.stop)
+        self.requests = []
+        # What the program answers: a status code and an object, bytes, or None for silence.
+        self.status = (200, self.WAITING)
+        self.answer = (200, self.READY)
+
+    def systemctl(self, command, check, timeout, **_):
+        self.assertEqual(command, ['systemctl', 'show', 'exos-incus-access.service',
+                                   '-p', 'LoadState', '--value'])
+        if isinstance(self.load_state, Exception):
+            raise self.load_state
+        return types.SimpleNamespace(returncode=0, stdout=self.load_state)
+
+    def program(self):
+        listener = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        self.addCleanup(listener.close)
+        listener.bind(str(self.path))
+        listener.listen(8)
+        threading.Thread(target=self.run_program, args=(listener,), daemon=True).start()
+
+    def run_program(self, listener):
+        while True:
+            try:
+                client, _ = listener.accept()
+            except OSError:
+                return
+            with client, contextlib.suppress(OSError):
+                client.settimeout(5)
+                data = b''
+                while b'\r\n\r\n' not in data:
+                    data += client.recv(65536)
+                head, _, body = data.partition(b'\r\n\r\n')
+                line, *headers = head.split(b'\r\n')
+                fields = dict(header.lower().split(b': ', 1) for header in headers)
+                while len(body) < int(fields.get(b'content-length', 0)):
+                    body += client.recv(65536)
+                self.requests.append((line, body))
+                answer = self.status if line.startswith(b'GET ') else self.answer
+                if answer is None:
+                    # Until the helper gives up.
+                    client.recv(1)
+                elif isinstance(answer, bytes):
+                    client.sendall(answer)
+                else:
+                    if line.startswith(b'PUT ') and answer[0] == 200:
+                        self.status = answer
+                    content = json.dumps(answer[1]).encode()
+                    client.sendall(b'HTTP/1.1 %d Any\r\nContent-Length: %d\r\n\r\n' % (
+                        answer[0], len(content)) + content)
+
+    @property
+    def lists(self):
+        return [body for line, body in self.requests if line == b'PUT /list HTTP/1.1']
+
+    def deliver(self, data, head=b'PUT /incus-access HTTP/1.1\r\nHost: guest\r\n'):
+        with contextlib.redirect_stdout(io.StringIO()) as log:
+            answer = self.request(
+                bridge.exos_delivery, head + b'Content-Length: %d\r\n\r\n' % len(data) + data)
+        self.log = log.getvalue()
+        return answer
+
+    def health(self):
+        """The program's part of a health answer that is a healthy one."""
+        for event in (bridge.relay_ready, bridge.exos_ready):
+            event.set()
+            self.addCleanup(event.clear)
+        with mock.patch.object(bridge, 'incus_health', lambda: {'protocol_version': 1}), \
+                mock.patch.object(bridge, 'guest_identity', lambda: {}):
+            code, body = self.request(bridge.health, b'GET /health HTTP/1.1\r\nHost: guest\r\n\r\n')
+        self.assertEqual((code, body['protocol_version']), (200, 1))
+        self.assertEqual(body['exos']['relay_version'], 1)
+        return body['exos']['incus_access']
+
+    def refreshed(self):
+        bridge.refresh_exos_access()
+        return self.health()
+
+    def test_the_program_gets_the_same_bytes_and_the_mac_its_answer(self):
+        self.program()
+        # Not a valid list. The helper has to leave that to the program.
+        data = b'v1.' + bytes(range(256)) * 60 + b'\r\n\r\n '
+        self.assertEqual(self.deliver(data), (200, self.READY))
+        self.assertEqual(self.lists, [data])
+        self.assertEqual(self.log, 'TAMA_EXOS_ACCESS_ANSWERED: 200\n')
+        # In health at once, not a minute later.
+        self.assertEqual(self.health(), self.READY)
+
+    def test_a_refusal_of_the_program_is_passed_on(self):
+        self.program()
+        self.status = (200, self.READY)
+        for code, error in ((422, 'wrong_start'), (422, 'old_revision'), (503, 'no_authority')):
+            with self.subTest(error):
+                self.answer = (code, {'error': error})
+                self.assertEqual(self.deliver(b'v1.a.b'), (code, {'error': error}))
+                self.assertEqual(self.log, f'TAMA_EXOS_ACCESS_ANSWERED: {code}\n')
+                self.assertEqual(self.health(), self.READY)
+
+    def test_only_the_host_can_send_one(self):
+        self.program()
+        request = b'PUT /incus-access HTTP/1.1\r\nContent-Length: 6\r\n\r\nv1.a.b'
+        guests = [self.pair() for _ in range(4)]
+        for guest, _ in guests:
+            guest.sendall(request)
+        # A nested instance, the hypervisor, the guest itself and a wildcard.
+        accepted = [(end, (cid, 9)) for (_, end), cid in zip(guests, (3, 0, 1, 0xffffffff))]
+        with self.serve(bridge.EXOS_SEED_PORT, bridge.exos_delivery, accepted):
+            for guest, _ in guests:
+                with contextlib.suppress(ConnectionResetError):
+                    self.assertEqual(guest.recv(1), b'')
+        self.assertEqual(self.requests, [])
+        host, vsock = self.pair()
+        host.sendall(request)
+        with contextlib.redirect_stdout(io.StringIO()), \
+                self.serve(bridge.EXOS_SEED_PORT, bridge.exos_delivery, [(vsock, (2, 9))]):
+            self.assertTrue(test_bridge.read_all(host).startswith(b'HTTP/1.1 200'))
+        self.assertEqual(self.lists, [b'v1.a.b'])
+
+    def test_a_list_over_the_limit_or_cut_short_reaches_nobody(self):
+        self.program()
+        head = b'PUT /incus-access HTTP/1.1\r\nContent-Length: %d\r\n\r\n'
+        self.assertEqual(self.request(bridge.exos_delivery, head % (bridge.EXOS_ACCESS_LIMIT + 1)),
+                         (413, {'error': 'list_too_large'}))
+        self.assertEqual(self.request(bridge.exos_delivery, head % 6 + b'v1.a.'), (None, None))
+        self.assertEqual(self.requests, [])
+        # One of exactly the limit is handed over.
+        data = os.urandom(bridge.EXOS_ACCESS_LIMIT)
+        self.assertEqual(self.deliver(data)[0], 200)
+        self.assertEqual(self.lists, [data])
+
+    def test_every_other_request_is_refused(self):
+        self.program()
+        for line in (b'GET /incus-access', b'POST /incus-access', b'PUT /incus-access/', b'PUT /list',
+                     b'PUT /incus-access?a=1', b'GET /status'):
+            with self.subTest(line):
+                self.assertEqual(self.deliver(b'v1.a.b', line + b' HTTP/1.1\r\n')[0], 404)
+        self.assertEqual(self.requests, [])
+
+    def test_a_program_that_does_not_answer(self):
+        self.patch('EXOS_ACCESS_LIST_TIMEOUT', 0.2)
+        self.patch('EXOS_ACCESS_STATUS_TIMEOUT', 0.2)
+        refused = (503, {'error': 'access_unavailable'})
+        # It does not run.
+        self.assertEqual(self.deliver(b'v1.a.b'), refused)
+        self.assertEqual(self.health(), {'state': 'unavailable'})
+        self.program()
+        head = b'HTTP/1.1 200 OK\r\nContent-Length: %d\r\n\r\n'
+        for answer in (None, b'', b'SECRET\r\n\r\n', head % 6 + b'SECRET', head % 9 + b'{}', head % 2 + b'[]',
+                       head % 2 + b'\xff\xff', head % 65537 + b' ' * 65535 + b'{}',
+                       head % 60000 + b'[' * 60000):
+            with self.subTest(answer and answer[:60]):
+                self.answer = self.status = answer
+                self.assertEqual(self.deliver(b'v1.a.b'), refused)
+                self.assertRegex(
+                    self.log, r'\ATAMA_EXOS_ACCESS_NOT_ANSWERED: access_unavailable [A-Za-z]+\n\Z')
+                self.assertEqual(self.health(), {'state': 'unavailable'})
+        # An answer without a state is no status, and neither is an error.
+        for status in ((200, {}), (200, {'state': 7}), (500, self.READY)):
+            with self.subTest(status):
+                self.status = status
+                self.assertEqual(self.refreshed(), {'state': 'unavailable'})
+
+    def test_an_answer_in_small_pieces_has_the_same_limit(self):
+        self.patch('EXOS_ACCESS_STATUS_TIMEOUT', 0.5)
+        listener = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        self.addCleanup(listener.close)
+        listener.bind(str(self.path))
+        listener.listen(1)
+
+        def drip():
+            with contextlib.suppress(OSError):
+                client, _ = listener.accept()
+                with client:
+                    client.sendall(b'HTTP/1.1 200 OK\r\nContent-Length: 1000\r\n\r\n')
+                    for _ in range(100):
+                        client.sendall(b' ')
+                        time.sleep(0.1)
+        threading.Thread(target=drip, daemon=True).start()
+        asked = time.monotonic()
+        self.assertEqual(self.refreshed(), {'state': 'unavailable'})
+        self.assertLess(time.monotonic() - asked, 5)
+
+    def test_an_image_without_the_program(self):
+        # An image without systemd has none either. With and without a seed it is the same.
+        for missing in (b'not-found\n', FileNotFoundError('systemctl')):
+            self.load_state = missing
+            for seeded in (True, False):
+                with self.subTest(missing=missing, seeded=seeded):
+                    self.seed.touch() if seeded else self.seed.unlink(missing_ok=True)
+                    self.assertEqual(self.deliver(b'v1.a.b'), (503, {'error': 'access_absent'}))
+                    self.assertEqual(self.health(), {'state': 'absent'})
+
+    def test_a_systemd_that_does_not_answer_is_no_image_without_the_program(self):
+        for error in (subprocess.TimeoutExpired('systemctl', 5), subprocess.CalledProcessError(1, 'systemctl')):
+            self.load_state = error
+            self.assertEqual(self.refreshed(), {'state': 'unavailable'})
+
+    def test_a_guest_without_a_seed_waits(self):
+        self.seed.unlink()
+        self.assertEqual(self.health(), {'state': 'waiting'})
+        self.assertEqual(self.refreshed(), {'state': 'waiting'})
+        self.assertEqual(self.deliver(b'v1.a.b'), (503, {'error': 'access_unavailable'}))
+
+    def test_each_state_and_reason_of_the_program_is_in_a_healthy_guest(self):
+        self.program()
+        states = [self.WAITING, self.READY,
+                  dict(self.READY, corrected={'at': 1798502400000, 'kind': 'projects'})]
+        states += [dict(self.WAITING, state='refused', reason=reason) for reason in self.REASONS]
+        for state in states:
+            with self.subTest(state):
+                self.status = (200, state)
+                self.assertEqual(self.refreshed(), state)
+
+    def watch(self, rounds, between=lambda: None):
+        waits = []
+
+        def sleep(seconds):
+            waits.append(seconds)
+            between()
+            if len(waits) == rounds:
+                raise KeyboardInterrupt
+        with contextlib.redirect_stdout(io.StringIO()) as log, self.assertRaises(KeyboardInterrupt):
+            bridge.watch_exos_access(sleep)
+        self.log = log.getvalue()
+        return waits
+
+    def test_the_status_is_read_once_a_minute_and_sooner_while_the_program_starts(self):
+        self.assertEqual(self.watch(2), [5, 5])
+        self.assertEqual(self.health(), {'state': 'unavailable'})
+        self.program()
+        self.assertEqual(self.watch(3), [60, 60, 60])
+        self.assertEqual(self.requests, [(b'GET /status HTTP/1.1', b'')] * 3)
+        self.assertEqual(self.health()['state'], 'waiting')
+        # A change that the program makes by itself.
+        self.watch(2, lambda: setattr(self, 'status', (200, self.READY)))
+        self.assertEqual(self.health(), self.READY)
+
+    def test_a_failing_check_does_not_end_the_thread(self):
+        with mock.patch.object(bridge, 'read_exos_access', side_effect=RuntimeError('SECRET')):
+            self.assertEqual(self.watch(2), [5, 5])
+        self.assertEqual(self.log, 'TAMA_EXOS_ACCESS_FAILED: RuntimeError\n' * 2)
+
+    def test_an_image_without_the_program_is_asked_once(self):
+        self.load_state = b'not-found\n'
+        bridge.watch_exos_access(self.fail)
+        self.assertEqual(self.health(), {'state': 'absent'})
+
+    def test_an_earlier_status_never_replaces_the_one_after_a_list(self):
+        self.program()
+        entered, leave = threading.Event(), threading.Event()
+        real = bridge.read_exos_access
+
+        def slow():
+            status = real()
+            entered.set()
+            leave.wait(5)
+            return status
+        with mock.patch.object(bridge, 'read_exos_access', slow):
+            check = threading.Thread(target=bridge.refresh_exos_access, daemon=True)
+            check.start()
+            self.assertTrue(entered.wait(5))
+            delivery = threading.Thread(target=bridge.deliver_exos_access, args=(b'v1.a.b',), daemon=True)
+            delivery.start()
+            delivery.join(0.2)
+            self.assertEqual(self.lists, [])
+            leave.set()
+            for worker in (check, delivery):
+                worker.join(5)
+        self.assertEqual(self.health(), self.READY)
+
+    def test_the_helper_starts_the_check(self):
+        with mock.patch.object(bridge.threading, 'Thread') as threads, \
+                mock.patch.object(bridge, 'run_or_exit'), contextlib.redirect_stdout(io.StringIO()):
+            bridge.main()
+        self.assertIn(bridge.watch_exos_access, [call.kwargs['target'] for call in threads.call_args_list])
 
 
 if __name__ == '__main__':
