@@ -1,14 +1,14 @@
 # Design
 
-**Status: proposed. Nothing is built before the owner merges this change and [`add-incus-access-program`](https://github.com/upmaru/exos/pull/130) in upmaru/exos.** That one is called "the exOS plan" here, and its program "the program".
+**Status: accepted. The owner accepted the five choices below as recommended by merging [the pull request that added this change](https://github.com/upmaru/macus/pull/182).** [`add-incus-access-program`](https://github.com/upmaru/exos/pull/130) in upmaru/exos is merged too. That one is called "the exOS plan" here, and its program "the program".
 
 Facts are from upmaru/exos at [`663c38a`](https://github.com/upmaru/exos/tree/663c38a0229a2a8053cd326914a171ccaf949f26), upmaru/macus-appliance at [`b5ee1e8`](https://github.com/upmaru/macus-appliance/tree/b5ee1e8b2807a91a8afc7b64132f79f20a474e43) and the source of [Incus 7.0.1](https://github.com/lxc/incus/tree/v7.0.1). They were read, not run.
 
-## What the owner accepts by merging
+## What the owner accepted
 
 Settled: the certificate works only in the projects that the owner opened to agents, Incus accepts it only from inside the Macus VM, and the VM makes it itself. The private key never leaves the data disk and its backups.
 
-What happens after a start, with a change by hand and with damaged files is a choice in the exOS plan. These are open here:
+What happens after a start, with a change by hand and with damaged files is a choice in the exOS plan. These were open here:
 
 | # | Question | Recommendation | What it costs |
 | --- | --- | --- | --- |

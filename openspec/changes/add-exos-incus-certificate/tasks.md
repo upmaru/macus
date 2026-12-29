@@ -4,8 +4,10 @@ Evidence is recorded in three separate kinds: fixtures on any Mac (1 and 2), the
 
 ## 0. Decision
 
-- [ ] 0.1 [`add-incus-access-program`](https://github.com/upmaru/exos/pull/130) in upmaru/exos is merged. Verification: a link to it here. If its format or its status changed, correct this change first.
-- [ ] 0.2 **Owner decision:** the five choices at the start of the design. Verification: strict OpenSpec validation after the answers are recorded.
+- [x] 0.1 [`add-incus-access-program`](https://github.com/upmaru/exos/pull/130) in upmaru/exos is merged. Verification: a link to it here. If its format or its status changed, correct this change first.
+  - Merged as planned: [upmaru/exos pull request 130](https://github.com/upmaru/exos/pull/130).
+- [x] 0.2 **Owner decision:** the five choices at the start of the design. Verification: strict OpenSpec validation after the answers are recorded.
+  - Decided by the merge of [upmaru/macus pull request 182](https://github.com/upmaru/macus/pull/182), with all five as recommended.
 - [ ] 0.3 Agree P1 to P3 of [design decision 9](design.md#9-tasks-for-upmarumacus-appliance) with upmaru/macus-appliance. Verification: a link to the change there.
 
 ## 1. Way into the VM
