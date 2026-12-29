@@ -222,6 +222,7 @@ defmodule Macus.GatewayTealsTest do
       assert log =~ "cannot verify these enrolled certificates"
       assert log =~ "fixture (#{String.slice(fingerprint, 0, 12)}, ECDSA P-521)"
       refute log =~ Trust.fingerprint(fine.der) |> String.slice(0, 12)
+      assert log =~ "until replaced or until transport is ssl"
 
       configure!(context, %{"transport" => "ssl"})
       {:ok, gateway} = prepare(context)
@@ -248,8 +249,27 @@ defmodule Macus.GatewayTealsTest do
           end)
 
         assert log =~ "The gateway runs on #{transport}, which cannot verify"
-        assert log =~ "fixture (#{short}, ECDSA on a spelled-out curve)"
+        # Neither transport accepts it, so the other one is not offered.
+        assert log =~
+                 "cannot connect until replaced: fixture (#{short}, ECDSA on a spelled-out curve)"
+
+        refute log =~ "until transport is ssl"
       end
+
+      # Next to one that ssl does accept, each gets its own remedy.
+      wide = p521(context.root, "wide", "wide")
+      trust!(context.state, "docker", [wide])
+      configure!(context, %{"transport" => "teals"})
+      {:ok, gateway} = prepare(context)
+
+      log =
+        ExUnit.CaptureLog.capture_log(fn -> Macus.Gateway.Teals.report_unverifiable(gateway) end)
+
+      assert log =~
+               "cannot connect until replaced: fixture (#{short}, ECDSA on a spelled-out curve)"
+
+      assert log =~
+               "until transport is ssl: fixture (#{String.slice(Trust.fingerprint(wide.der), 0, 12)}, ECDSA P-521)"
     end
   end
 

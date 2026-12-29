@@ -68,24 +68,22 @@ defmodule Macus.Gateway.Teals do
   end
 
   @doc """
-  Logs one warning naming the enrolled certificates (both scopes) that
-  cannot connect on the gateway's transport: on `ssl` only those that spell
-  out their curve. Nothing when trust cannot be read: requests then fail
-  closed anyway.
+  Logs the enrolled certificates (both scopes) that cannot connect on the
+  gateway's transport, in one warning for each remedy: one that spells out
+  its curve connects on neither transport and has to be replaced, and any
+  other that `teals` refuses connects on `ssl`. Nothing when trust cannot be
+  read: requests then fail closed anyway.
   """
   @spec report_unverifiable(Macus.Gateway.t()) :: :ok
   def report_unverifiable(%Macus.Gateway{config: %{transport: transport}} = gateway) do
-    with {:ok, entries} <- Macus.Proxy.Trust.entries(%{state: gateway.state, uid: gateway.uid}),
-         [_ | _] = refused <- unverifiable(entries, transport) do
-      names =
-        Enum.map_join(refused, "; ", fn {name, fingerprint, key} ->
-          "#{name || "unnamed"} (#{String.slice(fingerprint, 0, 12)}, #{key})"
-        end)
+    with {:ok, entries} <- Macus.Proxy.Trust.entries(%{state: gateway.state, uid: gateway.uid}) do
+      {explicit, others} =
+        entries |> unverifiable() |> Enum.split_with(&match?({_, _, @explicit_curve}, &1))
 
-      Logger.warning(
-        "The gateway runs on #{transport}, which cannot verify these enrolled certificates; " <>
-          "they cannot connect until replaced#{alternative(transport)}: " <> names
-      )
+      warn(explicit, transport, "until replaced")
+
+      if transport == :teals,
+        do: warn(others, transport, "until replaced or until transport is ssl")
     end
 
     :ok
@@ -93,13 +91,19 @@ defmodule Macus.Gateway.Teals do
     _ -> :ok
   end
 
-  defp unverifiable(entries, :teals), do: unverifiable(entries)
+  defp warn([], _transport, _remedy), do: :ok
 
-  defp unverifiable(entries, :ssl),
-    do: Enum.filter(unverifiable(entries), &match?({_, _, @explicit_curve}, &1))
+  defp warn(refused, transport, remedy) do
+    names =
+      Enum.map_join(refused, "; ", fn {name, fingerprint, key} ->
+        "#{name || "unnamed"} (#{String.slice(fingerprint, 0, 12)}, #{key})"
+      end)
 
-  defp alternative(:teals), do: " or until transport is ssl"
-  defp alternative(:ssl), do: ""
+    Logger.warning(
+      "The gateway runs on #{transport}, which cannot verify these enrolled certificates; " <>
+        "they cannot connect #{remedy}: " <> names
+    )
+  end
 
   @doc """
   Whether `teals` verifies a client certificate's key: `:ok` or `{:refused,
