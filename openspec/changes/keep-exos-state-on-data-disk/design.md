@@ -160,7 +160,7 @@ Macus turns each reason into a sentence in the exOS part of `macus runtime statu
 | **Another or an empty disk in its place** | `storage.sh` refuses it, as today, because the root knows the ID of its pool. Neither Incus nor exOS starts |
 | **A part of the disk is damaged** | ZFS reports a read error instead of wrong bytes. If the pool cannot be imported at all, neither Incus nor exOS starts, as today. A journal that cannot be read or whose chain is broken keeps exOS off, and the file stays. The other datasets still work |
 | **Power loss** | The pool is consistent. exOS and the providers write to disk before they answer. A key or dataset that was half made is finished at the next start |
-| **Runtime reset** | The disks are gone, as the command says. Backups stay. The server still has its pin and checkpoint, so the new key gives `wrong_key`. The reset says so and names `macus exos journal accept` |
+| **Runtime reset** | The disks are gone, as the command says. Backups stay. The server still has its pin and checkpoint, so the new key gives `wrong_key`. The reset says so and names `macus exos journal accept` (task 2.22) |
 
 *Owner choice:* **reserve 2 GiB for exOS and its providers, and limit them to 8 GiB.** exOS keeps up to 1 GiB of sealed content and refuses work below 512 MiB free, so less than 2 GiB would not be enough. Workloads can then use 2 GiB less of the data disk (32 GiB by default). Within that, each provider has 64 MiB of its own for receipts and outcomes. The limit matters because no entry of the journal is removed yet, and how fast it grows has not been measured (task 5.3). Both values are set at each start, so a later version can change them.
 
