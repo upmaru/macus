@@ -153,7 +153,10 @@ class CandidateTests(unittest.TestCase):
                         patch.object(candidate, "run", side_effect=answer):
                     candidate.verify_package(prefix, data)
 
-            check()
+            log = io.StringIO()
+            with contextlib.redirect_stderr(log):
+                check()
+            self.assertIn("OpenSSL 3.5.8 25 Aug 2026, with ML-KEM-768 and ML-DSA-65", log.getvalue())
             with self.assertRaisesRegex(ValueError, "embed"):
                 check(embedded=("0.1.0", "f" * 40))
             with self.assertRaisesRegex(ValueError, "launcher"):

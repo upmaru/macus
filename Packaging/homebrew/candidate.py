@@ -293,6 +293,8 @@ def verify_package(prefix, manifest, opt=None):
     probe = ":ok = Macus.PostQuantum.check(); IO.puts(Macus.PostQuantum.openssl())"
     if not record.get("openssl") or run([str(launcher), "eval", probe], cwd=release) != record["openssl"]:
         raise ValueError("The installed server release's crypto is not the recorded post-quantum one")
+    # For the job's log, which outlives its artifacts. stdout names the result file.
+    print(f"Installed server release crypto: {record['openssl']}, with ML-KEM-768 and ML-DSA-65", file=sys.stderr)
 
 
 def release_contents(release, manifest):
