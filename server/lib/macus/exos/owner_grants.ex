@@ -7,8 +7,9 @@ defmodule Macus.ExOS.OwnerGrants do
 
   The entries Macus writes for an agent have the ID `macus:ACCESS:NAME:N`.
   They exist exactly while the store has the grant (`Macus.Store.AgentGrant`).
-  Everything else in the document stays as it is, except that an agent whose
-  access ends is taken out of every entry.
+  Everything else in the document stays as it is, with two exceptions. An agent
+  whose access ends is taken out of every entry. And a project that the owner
+  closes is taken out of every entry that names an agent with a grant there.
 
   ## What an entry allows
 
@@ -24,6 +25,9 @@ defmodule Macus.ExOS.OwnerGrants do
     * `changes`: the images, profiles, networks, limits and so on of the
       baseline grant, and `"approval": "always"`.
 
+  A closed project is only taken out of the entries, so the agreement to the
+  others stays as it is.
+
   Entries for changes that exOS has in force are not written again from a newer
   baseline, so a wider baseline gives no agent more than the owner agreed to.
   Reads need no agreement. Once the baseline allows them in more of the agent
@@ -31,7 +35,7 @@ defmodule Macus.ExOS.OwnerGrants do
   """
 
   alias Macus.ExOS.{Agent, Permitted}
-  alias Macus.Store.AgentGrant
+  alias Macus.Store.{AgentGrant, AgentGrants}
 
   @prefix "macus:"
 
@@ -57,25 +61,51 @@ defmodule Macus.ExOS.OwnerGrants do
   defp ending?(grant), do: grant.current_state == "withdrawing"
 
   @doc """
-  The grants that `policy` should have for the `open` grants of the store:
-  `{entries, unmet}`. `unmet` are the requested ones that no baseline
-  grant allows. They are not in the entries.
+  Whether an entry in `document` for the agent of `grant` has a project of the
+  grant that is not one of `projects`, those that agents may use now.
   """
-  @spec next(map(), [AgentGrant.t()], String.t(), String.t()) ::
+  @spec beyond?(map() | nil, AgentGrant.t(), [String.t()]) :: boolean()
+  def beyond?(document, grant, projects) do
+    closed = AgentGrants.closed(grant, projects)
+
+    Enum.any?(grants(document), fn entry ->
+      Enum.any?(closed, &(&1 in (entry["projects"] || []))) and
+        case entry do
+          %{"id" => @prefix <> _ = id} -> entry_of?(id, grant)
+          %{"principals" => names} -> grant.principal in names
+        end
+    end)
+  end
+
+  @doc """
+  The grants that `policy` should have for the `open` grants of the store, in no
+  other than `projects`, those that agents may use now: `{entries, unmet}`.
+  `unmet` are the requested ones that no baseline grant allows. They are not in
+  the entries.
+  """
+  @spec next(map(), [AgentGrant.t()], [String.t()], String.t(), String.t()) ::
           {[map()], [AgentGrant.t()]}
-  def next(policy, open, gateway, target) do
+  def next(policy, open, projects, gateway, target) do
+    within = &%{&1 | projects: &1.projects -- AgentGrants.closed(&1, projects)}
     active = Enum.filter(open, &(&1.current_state == "active"))
-    wider = for grant <- active, wider = wider(grant, policy, gateway, target), do: {grant, wider}
+
+    wider =
+      for grant <- active,
+          wider = wider(within.(grant), policy, gateway, target),
+          do: {grant, wider}
+
     active = active -- Enum.map(wider, &elem(&1, 0))
     ending = for grant <- open, ending?(grant), do: grant.principal
+    closed = for grant <- open, name <- AgentGrants.closed(grant, projects), do: {grant, name}
 
     kept =
       for entry <- grants(policy.document),
           entry = keep(entry, active, ending),
+          entry = narrowed(entry, closed),
           do: entry
 
     requested = Enum.filter(open, &(&1.current_state == "requested"))
-    built = Enum.map(requested, &{&1, build(&1, policy.baseline, gateway, target)})
+    built = Enum.map(requested, &{&1, build(within.(&1), policy.baseline, gateway, target)})
     unmet = for {grant, []} <- built, do: grant
     {kept ++ Enum.flat_map(wider ++ built, &elem(&1, 1)), unmet}
   end
@@ -98,6 +128,18 @@ defmodule Macus.ExOS.OwnerGrants do
       [] -> nil
       ^principals -> entry
       rest -> %{entry | "principals" => rest}
+    end
+  end
+
+  # Without the closed projects of the agents that it names. An entry without any
+  # project allows nothing.
+  defp narrowed(entry, closed) do
+    names = for {grant, name} <- closed, grant.principal in entry["principals"], do: name
+
+    case {entry["projects"] || [], Enum.reject(entry["projects"] || [], &(&1 in names))} do
+      {same, same} -> entry
+      {_before, []} -> nil
+      {_before, rest} -> %{entry | "projects" => rest}
     end
   end
 

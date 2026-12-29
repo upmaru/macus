@@ -1,0 +1,122 @@
+defmodule Macus.ExOS.Closing do
+  @moduledoc """
+  Closes projects to agents and says who has confirmed it.
+
+  The owner's change is recorded at once (`Macus.Store.AgentProjects`). After
+  that two sides have to confirm it, and neither waits for the other:
+
+    * `incus`: the certificate of exOS does not cover the project any more
+      (`Macus.ExOS.AccessDelivery`).
+    * `exos`: no agent has a grant there any more (`Macus.ExOS.AgentAccess`).
+
+  A project is closed only once no side is left. Both processes keep trying,
+  whether somebody waits or not. Nothing here or there asks for the end of a
+  running request, or stops, changes or deletes an instance.
+
+  While the VM is off, Incus has nothing to confirm: after a start the
+  certificate covers no project before the VM has the new list.
+
+  Every function runs in the caller's `Macus.Store.run/2`.
+  `config :macus, Macus.ExOS.Closing, wait_ms: ...` changes how long the owner's
+  command waits.
+  """
+
+  alias Macus.{Configuration, Runtime}
+  alias Macus.ExOS.{AccessDelivery, AgentAccess}
+  alias Macus.Runtime.{Client, Response}
+  alias Macus.Store.{AgentGrants, AgentProjects, ExOSAccess, WorkloadRoutes}
+
+  @wait_ms 10_000
+  @poll_ms 50
+  @status_ms 2_000
+
+  @typedoc "A project that is not closed yet, and the sides that have not confirmed it."
+  @type waiting :: %{required(String.t()) => String.t() | [String.t(), ...]}
+
+  @doc """
+  Makes `names` the agent projects (`Macus.Store.AgentProjects.set/2`) and waits
+  up to `:wait_ms` (10 seconds) for both sides. `closed` are the projects that
+  this change or an earlier one closed and that are confirmed now. `closing` is
+  what is still outstanding, as in `waiting/2`.
+
+  On the direct route `closed` is empty. Agents reach every project there without
+  exOS, so the owner must not read that one is closed to them.
+  """
+  @spec change(Configuration.t(), non_neg_integer(), term(), keyword()) ::
+          {:ok, %{projects: [String.t()], closed: [String.t()], closing: [waiting()]}}
+          | {:error, term()}
+  def change(state, uid, names, opts \\ []) do
+    env = Application.get_env(:macus, __MODULE__, [])
+    wait_ms = opts[:wait_ms] || env[:wait_ms] || @wait_ms
+    before = AgentProjects.list() ++ names(waiting(state, uid))
+
+    with {:ok, projects} <- AgentProjects.set(uid, names) do
+      closing = settle(state, uid, wait_ms)
+      {:ok, %{projects: projects, closed: closed(before, projects, closing), closing: closing}}
+    end
+  end
+
+  defp closed(before, projects, closing) do
+    if WorkloadRoutes.current() == "exos",
+      do: Enum.sort(Enum.uniq(before) -- (projects ++ names(closing))),
+      else: []
+  end
+
+  @doc "The projects that the owner closed and that not every side has confirmed, by name."
+  @spec waiting(Configuration.t(), non_neg_integer()) :: [waiting()]
+  def waiting(state, uid) do
+    if ExOSAccess.closing() != [] and off?(state, uid),
+      do: outstanding(["exos"]),
+      else: outstanding(["incus", "exos"])
+  end
+
+  defp settle(state, uid, wait_ms) do
+    if outstanding(["incus", "exos"]) == [] do
+      []
+    else
+      AccessDelivery.kick(state)
+      AgentAccess.kick(state)
+      # While the VM is off, exOS cannot answer either.
+      if off?(state, uid), do: outstanding(["exos"]), else: poll(now() + wait_ms)
+    end
+  end
+
+  defp poll(deadline) do
+    waiting = outstanding(["incus", "exos"])
+
+    if waiting == [] or now() >= deadline do
+      waiting
+    else
+      Process.sleep(@poll_ms)
+      poll(deadline)
+    end
+  end
+
+  defp outstanding(sides) do
+    open = for side <- sides, name <- closing(side), do: {name, side}
+
+    open
+    |> Enum.group_by(&elem(&1, 0), &elem(&1, 1))
+    |> Enum.sort()
+    |> Enum.map(fn {name, sides} -> %{"project" => name, "waiting_for" => sides} end)
+  end
+
+  defp closing("incus"), do: ExOSAccess.closing()
+  defp closing("exos"), do: AgentGrants.closing()
+
+  defp names(waiting), do: Enum.map(waiting, & &1["project"])
+
+  # Only what the daemon says itself. No answer is no proof that the VM is off.
+  defp off?(state, uid) do
+    with {:ok, client} <- Client.new(state, uid),
+         {:ok, %Response{status: 200, body: body}} <-
+           Runtime.status(client, timeout_ms: @status_ms),
+         {:ok, %{"state" => runtime}} <- Jason.decode(body) do
+      runtime in ["absent", "stopped"]
+    else
+      _ -> false
+    end
+  end
+
+  defp now, do: System.monotonic_time(:millisecond)
+end

@@ -309,6 +309,26 @@ defmodule Macus.ExOS.AccessDeliveryTest do
              [30_000, 30_000, 60_000, 120_000, 240_000, 300_000, 300_000]
   end
 
+  test "is asked for at once, also while it waits after failures, and keeps one timer", ctx do
+    assert AccessDelivery.kick(ctx.state) == :ok
+    AccessProgram.change(ctx.vm, answer: 503)
+
+    capture_log(fn ->
+      pid = start!(ctx, nil, 60_000)
+      assert %{failures: 1, timer: first} = :sys.get_state(pid)
+      AccessDelivery.kick(ctx.state)
+      assert %{failures: 2, timer: second} = :sys.get_state(pid)
+      assert Process.read_timer(first) == false
+
+      AccessProgram.change(ctx.vm, answer: :given)
+      AccessDelivery.kick(ctx.state)
+      assert %{failures: 0, timer: third} = :sys.get_state(pid)
+      assert in_force?(ctx)
+      assert Process.read_timer(second) == false
+      assert Process.read_timer(third) in 1..60_000
+    end)
+  end
+
   test "a missing or failing source of the seed records and sends nothing", ctx do
     for source <- [
           {Function, :identity, [{:error, :missing}]},

@@ -24,7 +24,8 @@ defmodule Macus.Control.Router do
       POST /control/agent-clients/:name/remove
                                              revoke and remove {token_id?}
       GET  /control/agent-projects           the projects agents may use through exOS
-      POST /control/agent-projects           name them {projects}, before a switch
+      POST /control/agent-projects           name them {projects} and close all others;
+                                             after a switch it only closes
       GET  /control/agent-route              the path of agents to instances, and what a
                                              switch to exOS still needs
       POST /control/agent-route              change it {route: "exos" | "direct", confirm}
@@ -42,7 +43,7 @@ defmodule Macus.Control.Router do
 
   alias Macus.Auth.Token
   alias Macus.Docker.State
-  alias Macus.ExOS.{AgentAccess, Switch}
+  alias Macus.ExOS.{AgentAccess, Closing, Switch}
   alias Macus.{Repo, Store}
 
   alias Macus.Store.{
@@ -159,8 +160,9 @@ defmodule Macus.Control.Router do
   end
 
   get "/control/agent-clients" do
-    run(conn, fn _store ->
-      {:ok, 200, %{"clients" => shown(AgentClients.list())}}
+    run(conn, fn store ->
+      clients = shown(AgentClients.list())
+      {:ok, 200, %{"clients" => clients, "closing" => Closing.waiting(store.state, store.uid)}}
     end)
   end
 
@@ -205,13 +207,23 @@ defmodule Macus.Control.Router do
   end
 
   get "/control/agent-projects" do
-    run(conn, fn _store -> {:ok, 200, %{"projects" => AgentProjects.list()}} end)
+    run(conn, fn store ->
+      closing = Closing.waiting(store.state, store.uid)
+      {:ok, 200, %{"projects" => AgentProjects.list(), "closing" => closing}}
+    end)
   end
 
   post "/control/agent-projects" do
     run(conn, fn store ->
-      with {:ok, projects} <- AgentProjects.set(store.uid, conn.body_params["projects"]),
-           do: {:ok, 200, %{"projects" => projects}}
+      with {:ok, change} <-
+             Closing.change(store.state, store.uid, conn.body_params["projects"]) do
+        {:ok, 200,
+         %{
+           "projects" => change.projects,
+           "closed" => change.closed,
+           "closing" => change.closing
+         }}
+      end
     end)
   end
 
@@ -446,10 +458,17 @@ defmodule Macus.Control.Router do
   def describe(:invalid_projects),
     do:
       {400, "invalid_request",
-       "Give 1 to 16 distinct project names: letters, digits, '_', '.' or '-', not starting with '.' or '-'"}
+       "Give at most 16 distinct project names: letters, digits, '_', '.' or '-', not starting with '.' or '-'"}
 
   def describe(:projects_in_use),
-    do: {409, "conflict", "Agents use exOS already, so their projects can no longer change"}
+    do:
+      {409, "conflict",
+       "Agents use exOS already, so you can close their projects but not open another one. Nothing was changed"}
+
+  def describe(:no_agent_projects),
+    do:
+      {409, "conflict",
+       "No project is open to agents, so there is nothing this agent could change. No token was issued, and the agent keeps the access it had"}
 
   def describe(:invalid_route), do: {400, "invalid_request", "route is exos or direct"}
 

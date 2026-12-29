@@ -241,7 +241,7 @@ defmodule Macus.Store.AgentClients do
       is access. While a withdrawal is outstanding all are `waiting`. It is
       empty for a token that is not valid any more.
     * `withdrawal_outstanding`: exOS still has to confirm the end of an earlier
-      access.
+      access, or of the access to a project that the owner closed.
     * `exos_answers`: whether exOS answers, which is no access either.
 
   `view` asks exOS (`Macus.ExOS.AgentAccess.view/1`), and only then.
@@ -291,8 +291,10 @@ defmodule Macus.Store.AgentClients do
   defp project_access(_token, %{valid: false}, _outstanding?, _reach), do: []
 
   # Macus signs nothing for the agent until then.
-  defp project_access(_token, _access, true, _reach),
-    do: for(name <- AgentProjects.list(), do: in_project(name, "waiting", nil))
+  defp project_access(_token, access, true, _reach) do
+    create = if access.changes, do: "waiting"
+    for name <- AgentProjects.list(), do: in_project(name, "waiting", create)
+  end
 
   defp project_access(token, access, false, reach) do
     look = reach.(token.principal, "look")

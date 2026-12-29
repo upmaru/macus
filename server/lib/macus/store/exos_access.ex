@@ -94,6 +94,24 @@ defmodule Macus.Store.ExOSAccess do
     do: Repo.one(from r in ExOSReplacement, where: r.current_state in ["asked", "sent"])
 
   @doc """
+  The projects that the owner closed and the certificate may still cover,
+  sorted. Those are the ones in the last list that the VM confirmed and in each
+  later one, which it can have without Macus knowing.
+  """
+  @spec closing() :: [String.t()]
+  def closing do
+    confirmed =
+      from e in ProjectList.Event,
+        join: l in assoc(e, :project_list),
+        where: e.name == "confirm",
+        select: max(l.revision)
+
+    since = Repo.one(confirmed) || 0
+    lists = Repo.all(from l in ProjectList, where: l.revision >= ^since, select: l.projects)
+    lists |> Enum.concat() |> Enum.uniq() |> Kernel.--(AgentProjects.list()) |> Enum.sort()
+  end
+
+  @doc """
   Records that the owner of `uid` wants another certificate. The next list asks
   for it. While one is outstanding, this changes nothing.
 

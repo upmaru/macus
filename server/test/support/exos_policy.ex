@@ -92,6 +92,16 @@ defmodule Macus.TestSupport.ExOSPolicy do
     end)
   end
 
+  @doc """
+  Whether the policy lets the agent of `claims` ask for the write `operation` in
+  `project`. exOS looks again when the owner approves it and before it is sent.
+  """
+  def writes?(policy, claims, operation, project) do
+    judge(policy, fn layer ->
+      Enum.any?(layer, &(names?(&1, claims, operation) and project in (&1["projects"] || [])))
+    end)
+  end
+
   @doc "The projects of all grants in which exOS runs the read."
   def readable(policy, claims, operation) do
     for grant <- Agent.get(policy, & &1.baseline)["grants"],

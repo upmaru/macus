@@ -5,6 +5,9 @@ defmodule Macus.TestSupport.AccessProgram do
   and numbers) and keeps one certificate, whose fingerprint is made of its name.
   It is written after exOS's code and is no evidence for it.
 
+  `runtime` is the state that the daemon reports. Unless it is `"ready"`, there is
+  no report and no list arrives.
+
   `mode` is `:ready`, or what the daemon answers instead: a status, a report, or
   `:failing`, which is a status 503 with the present report as its body.
   `answer` is what becomes of the next answers to a list: `:given`, `:lost`
@@ -21,6 +24,7 @@ defmodule Macus.TestSupport.AccessProgram do
       Agent.start_link(fn ->
         %{
           key: key.public_key,
+          runtime: "ready",
           mode: :ready,
           answer: :given,
           start: @start,
@@ -56,8 +60,21 @@ defmodule Macus.TestSupport.AccessProgram do
 
   def fingerprint(name), do: :crypto.hash(:sha256, name) |> Base.encode16(case: :lower)
 
+  @doc "The projects that the certificate covers now."
+  def covered(vm) do
+    Agent.get(vm, fn state ->
+      if state.list && !state.damaged, do: state.list["projects"], else: []
+    end)
+  end
+
   @doc "Answers a request on the daemon's socket."
-  def answer(vm, %{method: "GET", target: "/exos/incus-access"}) do
+  def answer(vm, %{method: "GET", target: "/runtime/status"}),
+    do: %{status: 200, body: %{state: get(vm, :runtime)}}
+
+  def answer(vm, request),
+    do: if(get(vm, :runtime) == "ready", do: access(vm, request), else: failure(503))
+
+  defp access(vm, %{method: "GET", target: "/exos/incus-access"}) do
     Agent.get_and_update(vm, fn state ->
       answer =
         case state.mode do
@@ -71,7 +88,7 @@ defmodule Macus.TestSupport.AccessProgram do
     end)
   end
 
-  def answer(vm, %{method: "PUT", target: "/exos/incus-access", body: text}) do
+  defp access(vm, %{method: "PUT", target: "/exos/incus-access", body: text}) do
     Agent.get_and_update(vm, fn state ->
       ["v1", payload, signature] = String.split(text, ".")
 

@@ -6,7 +6,8 @@ defmodule Macus.ExOS.AccessDelivery do
   gives it to `Macus.Store.ExOSAccess`, which records it and says which list the
   VM should have. If that one is not in force, the process signs it for the
   present start of the VM (`Macus.ExOS.AccessList`) and sends it. The answer is
-  a report too, and is treated the same way.
+  a report too, and is treated the same way. `kick/1` asks for a check at once,
+  for example because the owner closed a project.
 
   The report always comes from the daemon's private route and never from
   runtime health, which can be a minute old and has only two words. Without a
@@ -31,7 +32,7 @@ defmodule Macus.ExOS.AccessDelivery do
   require Logger
 
   alias Macus.ExOS.{AccessList, SeedDelivery}
-  alias Macus.{Runtime, Store}
+  alias Macus.{Configuration, Runtime, Store}
   alias Macus.Runtime.{Client, Response}
   alias Macus.Store.ExOSAccess
 
@@ -68,7 +69,18 @@ defmodule Macus.ExOS.AccessDelivery do
   end
 
   @spec start_link(keyword()) :: GenServer.on_start()
-  def start_link(opts), do: GenServer.start_link(__MODULE__, opts)
+  def start_link(opts),
+    do: GenServer.start_link(__MODULE__, opts, name: name(Keyword.fetch!(opts, :state)))
+
+  defp name(state),
+    do: {:via, Registry, {Store.registry(), {__MODULE__, Configuration.gateway_dir(state)}}}
+
+  @doc """
+  Compares with the VM soon, also while it waits after failures. Does nothing
+  without the process.
+  """
+  @spec kick(Configuration.t()) :: :ok
+  def kick(state), do: GenServer.cast(name(state), :check)
 
   @impl true
   def init(opts) do
@@ -78,7 +90,8 @@ defmodule Macus.ExOS.AccessDelivery do
       seed: Keyword.fetch!(opts, :seed),
       interval: Keyword.get(opts, :interval_ms, @interval),
       failures: 0,
-      outcome: nil
+      outcome: nil,
+      timer: nil
     }
 
     {:ok, state, {:continue, :check}}
@@ -88,14 +101,18 @@ defmodule Macus.ExOS.AccessDelivery do
   def handle_continue(:check, state), do: {:noreply, check(state)}
 
   @impl true
+  def handle_cast(:check, state), do: {:noreply, check(state)}
+
+  @impl true
   def handle_info(:check, state), do: {:noreply, check(state)}
 
   defp check(state) do
     outcome = guarded(state)
     if outcome != state.outcome, do: log(outcome)
     failures = if outcome in [:no_seed, :refused, :failed], do: state.failures + 1, else: 0
-    Process.send_after(self(), :check, delay(state.interval, failures))
-    %{state | outcome: outcome, failures: failures}
+    if state.timer, do: Process.cancel_timer(state.timer)
+    timer = Process.send_after(self(), :check, delay(state.interval, failures))
+    %{state | outcome: outcome, failures: failures, timer: timer}
   end
 
   @doc false

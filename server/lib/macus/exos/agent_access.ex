@@ -15,6 +15,8 @@ defmodule Macus.ExOS.AgentAccess do
   ## Withdrawal
 
   The store records what an agent lost together with the end of its token.
+  A project that the owner closes is recorded in the same way
+  (`Macus.Store.AgentProjects`).
   This process then takes it out of exOS, at once after a request on the
   control socket (`kick/1`) and otherwise at intervals, longer ones after a
   failure. It also asks for the instance reads of each connected agent.
@@ -217,7 +219,8 @@ defmodule Macus.ExOS.AgentAccess do
         do: open ++ [wanted],
         else: open
 
-    {entries, _unmet} = OwnerGrants.next(policy, open, client.gateway, client.target)
+    projects = AgentProjects.list()
+    {entries, _unmet} = OwnerGrants.next(policy, open, projects, client.gateway, client.target)
     first? = policy.status == "policy_incomplete" and is_nil(policy.document)
     status = if first?, do: "active", else: policy.status
     %{policy | status: status, document: %{"grants" => entries}}
@@ -378,7 +381,13 @@ defmodule Macus.ExOS.AgentAccess do
         do: AgentGrants.move!(grant, Actor.system(), "withdraw", "not_in_force")
 
     {entries, unmet} =
-      OwnerGrants.next(policy, AgentGrants.open(), client.gateway, client.target)
+      OwnerGrants.next(
+        policy,
+        AgentGrants.open(),
+        AgentProjects.list(),
+        client.gateway,
+        client.target
+      )
 
     # The owner is told now. The reads of an agent wait for another baseline.
     for %{access: "changes"} = grant <- unmet,
@@ -436,18 +445,27 @@ defmodule Macus.ExOS.AgentAccess do
   end
 
   # Records what exOS has, once no other document can still arrive. A grant
-  # that began to end meanwhile is still in the document, so it stays open.
+  # that began to end meanwhile is still in the document, so it stays open. So
+  # does one with a project that the owner closed meanwhile.
   defp settle!(document) do
+    projects = AgentProjects.list()
+
     for grant <- AgentGrants.open() do
-      case {grant.current_state, OwnerGrants.has?(document, grant)} do
-        {"requested", true} ->
-          AgentGrants.move!(grant, Actor.system(), "activate")
+      has? = OwnerGrants.has?(document, grant)
+      beyond? = OwnerGrants.beyond?(document, grant, projects)
 
-        {ending, false} when ending in ["withdrawing", "unanswered"] ->
-          AgentGrants.move!(grant, Actor.system(), "confirm")
+      cond do
+        grant.current_state in ["withdrawing", "unanswered"] ->
+          unless has?, do: AgentGrants.move!(grant, Actor.system(), "confirm")
 
-        _ ->
+        beyond? ->
           grant
+
+        grant.current_state == "requested" and has? ->
+          grant |> AgentGrants.narrow!(projects) |> AgentGrants.move!(Actor.system(), "activate")
+
+        true ->
+          AgentGrants.narrow!(grant, projects)
       end
     end
   end

@@ -13,11 +13,13 @@ defmodule MacusWeb.MCPExOSTest do
   alias Macus.Store.{AgentClients, BearerTokens, DispatchSecret, WorkloadRoutes}
 
   alias Macus.TestSupport.{
+    AccessProgram,
     AuthFixtures,
     DexFixtures,
     ExOSIntake,
     ExOSPolicy,
     ExOSRouter,
+    HTTPFixture,
     StoreFixtures
   }
 
@@ -1534,6 +1536,180 @@ defmodule MacusWeb.MCPExOSTest do
       {_, _, completed} = connect!(ctx, "claude", false)
       assert looks(completed) == both("waiting")
     end
+  end
+
+  # What becomes of a create is exOS's work. Its stand-in follows exOS's rules and
+  # is no evidence for exOS. These tests show what the owner's command brings
+  # about there, and what the agent then gets through Macus.
+  describe "when the owner closes a project" do
+    setup ctx do
+      StoreFixtures.projects!(ctx.state, ctx.uid, ["agents", "builds"])
+      {:ok, _} = run(ctx, fn -> WorkloadRoutes.change(ctx.uid, "exos") end)
+      [spec] = Macus.Control.child_specs(%Store{state: ctx.state, uid: ctx.uid, path: ""})
+      start_supervised!(spec)
+
+      {:ok, key} = Key.load(ctx.state, ctx.uid)
+      vm = start_supervised!(%{id: :vm, start: {AccessProgram, :start_link, [key]}})
+      path = Configuration.runtime_socket(ctx.state)
+      handler = &AccessProgram.answer(vm, &1)
+      start_supervised!({HTTPFixture, transport: :gen_tcp, path: path, handler: handler})
+      {:ok, runtime} = Macus.Runtime.Client.new(ctx.state, ctx.uid)
+      seed = {__MODULE__, :seed, [key]}
+
+      start_supervised!(
+        {Macus.ExOS.AccessDelivery,
+         state: ctx.state, client: runtime, seed: seed, interval_ms: 50}
+      )
+
+      policy = start_supervised!({ExOSPolicy, []})
+      covered = fn -> AccessProgram.covered(vm) end
+      ExOSIntake.set(ctx.intake, policy: policy, covered: covered)
+      {intake, rules} = {ExOSIntake.handler(ctx.intake), ExOSPolicy.handler(policy)}
+
+      handler = fn
+        %{path: "/policy" <> _} = request -> rules.(request)
+        request -> intake.(request)
+      end
+
+      client = Application.get_env(:macus, Macus.MCP.ExOS)[:client]
+      options = [state: ctx.state, uid: ctx.uid, client: client, interval_ms: 3_600_000]
+      start_supervised!({Macus.ExOS.AgentAccess, options})
+      ctx = with_router(ctx, handler)
+      until(fn -> AccessProgram.covered(vm) == ["agents", "builds"] end)
+      {token, _, _} = connect!(ctx, "claude", true)
+      Map.merge(ctx, %{vm: vm, policy: policy, handler: handler, token: token})
+    end
+
+    test "reads and creates there are refused, and the other works as before", ctx do
+      for name <- ["agents", "builds"], do: assert(works?(ctx, name))
+      assert %{"closed" => ["builds"], "closing" => []} = close!(ctx, ["agents"])
+      assert works?(ctx, "agents")
+      refute works?(ctx, "builds")
+
+      {id, "awaiting_approval"} = stage(execute(ctx.token, @create, keyed("agents", "after")))
+      assert is_binary(id)
+      sent = length(ExOSIntake.submissions(ctx.intake))
+      assert %{"error" => _} = execute(ctx.token, @create, keyed("builds", "after"))
+      assert length(ExOSIntake.submissions(ctx.intake)) == sent
+      assert listed(ctx, "claude")["projects"] == ["agents"]
+      refute_received :incus_reached
+    end
+
+    test "a create that Incus has is made, and the agent gets its real result", ctx do
+      {id, _} = stage(execute(ctx.token, @create, keyed("builds", "web")))
+      ExOSIntake.advance(ctx.intake, :approve)
+      ExOSIntake.advance(ctx.intake, :submit)
+      assert [%{"project" => "builds"}] = ExOSIntake.created(ctx.intake)
+      assert %{"closed" => ["builds"]} = close!(ctx, ["agents"])
+      assert stage(execute(ctx.token, @create, keyed("builds", "web"))) == {id, "running"}
+      ExOSIntake.advance(ctx.intake, :finish)
+      assert stage(execute(ctx.token, @create, keyed("builds", "web"))) == {id, "succeeded"}
+      assert [_] = ExOSIntake.created(ctx.intake)
+
+      # Macus asked exOS for nothing but the policy and what the agent wanted.
+      paths = for %{method: method, path: path} <- requests(ctx), do: {method, path}
+      assert Enum.uniq(for {method, _} <- paths, do: method) -- ["GET", "POST", "PUT"] == []
+      assert for({"PUT", path} <- paths, path != "/policy/owner-grants", do: path) == []
+
+      assert for(
+               {"POST", path} <- paths,
+               path not in ["/executions", "/catalog/search"],
+               do: path
+             ) == []
+    end
+
+    test "an approved create that was not sent ends as not submitted", ctx do
+      {id, _} = stage(execute(ctx.token, @create, keyed("builds", "web")))
+      ExOSIntake.advance(ctx.intake, :approve)
+
+      # exOS does not get the new grants, so only Incus is there to refuse it.
+      ExOSPolicy.set(ctx.policy, put: :held)
+      put_env(Macus.ExOS.Closing, wait_ms: 500)
+      assert %{"closing" => [%{"waiting_for" => ["exos"]}]} = close!(ctx, ["agents"])
+      ExOSIntake.advance(ctx.intake, :submit)
+      ExOSPolicy.set(ctx.policy, put: :answered)
+      assert %{"closed" => ["builds"]} = close!(ctx, ["agents"])
+      assert withheld(ctx) == {id, "provider_refused"}
+      assert ExOSIntake.created(ctx.intake) == []
+    end
+
+    test "a create that waits can no longer be approved, also before Incus knows", ctx do
+      {id, _} = stage(execute(ctx.token, @create, keyed("builds", "web")))
+      AccessProgram.change(ctx.vm, mode: 503)
+      put_env(Macus.ExOS.Closing, wait_ms: 500)
+      assert %{"closing" => [%{"waiting_for" => ["incus"]}]} = close!(ctx, ["agents"])
+      ExOSIntake.advance(ctx.intake, :approve)
+      ExOSIntake.advance(ctx.intake, :submit)
+      assert withheld(ctx) == {id, "not_permitted"}
+      assert ExOSIntake.created(ctx.intake) == []
+    end
+
+    test "nothing is signed for the agent until exOS has confirmed it", ctx do
+      ExOSPolicy.set(ctx.policy, put: :held)
+      put_env(Macus.ExOS.Closing, wait_ms: 200)
+      waiting = [%{"project" => "builds", "waiting_for" => ["exos"]}]
+      assert %{"closed" => [], "closing" => ^waiting} = close!(ctx, ["agents"])
+
+      agents = fn ->
+        for %{claims: %{"principal" => "agent:" <> _}} = r <- requests(ctx), do: r
+      end
+
+      sent = length(agents.())
+      for name <- ["agents", "builds"], do: refute(works?(ctx, name))
+      assert %{"error" => _} = execute(ctx.token, @create, keyed("agents", "web"))
+      assert length(agents.()) == sent
+
+      # The owner sees it in the list of agents.
+      assert {200, %{"clients" => [client], "closing" => ^waiting}} =
+               owner(ctx, "GET", %{}, "/control/agent-clients")
+
+      assert client["withdrawal_outstanding"] and client["allow_changes"]
+
+      assert {200, %{"projects" => ["agents"], "closing" => ^waiting}} =
+               owner(ctx, "GET", %{}, "/control/agent-projects")
+    end
+  end
+
+  def seed(key), do: {:ok, %{host_id: "host-1", gateway: "macus", keys: [key]}}
+
+  defp close!(ctx, names) do
+    {200, answer} = owner(ctx, "POST", %{"projects" => names}, "/control/agent-projects")
+    assert answer["projects"] == names
+    answer
+  end
+
+  # The agent's create in `builds`, which ended without being sent.
+  defp withheld(ctx) do
+    assert %{"operation_error" => %{"error" => %{"governance" => governance}}} =
+             execute(ctx.token, @create, keyed("builds", "web"))
+
+    assert governance["stage"] == "not_submitted"
+    {governance["execution_id"], governance["reason"]}
+  end
+
+  # Whether the agent gets each of the three reads there.
+  defp works?(ctx, project) do
+    answers =
+      for operation <- @reads do
+        input = %{"project" => project}
+
+        input =
+          if operation == "incus_instance_list", do: input, else: Map.put(input, "name", "web")
+
+        Map.has_key?(execute(ctx.token, operation, input), "result")
+      end
+
+    assert [same] = Enum.uniq(answers)
+    same
+  end
+
+  defp keyed(project, name) do
+    %{
+      "project" => project,
+      "name" => name,
+      "image" => %{"alias" => "debian/13"},
+      "idempotency_key" => project <> name
+    }
   end
 
   # What `macus mcp client add` does. Returns the token and the client in both answers.

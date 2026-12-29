@@ -23,6 +23,9 @@ final class ControlServerFixture: @unchecked Sendable {
   /// The path agents use, as the server would report it.
   private var route = "direct"
   private var projects: [String] = []
+  /// Who has not confirmed a closed project yet.
+  private var waitingFor: [String] = []
+  private var closing: [[String: Any]] = []
   /// What a switch to exOS lacks, and how many requests a change ends.
   private var missing: [[String: Any]] = []
   private var ended = 0
@@ -81,6 +84,14 @@ final class ControlServerFixture: @unchecked Sendable {
   func answerAsEarlierServer() {
     lock.lock()
     earlier = true
+    lock.unlock()
+  }
+
+  /// Who does not confirm that a project is closed.
+  func setWaiting(for sides: [String]) {
+    lock.lock()
+    waitingFor = sides
+    if sides.isEmpty { closing = [] }
     lock.unlock()
   }
 
@@ -232,7 +243,11 @@ final class ControlServerFixture: @unchecked Sendable {
       }
     case ("GET", ["control", "agent-clients"]):
       return mustJSON(
-        200, ["clients": clients.filter { $0["state"] as? String == "active" }.map(client)])
+        200,
+        [
+          "clients": clients.filter { $0["state"] as? String == "active" }.map(client),
+          "closing": closing,
+        ])
     case ("POST", ["control", "agent-clients"]):
       guard let name = request["name"] as? String, MCPClients.isName(name),
         let allowChanges = jsonBool(request["allow_changes"])
@@ -262,10 +277,25 @@ final class ControlServerFixture: @unchecked Sendable {
       }
       return mustJSON(200, ["removed": ended])
     case ("GET", ["control", "agent-projects"]):
-      return mustJSON(200, ["projects": projects])
+      return mustJSON(200, ["projects": projects, "closing": closing])
     case ("POST", ["control", "agent-projects"]):
-      projects = (request["projects"] as? [String] ?? []).sorted()
-      return mustJSON(200, ["projects": projects])
+      guard let named = request["projects"] as? [String] else { return invalid("Give projects") }
+      if route == "exos", !Set(named).isSubset(of: projects) {
+        return mustJSON(
+          409,
+          errorObject(
+            code: "conflict", message: "Agents use exOS already, so you can only close projects"))
+      }
+      let gone = projects.filter { !named.contains($0) }
+      projects = named.sorted()
+      closing =
+        waitingFor.isEmpty ? [] : gone.map { ["project": $0, "waiting_for": waitingFor] }
+      return mustJSON(
+        200,
+        [
+          "projects": projects, "closed": waitingFor.isEmpty && route == "exos" ? gone : [],
+          "closing": closing,
+        ])
     case ("GET", ["control", "agent-route"]):
       return mustJSON(
         200,

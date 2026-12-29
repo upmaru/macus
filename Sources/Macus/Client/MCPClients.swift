@@ -140,6 +140,54 @@ struct MCPClient: Sendable, Equatable {
   }
 }
 
+/// The Incus projects that agents may use through exOS, and what became of closed ones.
+struct AgentProjects: Sendable, Equatable {
+  let open: [String]
+  /// Closed by the command, and confirmed by everyone who has to.
+  let closed: [String]
+  let closing: [Closing]
+
+  /// A project that the owner closed and that somebody has not confirmed yet.
+  struct Closing: Sendable, Equatable {
+    enum Side: String, Sendable { case incus, exos }
+
+    let project: String
+    let waitingFor: [Side]
+
+    init?(_ record: [String: Any]) {
+      guard let project = jsonString(record["project"]),
+        let names = record["waiting_for"] as? [String], !names.isEmpty
+      else { return nil }
+      let sides = names.compactMap(Side.init)
+      guard sides.count == names.count else { return nil }
+      self.project = project
+      waitingFor = sides
+    }
+
+    var jsonObject: [String: Any] {
+      ["project": project, "waiting_for": waitingFor.map(\.rawValue)]
+    }
+
+    /// Nil for an answer that is not understood. A server without the field closes nothing later.
+    static func list(_ value: Any?) -> [Closing]? {
+      guard let value else { return [] }
+      guard let records = value as? [[String: Any]] else { return nil }
+      let closing = records.compactMap(Closing.init)
+      return closing.count == records.count ? closing : nil
+    }
+  }
+
+  init?(_ response: [String: Any]) {
+    guard let open = response["projects"] as? [String],
+      let closed = (response["closed"] ?? [String]()) as? [String],
+      let closing = Closing.list(response["closing"])
+    else { return nil }
+    self.open = open
+    self.closed = closed
+    self.closing = closing
+  }
+}
+
 /// `macus mcp client`: the owner's agents and their token files, `<state-dir>/clients/NAME.token`.
 ///
 /// The server issues the tokens, chooses their scopes and keeps the records; this type writes the
@@ -251,15 +299,21 @@ struct MCPClients: Sendable {
 
   /// Every client, and whether its file holds the listed token. A client has more than one entry
   /// only when a new token could not be completed.
-  func list() async throws -> [(client: MCPClient, inFile: Bool)] {
+  func list() async throws -> (
+    clients: [(client: MCPClient, inFile: Bool)], closing: [AgentProjects.Closing]
+  ) {
     let response = try await control.request("GET", "/control/agent-clients")
-    guard let records = response["clients"] as? [[String: Any]] else { throw malformed }
-    return try records.map { record in
+    guard let records = response["clients"] as? [[String: Any]],
+      let closing = AgentProjects.Closing.list(response["closing"])
+    else { throw malformed }
+    let clients = try records.map { record in
       guard let client = MCPClient(record), Self.isName(client.name) else { throw malformed }
       return (
-        client, BearerTokenStore.readLocalToken(tokenFile(client.name))?.id == client.tokenID
+        client: client,
+        inFile: BearerTokenStore.readLocalToken(tokenFile(client.name))?.id == client.tokenID
       )
     }
+    return (clients, closing)
   }
 
   /// Revokes the client's tokens, then deletes its file. Finishes an earlier removal that
@@ -280,15 +334,19 @@ struct MCPClients: Sendable {
     }
   }
 
-  /// The Incus projects that agents may use through exOS, after naming them if there are any.
-  func projects(naming projects: [String]) async throws -> [String] {
+  /// The projects for agents. With `naming` those are the only ones from then on, and every other
+  /// one is closed, so an empty list closes all. The server waits up to 10 seconds for Incus and
+  /// exOS to confirm that.
+  func projects(naming projects: [String]?) async throws -> AgentProjects {
     let response =
-      projects.isEmpty
-      ? try await control.request("GET", "/control/agent-projects")
-      : try await control.request(
-        "POST", "/control/agent-projects", body: ["projects": projects])
-    guard let named = response["projects"] as? [String] else { throw malformed }
-    return named
+      if let projects {
+        try await control.request(
+          "POST", "/control/agent-projects", body: ["projects": projects])
+      } else {
+        try await control.request("GET", "/control/agent-projects")
+      }
+    guard let result = AgentProjects(response) else { throw malformed }
+    return result
   }
 
   private func removeRecords(_ name: String, tokenID: String? = nil) async throws {
@@ -390,7 +448,8 @@ enum MCPClientCommand: Sendable {
   case add(name: String, allowChanges: Bool, expiresIn: Int?)
   case list
   case remove(name: String)
-  case projects([String])
+  /// Nil shows them. An empty list closes all.
+  case projects([String]?)
   case route(AgentRoute?, confirmed: Bool)
 
   func run(
@@ -416,16 +475,19 @@ enum MCPClientCommand: Sendable {
         presentation.unavailable([client])
       }
     case .list:
-      let listed = try await clients.list()
+      let (listed, closing) = try await clients.list()
       if json {
         let objects = listed.map { entry in
           entry.client.jsonObject.merging([
             "token_file": clients.tokenFile(entry.client.name).path, "in_token_file": entry.inFile,
           ]) { $1 }
         }
-        streams.writeOutput(try jsonText(["clients": objects]))
+        var object: [String: Any] = ["clients": objects]
+        if !closing.isEmpty { object["closing"] = closing.map(\.jsonObject) }
+        streams.writeOutput(try jsonText(object))
       } else {
         presentation.clients(listed, reconnect: clients.reconnectCommand)
+        presentation.closing(closing)
         presentation.unavailable(listed.map(\.client))
       }
     case .remove(let name):
@@ -438,7 +500,10 @@ enum MCPClientCommand: Sendable {
     case .projects(let names):
       let projects = try await clients.projects(naming: names)
       if json {
-        streams.writeOutput(try jsonText(["projects": projects]))
+        var object: [String: Any] = ["projects": projects.open]
+        if !projects.closed.isEmpty { object["closed"] = projects.closed }
+        if !projects.closing.isEmpty { object["closing"] = projects.closing.map(\.jsonObject) }
+        streams.writeOutput(try jsonText(object))
       } else {
         presentation.agentProjects(projects)
       }
@@ -505,10 +570,32 @@ extension HumanPresentation {
     text("  Its token is revoked and its token file is deleted.\n")
   }
 
-  func agentProjects(_ projects: [String]) {
+  func agentProjects(_ projects: AgentProjects) {
     heading("Projects for agents")
-    if projects.isEmpty { text("  None are named.\n") }
-    for project in projects { text("  \(terminalSafe(project))\n") }
+    if projects.open.isEmpty { text("  None are named.\n") }
+    for project in projects.open { text("  \(terminalSafe(project))\n") }
+    if !projects.closed.isEmpty {
+      text(
+        "\n  Closed: \(terminalSafe(projects.closed.joined(separator: ", "))). Nothing in there was stopped, changed or deleted.\n"
+      )
+    }
+    closing(projects.closing)
+  }
+
+  /// Says for each project who has not confirmed that it is closed. It is never called closed.
+  func closing(_ projects: [AgentProjects.Closing]) {
+    if projects.isEmpty { return }
+    text("\n")
+    for project in projects {
+      let who =
+        switch (project.waitingFor.contains(.incus), project.waitingFor.contains(.exos)) {
+        case (true, true): "Incus and exOS have"
+        case (true, false): "Incus has"
+        default: "exOS has"
+        }
+      text("  Not closed yet: \(terminalSafe(project.project)). \(who) not confirmed it.\n")
+    }
+    text("  Macus keeps trying. macus mcp client list shows whether it is still outstanding.\n")
   }
 
   /// Said once, since it is about every agent.

@@ -29,6 +29,10 @@ defmodule Macus.TestSupport.ExOSIntake do
   `decide/2`, which stands for the owner's decision. The option `:waiting` is
   the stage that it shows meanwhile, `"awaiting_approval"` by default.
 
+  `advance/2` takes a create through the stages after an approval one by one. It
+  asks the policy again, as "Agents connected later" and "Governed outcomes"
+  require, and the provider then only sends what the certificate covers.
+
   `submitted`, a process, is told of every new execution that was not denied.
   """
 
@@ -48,7 +52,8 @@ defmodule Macus.TestSupport.ExOSIntake do
   and input that returns `{:ok, result}`, `{:error, code}` or `{:error, code,
   fields}`; `:projects`, those the policy allows (`["agents"]`); `:policy`, a
   `Macus.TestSupport.ExOSPolicy` that decides instead what an agent finds and
-  where it reads; `:readable`,
+  where it reads and creates; `:covered`, a function that returns the projects
+  of exOS's certificate for Incus (all without one); `:readable`,
   whether callers may read their executions (`true`); `:answer`:
 
     * `:whole`, the receipt with its result;
@@ -63,6 +68,7 @@ defmodule Macus.TestSupport.ExOSIntake do
       end,
       projects: ["agents"],
       policy: nil,
+      covered: nil,
       readable: true,
       answer: :whole,
       waiting: "awaiting_approval",
@@ -107,6 +113,58 @@ defmodule Macus.TestSupport.ExOSIntake do
 
   defp decided(:fail), do: %{waits: false, stage: "failed", code: "native"}
   defp decided(:lose), do: %{waits: false, stage: "indeterminate", code: "outcome_unknown"}
+
+  @doc """
+  The owner approves every create that waits (`:approve`), the provider sends
+  each approved one to Incus (`:submit`), or each that Incus has ends (`:finish`).
+  """
+  def advance(intake, step) do
+    Agent.update(intake, fn state ->
+      Enum.reduce(state.executions, state, fn {{gateway, _} = key, execution}, state ->
+        case advanced(step, execution, allowed?(state, gateway, execution)) do
+          nil ->
+            state
+
+          {:created, change} ->
+            state = put_in(state.executions[key], Map.merge(execution, change))
+            %{state | created: [execution.input | state.created]}
+
+          change ->
+            put_in(state.executions[key], Map.merge(execution, change))
+        end
+      end)
+    end)
+  end
+
+  defp advanced(:approve, %{waits: true}, %{policy: true}),
+    do: %{waits: false, stage: "running", at: :provider}
+
+  defp advanced(:approve, %{waits: true}, _), do: decided({:withhold, "not_permitted"})
+
+  defp advanced(:submit, %{at: :provider}, %{policy: true, covered: true}),
+    do: {:created, %{at: :incus}}
+
+  defp advanced(:submit, %{at: :provider}, _),
+    do: Map.put(decided({:withhold, "provider_refused"}), :at, nil)
+
+  # Following an operation needs no project.
+  defp advanced(:finish, %{at: :incus}, _), do: Map.put(decided(:approve), :at, nil)
+  defp advanced(_step, _execution, _allowed), do: nil
+
+  defp allowed?(state, gateway, execution) do
+    claims = %{
+      "principal" => execution.principal,
+      "gateway" => gateway,
+      "target" => execution.target
+    }
+
+    project = execution.input["project"]
+
+    %{
+      policy: is_nil(state.policy) or ExOSPolicy.writes?(state.policy, claims, @create, project),
+      covered: is_nil(state.covered) or project in state.covered.()
+    }
+  end
 
   @doc "The input of every create that Incus got, oldest first."
   def created(intake), do: Agent.get(intake, &Enum.reverse(&1.created))
@@ -245,7 +303,7 @@ defmodule Macus.TestSupport.ExOSIntake do
         {:refused,
          json(400, %{error: Map.merge(error, %{projects: state.projects, more: false})})}
 
-      input["project"] not in state.projects ->
+      not creatable?(state, claims, input["project"]) ->
         :forbidden
 
       Map.keys(input) -- Map.keys(contract.input_schema["properties"]) != [] ->
@@ -259,6 +317,11 @@ defmodule Macus.TestSupport.ExOSIntake do
   # An operation that does not exist gets that answer too.
   defp write(state, _claims, %{"operation_id" => id}),
     do: if(is_map_key(state.offered, id), do: :ok, else: :forbidden)
+
+  defp creatable?(%{policy: nil} = state, _claims, project), do: project in state.projects
+
+  defp creatable?(%{policy: policy}, claims, project),
+    do: ExOSPolicy.writes?(policy, claims, @create, project)
 
   @doc "exOS's one answer to a caller who may not do this. Nothing is recorded."
   def forbidden, do: json(403, %{error: %{code: "execution_forbidden", retryable: false}})
