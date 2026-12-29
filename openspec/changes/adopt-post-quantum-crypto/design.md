@@ -37,7 +37,7 @@ Pin the build in `mise.toml`, CI and release packaging. Record the OpenSSL versi
 | `tama_mcp` | 0.2.1 | A release that works on OTP 28 |
 | `docs/development.md`, packaging documents | Name OTP 27 | Name OTP 28 |
 
-`server/mix.exs` already accepts Elixir 1.19.7. OTP 29 also has the algorithms. OTP 28 is the smaller step and the version line that exOS requires.
+`server/mix.exs` accepts Elixir 1.19.7 already, and requires it from now on. OTP 29 also has the algorithms. OTP 28 is the smaller step and the version line that exOS requires.
 
 #### What breaks
 
@@ -47,9 +47,15 @@ Tried in a throwaway copy of `develop` at `49ca6c1`, without a network, with the
 - **32 failures: `execute` on `/mcp` answers with an internal error, on today's path too.** `tama_mcp` saves the finished check of a tool's input as bytes while it compiles. On OTP 28 a compiled regular expression is a reference into the running system, and saved bytes no longer hold it. So every tool with a `pattern` in its input schema fails. The newest release, 0.2.2, has the same code, and its CI runs only OTP 27. This has to be repaired and released there first (task 2.3). Macus cannot work around it.
 - **1 failure: another error for one kind of certificate.** An operator certificate that spells out its curve is still refused, but as `invalid_certificate` and no longer as `unnamed_curve`. The owner would lose the hint on how to repair it (task 2.4).
 
+Found while doing it, on `develop` at `976fb61` with `tama_mcp` 0.2.3, where that failure is the only one of 1,177 tests:
+
+- **The cause is wider than that test.** OTP 28 cannot parse any certificate or EC key that spells out its curve, as macOS's own `openssl req -newkey ec` writes them. OTP 27 could.
+- **Such an enrolled client would have locked out every client.** The trust store is refused as a whole when one entry does not parse. The entry now stays readable: it can be listed and removed, and every other client keeps its access.
+- **That client itself cannot connect.** `teals` always refused it. The optional `ssl` transport accepted it on OTP 27, and on OTP 28 Erlang ends the handshake. The server names it in its log at start, on both transports. Enrolling one is now refused with 400.
+
 What the fixtures do not show, and the pull request has to check:
 
-- **TLS.** On the `ssl` transport OTP 28 also offers ML-KEM groups by default, last in the order. The transport changes with the runtime, even before task 1.2 sets an order. `teals` has its own TLS and does not change.
+- **TLS.** On the `ssl` transport OTP 28 also offers ML-KEM groups by default, last in the order. The transport changes with the runtime, even before task 1.2 sets an order. Measured with the listener's options: a client that offers only `X25519MLKEM768` was refused on OTP 27 and connects on OTP 28. With key shares for both groups OTP 28 selects X25519 in either order, so task 1.2 is still needed. `teals` has its own TLS and does not change.
 - **Docker and Incus streams.** Half-close, attach, exec and long uploads depend on `ssl`, `ranch` and `gen_tcp` behaviour. Fixtures cover them on both transports. Real clients do not run in the canonical checks.
 - **The installed release.** It must start from its own ERTS on a Mac without Erlang, Elixir or OpenSSL, under launchd, signed as today.
 - **Going back.** The server store has no new migration in this pull request, so the previous package opens the same state.

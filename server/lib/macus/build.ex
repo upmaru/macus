@@ -107,7 +107,8 @@ defmodule Macus.Build do
   `tama_dex` and `exqlite` packages with the SHA-256 of exqlite's NIF, the
   locked `teals` with its NIF's file name and SHA-256, the locked
   `opsmaru_containers` with the Linux native init shim, the bundled ERTS
-  version and target, and that distribution is off.
+  version and target, the OpenSSL version its `:crypto` runs with, and that
+  distribution is off.
   """
   @spec manifest(%{
           cassette_sha256: String.t(),
@@ -115,6 +116,7 @@ defmodule Macus.Build do
           teals_nif: %{file: String.t(), sha256: String.t()},
           native_init: %{file: String.t(), sha256: String.t(), target: String.t()},
           erts: String.t(),
+          openssl: String.t(),
           target: String.t()
         }) :: map()
   def manifest(bundle) do
@@ -157,6 +159,7 @@ defmodule Macus.Build do
         "nif" => %{"file" => bundle.teals_nif.file, "sha256" => bundle.teals_nif.sha256}
       },
       "erts" => %{"version" => bundle.erts, "target" => bundle.target},
+      "openssl" => bundle.openssl,
       "distribution" => "none"
     }
   end

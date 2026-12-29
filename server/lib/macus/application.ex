@@ -8,10 +8,15 @@ defmodule Macus.Application do
   require Logger
 
   @impl true
-  def start(_type, _args) do
+  def start(_type, args) do
+    # The runtime is checked first, before anything reads or changes the
+    # state. `:supports` replaces `:crypto.supports/1` in tests.
+    supports = Keyword.get(args, :supports, &:crypto.supports/1)
+
     # The public listener starts only when serving and after its preflight;
     # a failed preflight stops startup instead of falling back.
-    with {:gateway, {:ok, gateway}} <- {:gateway, Macus.Gateway.serving()},
+    with {:crypto, :ok} <- {:crypto, Macus.PostQuantum.check(supports)},
+         {:gateway, {:ok, gateway}} <- {:gateway, Macus.Gateway.serving()},
          {:store, {:ok, store}} <- {:store, store(gateway)},
          {:control, :ok} <- {:control, control(store)} do
       # See https://elixir.hexdocs.pm/Supervisor.html
@@ -19,6 +24,10 @@ defmodule Macus.Application do
       opts = [strategy: :one_for_one, name: Macus.Supervisor]
       Supervisor.start_link(children(gateway, store), opts)
     else
+      {:crypto, {:error, reason}} ->
+        Logger.error("Macus did not start: " <> Macus.PostQuantum.describe(reason))
+        {:error, reason}
+
       {:gateway, {:error, reason}} ->
         Logger.error("Macus gateway did not start: " <> Macus.Gateway.describe(reason))
         {:error, {:gateway, reason}}

@@ -69,7 +69,7 @@ class CandidateTests(unittest.TestCase):
                                   "cassette": {"file": f"opsmaru_incus-{library}.tama-cassette",
                                                "sha256": "3" * 64}},
                 "opsmaru_containers": CONTAINERS,
-                "erts": {"version": "15.2.7.12", "target": "aarch64-apple-darwin"},
+                "erts": {"version": "16.4.0.9", "target": "aarch64-apple-darwin"},
                 "distribution": "none"}))
             return release
         return build
@@ -141,14 +141,16 @@ class CandidateTests(unittest.TestCase):
             (release / "lib/opsmaru_containers-0.4.0").mkdir()
             record = {"schema_version": 1, "version": "0.1.0", "revision": data["source_commit"],
                       "opsmaru_incus": data["server_release"]["opsmaru_incus"],
-                      "opsmaru_containers": CONTAINERS}
+                      "opsmaru_containers": CONTAINERS, "openssl": "OpenSSL 3.5.8 25 Aug 2026"}
             (release / "macus-build.json").write_text(json.dumps(record))
             identity = ("0.1.0", data["source_commit"])
 
-            def check(embedded=identity, launcher="macus 0.1.0"):
+            def check(embedded=identity, launcher="macus 0.1.0", crypto="OpenSSL 3.5.8 25 Aug 2026"):
+                def answer(arguments, **_):
+                    return launcher if arguments[1:] == ["version"] else crypto
                 with patch.object(candidate, "verify_binary"), \
                         patch.object(candidate, "embedded_identity", return_value=embedded), \
-                        patch.object(candidate, "run", return_value=launcher):
+                        patch.object(candidate, "run", side_effect=answer):
                     candidate.verify_package(prefix, data)
 
             check()
@@ -156,6 +158,8 @@ class CandidateTests(unittest.TestCase):
                 check(embedded=("0.1.0", "f" * 40))
             with self.assertRaisesRegex(ValueError, "launcher"):
                 check(launcher="")
+            with self.assertRaisesRegex(ValueError, "post-quantum"):
+                check(crypto="OpenSSL 3.4.0 22 Oct 2024")
             for change in ({"revision": "f" * 40}, {"opsmaru_incus": {"version": "0.2.4", "checksum": "4" * 64}}):
                 (release / "macus-build.json").write_text(json.dumps({**record, **change}))
                 with self.assertRaisesRegex(ValueError, "server release"):
@@ -264,7 +268,7 @@ class CandidateTests(unittest.TestCase):
     def bundled(self, folder):
         """A release laid out with the payload the candidate records."""
         release = folder / "libexec/macus"
-        for name in ("erts-15.2.7.12/bin", "lib/opsmaru_incus-0.2.4", "lib/tama_dex-0.1.0",
+        for name in ("erts-16.4.0.9/bin", "lib/opsmaru_incus-0.2.4", "lib/tama_dex-0.1.0",
                      "lib/exqlite-0.43.0", "lib/teals-0.1.0/priv/native", "lib/macus-0.1.0/priv/cassettes",
                      "lib/opsmaru_containers-0.4.0", "releases/0.1.0"):
             (release / name).mkdir(parents=True)
@@ -272,15 +276,15 @@ class CandidateTests(unittest.TestCase):
         nif = "libteals_nif-v0.1.0-nif-2.17-aarch64-apple-darwin.so"
         (release / "lib/teals-0.1.0/priv/native" / nif).write_bytes(b"nif")
         for tool in ("erl", "beam.smp"):
-            (release / "erts-15.2.7.12/bin" / tool).write_text("")
-            (release / "erts-15.2.7.12/bin" / tool).chmod(0o755)
+            (release / "erts-16.4.0.9/bin" / tool).write_text("")
+            (release / "erts-16.4.0.9/bin" / tool).chmod(0o755)
         cassette = release / "lib/macus-0.1.0/priv/cassettes/opsmaru_incus-0.2.4.tama-cassette"
         cassette.write_bytes(b"cassette")
         (release / "releases/0.1.0/env.sh").write_text("#!/bin/sh\nexport RELEASE_DISTRIBUTION=none\n")
         (release / "macus-build.json").write_text("{}")
         (release / "macus-build.json").chmod(0o444)
         manifest = {"macus_version": "0.1.0", "server_release": {
-            "erts": {"version": "15.2.7.12"}, "tama_dex": {"version": "0.1.0"}, "exqlite": {"version": "0.43.0"},
+            "erts": {"version": "16.4.0.9"}, "tama_dex": {"version": "0.1.0"}, "exqlite": {"version": "0.43.0"},
             "teals": {"version": "0.1.0", "nif": {"file": nif}},
             "opsmaru_containers": CONTAINERS,
             "opsmaru_incus": {"version": "0.2.4", "cassette": {"file": cassette.name, "sha256": candidate.digest(cassette)}}}}
@@ -295,8 +299,8 @@ class CandidateTests(unittest.TestCase):
             "missing shim": lambda release: (release / shim_file).unlink(),
             "unlisted shim": lambda release: (release / shim_file).write_bytes(SHIM + b"changed"),
             "extra shim": lambda release: (release / shim_file.with_name("other")).write_bytes(SHIM),
-            "ERTS": lambda release: (release / "erts-15.2.7.11").mkdir(),
-            "launcher": lambda release: (release / "erts-15.2.7.12/bin/beam.smp").chmod(0o644),
+            "ERTS": lambda release: (release / "erts-16.4.0.8").mkdir(),
+            "launcher": lambda release: (release / "erts-16.4.0.9/bin/beam.smp").chmod(0o644),
             "library": lambda release: (release / "lib/tama_dex-0.0.9").mkdir(),
             "cassette": lambda release: (release / "lib/macus-0.1.0/priv/cassettes/other.tama-cassette").write_text(""),
             "pin": lambda release: (release / "lib/macus-0.1.0/priv/cassettes/opsmaru_incus-0.2.4.tama-cassette").write_text("other"),

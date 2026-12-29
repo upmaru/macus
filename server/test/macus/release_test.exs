@@ -33,13 +33,14 @@ defmodule Macus.ReleaseTest do
   # A release tree with what Macus.Release checks.
   defp release(dir) do
     lib = Path.join(dir, "lib")
-    write(Path.join([dir, "erts-15.2.7.12", "bin", "beam.smp"]), @arm64)
+    write(Path.join([dir, "erts-16.4.0.9", "bin", "beam.smp"]), @arm64)
 
     for name <- [:opsmaru_incus, :opsmaru_containers, :tama_dex, :teals] do
       write(Path.join([lib, "#{name}-#{Macus.Build.locked(name).version}", "ebin", "x"]), "")
     end
 
     write(teals_nif_path(dir), @arm64)
+    write(crypto_nif_path(dir), File.read!(Application.app_dir(:crypto, "priv/lib/crypto.so")))
     write(native_init_path(dir), @native_init)
     File.chmod!(native_init_path(dir), 0o755)
 
@@ -55,7 +56,7 @@ defmodule Macus.ReleaseTest do
       "#!/bin/sh\n" <> Macus.Release.distribution_line() <> "\n"
     )
 
-    write(Path.join([dir, "releases", "start_erl.data"]), "15.2.7.12 0.1.0\n")
+    write(Path.join([dir, "releases", "start_erl.data"]), "16.4.0.9 0.1.0\n")
   end
 
   defp nif_path(dir),
@@ -77,6 +78,11 @@ defmodule Macus.ReleaseTest do
     do: Path.join([dir, "lib", "teals-#{Macus.Build.locked(:teals).version}", "priv", "native"])
 
   defp teals_nif_path(dir), do: Path.join(teals_native(dir), teals_nif_name())
+
+  defp crypto_nif_path(dir) do
+    version = to_string(Application.spec(:crypto, :vsn))
+    Path.join([dir, "lib", "crypto-#{version}", "priv", "lib", "crypto.so"])
+  end
 
   defp native_init_path(dir),
     do: Path.join([dir, "lib", "macus-0.1.0", "priv", Macus.NativeInit.relative_path()])
@@ -106,9 +112,12 @@ defmodule Macus.ReleaseTest do
                target: "linux/arm64",
                sha256: sha256(@native_init)
              },
-             erts: "15.2.7.12",
+             erts: "16.4.0.9",
+             openssl: Macus.PostQuantum.openssl(),
              target: "aarch64-apple-darwin"
            }
+
+    assert bundle.openssl =~ ~r/\AOpenSSL 3\.\d+\.\d+/
 
     identity = Macus.Build.identity()
     tama_dex = Macus.Build.locked(:tama_dex)
@@ -145,7 +154,8 @@ defmodule Macus.ReleaseTest do
                "checksum" => teals.checksum,
                "nif" => %{"file" => teals_nif_name(), "sha256" => sha256(@arm64)}
              },
-             "erts" => %{"version" => "15.2.7.12", "target" => "aarch64-apple-darwin"},
+             "erts" => %{"version" => "16.4.0.9", "target" => "aarch64-apple-darwin"},
+             "openssl" => bundle.openssl,
              "distribution" => "none"
            }
 
@@ -230,7 +240,7 @@ defmodule Macus.ReleaseTest do
 
     assert {:error, _} = Macus.Release.verify(ctx.dir, architecture: "aarch64-unknown-linux-gnu")
 
-    beam = Path.join([ctx.dir, "erts-15.2.7.12", "bin", "beam.smp"])
+    beam = Path.join([ctx.dir, "erts-16.4.0.9", "bin", "beam.smp"])
     File.write!(beam, @x86_64)
     assert {:error, message} = verify(ctx.dir)
     assert message =~ "ERTS is not an ARM64"
@@ -244,11 +254,39 @@ defmodule Macus.ReleaseTest do
 
     assert {:ok, _} = verify(ctx.dir)
 
-    write(Path.join([ctx.dir, "erts-15.2.7.11", "bin", "beam.smp"]), @arm64)
+    write(Path.join([ctx.dir, "erts-16.4.0.8", "bin", "beam.smp"]), @arm64)
     assert {:error, "it must bundle exactly one ERTS"} = verify(ctx.dir)
-    File.rm_rf!(Path.join(ctx.dir, "erts-15.2.7.11"))
-    File.rm_rf!(Path.join(ctx.dir, "erts-15.2.7.12"))
+    File.rm_rf!(Path.join(ctx.dir, "erts-16.4.0.8"))
+    File.rm_rf!(Path.join(ctx.dir, "erts-16.4.0.9"))
     assert {:error, "it must bundle exactly one ERTS"} = verify(ctx.dir)
+  end
+
+  test "the bundled crypto must be this build's, with both algorithms", ctx do
+    for {kind, name} <- [kems: :mlkem768, public_keys: :mldsa65] do
+      supports = fn asked ->
+        if asked == kind, do: :crypto.supports(kind) -- [name], else: :crypto.supports(asked)
+      end
+
+      assert {:error, message} =
+               Macus.Release.verify(ctx.dir, [supports: supports] ++ verify_opts())
+
+      assert message =~ "crypto_not_post_quantum"
+      assert message =~ "lacks #{name}."
+    end
+
+    nif = crypto_nif_path(ctx.dir)
+    bytes = File.read!(nif)
+    File.write!(nif, bytes <> "changed")
+    assert {:error, message} = verify(ctx.dir)
+    assert message =~ "exactly one crypto library"
+
+    File.rm!(nif)
+    assert {:error, _} = verify(ctx.dir)
+    write(nif, bytes)
+    assert {:ok, _} = verify(ctx.dir)
+
+    write(Path.join([ctx.dir, "lib", "crypto-0.0.1", "ebin", "x"]), "")
+    assert {:error, _} = verify(ctx.dir)
   end
 
   test "the locked libraries must be bundled, alone", ctx do

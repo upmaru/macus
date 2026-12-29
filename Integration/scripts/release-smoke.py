@@ -216,6 +216,14 @@ def run(release, keep):
         check(catalog.returncode == 0, "the shipped Docker engine catalog differs from its compiled pin: "
               + catalog.stderr)
 
+        openssl = subprocess.run(
+            [launcher, "eval", ":ok = Macus.PostQuantum.check(); IO.puts(Macus.PostQuantum.openssl())"],
+            env=environment, cwd=home, capture_output=True, text=True, timeout=30,
+        )
+        check(openssl.returncode == 0 and openssl.stdout.strip() == manifest["openssl"],
+              "the release's crypto is not the recorded one with ML-KEM-768 and ML-DSA-65: %r %s"
+              % (openssl.stdout, openssl.stderr))
+
         shim_probe = subprocess.run(
             [launcher, "eval", "IO.puts(Macus.NativeInit.path()); IO.puts(Macus.NativeInit.sha256())"],
             env=environment, cwd=home, capture_output=True, text=True, timeout=30,
@@ -306,6 +314,7 @@ def run(release, keep):
             "release": manifest["version"],
             "revision": manifest["revision"],
             "erts": manifest["erts"],
+            "openssl": manifest["openssl"],
             "opsmaru_incus": library["version"],
             "cassette_sha256": library["cassette"]["sha256"],
             "exqlite_nif_sha256": manifest["exqlite"]["nif_sha256"],

@@ -16,7 +16,8 @@ defmodule Macus.Gateway.Teals do
   gateway as no certificate, because the client finds no signature scheme
   the server asks for, and an RSA key under 2048 bits fails the handshake.
   `unverifiable/1` names the enrolled certificates that would lose access,
-  and the server logs them when it starts on `teals`.
+  and the server logs them when it starts on `teals`. On `ssl` it logs
+  those that spell out their curve, which OTP 28 cannot read.
   """
 
   require Logger
@@ -28,6 +29,8 @@ defmodule Macus.Gateway.Teals do
   @p256 {1, 2, 840, 10045, 3, 1, 7}
   @p384 {1, 3, 132, 0, 34}
   @p521 {1, 3, 132, 0, 35}
+
+  @explicit_curve "ECDSA on a spelled-out curve"
 
   @doc """
   The `teals` configuration for the gateway's certificate and key files,
@@ -66,21 +69,22 @@ defmodule Macus.Gateway.Teals do
 
   @doc """
   Logs one warning naming the enrolled certificates (both scopes) that
-  cannot connect while the gateway runs on `teals`. Nothing on `ssl`, and
-  nothing when trust cannot be read: requests then fail closed anyway.
+  cannot connect on the gateway's transport: on `ssl` only those that spell
+  out their curve. Nothing when trust cannot be read: requests then fail
+  closed anyway.
   """
   @spec report_unverifiable(Macus.Gateway.t()) :: :ok
-  def report_unverifiable(%Macus.Gateway{config: %{transport: :teals}} = gateway) do
+  def report_unverifiable(%Macus.Gateway{config: %{transport: transport}} = gateway) do
     with {:ok, entries} <- Macus.Proxy.Trust.entries(%{state: gateway.state, uid: gateway.uid}),
-         [_ | _] = refused <- unverifiable(entries) do
+         [_ | _] = refused <- unverifiable(entries, transport) do
       names =
         Enum.map_join(refused, "; ", fn {name, fingerprint, key} ->
           "#{name || "unnamed"} (#{String.slice(fingerprint, 0, 12)}, #{key})"
         end)
 
       Logger.warning(
-        "The gateway runs on teals, which cannot verify these enrolled certificates; " <>
-          "they cannot connect until replaced or until transport is ssl: " <> names
+        "The gateway runs on #{transport}, which cannot verify these enrolled certificates; " <>
+          "they cannot connect until replaced#{alternative(transport)}: " <> names
       )
     end
 
@@ -89,7 +93,13 @@ defmodule Macus.Gateway.Teals do
     _ -> :ok
   end
 
-  def report_unverifiable(_gateway), do: :ok
+  defp unverifiable(entries, :teals), do: unverifiable(entries)
+
+  defp unverifiable(entries, :ssl),
+    do: Enum.filter(unverifiable(entries), &match?({_, _, @explicit_curve}, &1))
+
+  defp alternative(:teals), do: " or until transport is ssl"
+  defp alternative(:ssl), do: ""
 
   @doc """
   Whether `teals` verifies a client certificate's key: `:ok` or `{:refused,
@@ -119,7 +129,8 @@ defmodule Macus.Gateway.Teals do
         :ok
     end
   rescue
-    _ -> :ok
+    _ ->
+      if Macus.Proxy.Trust.explicit_curve?(der), do: {:refused, @explicit_curve}, else: :ok
   end
 
   defp bit_length(n) when n > 0, do: n |> :binary.encode_unsigned() |> bits()

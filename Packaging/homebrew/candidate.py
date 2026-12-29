@@ -223,7 +223,7 @@ def prepare(output, repo=ROOT, stamp=None, cassette=None):
                                    "opsmaru_incus": record["opsmaru_incus"],
                                    "opsmaru_containers": record["opsmaru_containers"], "tama_dex": record.get("tama_dex"),
                                    "exqlite": record.get("exqlite"), "teals": record.get("teals"),
-                                   "erts": record.get("erts")},
+                                   "erts": record.get("erts"), "openssl": record.get("openssl")},
                 "bottle_root": root.as_uri(),
                 "formula_template_sha256": digest(root / "formula.rb.in"),
                 "signing_mode": "ad-hoc-development", "architecture": platform.machine(),
@@ -289,6 +289,10 @@ def verify_package(prefix, manifest, opt=None):
     launcher = (opt or prefix) / "libexec/macus/bin/macus"
     if run([str(launcher), "version"], cwd=release) != f"macus {manifest['macus_version']}":
         raise ValueError("The installed server release launcher failed")
+    # The bundled runtime itself answers: its OpenSSL, and that both algorithms are there.
+    probe = ":ok = Macus.PostQuantum.check(); IO.puts(Macus.PostQuantum.openssl())"
+    if not record.get("openssl") or run([str(launcher), "eval", probe], cwd=release) != record["openssl"]:
+        raise ValueError("The installed server release's crypto is not the recorded post-quantum one")
 
 
 def release_contents(release, manifest):

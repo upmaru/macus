@@ -230,6 +230,27 @@ defmodule Macus.GatewayTealsTest do
                Macus.Gateway.Teals.report_unverifiable(gateway)
              end) == ""
     end
+
+    test "an enrolled certificate with a spelled-out curve is named on both transports",
+         context do
+      explicit = TLSIdentity.explicit_curve(context.root, "explicit", "client")
+      configure!(context, %{})
+      trust!(context.state, "incus", [explicit])
+      short = String.slice(Trust.fingerprint(explicit.der), 0, 12)
+
+      for transport <- ["teals", "ssl"] do
+        configure!(context, %{"transport" => transport})
+        {:ok, gateway} = prepare(context)
+
+        log =
+          ExUnit.CaptureLog.capture_log(fn ->
+            Macus.Gateway.Teals.report_unverifiable(gateway)
+          end)
+
+        assert log =~ "The gateway runs on #{transport}, which cannot verify"
+        assert log =~ "fixture (#{short}, ECDSA on a spelled-out curve)"
+      end
+    end
   end
 
   describe "TCP keepalive" do
