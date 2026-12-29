@@ -1,8 +1,9 @@
 defmodule Macus.Store.ExOSAccess do
   @moduledoc """
   What exOS may use in Incus, as records: the lists of projects
-  (`Macus.Store.ProjectList`) and the certificates that the VM named
-  (`Macus.Store.ExOSCertificate`).
+  (`Macus.Store.ProjectList`), the certificates that the VM named
+  (`Macus.Store.ExOSCertificate`), and the owner's requests for another one
+  while the VM has named none (`Macus.Store.ExOSReplacement`).
 
   The projects that the owner named for agents (`Macus.Store.AgentProjects`)
   are the only source of a list. `next/1` compares them and the certificates
@@ -18,6 +19,18 @@ defmodule Macus.Store.ExOSAccess do
     * `revoked` has each earlier certificate that the VM named, at most the
       newest 64, and never the present one.
 
+  ## Another certificate while the VM names none
+
+  A damaged state in the VM ends only with a list of a higher generation than
+  that of each certificate there. If the store is new, Macus does not know that
+  one, and the VM does not report it. So such a request takes the time in Unix
+  seconds as its generation, which is above every number that was counted up.
+
+  If nothing in the VM says a generation, exOS takes that of the first list
+  after its start as the one to exceed. So a request waits until the present
+  list is in force, and only then a list with the higher generation follows.
+  If the VM restarts between the two, the owner can ask once more.
+
   Nothing here is sent or signed, and no record or event has a key. Every
   function runs against the repo the caller selected with `Macus.Store.run/2`.
   """
@@ -25,7 +38,15 @@ defmodule Macus.Store.ExOSAccess do
   import Ecto.Query
 
   alias Macus.Repo
-  alias Macus.Store.{Actor, AgentProjects, ExOSCertificate, Governed, ProjectList}
+
+  alias Macus.Store.{
+    Actor,
+    AgentProjects,
+    ExOSCertificate,
+    ExOSReplacement,
+    Governed,
+    ProjectList
+  }
 
   @most_revoked 64
   @highest 9_007_199_254_740_991
@@ -51,6 +72,7 @@ defmodule Macus.Store.ExOSAccess do
       Repo.transaction(fn ->
         system = Actor.system() || Repo.rollback(:no_system_actor)
         certificate!(report.certificate, system)
+        requested!(replacement(), report, system)
         answer!(list(), report, system)
         list = wanted!(report, system)
         %{list: list, in_force: in_force?(list, report)}
@@ -66,24 +88,39 @@ defmodule Macus.Store.ExOSAccess do
   @spec certificate() :: ExOSCertificate.t() | nil
   def certificate, do: Repo.one(from c in ExOSCertificate, where: c.current_state in @in_use)
 
+  @doc "The owner's open request while the VM names no certificate, or nil."
+  @spec replacement() :: ExOSReplacement.t() | nil
+  def replacement,
+    do: Repo.one(from r in ExOSReplacement, where: r.current_state in ["asked", "sent"])
+
   @doc """
   Records that the owner of `uid` wants another certificate. The next list asks
   for it. While one is outstanding, this changes nothing.
+
+  Returns the certificate, now `replacing`. If the VM has named none, it is the
+  request (`Macus.Store.ExOSReplacement`). The owner can make that one again
+  after a list was made for it, because nothing works yet that a second
+  replacement could interrupt.
   """
   @spec replace(non_neg_integer()) ::
-          {:ok, ExOSCertificate.t()} | {:error, :no_owner_actor | :no_certificate | term()}
+          {:ok, ExOSCertificate.t() | ExOSReplacement.t()} | {:error, :no_owner_actor | term()}
   def replace(uid) do
     Repo.transaction(fn ->
-      with %Actor{} = owner <- Actor.owner(uid) || {:error, :no_owner_actor},
-           %ExOSCertificate{current_state: "current"} = present <-
-             certificate() || {:error, :no_certificate},
-           {:ok, replacing} <- Governed.transition(present, owner, "replace") do
-        replacing
-      else
-        %ExOSCertificate{} = outstanding -> outstanding
-        {:error, reason} -> Repo.rollback(reason)
+      owner = Actor.owner(uid) || Repo.rollback(:no_owner_actor)
+
+      case certificate() || replacement() do
+        %ExOSCertificate{current_state: "current"} = present -> move!(present, owner, "replace")
+        %ExOSReplacement{current_state: "sent"} = sent -> move!(sent, owner, "ask")
+        nil -> ask!(owner)
+        outstanding -> outstanding
       end
     end)
+  end
+
+  defp ask!(owner) do
+    request = Repo.insert!(%ExOSReplacement{})
+    {:ok, _} = Governed.created(ExOSReplacement.Event, request, owner, "ask")
+    request
   end
 
   # The certificates.
@@ -116,6 +153,36 @@ defmodule Macus.Store.ExOSAccess do
   # A restored backup. The next list asks for the present generation, so the VM
   # replaces it again.
   defp named!(%{current_state: "replaced"}, _named, _system), do: :ok
+
+  # A request ends when the VM names a certificate. If that is not the one that
+  # was asked for, for example because the VM was only off, it is the one that
+  # the owner wants to be rid of.
+  defp requested!(nil, _report, _system), do: :ok
+  defp requested!(_request, %{certificate: nil}, _system), do: :ok
+
+  defp requested!(request, _report, system) do
+    case certificate() do
+      %{current_state: "current", generation: generation} = present
+      when request.generation == nil or generation < request.generation ->
+        move!(present, asked_by(request), "replace")
+
+      _ ->
+        :ok
+    end
+
+    move!(request, system, "confirm")
+  end
+
+  defp asked_by(request) do
+    Repo.one!(
+      from e in ExOSReplacement.Event,
+        join: a in assoc(e, :actor),
+        where: e.exos_replacement_id == ^request.id and e.name == "ask",
+        order_by: [desc: e.id],
+        limit: 1,
+        select: a
+    )
+  end
 
   # The answer to the last list.
 
@@ -157,10 +224,11 @@ defmodule Macus.Store.ExOSAccess do
   defp wanted!(report, system) do
     last = list()
     present = certificate()
+    generation = generation(last, report)
 
     wanted = %{
       projects: AgentProjects.list(),
-      generation: generation(last, report),
+      generation: asked!(replacement(), generation, last, report, system),
       revoked: revoked(present, report)
     }
 
@@ -174,6 +242,21 @@ defmodule Macus.Store.ExOSAccess do
       list
     end
   end
+
+  # The moduledoc says why a request waits for the present list, and why it
+  # takes the time.
+  defp asked!(%{current_state: "asked"} = request, generation, %{} = last, report, system) do
+    if in_force?(last, report) do
+      generation = max(System.os_time(:second), generation + 1)
+      parameters = %{generation: generation}
+      move!(request, system, "send", %{generation: generation}, parameters: parameters)
+      generation
+    else
+      generation
+    end
+  end
+
+  defp asked!(_request, generation, _last, _report, _system), do: generation
 
   # Above each certificate that the owner replaced, also if the VM named an
   # older one of the same generation before it learned of that.

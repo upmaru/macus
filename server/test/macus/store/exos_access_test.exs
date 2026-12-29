@@ -10,6 +10,7 @@ defmodule Macus.Store.ExOSAccessTest do
     AgentProjects,
     ExOSAccess,
     ExOSCertificate,
+    ExOSReplacement,
     Governed,
     Migrations,
     Migrator,
@@ -220,7 +221,6 @@ defmodule Macus.Store.ExOSAccessTest do
 
     test "the owner replaces it, once", ctx do
       run(ctx, fn ->
-        assert ExOSAccess.replace(ctx.uid) == {:error, :no_certificate}
         next!(waiting())
         next!(ready(1))
         assert ExOSAccess.replace(ctx.uid + 1) == {:error, :no_owner_actor}
@@ -326,6 +326,133 @@ defmodule Macus.Store.ExOSAccessTest do
     end
   end
 
+  # The store is new, and the state in the VM is damaged. So the VM names no
+  # certificate, and not which generations it had.
+  describe "another certificate while the VM names none" do
+    test "the present list goes first, and then one above every earlier number", ctx do
+      run(ctx, fn ->
+        next!(waiting())
+        now = System.os_time(:second)
+        assert {:ok, %ExOSReplacement{current_state: "asked"}} = ExOSAccess.replace(ctx.uid)
+
+        # The VM has restarted. exOS takes the first list as the one to exceed.
+        assert %{list: %{revision: 1, generation: 1}, in_force: false} = next!(waiting())
+        assert ExOSAccess.replacement().current_state == "asked"
+
+        assert %{list: list, in_force: false} = next!(damaged(1, 1))
+        assert list.revision == 2
+        assert list.generation in now..(now + 60)
+        assert %{current_state: "sent", generation: asked} = ExOSAccess.replacement()
+        assert asked == list.generation
+
+        # It stays this list, also after a stop of the server or a lost answer.
+        before = everything()
+        assert %{list: ^list, in_force: false} = next!(damaged(1, 1))
+        assert everything() == before
+        assert %{list: %{revision: 2, generation: ^asked}} = next!(damaged(2, asked))
+
+        # The VM has a new certificate, and nothing is replaced again.
+        assert %{list: %{revision: 2}, in_force: true} = next!(ready(2, "b", asked))
+        assert ExOSAccess.replacement() == nil
+        assert %{current_state: "current", generation: ^asked} = ExOSAccess.certificate()
+
+        assert events(ExOSReplacement) == [
+                 {1, "ask", ctx.owner},
+                 {1, "send", @system},
+                 {1, "confirm", @system}
+               ]
+
+        # From then on the owner's next replacement is an ordinary one.
+        {:ok, %ExOSCertificate{}} = ExOSAccess.replace(ctx.uid)
+        assert %{list: %{generation: generation}} = next!(ready(2, "b", asked))
+        assert generation == asked + 1
+      end)
+    end
+
+    test "the owner can ask before the VM has ever reported", ctx do
+      run(ctx, fn ->
+        assert ExOSAccess.replace(ctx.uid + 1) == {:error, :no_owner_actor}
+        assert {:ok, %{current_state: "asked"}} = ExOSAccess.replace(ctx.uid)
+        assert {:ok, %{current_state: "asked"}} = ExOSAccess.replace(ctx.uid)
+        assert events(ExOSReplacement) == [{1, "ask", ctx.owner}]
+
+        # Even if its number is one that this Mac has not reached.
+        assert %{list: %{revision: 1, generation: 5_000_000_000}} =
+                 next!(waiting(%{"generation" => 5_000_000_000}))
+
+        assert %{list: %{generation: 5_000_000_001}} = next!(damaged(1, 5_000_000_000))
+      end)
+    end
+
+    test "a certificate that the VM then names is the one to replace", ctx do
+      run(ctx, fn ->
+        {:ok, _} = ExOSAccess.replace(ctx.uid)
+
+        report =
+          waiting(%{"revision" => 41, "generation" => 5, "certificate" => certificate("a", 5)})
+
+        assert %{list: %{revision: 42, generation: 6}} = next!(report)
+        assert ExOSAccess.replacement() == nil
+        assert ExOSAccess.certificate().current_state == "replacing"
+
+        # Macus found it, and the owner is the one who replaces it.
+        assert events(ExOSCertificate) == [{"a", "name", @system}, {"a", "replace", ctx.owner}]
+        assert events(ExOSReplacement) == [{1, "ask", ctx.owner}, {1, "confirm", @system}]
+      end)
+    end
+
+    test "an older certificate from a backup does not answer the request", ctx do
+      run(ctx, fn ->
+        next!(waiting())
+        {:ok, _} = ExOSAccess.replace(ctx.uid)
+        %{list: %{generation: asked}} = next!(damaged(1, 1))
+
+        restored = waiting(%{"generation" => 3, "certificate" => certificate("a", 3)})
+        assert %{list: %{generation: ^asked}} = next!(restored)
+        assert states() == %{"a" => "replacing"}
+      end)
+    end
+
+    test "one that the owner had replaced is not asked about again", ctx do
+      run(ctx, fn ->
+        next!(waiting())
+        next!(ready(1))
+        {:ok, _} = ExOSAccess.replace(ctx.uid)
+        next!(ready(1))
+        next!(ready(2, "b", 2))
+        restored = waiting(%{"generation" => 1, "certificate" => certificate("a", 1)})
+        next!(restored)
+
+        # No certificate is in use now, and the list asks for another one already.
+        assert {:ok, %ExOSReplacement{}} = ExOSAccess.replace(ctx.uid)
+        assert %{list: %{generation: 2}} = next!(restored)
+        assert ExOSAccess.replacement() == nil
+        assert states() == %{"a" => "replaced", "b" => "gone"}
+      end)
+    end
+
+    test "the owner can ask once more if the VM restarted in between", ctx do
+      run(ctx, fn ->
+        next!(waiting())
+        {:ok, _} = ExOSAccess.replace(ctx.uid)
+        %{list: %{revision: 2, generation: first}} = next!(damaged(1, 1))
+        assert {:ok, %{current_state: "asked"}} = ExOSAccess.replace(ctx.uid)
+
+        assert %{list: %{revision: 2, generation: ^first}} = next!(waiting())
+        assert %{list: %{revision: 3, generation: second}} = next!(damaged(2, first))
+        assert second > first
+        assert %{generation: ^second} = ExOSAccess.replacement()
+
+        assert events(ExOSReplacement) == [
+                 {1, "ask", ctx.owner},
+                 {1, "send", @system},
+                 {1, "ask", ctx.owner},
+                 {1, "send", @system}
+               ]
+      end)
+    end
+  end
+
   test "a report without a start or with a wrong value changes nothing", ctx do
     run(ctx, fn ->
       next!(waiting())
@@ -399,6 +526,9 @@ defmodule Macus.Store.ExOSAccessTest do
   @certificates for from <- ~w(current replacing replaced gone),
                     event <- ~w(replace confirm lose return name),
                     do: {ExOSCertificate, from, event}
+  @replacements for from <- ~w(asked sent done),
+                    event <- ~w(ask send confirm),
+                    do: {ExOSReplacement, from, event}
 
   @allowed %{
     {ProjectList, "sent", "confirm"} => "confirmed",
@@ -410,11 +540,15 @@ defmodule Macus.Store.ExOSAccessTest do
     {ExOSCertificate, "current", "replace"} => "replacing",
     {ExOSCertificate, "replacing", "confirm"} => "replaced",
     {ExOSCertificate, "current", "lose"} => "gone",
-    {ExOSCertificate, "gone", "return"} => "current"
+    {ExOSCertificate, "gone", "return"} => "current",
+    {ExOSReplacement, "asked", "send"} => "sent",
+    {ExOSReplacement, "sent", "ask"} => "asked",
+    {ExOSReplacement, "asked", "confirm"} => "done",
+    {ExOSReplacement, "sent", "confirm"} => "done"
   }
 
   test "the graphs are exactly these" do
-    for schema <- [ProjectList, ExOSCertificate] do
+    for schema <- [ProjectList, ExOSCertificate, ExOSReplacement] do
       expected = for {{^schema, from, event}, to} <- @allowed, do: {from, to, event}
       assert Governed.graph(Module.concat(schema, Transitions)) == Enum.sort(expected)
       assert [%{governs: :current_state, lock: :lock_version}] = schema.governors()
@@ -441,7 +575,7 @@ defmodule Macus.Store.ExOSAccessTest do
     end
   end
 
-  for {schema, from, event} = step <- @lists ++ @certificates,
+  for {schema, from, event} = step <- @lists ++ @certificates ++ @replacements,
       not is_map_key(@allowed, step) do
     name = schema |> Module.split() |> List.last()
 
@@ -462,8 +596,10 @@ defmodule Macus.Store.ExOSAccessTest do
 
   test "the database keeps the values, the events and one record in use", ctx do
     run(ctx, fn ->
+      {:ok, _} = ExOSAccess.replace(ctx.uid)
       next!(waiting())
       next!(ready(1))
+      assert ExOSAccess.replacement() == nil
 
       for sql <- [
             "UPDATE project_lists SET revision = 9",
@@ -478,7 +614,9 @@ defmodule Macus.Store.ExOSAccessTest do
             "DELETE FROM project_list_events",
             "DELETE FROM exos_certificate_events",
             "DELETE FROM project_lists",
-            "DELETE FROM exos_certificates"
+            "DELETE FROM exos_certificates",
+            "UPDATE exos_replacement_events SET name = 'x'",
+            "DELETE FROM exos_replacement_events"
           ],
           do: assert({:error, %Exqlite.Error{}} = Repo.query(sql), sql)
 
@@ -493,7 +631,16 @@ defmodule Macus.Store.ExOSAccessTest do
           "current_state, inserted_at, updated_at) VALUES ('x', 1, '', 'gone', '', '')"
       )
 
+      Repo.insert!(%ExOSReplacement{current_state: "sent"})
+
+      for state <- ["asked", "sent"],
+          do:
+            assert_raise(Ecto.ConstraintError, fn ->
+              Repo.insert!(%ExOSReplacement{current_state: state})
+            end)
+
       for sql <- [
+            "DELETE FROM exos_replacements WHERE current_state = 'sent'",
             "DELETE FROM project_lists WHERE revision = 9",
             "DELETE FROM exos_certificates WHERE fingerprint = 'x'"
           ],
@@ -534,11 +681,12 @@ defmodule Macus.Store.ExOSAccessTest do
     store = %{store | migrations: Migrations.all()}
 
     run(ctx, fn ->
-      assert {:ok, %{applied: [20_261_230_000_001], backup: backup}} =
+      assert {:ok, %{applied: [20_261_230_000_001, 20_261_230_000_002], backup: backup}} =
                Migrator.migrate(store, DateTime.utc_now())
 
       assert File.regular?(backup)
       assert {ExOSAccess.list(), ExOSAccess.certificate()} == {nil, nil}
+      assert ExOSAccess.replacement() == nil
       assert %{list: %{revision: 1, projects: ["agents", "builds"]}} = next!(waiting())
       assert %{in_force: true} = next!(ready(1))
     end)
@@ -559,6 +707,15 @@ defmodule Macus.Store.ExOSAccessTest do
       "revision" => revision,
       "generation" => generation,
       "certificate" => certificate(name, generation)
+    })
+  end
+
+  defp damaged(revision, generation) do
+    waiting(%{
+      "state" => "refused",
+      "reason" => "state_damaged",
+      "revision" => revision,
+      "generation" => generation
     })
   end
 
@@ -592,6 +749,20 @@ defmodule Macus.Store.ExOSAccessTest do
       current_state: state
     })
     |> then(&Repo.get!(ExOSCertificate, &1.id))
+  end
+
+  defp record!(ExOSReplacement, state) do
+    Repo.insert!(%ExOSReplacement{current_state: state})
+    |> then(&Repo.get!(ExOSReplacement, &1.id))
+  end
+
+  defp events(ExOSReplacement) do
+    Repo.all(
+      from e in ExOSReplacement.Event,
+        join: a in assoc(e, :actor),
+        order_by: e.id,
+        select: {e.exos_replacement_id, e.name, a.key}
+    )
   end
 
   defp events(ProjectList) do
@@ -631,7 +802,8 @@ defmodule Macus.Store.ExOSAccessTest do
   end
 
   defp everything do
-    for table <- ~w(project_lists project_list_events exos_certificates exos_certificate_events),
+    for table <- ~w(project_lists project_list_events exos_certificates exos_certificate_events
+                    exos_replacements exos_replacement_events),
         do: Repo.query!("SELECT * FROM #{table} ORDER BY id").rows
   end
 
