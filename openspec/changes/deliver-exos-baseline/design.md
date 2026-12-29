@@ -8,12 +8,12 @@ Facts are from upmaru/macus at [`35ff9e6`](https://github.com/upmaru/macus/tree/
 
 | # | Question | Recommendation | What it costs |
 | --- | --- | --- | --- |
-| 1 | Which images may agents use? | **The ones you pick by name,** such as `debian/13`. None at first | Agents can create nothing until you pick one |
+| 1 | Which images may agents use? | **The ones you pick by name,** such as `debian/13`. None at first | Agents can create nothing until you pick one. **The server on your Mac then connects to `images.linuxcontainers.org` itself,** only when you run one of the image commands |
 | 2 | What happens when an image has a new version? | **Nothing, until you run one command.** It takes the new versions for all agents that you have already allowed | Agents work with an older version until then. [More below](#images-in-practice) |
-| 3 | How large may one instance be? | **2 CPUs and 2 GiB of memory.** That is half of the VM. If you gave the VM less, half of that | This is for each instance. Two full ones can use up the memory of the VM. [More below](#size-in-practice) |
+| 3 | How large may one instance be? | **2 CPUs and 2 GiB of memory.** That is half of the VM in its default setting, 4 CPUs and 4 GiB. You can change the VM and this limit. If you give the VM less than the default, the limit starts at half of that | This is for each instance. Two full ones can use up the memory of the VM. [More below](#size-in-practice) |
 | 4 | May agents make virtual machines too? | **No, only containers** | An agent that needs a virtual machine has to ask you |
-| 5 | May you allow more while agents work, for example another image? | **Yes. Macus shows how many requests are waiting and asks you to confirm** | exOS restarts for a moment. The waiting requests end, and the agents have to ask again |
-| 6 | You close a project. When does the baseline get shorter? | **At the next start of exOS** | Nothing for you: the project is closed to agents at once in either case. Restarting at once would also end the waiting requests in your other projects |
+| 5 | May you allow more while agents work, for example another image? | **Yes. Macus shows how many requests are waiting and asks you to confirm** | exOS restarts for a moment. The waiting requests end, and the agents have to ask again. **Your confirmation also counts as your agreement for the agents that it names, so they need no new tokens.** Until now you had to connect each agent again. A new kind of operation still needs that |
+| 6 | You close a project. When does the baseline get shorter? | **At the next start of exOS,** once exOS has confirmed that no agent has the project any more | Nothing for you: the project is closed to agents at once in either case. Restarting at once would also end the waiting requests in your other projects |
 
 ### Images in practice
 
@@ -46,7 +46,7 @@ What remains is trust in the people who run the image server. That is the same i
 
 ### Size in practice
 
-The VM gets 4 CPUs and 4 GiB on every Mac, also on the smallest one with 8 GB, unless the owner changes it.
+**4 CPUs and 4 GiB are the default setting of the VM,** the same on every Mac, also on the smallest one with 8 GB. The owner can change it. What follows is about this setting.
 
 - An instance of 4 GiB could take all the memory of the VM. Then Incus and exOS stop working too. So 4 GiB is no safe default.
 - In a [measurement](../../../docs/zfs-qualification.md) with 4 GiB, about 2.2 GiB were free while one virtual machine with 1 GiB ran. That was before exOS was in the appliance. So one full container of 2 GiB fits, and two do not.
@@ -159,8 +159,8 @@ The server reads the state at intervals, as for the list of the certificate, and
 | Case | What Macus does |
 | --- | --- |
 | The store is lost | Writes a new baseline. The time is above every earlier revision. The images and the size have to be chosen again |
-| The data disk of the VM is restored | Nothing. exOS activates the present file at its start, and compares owner grants with it. A project that was closed since stays closed |
-| An old store of the Mac is restored, or the clock was once far ahead | exOS reports `policy_older` or `policy_revision_conflict`. Macus writes a revision above `highest_revision` |
+| The data disk of the VM is restored | Keeps the baseline. exOS activates the present file at its start, so a project that was closed since stays closed. The owner grants are old, and Macus [replaces what goes too far](#old-owner-grants) |
+| An old store of the Mac is restored, or the clock was once far ahead | exOS reports `policy_older` or `policy_revision_conflict`. Macus writes a revision above `highest_revision`. Projects, images and size are those of the restored store |
 | The VM has a new root | Sends the same bytes again |
 | The host ID changes | Writes a baseline for the new host and sends it before the seed. New owner grants follow |
 | An answer is lost | Reads the state, and sends again only if the bytes differ |
@@ -170,13 +170,51 @@ The server reads the state at intervals, as for the list of the certificate, and
 | Change | Order |
 | --- | --- |
 | **More:** another image or version, a larger size, a project before the switch | Baseline with `now`, wait until the report says `active`, then the owner grants |
-| **Less:** a project closed, an image removed, a smaller size | Owner grants at once, baseline with `next-start` |
-| Both in one | As for more |
+| **Less:** a project closed, an image removed, a smaller size | Owner grants at once. **Only after exOS has confirmed them,** the baseline with `next-start` |
+| **Both,** for example a new version of an image that replaces the oldest one | Baseline with the old and the new with `now`, then the owner grants, then the baseline without the old with `next-start` |
 
 - **A change that allows more needs a confirmation** once agents use exOS. Macus shows what will be allowed, for which agents, and how many requests are waiting. Without a terminal it needs `--confirm`.
 - **That confirmation is the agreement** for the agents that it names. Their tokens stay the same. Until now a wider baseline gave no agent more, and each one had to be connected again. This stays so for a new operation.
 - **If a step fails,** the agents keep what they had. Macus says which step is missing and goes on when the VM answers again.
 - **"Closed" does not wait for the baseline.** Status says that exOS takes the shorter list at its next start.
+
+#### Why the baseline gets shorter last
+
+exOS keeps owner grants that go beyond a narrower baseline. It ignores what is too much and lists those entries under `not_permitted`. It also refuses every new document in which one entry is too much, with `policy_outside_baseline`. That holds for each kind of entry, also for `approvers`.
+
+Today Macus ends the **whole** access of an agent whose entry is listed there, in every project (`Macus.ExOS.AgentAccess`). The owner would have to agree to changes again. So one rule decides about every project, image version and size:
+
+> Something gets into the baseline only because the owner chose it. It leaves the baseline only when the owner no longer wants it **and** exOS has confirmed owner grants without it.
+
+- **The VM can start again at any time.** Until exOS has confirmed, the file in the VM still has the project that is closing. The agent keeps its changes in the other projects. The closed one stays closed, because Macus signs nothing for the agent until exOS has confirmed, and the certificate no longer covers the project.
+- **"Confirmed" means the whole document in exOS,** not only the entries of Macus. It can have entries that the owner made in another way, and `approvers` or `operator_readers`. Macus does not change those to make its baseline fit. While one of them names the project, the project stays in the baseline.
+- **What the owner sees then:** "`builds` is closed to your agents. It stays on the list of exOS, because your own entry `NAME` still names it." To finish, the owner takes the project out of that entry in the way in which it was made. Nothing is urgent. Macus looks again at intervals and shortens the baseline then.
+
+#### Old owner grants
+
+A restored data disk brings back owner grants from an earlier day. They can name a project that was closed since, versions of images that Macus no longer lists, or a larger size.
+
+Macus compares each of its entries with **what the owner agreed to for that agent, as the store has it,** and not only with the baseline. If an entry goes further, or the baseline does not allow it, Macus replaces it with a narrower one. The agent keeps its token and its agreement.
+
+| Part of the new entry | Value |
+| --- | --- |
+| Projects | Those that the old entry, the agreement **and** the baseline have |
+| Images | For each version in the old entry, Macus looks up its name in the store. If the agreement has that name, the entry gets its present versions. A version that the store does not know is dropped |
+| Size | The smaller one of the old entry and the agreement |
+| All other lists | What both the old entry and the baseline have |
+| Approval | `always` for changes. For reads as in the old entry |
+
+**This is safe, because it can only take away:** no project, image name or size gets in that the old entry did not have or the owner did not agree to. Only the version of an image can be newer. The owner has confirmed that version for this agent with `images add` or `images update`.
+
+Macus does it only if all of this is true. Otherwise it ends the access, as today, and the owner has to agree again:
+
+- The store has the agreement in force, for the present route, and the agent has a valid token for it.
+- exOS still has an entry of that agreement. If the disk is from before the agreement, there is none, and Macus does not make one from memory.
+- The entry has every operation of the agreement, and at least one project is left.
+
+An agent without any image left keeps its agreement and can create nothing until the owner picks one.
+
+**Entries of the owner that are too much after a restore** make exOS refuse every document of Macus. The baseline does not grow because of them. Agents keep what both documents allow, and nothing more opens. Macus cannot narrow or end an agent's access in exOS in that time, so it signs nothing for an agent that needs it. Status says: "exOS takes no changes for your agents, because your own entry `NAME` goes beyond your list." The owner corrects that entry.
 
 ### 6. Images
 
@@ -192,7 +230,7 @@ The server reads the state at intervals, as for the list of the certificate, and
 1. The server reads the catalog of `images.linuxcontainers.org` with the client of opsmaru_incus, and looks up the version for a container on ARM64.
 2. The owner confirms.
 3. Incus copies exactly this version to each agent project, with automatic updates off. If one copy fails, nothing else changes.
-4. The new baseline lists the new version and the one before it. So creates work all the time.
+4. The new baseline lists the new version and the one before it. So creates work all the time. An older version stays on the list until exOS has confirmed owner grants without it (decision 5).
 5. The alias with the image's name, for example `debian/13`, moves to the new version in each project. Agents use that name.
 6. The owner grants get the new versions.
 7. Macus deletes versions that it copied itself and that no list names any more. It never deletes an image that the owner copied.
@@ -213,6 +251,8 @@ Macus asks Incus for copies and aliases on the path that the owner's requests ta
 | --- | --- | --- |
 | In force | "Agents can use exOS in: `agents`. Images: `debian/13`." | |
 | Waits for the next start | "exOS takes a shorter list at its next start. Closed projects are already closed." | Nothing, or `macus runtime restart` |
+| An entry of the owner still names a closed project | "`builds` is closed to your agents. It stays on the list of exOS, because your own entry `NAME` still names it." | Take the project out of that entry |
+| An entry of the owner goes beyond the baseline | "exOS takes no changes for your agents, because your own entry `NAME` goes beyond your list." | Correct that entry |
 | Not in force for more than a minute | "Agents can do nothing in exOS yet, because it has not taken your list." | `macus runtime restart` |
 | `refused`, and a higher revision did not help | "exOS refuses your list: REASON." | Look at the log of exOS |
 | `unsupported` | "This appliance cannot take your list." | `macus runtime upgrade` |
@@ -231,6 +271,7 @@ Every state changes only through Eventful, each kind with its own table of event
 | **Image**: name | `active` → `removed` |
 | **Version of an image**: hash, date, whether Macus copied it | `copying` → `current` → `previous` → `dropped`; `copying` → `failed` |
 | **Size**: CPUs and memory | `active` → `superseded` |
+| **Agreement of an agent** (exists): also the image names and the size that the owner agreed to | Its state does not change. The event `widen` records a confirmation of the owner that names the agent, and `narrow` what was taken away |
 
 ### 10. Task for upmaru/macus-appliance
 
@@ -247,10 +288,12 @@ It is a proposal until that repository has it.
 - *Automatic updates of Incus.* Rejected. They are off in the appliance because of a fault in Incus 7.0.1, and Incus would delete the version that the policy names.
 - *Exact versions from an alias in Incus.* Rejected, because everybody with access to the project can move an alias.
 - *Restarting exOS when a project is closed.* Rejected in choice 6.
-- *4 GiB for one instance.* Rejected: it is all the memory of the VM.
+- *4 GiB for one instance.* Rejected: it is all the memory of the VM in its default setting.
+- *Ending an agent's access after a restored data disk, as today.* Rejected: the owner would have to connect every agent again, although the store still has the agreement and the correction only takes away.
 
 ## Risks
 
 - **The image server is trusted.** Whoever controls it can offer a bad version at the moment of `add` or `update`.
 - **Copies use the data disk.** Macus keeps two versions of each name in each project, and says how much space a new one needs.
+- **A restored store of the Mac** brings back its own projects, images and size, also a project that was closed since. Agents get no changes there, because an entry in exOS never grows from that. But they can read there again. Status shows the projects.
 - **`incusbr0` is fixed.** A project with another network cannot be used for creates until a later change allows it.

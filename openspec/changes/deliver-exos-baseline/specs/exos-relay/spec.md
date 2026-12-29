@@ -36,10 +36,28 @@ A change that allows more SHALL need a confirmation by the owner while agents us
 
 A change that allows less SHALL take effect in the owner grants at once, and in the baseline at the next start of exOS. It SHALL NOT restart exOS.
 
+Something SHALL get into the baseline only because the owner chose it. A project, an image version or a size SHALL stay in the baseline until exOS has confirmed owner grants in which nothing needs it any more. That includes entries that Macus did not write, and the approvers and operator readers of that document. Macus SHALL NOT change those to make the baseline shorter. It SHALL tell the owner which entry is in the way and what to do.
+
 #### Scenario: Project closed while another request waits
 
 - **WHEN** the owner closes `builds` while a create waits for approval in `agents`
 - **THEN** agents can do nothing more in `builds`, and the create in `agents` can still be approved
+
+#### Scenario: VM starts again before exOS has confirmed
+
+- **WHEN** the owner closes `builds`, and the VM starts again before exOS has confirmed the narrower owner grants
+- **THEN** the baseline in the VM still names `builds`, and no agent can do anything there
+- **AND** an agent with changes in `agents` keeps them there, with its present token
+
+#### Scenario: Image removed before exOS has confirmed
+
+- **WHEN** the owner removes one of two images, and exOS starts again before it has confirmed the narrower owner grants
+- **THEN** agents keep their changes with the other image
+
+#### Scenario: Another entry names the closed project
+
+- **WHEN** the owner closes `builds`, and an entry that Macus did not write, or the approvers in the owner's document, still name it
+- **THEN** `builds` stays in the baseline and closed to agents, exOS goes on taking the documents of Macus, and status names the entry
 
 #### Scenario: Restart after closing
 
@@ -51,12 +69,40 @@ A change that allows less SHALL take effect in the owner grants at once, and in 
 - **WHEN** a command that allows more runs without a terminal and without `--confirm`
 - **THEN** it changes nothing and says what would happen
 
+### Requirement: Entry narrowed instead of access ended
+
+Macus SHALL compare each entry that it wrote for an agent with what the owner agreed to for that agent, as its store has it. If the entry goes further, or the baseline does not allow it, Macus SHALL replace it with a narrower one, and the agent SHALL keep its token and its agreement. The new entry SHALL have no operation, project, image name or size that the earlier entry or the agreement does not have. It SHALL have only versions of images that the owner has confirmed.
+
+Macus SHALL do this only while its store has the agreement in force for the present route, the agent has a valid token for it, and exOS has an entry of it with all its operations and at least one project that stays. Otherwise it SHALL end the access, and the owner SHALL have to agree again.
+
+#### Scenario: Restored data disk
+
+- **WHEN** the owner closed `builds`, and the data disk of the VM is restored from before that
+- **THEN** agents can do nothing in `builds`
+- **AND** Macus replaces the old entry with one for `agents`, and the agent keeps its changes there without a new agreement
+
+#### Scenario: Restored from before the agreement
+
+- **WHEN** the data disk is from before the owner allowed changes to an agent, so exOS has no entry of that agreement
+- **THEN** Macus writes none by itself, ends the access to changes and says that the owner has to agree again
+
+#### Scenario: Agent removed since
+
+- **WHEN** the restored owner grants name an agent whose access has ended since
+- **THEN** Macus takes it out of them and signs nothing for it
+
+#### Scenario: Entry of the owner beyond the baseline
+
+- **WHEN** the restored document has an entry that Macus did not write and that names the closed project
+- **THEN** the baseline does not get longer, no agent gets more, and status names the entry that the owner has to correct
+
 ### Requirement: Images chosen by name
 
 The owner SHALL choose the images for agents by their names on `images.linuxcontainers.org`. Macus SHALL ask that server itself, over a verified connection, for the exact version, and SHALL put only exact versions into the policy. It SHALL NOT take a version from an alias in Incus, from an agent or from exOS. Macus SHALL take a new version only when the owner asks for it. One command SHALL then be enough for all images, agent projects and agents that may already create.
 
 - Macus SHALL let Incus copy the version to every agent project before the policy names it.
 - Macus SHALL NOT move an alias or delete an image that it did not make.
+- Macus SHALL connect to the image server only for a command of the owner about images.
 
 #### Scenario: New version
 
@@ -84,7 +130,7 @@ The owner SHALL be able to choose how many CPUs and how much memory one instance
 
 #### Scenario: Default VM
 
-- **WHEN** the owner has chosen nothing and the VM has 4 CPUs and 4 GiB
+- **WHEN** the owner has chosen nothing and the VM has its default setting of 4 CPUs and 4 GiB
 - **THEN** an agent can ask for a container with 2 CPUs and 2 GiB, and a request for 4 GiB is refused
 
 ### Requirement: Baseline shown to the owner

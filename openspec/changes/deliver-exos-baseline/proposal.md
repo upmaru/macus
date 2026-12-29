@@ -11,7 +11,8 @@ The baseline also needs values that nobody has chosen yet: which images agents m
 - **Macus writes the baseline from its own store and sends it into the VM,** on the way of the seed. exOS activates it when it starts.
 - **The owner chooses the images by name,** such as `debian/13`. Macus notes the exact version. One command takes over new versions for all agents.
 - **The owner chooses the size of one instance.** The default fits the VM of every Mac.
-- **Closing a project** also makes the baseline shorter. That applies from the next start of exOS. The project is closed to agents at once, as today.
+- **Closing a project** also makes the baseline shorter, once exOS has confirmed that no agent has the project any more. That applies from the next start of exOS. The project is closed to agents at once, as today.
+- **An agent keeps its agreement** when its entry in exOS goes too far, for example after a restored data disk. Macus replaces the entry with a narrower one. Today it ends the agent's whole access.
 - **Status and doctor say** whether the baseline is in force and what the owner can do if not.
 
 ## Not in this change
@@ -32,7 +33,8 @@ The baseline also needs values that nobody has chosen yet: which images agents m
 
 ## Impact
 
-- The server's store gets records for the baseline, the images and the size.
+- The server's store gets records for the baseline, the images and the size. The agreement of each agent also names them.
+- `Macus.ExOS.AgentAccess` no longer ends an access that it can narrow. It builds on closing a project in `add-exos-incus-certificate`.
 - One private route of the daemon and one more request to the guest helper.
 - Two new commands, `macus mcp client images` and `macus mcp client size`. They are published with the switch.
 - A new appliance image, with the policy settings of exOS.
