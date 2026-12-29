@@ -256,7 +256,7 @@ Order: Macus 1.x and 2.x can come first, because no image calls them yet. Then X
 - **Must survive:** receipts and outcomes. Without the receipts exOS has to treat open steps as unknown. Without the outcomes the journal misses results. Both are in the provider's directory and covered by decisions 1 to 4 and by X3.
 - **Must stay together with exOS.** exOS acknowledges outcomes by their number, and a lost file starts again at 1. All of them are on one disk and go back together.
 - **Does not have to survive:** staged uploads and crash dumps.
-- **The client certificate of `exos-incus`.** Incus remembers it on the data disk. If its key were on the root, each upgrade would break the access and leave an old entry in the trust store. So it belongs into `/var/lib/tama-exos`, for root only. exOS [proposes](https://github.com/upmaru/exos/pull/116) that the deployment makes it, in one step inside the guest as root. What is still open is listed in task 2.6 of [`route-workloads-through-exos`](../route-workloads-through-exos/tasks.md).
+- **The client certificate of `exos-incus`.** Incus remembers it on the data disk. If its key were on the root, each upgrade would break the access and leave an old entry in the trust store. So it belongs into `/var/lib/tama-exos`, for root only. [`add-exos-incus-certificate`](../add-exos-incus-certificate/design.md) plans who makes it and what it may do.
 
 ## Risks
 

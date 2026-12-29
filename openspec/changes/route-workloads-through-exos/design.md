@@ -280,7 +280,7 @@ Macus signs fixed sets for each route and never copies a token's scopes. The `ex
 
 #### Projects and reads
 
-- *Owner choice:* **which projects agents may use.** Today they reach all of them. After the switch they use one new restricted project made for agents. Restricting a project that is in use, such as `default`, can break what runs there. The owner names the projects once, before the switch, and every agent's grant covers only those.
+- *Owner choice:* **which projects agents may use.** Today they reach all of them. After the switch they use one new restricted project made for agents. Restricting a project that is in use, such as `default`, can break what runs there. The owner names the projects once, before the switch, and every agent's grant covers only those. [`add-exos-incus-certificate`](../add-exos-incus-certificate/design.md#6-closing-a-project-while-requests-run) proposes that the owner can also close one later.
 - *Owner choice:* **wait for reads.** exOS has [specified the three instance reads](https://github.com/upmaru/exos/blob/2907257894ef03ae7efde2b8863ea046ab02ebda/openspec/changes/add-governed-incus-providers/specs/governed-provider-execution/spec.md) and built them in its Incus provider. Its core does not dispatch them yet. If stage 1 switches with create alone, a look-only agent sees no instance at all, and Ready's first request, "List my Macus instances", fails. So the switch waits until exOS also offers `incus_instance_list`, `incus_instance_get` and `incus_instance_state_get`. Macus must not fill the gap from its own data, because exOS decides what an agent may see.
 
 #### Asking for a change
