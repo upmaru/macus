@@ -50,6 +50,7 @@ Each guard was broken once on purpose, and a test failed each time.
 ## Still missing
 
 - **The two workload topics**, until exOS has them.
-- **A real exOS.** Task 2.6 covers the snapshot, a journal gap and a restart with the real one. The fixture is a model of its contract, and does not show that exOS keeps its own executions from a caller without `read_own`.
+- **An appliance.** The snapshot, a journal gap and a restart are [tested with a real exOS core](real-exos-activity-gap.md) from source, with a scripted Incus. Task 2.6 covers the appliance and the real Incus.
+- **A caller without `read_own`.** Neither the fixture nor that test shows that exOS keeps its own executions from one.
 - **Approvals.** A caller of this topic signs no `approvals.decide`, so exOS sends none. The owner's view is task 2.11.
 - **A client.** No app or command joins the topic yet.

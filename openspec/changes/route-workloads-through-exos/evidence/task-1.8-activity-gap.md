@@ -21,4 +21,4 @@ The fixture answers and pushes the error in the form that the contract shows. It
 
 The snapshot and the view, which this file listed here, are there since task 2.2.
 
-- **A real exOS.** Task 2.6 covers a journal gap with the real exOS, without a repeated submission.
+- **An appliance.** A real exOS core from source is [tested](real-exos-activity-gap.md), with a scripted Incus. Task 2.6 covers the appliance and the real Incus.
