@@ -2,42 +2,39 @@
 
 ## Why
 
-exOS reaches Incus through its provider `exos-incus`. The provider signs in with a client certificate, because on the Unix socket of Incus everybody is an administrator. Nothing makes this certificate today, nothing tells Incus which projects it covers, and Incus in the appliance has no listener that takes it. Task 2.6 of [`route-workloads-through-exos`](../route-workloads-through-exos/tasks.md) lists these points as open.
+exOS signs in to Incus with a client certificate. Which projects it covers has to follow what the owner opened to agents. Task 2.6 of [`route-workloads-through-exos`](../route-workloads-through-exos/tasks.md) lists this as open.
 
-No agent uses exOS yet. This has to work before the first one does.
+The owner decided that the part with administrator's access to Incus belongs to exOS, because other hosts of exOS need the same. upmaru/exos plans it in [`add-incus-access-program`](https://github.com/upmaru/exos/tree/develop/openspec/changes/add-incus-access-program): a small program, `exos-incus-access`, makes the certificate in the VM and sets its projects to those of a signed list. **This change waits for that one.** It has only what is particular to Macus.
 
 ## What Changes
 
-- **The appliance makes the certificate itself**, in one step as root, before the provider starts. The private key stays on the data disk and in its backups.
-- **The certificate covers only the projects that the owner opened to agents.** The list is the one that Macus already keeps. Macus sends it to the appliance, and only the guest helper changes it in Incus. After each start of the appliance the certificate covers nothing until the list has arrived.
+- **Macus signs the list of agent projects and sends it to the program in the VM**, after each start of the VM and after each change.
 - **The owner can close a project at any time**, also while agents use exOS. Today the list is fixed from the switch on.
-- **Incus listens on one loopback address of the appliance.** Neither the Mac nor another machine can reach it.
 - **Status and doctor say** whether exOS can reach Incus, in which projects, and what the owner can do if not.
-- **`macus exos incus-certificate replace`** makes a new certificate when the owner wants one.
-
-The [design](design.md) starts with the choices that the owner accepts by merging, and names what belongs to upmaru/exos and upmaru/macus-appliance.
+- **`macus exos incus-certificate replace`** asks the program for a new certificate.
+- **The appliance runs the program** and lets Incus listen on one loopback address, which nothing outside the VM can reach.
 
 ## Why a change of its own
 
-`keep-exos-state-on-data-disk` is about state that an upgrade must not lose. `route-workloads-through-exos` is about how requests travel. This change is about what exOS may do in Incus. It uses the directory of the first and the list of projects of the second. It corrects one requirement of the second, which forbids closing a project while agents use exOS.
+`keep-exos-state-on-data-disk` is about state that an upgrade must not lose, and `route-workloads-through-exos` about how requests travel. This one is about what exOS may do in Incus. It corrects one requirement of the second, which forbids closing a project while agents use exOS.
 
 ## Not in this change
 
+- The certificate itself, its checks, its entry in Incus and the format of the list. They belong to exOS.
 - The switch of agents to exOS. Nothing here changes a path.
 - Opening another project while agents use exOS. That also needs another baseline policy and a new agreement for each agent that may make changes.
 - Making the project for agents or restricting it. The owner does that in Incus.
-- The access of the later `exos-incus-gateway` and `exos-containers-gateway`. They need other rights and get their own plan.
 
 ## Capabilities
 
 ### Modified Capabilities
 
-- `linux-appliance`: the certificate, its entry in Incus, the listener, and what health reports.
-- `exos-relay`: sending the list of projects, closing a project, replacing the certificate, and what the owner sees.
+- `exos-relay`: sending the list, closing a project, replacing the certificate, and what the owner sees.
+- `linux-appliance`: where the program and the listener of Incus are, and what health reports.
 
 ## Impact
 
-- A new guest script, `bridge.py`, the embedded payload and their fixture tests.
-- Two private routes of the daemon, the exOS part of health, status and doctor.
+- `bridge.py` and the embedded payload: one more request, and one more part of health. No new guest script.
+- One private route of the daemon, status and doctor.
 - The server's store gets two kinds of records, and `macus mcp client projects` can close projects on the exOS route.
-- A new appliance image with the provider and one more unit. Today's images have neither.
+- A new appliance image. Today's has neither the program nor the provider.

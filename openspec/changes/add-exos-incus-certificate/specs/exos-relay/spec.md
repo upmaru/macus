@@ -4,14 +4,14 @@
 
 ### Requirement: Agent projects delivered to the appliance
 
-The agent projects in the server's store SHALL be the only source for the projects that the certificate of exOS covers in Incus. The server SHALL send the whole list with a rising number over the private runtime socket whenever the appliance reports another one, on every route of the agents. The daemon SHALL pass it on and SHALL refuse it while the runtime is not ready or an upgrade, a rollback or another operation runs. The gateway SHALL NOT publish this route.
+The agent projects in the server's store SHALL be the only source for the projects that the certificate of exOS covers in Incus. The server SHALL sign the whole list in the format of exOS with its key for exOS, and SHALL send it over the private runtime socket whenever the appliance reports another one, on every route of the agents. The daemon SHALL pass it on unchanged and SHALL refuse it while the runtime is not ready or an upgrade, a rollback or another operation runs. The gateway SHALL NOT publish this route.
 
-- The server SHALL store each list before it sends it.
-- It SHALL send no list for a certificate that the owner has replaced.
+- The server SHALL store each list before it sends it, and SHALL raise its number with each change.
+- The list SHALL revoke every earlier certificate that the server knows, up to the newest 64, and never the present one.
 
 #### Scenario: After a start
 
-- **WHEN** the runtime becomes ready and reports an empty list
+- **WHEN** the runtime becomes ready and reports that no list is in force
 - **THEN** the server sends the present list with its number and makes no new record
 
 #### Scenario: Projects named before the switch
@@ -32,7 +32,12 @@ The agent projects in the server's store SHALL be the only source for the projec
 #### Scenario: Replaced certificate comes back
 
 - **WHEN** a restored backup brings back a certificate that the owner had replaced
-- **THEN** the server sends no list, exOS can use no project, and status names the command that replaces it
+- **THEN** the list asks for the present generation, and that certificate is replaced before it covers a project
+
+#### Scenario: Certificate was lost
+
+- **WHEN** health names a new certificate that nobody asked for
+- **THEN** the next list revokes the earlier one, and doctor says that there is a new one
 
 ### Requirement: Closing a project to agents
 
@@ -80,7 +85,7 @@ The owner SHALL be able to close agent projects at any time with `macus mcp clie
 
 ### Requirement: Replacing the exOS certificate
 
-`macus exos incus-certificate replace` SHALL replace the certificate of exOS after the owner has confirmed it. It SHALL say before that a create under way can end as not known. Macus SHALL NOT replace a certificate by itself, and SHALL warn from 90 days before its end. A certificate that was replaced SHALL stay recorded as replaced. An agent, a bearer token, `/mcp` and the gateway SHALL NOT be able to replace it.
+`macus exos incus-certificate replace` SHALL replace the certificate of exOS after the owner has confirmed it. It SHALL say before that a create under way can end as not known. It SHALL do so by asking the program in the appliance for a higher generation in a signed list. Macus SHALL NOT raise the generation by itself, and SHALL warn from 90 days before the end of the certificate. A certificate that was replaced SHALL stay recorded as replaced. An agent, a bearer token, `/mcp` and the gateway SHALL NOT be able to replace it.
 
 #### Scenario: Owner replaces it
 
@@ -94,8 +99,13 @@ The owner SHALL be able to close agent projects at any time with `macus mcp clie
 
 #### Scenario: Server stops in between
 
-- **WHEN** the server stops after it has sent the request
-- **THEN** after its start it reads the fingerprint from health and does not replace the new certificate again
+- **WHEN** the server stops after it has sent the list
+- **THEN** after its start it sends the same generation, and the new certificate is not replaced again
+
+#### Scenario: Runtime is off
+
+- **WHEN** the owner confirms the replacement while the VM is off
+- **THEN** Macus says that it is outstanding, and it happens after the next start
 
 #### Scenario: Near its end
 
@@ -122,5 +132,5 @@ The owner SHALL be able to close agent projects at any time with `macus mcp clie
 
 #### Scenario: Put back after a change by hand
 
-- **WHEN** the appliance reports that it corrected the entry in Incus
+- **WHEN** the appliance reports that the entry in Incus was corrected
 - **THEN** doctor says when, and the record of the list has the events for the change and the correction
