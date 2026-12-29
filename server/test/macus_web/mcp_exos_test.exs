@@ -68,7 +68,7 @@ defmodule MacusWeb.MCPExOSTest do
       "version" => 1,
       "host_id" => "vz",
       "domain" => "macus.internal",
-      "targets" => ["vz-1"],
+      "targets" => ["vz", "vz-1"],
       "gateways" => [%{"id" => "macus", "keys" => [Key.seed_entry(key)]}]
     }
 

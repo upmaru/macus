@@ -22,11 +22,18 @@ defmodule Macus.TestSupport.ExOSPolicy do
     * `{:refused, status, code}`.
 
   With `get: :lost` a `GET` has no answer.
+
+  The host is `"vz"` and agents use the target `"vz-1"`. As in exOS (`served/2` in
+  `owner_grants.ex` and `designated/3` in `store.ex` at commit `3d76c74`), both
+  documents and each request about them name the host, and the grants in them the
+  target. The seed of a test has to list both.
   """
 
   use Agent
 
   @owner "macus:owner"
+  @host "vz"
+  @target "vz-1"
   @id ~r/\A[A-Za-z0-9._:-]{1,128}\z/
   @principal ~r/\A[A-Za-z0-9._:@\/+-]{1,256}\z/
   @lists ~w(principals targets operations projects images image_remotes profiles networks
@@ -127,13 +134,13 @@ defmodule Macus.TestSupport.ExOSPolicy do
   def baseline do
     projects = ["agents", "builds", "default"]
     any = [%{"gateway" => "macus", "prefix" => "agent:"}]
-    base = %{"principals" => [], "new_principals" => any, "targets" => ["vz-1"]}
+    base = %{"principals" => [], "new_principals" => any, "targets" => [@target]}
 
     %{
       "format" => "exos-policy/1",
       "kind" => "baseline",
       "issuer" => "macus",
-      "target" => "vz-1",
+      "target" => @host,
       "revision" => 1,
       "owners" => [@owner],
       "grants" => [
@@ -160,12 +167,12 @@ defmodule Macus.TestSupport.ExOSPolicy do
       "approvers" => [
         %{
           "principals" => [@owner],
-          "targets" => ["vz-1"],
+          "targets" => [@target],
           "operations" => ["incus_instance_create"],
           "projects" => projects
         }
       ],
-      "operator_readers" => [%{"principals" => [@owner], "targets" => ["vz-1"]}]
+      "operator_readers" => [%{"principals" => [@owner], "targets" => [@target]}]
     }
   end
 
@@ -209,6 +216,7 @@ defmodule Macus.TestSupport.ExOSPolicy do
     cond do
       claims["api_version"] != "1" -> refuse(400, "unsupported_execution_api")
       scope not in claims["scopes"] -> refuse(403, "scope_missing")
+      claims["target"] != @host -> refuse(422, "policy_wrong_target")
       claims["principal"] != @owner -> refuse(403, "policy_forbidden")
       true -> fun.()
     end
@@ -217,7 +225,7 @@ defmodule Macus.TestSupport.ExOSPolicy do
   defp report(state) do
     json(200, %{
       "mode" => "baseline",
-      "target" => "vz-1",
+      "target" => @host,
       "status" => state.stopped || if(state.current, do: "active", else: "policy_incomplete"),
       "policy" => nil,
       "baseline" => full(state.baseline),
@@ -239,7 +247,7 @@ defmodule Macus.TestSupport.ExOSPolicy do
 
     with true <- valid?(document) || {400, "policy_malformed"},
          true <- document["kind"] == "owner_grants" || {422, "policy_wrong_kind"},
-         true <- document["target"] == "vz-1" || {422, "policy_wrong_target"},
+         true <- document["target"] == @host || {422, "policy_wrong_target"},
          true <- document["issuer"] == @owner || {422, "policy_wrong_issuer"},
          [] <- excess(document, state.baseline),
          {:ok, result} <- newer(state.used, document) do

@@ -76,6 +76,7 @@ Once the switchover is complete, Macus SHALL have no path to Incus or a Docker e
 
 Macus SHALL authenticate callers before forwarding over `exos.sock`, except for the narrowly scoped server peers below and the preview tunnel in `gateway-names`. In both cases Macus authenticates itself to exOS and grants no general client authority.
 - Macus SHALL sign each request and channel join under [`gateway-assertions`](https://github.com/upmaru/exos/blob/1d98bd03672414f60565202e32fd5b4c78c03cba/openspec/changes/define-gateway-assertions/specs/gateway-assertions/spec.md). Its admission deadline SHALL stay within the caller's remaining budget. For an execution that can wait for the owner, that budget is the time to decide, as "Agreement to changes through exOS" defines.
+- A request about the deployment policy, and the owner grants that Macus writes, SHALL name the host ID as their target. The grants in them SHALL name the target that agents use.
 - Macus SHALL remove all client-supplied `exos-*` headers and trailers before signing.
 - The host Macus signs and sends SHALL be the canonical name of the API the request belongs to, whichever entry point the client used: `incus.<domain>` for native Incus and `docker.<domain>` for Docker, whether the request came on a control name, the gateway port or the Mac Unix socket. Macus SHALL replace the client's `Host` with that name before relaying, so the signed host and the exOS router's choice always agree.
 - The gateway public key SHALL be written into the appliance seed, and the private key SHALL stay owner-private on the Mac.
@@ -86,6 +87,11 @@ Macus SHALL authenticate callers before forwarding over `exos.sock`, except for 
 
 - **WHEN** a client sends its own `exos-assertion` header on a Docker request
 - **THEN** Macus discards it and forwards only the assertion it signed for that client's principal
+
+#### Scenario: Host ID and target differ
+
+- **WHEN** the seed gives the host another ID than the target that agents use, and the owner agrees to changes for an agent
+- **THEN** exOS takes the owner grants, because the request and the document name the host, and the agent's grants name the target
 
 #### Scenario: Native Incus on the gateway port
 
