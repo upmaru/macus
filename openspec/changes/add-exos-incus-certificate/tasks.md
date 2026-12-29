@@ -4,14 +4,19 @@ Evidence is recorded in three separate kinds: fixtures on any Mac (1 and 2), the
 
 ## 0. Decision
 
-- [ ] 0.1 [`add-incus-access-program`](https://github.com/upmaru/exos/pull/130) in upmaru/exos is merged. Verification: a link to it here. If its format or its status changed, correct this change first.
-- [ ] 0.2 **Owner decision:** the five choices at the start of the design. Verification: strict OpenSpec validation after the answers are recorded.
+- [x] 0.1 [`add-incus-access-program`](https://github.com/upmaru/exos/pull/130) in upmaru/exos is merged. Verification: a link to it here. If its format or its status changed, correct this change first.
+  - Merged as planned: [upmaru/exos pull request 130](https://github.com/upmaru/exos/pull/130).
+- [x] 0.2 **Owner decision:** the five choices at the start of the design. Verification: strict OpenSpec validation after the answers are recorded.
+  - Decided by the merge of [upmaru/macus pull request 182](https://github.com/upmaru/macus/pull/182), with all five as recommended.
 - [ ] 0.3 Agree P1 to P3 of [design decision 9](design.md#9-tasks-for-upmarumacus-appliance) with upmaru/macus-appliance. Verification: a link to the change there.
 
 ## 1. Way into the VM
 
-- [ ] 1.1 Let the helper hand a list to the program on the port of the seed, and report `incus_access` in health. Embed the payload again. Verification: bridge fixtures with a scripted program: the same bytes arrive, another peer than the Mac, a list over the size limit, a program that does not answer, an image without it, a guest without a seed, each state and reason, and a guest that stays healthy in all of them.
-- [ ] 1.2 Add the private route to the daemon. Verification: Swift tests for a runtime that is not ready, an upgrade, a rollback and a reset under way, a guest without the feature, and a size over the limit. The gateway refuses the route.
+- [x] 1.1 Let the helper hand a list to the program on the port of the seed, and report `incus_access` in health. Embed the payload again. Verification: bridge fixtures with a scripted program: the same bytes arrive, another peer than the Mac, a list over the size limit, a program that does not answer, an image without it, a guest without a seed, each state and reason, and a guest that stays healthy in all of them.
+  - `ExosAccessTests` in `Integration/tests/test_exos_bridge.py`, against a scripted program. It has the requests, limits, codes and fields that upmaru/exos wrote down for task 1.5 of its change. The socket of the program itself is not built yet, so nothing ran against it.
+- [x] 1.2 Add the private route to the daemon. Verification: Swift tests for a runtime that is not ready, an upgrade, a rollback and a reset under way, a guest without the feature, and a size over the limit. The gateway refuses the route.
+  - `ExosIncusAccessTests.swift` and `ExosRelayTests.swift`, the latter with the real guest helper. They also cover the full report with `GET`, which is asked for anew each time, and public health, which has two known words and nothing of a marked report.
+  - `runtime_test.exs` of the gateway: `GET` and `PUT` for every token, also one with all scopes. `runtime_test.exs` of the MCP operations: none of them reaches the route.
 
 ## 2. Server and commands
 
@@ -21,7 +26,7 @@ Evidence is recorded in three separate kinds: fixtures on any Mac (1 and 2), the
 - [x] 2.2 Add the records of lists and certificates, each with Eventful and its own table of events. Verification: tests of every transition in design decision 8 and of every one that is not allowed, an upgraded store, and a start of the VM that makes no record.
   - `Macus.Store.ProjectList`, `Macus.Store.ExOSCertificate` and `Macus.Store.ExOSAccess`, with `exos_access_test.exs`: each of the 10 transitions with its event, and each of the 26 other steps refused without a record. The database itself refuses another value for a stored number or fingerprint, a second list that counts, a second certificate in use, and every deletion.
   - The generation goes above that of every certificate that the owner replaced. So a replacement that was recorded while the VM was off is not lost if a restored backup brings an older certificate of the same generation.
-- [ ] 2.3 Send the list and compare it with health. Verification: tests of each scenario in “Agent projects delivered to the appliance”, a stop of the server before and after sending, a store that is new while the VM has higher numbers, and a certificate that is lost, comes back and is revoked.
+- [ ] 2.3 Send the list and compare it with the full report from the daemon's private route, never with public health. Verification: tests of each scenario in “Agent projects delivered to the appliance”, no report, `absent` and an error of the daemon, of which none changes a record, a stop of the server before and after sending, a store that is new while the VM has higher numbers, and a certificate that is lost, comes back and is revoked.
 - [ ] 2.4 Close projects on every route. Verification: tests of each scenario in “Closing a project to agents” with fixtures of exOS and the VM, confirmations in both orders, a lost answer from each, an agent with changes in two projects, and the last project.
 - [ ] 2.5 Add `macus exos incus-certificate replace`, the texts of design decision 7, the state in `project_access`, and the condition of the switch. Verification: tests of each scenario in “Replacing the exOS certificate” and “Access of exOS to Incus shown”, human and JSON output for each row of the table, a refusal for every bearer token and on the gateway, and unchanged output on the direct route. Describe command, reasons, what a backup contains and a lost store in `docs/cli.md` and `docs/server.md`. What concerns the switch is published with the switch.
 - [ ] 2.6 Run `Integration/scripts/check.sh` and strict OpenSpec validation. For each guard in 1.1, 1.2, 2.3 and 2.4, break it once and confirm that a test fails.
