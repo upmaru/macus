@@ -198,6 +198,14 @@ A name that only one of them has changes nothing. This is the only exception to 
 
 A record of the Mac that cannot be read counts as unknown. So does one that was lost and is written again for a data disk that is not new: it must not look like "no exOS state yet". The table does not apply then, and the upgrade is migrating, whatever versions the new image has. The list below says what an unknown record means for a rollback. The daemon marks it as unknown on disk before it sends a seed. It is known again when the guest has reported the record of the pool. A record that an earlier Macus wrote has no versions, and that is right, because that Macus never sent a seed to such an image.
 
+How the host does this:
+
+- The build report, the catalog and draft pins have the versions in the optional field `exos_state_versions`, for example `{"exos": 1, "keys": 1, "exos-incus": 1}`. It has `exos` and `keys`, and the names and numbers that `/etc/macus-exos-state` accepts. An image without exOS state has no such field.
+- A root can be older than the installed Macus, whose catalog has only its own image. So Macus also writes the versions into the manifest from which it makes a root, and compares the running image with that one if its ID is not the one in the catalog. An image that reports versions which neither has gets no seed.
+- A new data disk gets the file `runtime/data-disk-new`. The daemon removes it once the identity of the pool is recorded. While it is there, a missing record was never written. Without it, the record was lost and is unknown. A data disk from an earlier Macus that never had a record counts as unknown too, until the guest has reported the record of the pool.
+- A record of another pool or of a later Macus is not replaced, and no seed is sent.
+- No seed is sent while an upgrade, a rollback or another operation runs, because that operation may have read the record already.
+
 A rollback restores only the root if the Incus package is the same and, for each name in the image of that root, the record of the Mac has the same version. Otherwise it needs a data copy that matches, by the rules that exist, or it is refused.
 
 - A name that the record does not have is no obstacle: the record is written first, so there is no such state yet.

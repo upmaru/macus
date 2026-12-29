@@ -30,7 +30,7 @@ public actor RuntimeService {
   private let payloadRevision: String
   private let macusPackage: String?
   private let volume: any UpgradeVolume
-  /// Test seam: called at labelled points of an upgrade and its rollback.
+  /// Test seam: called at labelled points of an upgrade, its rollback and a seed delivery.
   private let upgradeHook: UpgradeHook?
   /// Reads the Incus inventory before and after an upgrade.
   private let inventorySource: any IncusInventory.Source
@@ -836,16 +836,57 @@ public actor RuntimeService {
       throw RuntimeError(
         .invalidRequest, "An exOS seed has at most \(ExosSeedDelivery.maximum) bytes")
     }
-    guard state == .ready, let guestHealth else {
+    // A rollback or an upgrade reads the record first and stops the guest later. A seed in
+    // between could change the state behind its decision.
+    guard state == .ready, !mutationActive, let guestHealth else {
       throw RuntimeError(.unavailable, "The runtime is not ready")
     }
     guard guestHealth.exos?.seed != nil else {
       throw RuntimeError(
         .unavailable, "This appliance does not take an exOS seed. \(Self.upgradeRemedy).")
     }
+    // exOS starts with the seed and can then convert its state at any time. So this comes first,
+    // and without it nothing is sent.
+    try recordStateVersions(guestHealth)
+    try upgradeHook?("state_versions_recorded")
     let stream = try await openClientStream(
       port: ExosSeedDelivery.port, unavailable: "The runtime is not ready")
     return try await ExosSeedDelivery.send(seed, on: stream)
+  }
+
+  /// Compares the state versions of the running image with those of its catalog entry and raises
+  /// the record of the data disk to them. An image without such state leaves the record as it is.
+  private func recordStateVersions(_ health: GuestHealth) throws {
+    let image = health.exos?.imageVersions
+    guard image == catalogStateVersions(health.applianceId) else {
+      throw RuntimeError(
+        .unavailable,
+        "exOS was not started: the appliance does not report the versions of the exOS state in its catalog entry."
+      )
+    }
+    guard let image else { return }
+    do {
+      try GuestRecordStore.raiseStateVersions(to: image, health: health, paths: store.paths)
+    } catch {
+      logger.error(
+        "Cannot record the exOS state versions: \(error.localizedDescription, privacy: .public)")
+      throw RuntimeError(
+        .unavailable,
+        "exOS was not started: the versions of its state could not be recorded on this Mac. Check that its disk is writable and has free space."
+      )
+    }
+  }
+
+  /// The state versions in the catalog entry of the running appliance: that of the installed
+  /// package, or the manifest the root was made from if the root is older. Nil if neither has any.
+  private func catalogStateVersions(_ applianceID: String?) -> [String: Int]? {
+    if applianceID == catalog.id { return catalog.exosStateVersions }
+    guard let applianceID, let path = configuration?.applianceManifestPath,
+      let data = try? Data(contentsOf: URL(fileURLWithPath: path)),
+      let manifest = try? JSON.decoder().decode(ApplianceManifest.self, from: data),
+      manifest.id == applianceID
+    else { return nil }
+    return manifest.exosStateVersions
   }
 
   // MARK: exOS readiness

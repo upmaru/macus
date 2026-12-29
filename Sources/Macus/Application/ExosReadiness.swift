@@ -9,10 +9,41 @@ public struct GuestExos: Codable, Sendable, Equatable {
   public let router: String
   /// The exOS seed the helper installed. Absent from helpers that take none.
   public let seed: GuestExosSeed?
-  public init(relayVersion: Int, router: String, seed: GuestExosSeed? = nil) {
+  /// The versions of the exOS state in the running image. Nil for an image that keeps none on
+  /// the data disk, and empty if the image has a list that cannot be used.
+  public let imageVersions: [String: Int]?
+  /// The versions in the record of the pool, once the guest has read it.
+  public let stateVersions: [String: Int]?
+  public init(
+    relayVersion: Int, router: String, seed: GuestExosSeed? = nil,
+    imageVersions: [String: Int]? = nil, stateVersions: [String: Int]? = nil
+  ) {
     self.relayVersion = relayVersion
     self.router = router
     self.seed = seed
+    self.imageVersions = imageVersions
+    self.stateVersions = stateVersions
+  }
+  private enum CodingKeys: String, CodingKey {
+    case relayVersion, router, seed, imageVersions, stateVersions
+  }
+  /// The helper reports this key exactly for the images that have a list.
+  private enum ListKeys: String, CodingKey { case checkpointKey }
+  public init(from decoder: any Decoder) throws {
+    let values = try decoder.container(keyedBy: CodingKeys.self)
+    func versions(_ key: CodingKeys) -> [String: Int]? {
+      guard let found = try? values.decode([String: Int].self, forKey: key) else { return nil }
+      return ExosStateVersions.areValid(found) ? found : nil
+    }
+    let hasList =
+      try values.contains(.imageVersions)
+      || decoder.container(keyedBy: ListKeys.self).contains(.checkpointKey)
+    self.init(
+      relayVersion: try values.decode(Int.self, forKey: .relayVersion),
+      router: try values.decode(String.self, forKey: .router),
+      seed: try values.decodeIfPresent(GuestExosSeed.self, forKey: .seed),
+      imageVersions: hasList ? versions(.imageVersions) ?? [:] : nil,
+      stateVersions: versions(.stateVersions))
   }
   var servesRelay: Bool { relayVersion == FlowRelayProtocol.version }
 }

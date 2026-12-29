@@ -36,6 +36,13 @@ struct StorageIdentityRecord: Codable, Sendable, Equatable {
   var poolGuid: String
   var layout: String
   var source: String
+  /// The versions of the exOS state that may have changed this data disk. They are written
+  /// before exOS can start, so they can be too high and never too low. Nil while no image that
+  /// keeps such state has had a seed.
+  var stateVersions: [String: Int]? = nil
+  /// True after the record was lost or damaged, until the guest has reported the record of the
+  /// pool. `stateVersions` is then incomplete.
+  var stateVersionsUnknown: Bool? = nil
 
   static let healthSource = "health"
   /// Written by a rollback from the pool its backup recorded.
@@ -64,10 +71,33 @@ enum GuestRecordStore {
   static func loadStorageIdentity(paths: RuntimePaths) throws -> StorageIdentityRecord? {
     guard let data = try read(paths.storageIdentity) else { return nil }
     let value = try JSON.decoder().decode(StorageIdentityRecord.self, from: data)
-    guard value.schemaVersion == 1, value.backend == "zfs", !value.poolGuid.isEmpty else {
+    guard value.schemaVersion == 1, value.backend == "zfs", !value.poolGuid.isEmpty,
+      value.stateVersions.map(ExosStateVersions.areValid) ?? true
+    else {
       throw RuntimeError(.invalidConfiguration, "Unsupported storage identity record")
     }
     return value
+  }
+
+  /// The record to continue from, or nil if it was lost or is damaged. A file that this Macus
+  /// must not replace is an error: a link, one that cannot be read, or one of a later schema.
+  private static func usableStorageIdentity(paths: RuntimePaths) throws -> StorageIdentityRecord? {
+    struct Schema: Decodable { let schemaVersion: Int }
+    guard let data = try read(paths.storageIdentity) else { return nil }
+    if let schema = try? JSON.decoder().decode(Schema.self, from: data), schema.schemaVersion > 1 {
+      throw RuntimeError(.invalidConfiguration, "The storage identity is from a later Macus")
+    }
+    return try? loadStorageIdentity(paths: paths)
+  }
+
+  /// The pool that a damaged record still names. The damage of another field is no reason to
+  /// take a different pool for the one of this state.
+  private static func damagedRecordPool(paths: RuntimePaths) throws -> String? {
+    struct Pool: Decodable { let poolGuid: String }
+    guard let data = try read(paths.storageIdentity),
+      let pool = try? JSON.decoder().decode(Pool.self, from: data), !pool.poolGuid.isEmpty
+    else { return nil }
+    return pool.poolGuid
   }
 
   /// The record for a ready guest's health. Every field reflects this health, so a restored
@@ -111,23 +141,67 @@ enum GuestRecordStore {
     try write(JSON.encoder().encode(record), to: paths.guestRecord)
   }
 
-  /// Records a ready guest's ZFS identity, and refuses to replace a record naming another pool.
+  /// Records a ready guest's ZFS identity and the state versions its pool reports, and refuses
+  /// to replace a record naming another pool.
   static func recordStorage(_ health: GuestHealth, paths: RuntimePaths) throws
     -> StorageIdentityOutcome
   {
     guard let storage = health.storage, storage.backend == "zfs", storage.phase == "ready",
       let guid = storage.poolGuid, let layout = storage.layout
     else { return .notApplicable }
-    let reported = StorageIdentityRecord(
-      backend: "zfs", poolGuid: guid, layout: layout, source: StorageIdentityRecord.healthSource)
-    if let existing = try loadStorageIdentity(paths: paths) {
-      guard existing.poolGuid == guid else {
-        return .conflict(recorded: existing.poolGuid, reported: guid)
-      }
-      if existing == reported { return .unchanged }
+    let existing = try usableStorageIdentity(paths: paths)
+    if let recorded = try existing?.poolGuid ?? damagedRecordPool(paths: paths), recorded != guid {
+      return .conflict(recorded: recorded, reported: guid)
     }
-    try write(JSON.encoder().encode(reported), to: paths.storageIdentity)
-    return .written
+    var record = StorageIdentityRecord(
+      backend: "zfs", poolGuid: guid, layout: layout, source: StorageIdentityRecord.healthSource,
+      stateVersions: existing?.stateVersions, stateVersionsUnknown: existing?.stateVersionsUnknown)
+    if existing == nil {
+      let neverWritten =
+        try FileIdentity.of(paths.storageIdentity) == nil
+        && FileIdentity.of(paths.newDataDisk) != nil
+      record.stateVersionsUnknown = neverWritten ? nil : true
+    }
+    if let pool = health.exos?.stateVersions {
+      record.stateVersions = ExosStateVersions.raised(record.stateVersions, to: pool)
+      record.stateVersionsUnknown = nil
+    }
+    if record != existing { try saveStorage(record, paths: paths) }
+    if try FileIdentity.of(paths.newDataDisk) != nil {
+      try FileManager.default.removeItem(at: paths.newDataDisk)
+      try PrivateFile.sync(paths.runtimeDirectory)
+    }
+    return record == existing ? .unchanged : .written
+  }
+
+  /// Raises the record to the versions of the running image. It returns only when the record is
+  /// on disk, so the caller may then let exOS change its state.
+  static func raiseStateVersions(
+    to image: [String: Int], health: GuestHealth, paths: RuntimePaths
+  ) throws {
+    switch try recordStorage(health, paths: paths) {
+    case .notApplicable:
+      throw RuntimeError(.unavailable, "The guest reports no ZFS pool")
+    case .conflict:
+      throw RuntimeError(.conflict, "The guest reports another pool than this state records")
+    case .written, .unchanged: break
+    }
+    guard var record = try loadStorageIdentity(paths: paths) else {
+      throw RuntimeError(.io, "The storage identity is missing")
+    }
+    let raised = ExosStateVersions.raised(record.stateVersions, to: image)
+    if raised != record.stateVersions {
+      record.stateVersions = raised
+      try saveStorage(record, paths: paths)
+    } else {
+      // An earlier write can have failed after its rename.
+      try PrivateFile.sync(paths.runtimeDirectory)
+    }
+  }
+
+  private static func saveStorage(_ record: StorageIdentityRecord, paths: RuntimePaths) throws {
+    try PrivateFile.write(
+      JSON.encoder().encode(record), to: paths.storageIdentity, syncDirectory: true)
   }
 
   private static func read(_ file: URL) throws -> Data? {

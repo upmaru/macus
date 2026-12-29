@@ -118,7 +118,7 @@ listener. Set `macus_debug`, `report` and `archive` to their absolute paths.
 run=$(mktemp -d /private/tmp/macus-draft.XXXXXX)
 mkdir -m 700 "$run/client"
 jq '{image_format: 2, appliance_id, channel, archive_bytes, archive_sha512, raw_bytes, raw_sha256,
-     nixos_release, system_path, closure_sha256, kernel_release}' "$report" >"$run/pins.json"
+     nixos_release, system_path, closure_sha256, kernel_release, exos_state_versions}' "$report" >"$run/pins.json"
 MACUS_QUALIFICATION_PINS="$run/pins.json" \
 MACUS_QUALIFICATION_ARCHIVE="$archive" INCUS_CONF="$run/client" MACUS_BREW_FALLBACK=0 \
   "$macus_debug" --state-dir "$run/state" --json start --remote draft \

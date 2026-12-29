@@ -588,7 +588,7 @@ enum RollbackJournal {
     if identity == nil, !pool.isEmpty {
       identity = StorageIdentityRecord(
         backend: "zfs", poolGuid: pool, layout: StorageAdoption.supportedLayout,
-        source: StorageIdentityRecord.backupSource)
+        source: StorageIdentityRecord.backupSource, stateVersionsUnknown: true)
     }
     if let identity {
       try PrivateFile.write(try JSON.encoder().encode(identity), to: paths.storageIdentity)

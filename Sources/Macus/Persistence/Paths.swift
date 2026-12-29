@@ -18,6 +18,10 @@ public struct RuntimePaths: Sendable {
   public var storageIdentity: URL {
     runtimeDirectory.appendingPathComponent("storage-identity.json")
   }
+  static let newDataDiskName = "data-disk-new"
+  /// Made with the data disk and removed once its storage identity is recorded. While it is
+  /// there, a missing record was never written. Without it, the record was lost.
+  var newDataDisk: URL { runtimeDirectory.appendingPathComponent(Self.newDataDiskName) }
   /// Durable intent of an upgrade that has not committed.
   public var upgradeIntent: URL { directory.appendingPathComponent("upgrade.pending") }
   /// Durable intent of an explicit rollback that has not committed.

@@ -71,6 +71,9 @@ def validate_exos(entry):
     if incus[1]:
         date.fromisoformat(incus[1])
 
+    if "exos_state_versions" in entry:
+        validate_state(entry["exos_state_versions"])
+
     inputs = entry["inputs"]
     require(inputs.keys() == {"exos", "nixpkgs"}, "exOS catalog must pin exos and nixpkgs inputs")
     for name, owner in (("exos", "upmaru"), ("nixpkgs", "NixOS")):
@@ -79,6 +82,15 @@ def validate_exos(entry):
                 and valid_digest(locked["rev"], 40)
                 and re.fullmatch(r"sha256-[A-Za-z0-9+/]{43}=", locked["narHash"]),
                 f"Invalid locked {name} input")
+
+
+def validate_state(versions):
+    """The names and numbers that the guest accepts in /etc/macus-exos-state."""
+    require(isinstance(versions, dict) and {"exos", "keys"} <= versions.keys()
+            and all(re.fullmatch(r"keys|exos(-[a-z0-9]+)*", name) and len(name) <= 31
+                    and name != "exos-seed" and type(version) is int and 0 < version < 10**9
+                    for name, version in versions.items()),
+            "Invalid exOS state versions")
 
 
 def load_catalog(files):
@@ -98,6 +110,9 @@ def load_catalog(files):
 
 def render(entry):
     build = entry["build"]
+    state = "".join(f'      "{name}": {version:_},\n'
+                    for name, version in sorted(entry.get("exos_state_versions", {}).items()))
+    state = f",\n    exosStateVersions: [\n{state}    ]" if state else ""
     packages = "".join(f'      "{name}": "{version}",\n'
                        for name, version in sorted(entry["qualified_packages"].items()))
     return f'''  static let current = ApplianceCatalogEntry(
@@ -133,7 +148,7 @@ def render(entry):
       systemPath:
         "{entry["system_path"]}",
       closureSHA256: "{entry["closure_sha256"]}",
-      kernelRelease: "{entry["kernel_release"]}"))
+      kernelRelease: "{entry["kernel_release"]}"){state})
 }}
 '''
 

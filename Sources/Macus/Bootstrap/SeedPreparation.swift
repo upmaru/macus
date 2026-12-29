@@ -202,10 +202,11 @@ enum SeedPreparation {
     let decoded = try JSON.decoder().decode(
       ApplianceManifest.self, from: Data(contentsOf: manifest))
     return decoded.sha256 == entry.rawSHA256 && decoded.id == entry.id
+      && decoded.exosStateVersions == entry.exosStateVersions
   }
 
   private static func writeManifest(entry: ApplianceCatalogEntry, manifest: URL) throws {
-    let object: [String: Any] = [
+    var object: [String: Any] = [
       "schema_version": 1,
       "id": entry.id,
       "architecture": "arm64",
@@ -218,6 +219,7 @@ enum SeedPreparation {
         "raw_sha256": entry.rawSHA256,
       ],
     ]
+    object["exos_state_versions"] = entry.exosStateVersions
     try JSONSerialization.data(withJSONObject: object, options: [.sortedKeys]).write(
       to: manifest, options: .atomic)
     guard chmod(manifest.path, 0o600) == 0 else {

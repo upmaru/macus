@@ -9,6 +9,9 @@ public struct ApplianceManifest: Codable, Sendable {
   public let rootDisk: String
   public let sha256: String
   public let vsockProtocol: Int
+  /// The versions of the exOS state in the catalog entry of this image, so that they are known
+  /// for a root that is older than the installed package too.
+  public var exosStateVersions: [String: Int]? = nil
 }
 
 public enum GuestImageManager {
@@ -26,7 +29,8 @@ public enum GuestImageManager {
       manifest.rootDisk != "..",
       !manifest.rootDisk.contains("/"), !manifest.rootDisk.contains("\\"),
       manifest.sha256.count == 64,
-      manifest.sha256.utf8.allSatisfy({ (48...57).contains($0) || (97...102).contains($0) })
+      manifest.sha256.utf8.allSatisfy({ (48...57).contains($0) || (97...102).contains($0) }),
+      manifest.exosStateVersions.map(ExosStateVersions.describeImage) ?? true
     else { throw RuntimeError(.invalidConfiguration, "Unsupported or unsafe appliance manifest") }
     let image = manifestURL.deletingLastPathComponent().appendingPathComponent(manifest.rootDisk)
     try requireRegularFile(image)
@@ -81,6 +85,7 @@ public enum GuestImageManager {
     try StateStore.growDisk(
       staging.appendingPathComponent("data.raw"),
       bytes: configuration.dataDiskGib * 1024 * 1024 * 1024, create: true)
+    try PrivateFile.write(Data(), to: staging.appendingPathComponent(RuntimePaths.newDataDiskName))
     if let seed = configuration.seedPath {
       let source = URL(fileURLWithPath: seed)
       try requireRegularFile(source)
