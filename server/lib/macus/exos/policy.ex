@@ -14,11 +14,13 @@ defmodule Macus.ExOS.Policy do
   @code ~r/\A[a-z][a-z0-9_]{0,63}\z/
 
   @typedoc """
-  The policy as exOS reports it to the owner. `revision` is 0 and `digest`
+  The policy as exOS reports it to the owner. It is in force only while
+  `status` is `"active"`. `revision` is 0 and `digest`
   and `document` are nil without owner grants. `not_permitted` has the IDs of
   the grants that the baseline does not allow any more.
   """
   @type t :: %{
+          status: String.t() | nil,
           baseline: map(),
           revision: non_neg_integer(),
           digest: String.t() | nil,
@@ -89,9 +91,19 @@ defmodule Macus.ExOS.Policy do
 
   # An owner gets both documents. Anyone else gets none, or a refusal.
   defp parse(%{"target" => target, "baseline" => %{"document" => %{} = baseline}} = body, target) do
+    status = body["status"]
+
     case body["owner_grants"] do
       nil ->
-        {:ok, %{baseline: baseline, revision: 0, digest: nil, document: nil, not_permitted: []}}
+        {:ok,
+         %{
+           status: status,
+           baseline: baseline,
+           revision: 0,
+           digest: nil,
+           document: nil,
+           not_permitted: []
+         }}
 
       %{
         "revision" => revision,
@@ -104,6 +116,7 @@ defmodule Macus.ExOS.Policy do
 
         {:ok,
          %{
+           status: status,
            baseline: baseline,
            revision: revision,
            digest: digest,

@@ -183,9 +183,13 @@ defmodule Macus.Control.Router do
     run(conn, fn store ->
       with {:ok, client, replaced} <-
              AgentClients.complete(store.uid, name, conn.body_params["token_id"]) do
+        # The end of the earlier token can end access that the new one lacks.
+        :ok = AgentAccess.settle(store.state)
+        [shown] = shown([client])
+
         {:ok, 200,
          %{
-           "client" => AgentClients.to_map(client),
+           "client" => shown,
            "replaced" => Enum.map(replaced, &AgentClients.to_map/1)
          }}
       end
@@ -380,7 +384,7 @@ defmodule Macus.Control.Router do
     reply(conn, status, error(code, message))
   end
 
-  defp shown(clients), do: AgentClients.shown(clients, &AgentAccess.exos_answers?/0)
+  defp shown(clients), do: AgentClients.shown(clients, &AgentAccess.view/0)
 
   @doc false
   def describe(:store_unavailable),

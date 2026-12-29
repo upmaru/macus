@@ -184,6 +184,18 @@ defmodule Macus.Store.AgentGrants do
     end
   end
 
+  @doc "The grant that Macus asks exOS for when `principal` gets this access. It is not stored."
+  @spec wanted(String.t(), String.t()) :: AgentGrant.t()
+  def wanted(principal, access) do
+    %AgentGrant{
+      principal: principal,
+      access: access,
+      operations: @operations[access],
+      projects: AgentProjects.list(),
+      route_count: WorkloadRoutes.count()
+    }
+  end
+
   # The open grant of this kind, or a new one.
   defp ensure!(principal, access, actor) do
     open =
@@ -192,14 +204,7 @@ defmodule Macus.Store.AgentGrants do
         where: g.current_state not in @closed
 
     with nil <- Repo.one(open) do
-      grant =
-        Repo.insert!(%AgentGrant{
-          principal: principal,
-          access: access,
-          operations: @operations[access],
-          projects: AgentProjects.list(),
-          route_count: WorkloadRoutes.count()
-        })
+      grant = Repo.insert!(wanted(principal, access))
 
       {:ok, _} =
         Governed.created(AgentGrant.Event, grant, actor, "request")

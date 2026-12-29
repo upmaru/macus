@@ -230,16 +230,33 @@ defmodule Macus.Store.AgentClients do
 
   @doc """
   `to_map/1` with the access that the client has on the current route, for
-  `macus mcp client add` and `list`. `allow_changes` is then whether changes
-  are possible now. While agents use exOS it also says in which projects,
-  whether exOS still has to confirm the end of an earlier access, and whether
-  exOS answers, which `exos_answers?` finds out only then.
+  `macus mcp client add` and `list`. `allow_changes` is then whether the owner's
+  agreement to changes is in force on that route.
+
+  While agents use exOS it also has:
+
+    * `projects`: the projects that the owner named, which is no access yet.
+    * `project_access`: for each of them the state of `look`, and of `create` if
+      changes are allowed (`t:Macus.ExOS.AgentAccess.reach/0`). Only `working`
+      is access. While a withdrawal is outstanding all are `waiting`. It is
+      empty for a token that is not valid any more.
+    * `withdrawal_outstanding`: exOS still has to confirm the end of an earlier
+      access.
+    * `exos_answers`: whether exOS answers, which is no access either.
+
+  `view` asks exOS (`Macus.ExOS.AgentAccess.view/1`), and only then.
   """
-  @spec shown([AgentClient.t()], (-> boolean())) :: [map()]
-  def shown(clients, exos_answers?) do
-    exos =
-      if clients != [] and WorkloadRoutes.current() == "exos",
-        do: %{"projects" => AgentProjects.list(), "exos_answers" => exos_answers?.()}
+  @spec shown([AgentClient.t()], (-> Macus.ExOS.AgentAccess.view())) :: [map()]
+  def shown(clients, view) do
+    exos? = clients != [] and WorkloadRoutes.current() == "exos"
+
+    # Before exOS is asked. What it confirms later can be missing in its answer.
+    outstanding =
+      for %{bearer_token: %{principal: principal}} <- clients,
+          exos? and AgentGrants.outstanding?(principal),
+          do: principal
+
+    exos = if exos?, do: view.()
 
     for %{bearer_token: token} = client <- clients do
       access = WorkloadRoutes.shown(token, DateTime.utc_now())
@@ -252,9 +269,15 @@ defmodule Macus.Store.AgentClients do
         })
 
       if exos && access.route == "exos" do
+        outstanding? = token.principal in outstanding
+
         shown
-        |> Map.merge(exos)
-        |> Map.put("withdrawal_outstanding", AgentGrants.outstanding?(token.principal))
+        |> Map.merge(%{
+          "projects" => AgentProjects.list(),
+          "project_access" => project_access(token, access, outstanding?, exos.reach),
+          "withdrawal_outstanding" => outstanding?,
+          "exos_answers" => exos.answers
+        })
         |> Map.update!(
           "token_state",
           &if(&1 == "active" and not access.valid, do: "expired", else: &1)
@@ -264,6 +287,21 @@ defmodule Macus.Store.AgentClients do
       end
     end
   end
+
+  defp project_access(_token, %{valid: false}, _outstanding?, _reach), do: []
+
+  # Macus signs nothing for the agent until then.
+  defp project_access(_token, _access, true, _reach),
+    do: for(name <- AgentProjects.list(), do: in_project(name, "waiting", nil))
+
+  defp project_access(token, access, false, reach) do
+    look = reach.(token.principal, "look")
+    create = if access.changes, do: reach.(token.principal, "changes"), else: %{}
+    for name <- AgentProjects.list(), do: in_project(name, look[name], create[name])
+  end
+
+  defp in_project(name, look, create),
+    do: %{"project" => name, "look" => look, "create" => create}
 
   @doc "Whether `name` can name a client."
   @spec valid_name(term()) :: :ok | {:error, :invalid_client_name}

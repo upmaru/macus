@@ -11,7 +11,16 @@ defmodule MacusWeb.MCPExOSTest do
   alias Macus.ExOS.{Client, Executions, Key}
   alias Macus.MCP.{CallLimit, IncusHost}
   alias Macus.Store.{AgentClients, BearerTokens, DispatchSecret, WorkloadRoutes}
-  alias Macus.TestSupport.{AuthFixtures, DexFixtures, ExOSIntake, ExOSRouter, StoreFixtures}
+
+  alias Macus.TestSupport.{
+    AuthFixtures,
+    DexFixtures,
+    ExOSIntake,
+    ExOSPolicy,
+    ExOSRouter,
+    StoreFixtures
+  }
+
   alias Opsmaru.Incus.Operations.{Composite, Native}
 
   @version "2026-07-28"
@@ -1432,6 +1441,134 @@ defmodule MacusWeb.MCPExOSTest do
   end
 
   # The owner's command as `macus` sends it, over the control socket.
+  describe "what the owner is told about access" do
+    setup ctx do
+      StoreFixtures.projects!(ctx.state, ctx.uid, ["agents", "builds"])
+      {:ok, _} = run(ctx, fn -> WorkloadRoutes.change(ctx.uid, "exos") end)
+      [spec] = Macus.Control.child_specs(%Store{state: ctx.state, uid: ctx.uid, path: ""})
+      start_supervised!(spec)
+
+      # One exOS, whose policy decides what an agent finds and reads.
+      policy = start_supervised!({ExOSPolicy, []})
+      ExOSIntake.set(ctx.intake, policy: policy)
+      {intake, rules} = {ExOSIntake.handler(ctx.intake), ExOSPolicy.handler(policy)}
+
+      handler = fn
+        %{path: "/policy" <> _} = request -> rules.(request)
+        request -> intake.(request)
+      end
+
+      client = Application.get_env(:macus, Macus.MCP.ExOS)[:client]
+      options = [state: ctx.state, uid: ctx.uid, client: client, interval_ms: 3_600_000]
+      start_supervised!({Macus.ExOS.AgentAccess, options})
+      ctx = with_router(ctx, handler)
+      Map.merge(ctx, %{policy: policy, handler: handler})
+    end
+
+    test "is what each of the three reads finds, in every project", ctx do
+      [reads | rest] = ExOSPolicy.baseline()["grants"]
+      asks = %{reads | "id" => "asks", "projects" => ["builds"], "approval" => "always"}
+
+      for {grants, expected} <- [
+            {[reads | rest], %{"agents" => "working", "builds" => "working"}},
+            {[%{reads | "projects" => ["agents"]} | rest],
+             %{"agents" => "working", "builds" => "refused"}},
+            {[reads, asks | rest], %{"agents" => "working", "builds" => "refused"}},
+            {[%{reads | "approval" => "always"} | rest],
+             %{"agents" => "refused", "builds" => "refused"}}
+          ] do
+        baseline = %{ExOSPolicy.baseline() | "grants" => grants}
+        ExOSPolicy.set(ctx.policy, baseline: baseline, current: nil)
+        name = "agent-#{System.unique_integer([:positive])}"
+        {token, _added, completed} = connect!(ctx, name, false)
+        assert looks(completed) == expected
+        assert listed(ctx, name) == completed
+
+        for operation <- @reads, {project, state} <- expected do
+          input = %{"project" => project}
+
+          input =
+            if operation == "incus_instance_list", do: input, else: Map.put(input, "name", "web")
+
+          answer = execute(token, operation, input)
+          assert Map.has_key?(answer, "result") == (state == "working")
+        end
+
+        found = ids(search(token, %{"query" => "instance", "limit" => 20}))
+        assert Enum.all?(@reads, &(&1 in found)) == "working" in Map.values(expected)
+      end
+    end
+
+    test "comes from after the earlier token ended, in add and in list alike", ctx do
+      {_, _, changes} = connect!(ctx, "claude", true)
+      assert changes["allow_changes"] and looks(changes) == both("working")
+
+      # exOS does not get the withdrawal of the changes.
+      ExOSPolicy.set(ctx.policy, put: :held)
+      {token, added, completed} = connect!(ctx, "claude", false)
+      assert {added["withdrawal_outstanding"], looks(added)} == {false, both("working")}
+      assert {completed["withdrawal_outstanding"], looks(completed)} == {true, both("waiting")}
+      assert completed["allow_changes"] == false
+      assert completed["token_id"] == added["token_id"]
+      assert listed(ctx, "claude") == completed
+      assert %{"error" => _} = execute(token, "incus_instance_list", %{"project" => "agents"})
+
+      # It gets a later one, and the owner is told the same by both again.
+      ExOSPolicy.set(ctx.policy, put: :answered)
+      {token, _, completed} = connect!(ctx, "claude", false)
+      assert {completed["withdrawal_outstanding"], looks(completed)} == {false, both("working")}
+
+      assert Map.delete(listed(ctx, "claude"), "last_used_at") ==
+               Map.delete(completed, "last_used_at")
+
+      assert %{"result" => _} = execute(token, "incus_instance_list", %{"project" => "agents"})
+    end
+
+    test "waits for exOS only a while", ctx do
+      {:ok, agents} = agents_process(ctx)
+      :sys.suspend(agents)
+      assert run(ctx, fn -> Macus.ExOS.AgentAccess.settle(ctx.state, 10) end) == :ok
+      :sys.resume(agents)
+      :ok = stop_supervised(Macus.ExOS.AgentAccess)
+      assert run(ctx, fn -> Macus.ExOS.AgentAccess.settle(ctx.state) end) == :ok
+      {_, _, completed} = connect!(ctx, "claude", false)
+      assert looks(completed) == both("waiting")
+    end
+  end
+
+  # What `macus mcp client add` does. Returns the token and the client in both answers.
+  defp connect!(ctx, name, changes) do
+    body = %{"name" => name, "allow_changes" => changes}
+
+    {201, %{"token" => token, "client" => added}} =
+      owner(ctx, "POST", body, "/control/agent-clients")
+
+    {200, %{"client" => completed}} =
+      owner(
+        ctx,
+        "POST",
+        %{"token_id" => added["token_id"]},
+        "/control/agent-clients/#{name}/complete"
+      )
+
+    {token, added, completed}
+  end
+
+  defp listed(ctx, name) do
+    {200, %{"clients" => clients}} = owner(ctx, "GET", %{}, "/control/agent-clients")
+    [client] = Enum.filter(clients, &(&1["name"] == name))
+    client
+  end
+
+  defp looks(client), do: Map.new(client["project_access"], &{&1["project"], &1["look"]})
+  defp both(state), do: %{"agents" => state, "builds" => state}
+
+  defp agents_process(ctx) do
+    key = {Macus.ExOS.AgentAccess, Configuration.gateway_dir(ctx.state)}
+    [{pid, _}] = Registry.lookup(Store.registry(), key)
+    {:ok, pid}
+  end
+
   describe "the owner's switch and rollback" do
     setup ctx do
       StoreFixtures.projects!(ctx.state, ctx.uid)
@@ -1774,14 +1911,14 @@ defmodule MacusWeb.MCPExOSTest do
     assert run(ctx, fn -> {WorkloadRoutes.current(), WorkloadRoutes.count()} end) == before
   end
 
-  defp owner(ctx, method, body) do
+  defp owner(ctx, method, body, route \\ "/control/agent-route") do
     path = Macus.Control.path(ctx.state)
     {:ok, socket} = :gen_tcp.connect({:local, path}, 0, [:binary, active: false])
     body = Jason.encode!(body)
 
     :ok =
       :gen_tcp.send(socket, [
-        "#{method} /control/agent-route HTTP/1.1\r\nhost: localhost\r\nconnection: close\r\n",
+        "#{method} #{route} HTTP/1.1\r\nhost: localhost\r\nconnection: close\r\n",
         "content-type: application/json\r\ncontent-length: #{byte_size(body)}\r\n\r\n",
         body
       ])

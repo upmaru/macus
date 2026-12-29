@@ -25,7 +25,8 @@ Recorded on 28 December 2026. Everything ran against fixtures and an isolated st
 | `/live` shows an agent no activity while exOS still has a grant that was withdrawn. A topic that is open ends | `is refused to every token of an agent until exOS confirmed a withdrawal`, `ends while exOS still has a grant that was withdrawn` |
 | An open activity topic ends when the token expires, before the store marks it as expired | `ends when the token expires` |
 | After a rollback no token has the activity topic, and exOS is not asked | `is gone for every token after a rollback` |
-| A wider baseline gives an earlier agreement nothing, and other entries in the document stay | `a wider baseline …`, `everything else in the document stays` |
+| A wider baseline gives an agent the reads in the projects that it adds | `in one of two projects, and in the other once the baseline has it`, `in a project that the baseline adds while it takes another away` |
+| It gives an earlier agreement to changes nothing, and other entries in the document stay | `a wider baseline …`, `everything else in the document stays` |
 | Only `macus:owner` is signed, with the one policy scope of the request | `only the owner is signed, with one policy scope for each request` |
 | The control socket shows open grants with their state and events | `the owner names the agent projects and sees what exOS has to confirm` |
 

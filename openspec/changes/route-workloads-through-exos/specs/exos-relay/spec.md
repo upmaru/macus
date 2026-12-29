@@ -583,10 +583,15 @@ Macus SHALL keep the last journal checkpoint that it verified in its own store o
 `macus mcp client add` and `list`, and Ready through their JSON output, SHALL show the access an agent has on the current route, not only the scopes of its token.
 
 - Before the switch, the text output SHALL stay as `mcp-bridge` defines it. The JSON output SHALL keep every field and its meaning, and SHALL only gain the two fields below.
-- After the switch it SHALL say which projects the agent can see, which changes it can ask for, that the owner approves each one and for how long, and which of today's operations are unavailable. It SHALL NOT say that Macus does not ask, or that the agent can look at everything.
+- After the switch it SHALL say in which projects the agent can look at instances, which changes it can ask for and where, that the owner approves each one and for how long, and which of today's operations are unavailable. It SHALL NOT say that Macus does not ask, or that the agent can look at everything.
 - It SHALL say when changes need the owner's agreement again, when a withdrawal is outstanding, when exOS does not answer, and when a rollback ended the access. For the first and the last it SHALL give the command to run.
 - In the JSON output, `allow_changes` SHALL be `true` only when changes are possible on the current route. `client` SHALL also have `workload_route` (`direct`, `exos` or `none`) and `agreement_needed` (a boolean).
-- While agents use exOS, `client` SHALL also have `projects`, `withdrawal_outstanding` and `exos_answers`. To learn whether exOS answers, Macus SHALL read the policy for the owner who asks, and SHALL send nothing on the direct route.
+- While agents use exOS, `client` SHALL also have `projects`, `project_access`, `withdrawal_outstanding` and `exos_answers`. Macus SHALL read the policy for the owner who asks, and SHALL send nothing on the direct route.
+- `projects` SHALL be the agent projects, and `exos_answers` whether exOS answers. Neither SHALL be shown as access.
+- `project_access` SHALL have one entry for each agent project, with `project`, `look` and `create`. `look` and `create` SHALL be `working`, `waiting`, `refused` or `unknown`, and `create` SHALL be null unless changes are allowed. It SHALL be empty for a token that is no longer valid.
+- `look` SHALL be `working` only if the policy that exOS reports as in force allows all three instance reads there by exOS's own rules. A grant that asks for an approval SHALL count against its projects, also when another one allows them. That a search finds an operation SHALL NOT count.
+- Access that exOS has not confirmed SHALL be `waiting` while Macus still asks for it, `refused` when exOS does not allow it, and `unknown` when exOS does not say. The text output SHALL name the projects in each state and SHALL say that the agent can do something only where it is `working`.
+- `macus mcp client add` SHALL show the access that holds once the earlier token of the client is revoked. `list` SHALL say the same as long as nothing changes. With a server that does not report `project_access`, `macus` SHALL show it as `unknown`.
 - While agents use exOS, an agent whose withdrawal is outstanding or whose token is no longer valid SHALL be shown without access to instances, also before the store marks the token as expired.
 - `macus mcp client projects` SHALL show the agent projects, and name them when names are given.
 - The switch SHALL be refused while `macus` or the pinned app would still show the earlier texts.
@@ -600,6 +605,24 @@ Macus SHALL keep the last journal checkpoint that it verified in its own store o
 
 - **WHEN** the owner allows changes for an agent on the exOS route
 - **THEN** the output says that it can ask to create instances in the named projects, that each one needs approval within five minutes, and that it cannot change, stop or delete instances or run commands in them
+
+#### Scenario: Reads not confirmed yet
+
+- **WHEN** the owner adds an agent while agents use exOS, and exOS answers but does not have its grant yet
+- **THEN** `add` and `list` say that exOS has not confirmed the access, and `look` is `waiting` in each project
+- **AND** it is `working` once the policy of exOS has the grant
+
+#### Scenario: Policy that asks for an approval of reads
+
+- **WHEN** a baseline grant allows the reads in `agents` and `builds`, and another one asks for an approval of a read in `builds`
+- **THEN** `look` is `working` for `agents` and `refused` for `builds`, and the text names each project under its state
+- **AND** exOS runs the three reads for the agent in `agents` and none in `builds`
+
+#### Scenario: Changes taken away with a new token
+
+- **WHEN** the owner adds an agent that may ask for changes again without them, and exOS does not confirm that the earlier grant is gone
+- **THEN** `add` and `list` both say that the agent has no access until exOS confirms it, in text and in JSON
+- **AND** both show look only once it has
 
 #### Scenario: Earlier app
 
