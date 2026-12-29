@@ -146,6 +146,29 @@ defmodule Macus.GatewayTest do
     pid
   end
 
+  # A guest incus.sock that reports each request head exactly as it arrived.
+  defp raw_backend!(path) do
+    test = self()
+
+    {:ok, listener} =
+      :gen_tcp.listen(0, [:binary, active: false, ip: {:local, String.to_charlist(path)}])
+
+    File.chmod!(path, 0o600)
+    start_supervised!({Task, fn -> report_heads(listener, test) end})
+  end
+
+  defp report_heads(listener, test) do
+    {:ok, socket} = :gen_tcp.accept(listener)
+
+    with {:ok, head} <- recv_head(socket, "") do
+      send(test, {:incus_head, head})
+      :gen_tcp.send(socket, "HTTP/1.1 200 OK\r\ncontent-length: 2\r\nconnection: close\r\n\r\n{}")
+    end
+
+    :gen_tcp.close(socket)
+    report_heads(listener, test)
+  end
+
   defp accept_streams(listener) do
     case :gen_tcp.accept(listener, 100) do
       {:ok, socket} ->
@@ -781,6 +804,44 @@ defmodule Macus.GatewayTest do
 
       assert read(socket, "") =~ ~r/\AHTTP\/1.1 200/
       assert_receive {:incus, "POST", "/1.0/instances", ^body}, 2_000
+    end
+
+    # Mint checks these values, and what it accepts has changed between its versions.
+    test "a header value reaches incus.sock with its bytes above ASCII, and no control character",
+         context do
+      raw_backend!(Path.join(context.state.state_dir, "incus.sock"))
+      gateway = serve!(context)
+      laptop = TLSIdentity.self_signed(context.root, "laptop")
+      trust!(context.state, [laptop])
+
+      send_value = fn value ->
+        {:ok, socket} =
+          tls(gateway.config.port, gateway.certificate.der,
+            certfile: laptop.certfile,
+            keyfile: laptop.keyfile
+          )
+
+        <<"HTTP/1.1 ", status::binary-size(3), _::binary>> =
+          get(socket, "/1.0/instances", "x-note: " <> value <> "\r\n")
+
+        status
+      end
+
+      value = "caf\u00E9 \t" <> for(byte <- 0x80..0xFF, into: "", do: <<byte>>) <> "."
+      assert send_value.(value) == "200"
+      assert_receive {:incus_head, head}, 2_000
+      lines = :binary.split(head, "\r\n", [:global])
+      assert Enum.filter(lines, &(&1 =~ ~r/x-note/i)) == ["x-note: " <> value]
+
+      # Cowboy refuses what could end the line, and Mint every other control character.
+      for control <- [<<0>>, "\r", "\n", "\r\n"],
+          do: assert({control, send_value.("a\u00E9" <> control <> "b")} == {control, "400"})
+
+      for byte <- Enum.to_list(0x01..0x1F) ++ [0x7F],
+          byte not in ~c"\t\r\n",
+          do: assert({byte, send_value.("a\u00E9" <> <<byte>> <> "b")} == {byte, "502"})
+
+      refute_received {:incus_head, _}
     end
 
     test "the gateway answers while the runtime service and guest are unavailable", context do
