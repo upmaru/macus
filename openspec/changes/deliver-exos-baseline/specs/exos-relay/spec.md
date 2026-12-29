@@ -1,0 +1,102 @@
+# Spec Delta
+
+## ADDED Requirements
+
+### Requirement: Baseline written by Macus
+
+The server SHALL write the baseline of exOS from its own store and SHALL deliver it over the private runtime socket. The baseline SHALL be for the host ID, SHALL name `macus:owner` as owner, as approver of creates in the agent projects and as operator reader for the target and the host ID, and SHALL cover only the agent projects. It SHALL let the owner add only agents of this gateway. It SHALL allow the instance reads, and creates of containers from the chosen images, within the chosen size and only with an approval. It SHALL list no host path and no restricted setting.
+
+- The revision SHALL rise when the content changes, and only then. It SHALL be higher than every one that Macus knows or that exOS reports as used.
+- Macus SHALL NOT report that something is allowed before exOS reports the baseline as active and has taken the owner grants.
+- No request through the gateway SHALL deliver, change or show the baseline.
+
+#### Scenario: First baseline
+
+- **WHEN** the runtime is ready for the first time and the owner has named no project
+- **THEN** exOS gets a baseline that allows agents nothing, and Macus can check the journal as the owner
+
+#### Scenario: Lost store
+
+- **WHEN** the server starts with an empty store and exOS has used higher revisions than any that the store knows
+- **THEN** the next baseline has a revision above them, and exOS takes it
+
+#### Scenario: New root
+
+- **WHEN** an upgrade has replaced the root of the appliance
+- **THEN** the server sends the same baseline again before the seed, with the same revision
+
+#### Scenario: Stolen signing key
+
+- **WHEN** somebody signs a request as `macus:owner` with the key of the gateway
+- **THEN** no request that they can send makes the baseline allow more
+
+### Requirement: Wider and narrower baseline
+
+A change that allows more SHALL need a confirmation by the owner while agents use exOS. Before that, Macus SHALL say what will be allowed, which agents it is for, and how many requests are waiting and will end. The confirmation SHALL be the agreement for the agents that it names and SHALL NOT need new tokens. An agent that it does not name SHALL get nothing. A new operation SHALL still need a new agreement for each agent.
+
+A change that allows less SHALL take effect in the owner grants at once, and in the baseline at the next start of exOS. It SHALL NOT restart exOS.
+
+#### Scenario: Project closed while another request waits
+
+- **WHEN** the owner closes `builds` while a create waits for approval in `agents`
+- **THEN** agents can do nothing more in `builds`, and the create in `agents` can still be approved
+
+#### Scenario: Restart after closing
+
+- **WHEN** exOS starts again after a project was closed, with a database from before the closing
+- **THEN** the baseline does not name the project, and earlier owner grants allow nothing there
+
+#### Scenario: Not confirmed
+
+- **WHEN** a command that allows more runs without a terminal and without `--confirm`
+- **THEN** it changes nothing and says what would happen
+
+### Requirement: Images chosen by name
+
+The owner SHALL choose the images for agents by their names on `images.linuxcontainers.org`. Macus SHALL ask that server itself, over a verified connection, for the exact version, and SHALL put only exact versions into the policy. It SHALL NOT take a version from an alias in Incus, from an agent or from exOS. Macus SHALL take a new version only when the owner asks for it. One command SHALL then be enough for all images, agent projects and agents that may already create.
+
+- Macus SHALL let Incus copy the version to every agent project before the policy names it.
+- Macus SHALL NOT move an alias or delete an image that it did not make.
+
+#### Scenario: New version
+
+- **WHEN** three agents may create from `debian/13`, a new version exists and the owner runs `macus mcp client images update`
+- **THEN** all three can create from the new version under the same name, with their present tokens
+
+#### Scenario: No command
+
+- **WHEN** the image server has new versions and the owner does nothing
+- **THEN** agents go on with the version that they have
+
+#### Scenario: Moved alias
+
+- **WHEN** somebody points the alias `debian/13` in an agent project to another image
+- **THEN** exOS refuses a create from it
+
+#### Scenario: Failed copy
+
+- **WHEN** Incus cannot copy a new version to one of the projects
+- **THEN** the policy stays as it was, and agents go on with the earlier version
+
+### Requirement: Size of one instance
+
+The owner SHALL be able to choose how many CPUs and how much memory one instance of an agent may have. The default SHALL be 2 CPUs and 2 GiB, or half of what the VM has if that is less, with at least one CPU. Macus SHALL refuse a value above the VM's. A create that does not state both SHALL be refused.
+
+#### Scenario: Default VM
+
+- **WHEN** the owner has chosen nothing and the VM has 4 CPUs and 4 GiB
+- **THEN** an agent can ask for a container with 2 CPUs and 2 GiB, and a request for 4 GiB is refused
+
+### Requirement: Baseline shown to the owner
+
+Status and doctor SHALL say whether the present baseline is in force, whether a shorter one waits for the next start, and what the owner can do otherwise. When the owner names an agent project, Macus SHALL check that its profile has a disk and a network that the policy allows, and SHALL show the commands that are missing. The switch of agents to exOS SHALL be refused until the present baseline is active and covers every agent project. No answer to a bearer token SHALL contain these details.
+
+#### Scenario: New project without a disk
+
+- **WHEN** the owner names a project whose profile is empty
+- **THEN** Macus says that agents cannot create there and shows the commands for the disk and the network
+
+#### Scenario: Switch too early
+
+- **WHEN** the owner starts the switch and exOS has not taken the present baseline
+- **THEN** the switch is refused, no running request is interrupted, and the answer names the baseline

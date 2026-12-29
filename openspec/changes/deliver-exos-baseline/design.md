@@ -1,0 +1,256 @@
+# Design
+
+**Status: proposed.** Merging this plan accepts the recommendations below.
+
+Facts are from upmaru/macus at [`35ff9e6`](https://github.com/upmaru/macus/tree/35ff9e6), upmaru/exos at [`3d76c74`](https://github.com/upmaru/exos/tree/3d76c7461fb823b17ed93aa04ce303e17852affa), upmaru/macus-appliance at [`c7553da`](https://github.com/upmaru/macus-appliance/tree/c7553da), the planner in opsmaru_incus and the source of [Incus 7.0.1](https://github.com/lxc/incus/tree/v7.0.1). They were read, not run.
+
+## What the owner chooses
+
+| # | Question | Recommendation | What it costs |
+| --- | --- | --- | --- |
+| 1 | Which images may agents use? | **The ones you pick by name,** such as `debian/13`. None at first | Agents can create nothing until you pick one |
+| 2 | What happens when an image has a new version? | **Nothing, until you run one command.** It takes the new versions for all agents that you have already allowed | Agents work with an older version until then. [More below](#images-in-practice) |
+| 3 | How large may one instance be? | **2 CPUs and 2 GiB of memory.** That is half of the VM. If you gave the VM less, half of that | This is for each instance. Two full ones can use up the memory of the VM. [More below](#size-in-practice) |
+| 4 | May agents make virtual machines too? | **No, only containers** | An agent that needs a virtual machine has to ask you |
+| 5 | May you allow more while agents work, for example another image? | **Yes. Macus shows how many requests are waiting and asks you to confirm** | exOS restarts for a moment. The waiting requests end, and the agents have to ask again |
+| 6 | You close a project. When does the baseline get shorter? | **At the next start of exOS** | Nothing for you: the project is closed to agents at once in either case. Restarting at once would also end the waiting requests in your other projects |
+
+### Images in practice
+
+exOS knows no "all images" and no names. Its policy lists exact versions.
+
+| Image | New version, judged by the dates listed on 29 December 2026 |
+| --- | --- |
+| Debian, Ubuntu, NixOS, Arch Linux | Every day |
+| Fedora | Every day for current releases |
+| Alpine | Every few days |
+
+`images.linuxcontainers.org` keeps a version for about three days. A version that Incus has already copied stays on your Mac and keeps working. The Incus of Macus never updates images by itself, because that is turned off in the appliance.
+
+So you never have to update. You do it when you want newer packages in new instances, for example once a month. Existing instances do not change.
+
+| | If you pick exact versions | **Recommended: you pick names** |
+| --- | --- | --- |
+| Pick an image | 1 command to copy it for each project, 1 to pick it, 1 for each agent that may create | **1 command** |
+| Take a new version | The same again. With one project and three agents: 5 commands | **1 command for all images, projects and agents** |
+
+**Why names are safe:**
+
+- You agree to a name on one server. Macus itself asks that server over a verified HTTPS connection which exact version it is. No agent, no alias in the VM and nothing in exOS can answer that question.
+- Incus copies exactly that version and checks its hash.
+- Only the exact version stands in the policy. If somebody moves the alias in Incus to another image, exOS refuses the create.
+- You still approve each create, and the request shows the image.
+- Macus never takes a new version without your command.
+
+What remains is trust in the people who run the image server. That is the same if you pick versions by hand.
+
+### Size in practice
+
+The VM gets 4 CPUs and 4 GiB on every Mac, also on the smallest one with 8 GB, unless the owner changes it.
+
+- An instance of 4 GiB could take all the memory of the VM. Then Incus and exOS stop working too. So 4 GiB is no safe default.
+- In a [measurement](../../../docs/zfs-qualification.md) with 4 GiB, about 2.2 GiB were free while one virtual machine with 1 GiB ran. That was before exOS was in the appliance. So one full container of 2 GiB fits, and two do not.
+- The limit is a cap, not a reservation. Several small instances fit.
+- The policy has no limit for all instances together. The owner can set one on the Incus project, with `limits.memory`, `limits.cpu` and `limits.disk`.
+- **The size of the disk is not limited by the policy either.** The profile gives 2 GiB, and an agent can ask for more. The request that the owner approves shows it.
+
+The hardware test repeats the measurement with exOS and one full container (task 4.1).
+
+## Decisions
+
+### 1. The baseline is made from the store
+
+The server's store is the only source. From the agent projects it makes three things: the list for the Incus certificate ([`add-exos-incus-certificate`](../add-exos-incus-certificate/design.md)), the owner grants, and the baseline. exOS needs no other list.
+
+| Field | Value |
+| --- | --- |
+| `format`, `kind`, `issuer` | `exos-policy/1`, `baseline`, `macus` |
+| `target` | The **host ID** of the seed |
+| `owners` | `macus:owner` |
+| `approvers` | `macus:owner`, for the create, the target and the agent projects |
+| `operator_readers` | `macus:owner`, for the target and for the host ID. Macus needs the second to check the journal |
+| `not_before`, `expires_at` | Left out. A baseline that ends would stop all agents while the Mac is off |
+
+| | Grant `reads` | Grant `creates` |
+| --- | --- | --- |
+| `principals` | None | None |
+| `new_principals` | `agent:` of the gateway | The same |
+| `targets` | The target that agents use | The same |
+| `operations` | `incus_instance_list`, `incus_instance_get`, `incus_instance_state_get` | `incus_instance_create` |
+| `projects` | The agent projects | The same |
+| `approval` | `restricted`. exOS refuses a read that asks for an approval | `always` |
+| `limits` | None. exOS uses no grant with limits for a read | `cpu`, `memory_bytes` |
+| `images`, `image_remotes` | | The exact versions, `local` |
+| `instance_types` | | `container` |
+| `profiles`, `networks` | | `default`, `incusbr0` |
+| `device_types` | | `disk`, `nic` |
+| `config_keys` | | `limits.cpu`, `limits.memory` |
+
+- **No host path and no restricted setting,** such as `security.nesting` or `raw.lxc`. exOS refuses what is not listed.
+- **With no agent project** the lists of projects are empty. Nothing is allowed then, and the owner still sees how earlier requests ended.
+- **Owner grants follow at once,** also without any agent, because exOS counts an approver or reader only if both documents name them. That is task 2.20 of `route-workloads-through-exos`.
+- **The seed lists the target and the host ID** as targets if they differ. Today it lists only the target.
+
+### 2. What a profile adds to a create
+
+The planner of opsmaru_incus expands the profiles before the policy decides. It counts each config key and device of the result, and each network that a device names in `network` or `parent`.
+
+| Profile | Config keys | Devices |
+| --- | --- | --- |
+| `default` in the project `default`, as the appliance makes it | None | `root`: `disk`, pool `default`, 2 GiB. `eth0`: `nic`, network `incusbr0` |
+| `default` in a new project | None | **None.** Incus gives a new project its own empty profile, unless `features.profiles=false` |
+
+What follows:
+
+- **A new project is not ready for creates.** Without a root disk and a network in its profile, no useful container can be made. When the owner names a project, Macus checks the profile and shows the commands that are missing:
+
+  ```text
+  incus profile device add default root disk path=/ pool=default size=2GiB --project agents
+  incus profile device add default eth0 nic network=incusbr0 name=eth0 --project agents
+  ```
+
+- **Both limits have to be known.** exOS refuses a create that does not say how much CPU and memory it needs. The agent names them, or the profile has them.
+- **A profile with other keys** makes every create in that project fail. The check names the key.
+- **The project keeps its own images,** unless `features.images=false`. So each image is copied to every agent project.
+- **A restricted project** allows managed disks and networks by default, which is what this profile has. Its owner can also limit image servers with `restricted.images.servers`. Then Macus says that the server is missing there.
+
+### 3. The way into the VM
+
+```text
+server ──► daemon ──► guest helper ──► /var/lib/exos-policy/baseline.json ──► exOS, at its start
+                                   ◄── /run/exos/policy.json (report) ◄──────
+```
+
+exOS defines the directory and the report in its change `deliver-deployment-policy`. Macus adds the way there.
+
+| Step | Request |
+| --- | --- |
+| Server to daemon, on the private `runtime.sock` | `PUT /exos/policy?apply=now` or `?apply=next-start`, with the exact bytes. `GET /exos/policy` reads the state |
+| Daemon to helper, vsock port 8449, only for the Mac | `PUT /policy/now HTTP/1.1`, `PUT /policy/next-start HTTP/1.1` and `GET /policy HTTP/1.1` |
+
+The answer to each is the same object:
+
+```json
+{"state": "installed", "sha256": "…", "report": {"format": "exos-policy-report/1"}}
+```
+
+| `state` | Meaning |
+| --- | --- |
+| `installed` | The file has these bytes. `report` says whether exOS has read them |
+| `pending` | The file has these bytes, and the restart that was asked for has not succeeded yet |
+| `missing` | There is no file |
+| `unsupported` | This appliance has no directory for it |
+
+- **`report`** is the object of exOS, unchanged and complete, or `null` if exOS has written none. The example shortens it.
+- **The helper** checks the size (256 KiB) and that the body is one JSON object. exOS checks the rest. It writes a temporary file outside the directory, syncs it and renames it.
+- **`now`** restarts `exos.service` once. If exOS has already read these bytes, nothing happens. If exOS does not run, for example because there is no seed yet, there is no restart either.
+- **The daemon refuses** both `PUT`s while the runtime is not ready, or an upgrade, a rollback or a reset runs. The gateway publishes neither route.
+- **Public health does not change.** The report is only on the private route.
+- **On a new root** the server sends the baseline before the seed, because exOS starts with the seed.
+
+**No signature.** Only the owner's account on the Mac and root in the VM can use this way. Both can already do everything in Incus. The gateway's key must not be enough to replace the baseline: whoever has it can sign as the owner, and only the baseline limits that.
+
+### 4. The revision
+
+It is one more than the highest that Macus knows, and at least the present time in seconds. This is the rule that owner grants already have. It rises only when the content changes. The same content is sent with the same revision and the same bytes.
+
+The server reads the state at intervals, as for the list of the certificate, and compares.
+
+| Case | What Macus does |
+| --- | --- |
+| The store is lost | Writes a new baseline. The time is above every earlier revision. The images and the size have to be chosen again |
+| The data disk of the VM is restored | Nothing. exOS activates the present file at its start, and compares owner grants with it. A project that was closed since stays closed |
+| An old store of the Mac is restored, or the clock was once far ahead | exOS reports `policy_older` or `policy_revision_conflict`. Macus writes a revision above `highest_revision` |
+| The VM has a new root | Sends the same bytes again |
+| The host ID changes | Writes a baseline for the new host and sends it before the seed. New owner grants follow |
+| An answer is lost | Reads the state, and sends again only if the bytes differ |
+
+### 5. More and less
+
+| Change | Order |
+| --- | --- |
+| **More:** another image or version, a larger size, a project before the switch | Baseline with `now`, wait until the report says `active`, then the owner grants |
+| **Less:** a project closed, an image removed, a smaller size | Owner grants at once, baseline with `next-start` |
+| Both in one | As for more |
+
+- **A change that allows more needs a confirmation** once agents use exOS. Macus shows what will be allowed, for which agents, and how many requests are waiting. Without a terminal it needs `--confirm`.
+- **That confirmation is the agreement** for the agents that it names. Their tokens stay the same. Until now a wider baseline gave no agent more, and each one had to be connected again. This stays so for a new operation.
+- **If a step fails,** the agents keep what they had. Macus says which step is missing and goes on when the VM answers again.
+- **"Closed" does not wait for the baseline.** Status says that exOS takes the shorter list at its next start.
+
+### 6. Images
+
+| Command | What it does |
+| --- | --- |
+| `macus mcp client images` | Shows the names, the date and hash of the version in use, and whether there is a newer one |
+| `macus mcp client images add debian/13` | Allows an image |
+| `macus mcp client images update [NAME]` | Takes the newest versions |
+| `macus mcp client images remove debian/13` | Takes it away. Instances made from it stay |
+
+`add` and `update` work like this:
+
+1. The server reads the catalog of `images.linuxcontainers.org` with the client of opsmaru_incus, and looks up the version for a container on ARM64.
+2. The owner confirms.
+3. Incus copies exactly this version to each agent project, with automatic updates off. If one copy fails, nothing else changes.
+4. The new baseline lists the new version and the one before it. So creates work all the time.
+5. The alias with the image's name, for example `debian/13`, moves to the new version in each project. Agents use that name.
+6. The owner grants get the new versions.
+7. Macus deletes versions that it copied itself and that no list names any more. It never deletes an image that the owner copied.
+
+An alias of the same name that Macus did not make is never moved. The command says so and stops. At most 16 names are possible.
+
+Macus asks Incus for copies and aliases on the path that the owner's requests take at that time. After stage 3 of `route-workloads-through-exos` that is exOS.
+
+### 7. Size
+
+`macus mcp client size` shows the limit, and `macus mcp client size --cpus 2 --memory 2GiB` sets it. Macus refuses more than the VM has. It does not change the value later when the VM changes, but shows a warning if the VM has become smaller than the limit.
+
+### 8. What the owner sees
+
+`macus runtime status` prints a line only if something is wrong. `macus doctor` also has one if all is well. Neither public health nor any answer to a token has these lines.
+
+| Case | Text, in short | What the owner can do |
+| --- | --- | --- |
+| In force | "Agents can use exOS in: `agents`. Images: `debian/13`." | |
+| Waits for the next start | "exOS takes a shorter list at its next start. Closed projects are already closed." | Nothing, or `macus runtime restart` |
+| Not in force for more than a minute | "Agents can do nothing in exOS yet, because it has not taken your list." | `macus runtime restart` |
+| `refused`, and a higher revision did not help | "exOS refuses your list: REASON." | Look at the log of exOS |
+| `unsupported` | "This appliance cannot take your list." | `macus runtime upgrade` |
+| No image | "Agents can create nothing, because you have allowed no image." | `macus mcp client images add` |
+| A project without a disk or network in its profile | "Agents cannot create in `agents`: its profile has no disk." | The commands of decision 2 |
+
+**The switch** gets one more condition: the baseline that Macus wrote last is active in exOS and covers every agent project. An image is no condition, because agents can also only look.
+
+### 9. What is recorded
+
+Every state changes only through Eventful, each kind with its own table of events. An event names who did it: the owner or Macus.
+
+| Record | States |
+| --- | --- |
+| **Baseline**: revision, hash, `now` or `next-start` | `sent` → `stored` → `active` → `superseded`; `sent`, `stored` → `refused`, `superseded` |
+| **Image**: name | `active` → `removed` |
+| **Version of an image**: hash, date, whether Macus copied it | `copying` → `current` → `previous` → `dropped`; `copying` → `failed` |
+| **Size**: CPUs and memory | `active` → `superseded` |
+
+### 10. Task for upmaru/macus-appliance
+
+It is a proposal until that repository has it.
+
+| ID | Task | Verification |
+| --- | --- | --- |
+| B1 | Set `services.exos.policy.mode` to `baseline`, `services.exos.policy.issuer` to `macus` and `services.exos.policy.directory` to `/var/lib/exos-policy`, on the root disk like the seed | The check of the image in CI fails for a fixture with one of the three missing, and if the image contains a policy. The VM test starts exOS without a file, with one, and after a new root |
+
+## Alternatives considered
+
+- *The owner picks exact versions.* Rejected as the default because of the table in [Images in practice](#images-in-practice). It needs one command more for each agent and is not safer.
+- *Macus takes new versions by itself, for example each week.* Left out. It restarts exOS, uses disk and network, and changes what agents may use without the owner. It can be added later without changing the policy.
+- *Automatic updates of Incus.* Rejected. They are off in the appliance because of a fault in Incus 7.0.1, and Incus would delete the version that the policy names.
+- *Exact versions from an alias in Incus.* Rejected, because everybody with access to the project can move an alias.
+- *Restarting exOS when a project is closed.* Rejected in choice 6.
+- *4 GiB for one instance.* Rejected: it is all the memory of the VM.
+
+## Risks
+
+- **The image server is trusted.** Whoever controls it can offer a bad version at the moment of `add` or `update`.
+- **Copies use the data disk.** Macus keeps two versions of each name in each project, and says how much space a new one needs.
+- **`incusbr0` is fixed.** A project with another network cannot be used for creates until a later change allows it.
