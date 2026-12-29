@@ -135,7 +135,7 @@ Before exOS starts, the appliance SHALL make an ML-DSA-65 signing key if there i
 
 ### Requirement: exOS state in guest health
 
-The guest helper SHALL report in the exOS part of its health whether the exOS state is ready, the reason if it is refused, the state versions of the image, the state versions in the record of the pool, and the raw public half of the signing key. It SHALL report the key only while the state is ready, and SHALL NOT read the private key. A problem with any of these SHALL NOT make the guest unhealthy.
+The guest helper SHALL report in the exOS part of its health whether the exOS state is ready, the reason if it is refused, the state versions of the image, the state versions in the record of the pool, each provider whose state was refused with its reason, and the raw public half of the signing key. It SHALL report the key only while the state is ready, and SHALL NOT read the private key. A problem with any of these SHALL NOT make the guest unhealthy.
 
 #### Scenario: Ready
 
@@ -152,6 +152,12 @@ The guest helper SHALL report in the exOS part of its health whether the exOS st
 - **WHEN** the pool has no room for the reserved space
 - **THEN** health has the reason `no_space`, the runtime is ready, and Macus says how to free space or enlarge the disk
 - **AND** exOS starts without a restart of the appliance after there is room
+
+#### Scenario: One provider refused
+
+- **WHEN** the state of one provider is refused and that of exOS and the key is ready
+- **THEN** health has the state `ready` and names that provider with its reason
+- **AND** exOS and the other providers keep running, and the helper does not restart them to try that provider again
 
 #### Scenario: Image without this step
 

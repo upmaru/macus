@@ -233,7 +233,7 @@ class ExosHealthTests(ExosCase):
             code, body = self.health()
         self.assertEqual(code, 200)
         self.assertEqual(body.pop('exos'), {'relay_version': 1, 'router': 'unavailable',
-                                            'seed': {'state': 'absent'}})
+                                            'seed': {'state': 'absent'}, 'state': 'absent'})
         self.assertEqual(body, {'protocol_version': 1, 'flow_relay_version': 1,
                                 'guest_contract': 1})
 
@@ -472,6 +472,7 @@ class ExosSeedTests(ExosCase):
         self.pending = self.root / 'restart-pending'
         self.patch('EXOS_SEED', str(self.installed))
         self.patch('EXOS_RESTART_PENDING', str(self.pending))
+        self.patch('EXOS_STATE_LIST', str(self.root / 'state-list'))
         self.calls = []
         self.restart = lambda: 0
         self.patch('subprocess', types.SimpleNamespace(**{**vars(subprocess), 'run': self.systemctl}))
@@ -831,6 +832,320 @@ b.install_exos_seed(sys.stdin.buffer.read())
                 served = {call.kwargs['args'][0] for call in threads.call_args_list
                           if 'args' in call.kwargs}
                 self.assertEqual(served, {8443, 8445, 8446, 8448, 8449})
+
+
+class ExosStateTests(ExosSeedTests):
+    """An image that keeps the state of exOS on the data disk. Files stand in for the results of
+    the storage step and of the key step, and a function for systemd."""
+    LIST = 'exos 900 2\nkeys 0 1\nexos-incus 901 3\n'
+    IMAGE = {'exos': 2, 'keys': 1, 'exos-incus': 3}
+    RECORD = 'record=exos=2,keys=1,exos-incus=3,exos-old=1\n'
+    POOL = {**IMAGE, 'exos-old': 1}
+
+    def setUp(self):
+        super().setUp()
+        self.list = self.root / 'state-list'
+        self.list.write_text(self.LIST)
+        self.result = self.root / 'state-result'
+        self.patch('EXOS_STATE_RESULT', str(self.result))
+        self.key = self.root / 'checkpoint.pub'
+        self.patch('EXOS_CHECKPOINT_KEY', str(self.key))
+        self.key_status, self.active = '0', True
+        self.step = self.ready
+
+    def ready(self):
+        self.result.write_text('state=ready\n' + self.RECORD)
+        self.key.write_bytes(bytes(1952))
+
+    def systemctl(self, command, check, timeout, **_):
+        self.calls.append(command)
+        code, output = 0, b''
+        if command[1] == 'restart':
+            code = self.restart()
+            self.step()
+        elif command[1] == 'is-active':
+            code = 0 if self.active else 3
+        elif command[1] == 'show':
+            # Health waits for this, and the Mac gives all of health two seconds.
+            self.assertLessEqual(timeout, 0.5)
+            output = self.key_status.encode() + b'\n'
+        elif command[1] == 'reset-failed':
+            code = 1
+        if check and code:
+            raise subprocess.CalledProcessError(code, command)
+        return types.SimpleNamespace(returncode=code, stdout=output)
+
+    @property
+    def restarts(self):
+        self.assertNotIn(['systemctl', 'restart', 'exos.service'], self.calls)
+        return self.calls.count(['systemctl', 'restart', 'tama-exos.target'])
+
+    def health(self):
+        for event in (bridge.relay_ready, bridge.exos_ready):
+            event.set()
+            self.addCleanup(event.clear)
+        with mock.patch.object(bridge, 'incus_health', lambda: {'protocol_version': 1}), \
+                mock.patch.object(bridge, 'guest_identity', lambda: {}):
+            code, body = self.request(bridge.health, b'GET /health HTTP/1.1\r\nHost: guest\r\n\r\n')
+        # Whatever state exOS is in, the guest is healthy.
+        self.assertEqual((code, body['protocol_version']), (200, 1))
+        exos = body['exos']
+        return {name: exos[name] for name in exos if name not in ('relay_version', 'router', 'seed')}
+
+    # The one seed test that names the command: here it covers all of exOS.
+    def test_installs_a_seed_for_root_only_and_restarts_exos_once(self):
+        self.assertEqual(self.deliver(self.seed())[1]['state'], 'installed')
+        self.assertEqual(self.calls, [
+            ['systemctl', 'reset-failed', 'tama-exos-state.service', 'exos*.service'],
+            ['systemctl', 'restart', 'tama-exos.target'],
+            ['systemctl', 'is-active', '--quiet', 'exos.service']])
+        self.assertFalse(self.pending.exists())
+
+    # Health.
+
+    def test_an_image_without_the_step_reports_only_that(self):
+        self.list.unlink()
+        # Left by nobody, and still not believed.
+        self.step()
+        self.assertEqual(self.health(), {'state': 'absent'})
+        self.assertEqual(self.calls, [])
+
+    def test_the_versions_of_the_image_are_there_before_the_first_seed(self):
+        self.assertEqual(self.health(), {'state': 'absent', 'image_versions': self.IMAGE,
+                                         'checkpoint_key': {'state': 'absent'}})
+        self.assertEqual(self.calls, [])
+
+    def test_ready_state_with_its_key(self):
+        self.step()
+        raw = os.urandom(1952)
+        self.key.write_bytes(raw)
+        self.assertEqual(self.health(), {
+            'state': 'ready', 'image_versions': self.IMAGE, 'state_versions': self.POOL,
+            'checkpoint_key': {'state': 'present', 'public_key': encoded(raw)}})
+        self.assertEqual(self.calls, [])
+
+    def test_each_refusal_is_reported_without_a_key(self):
+        self.key.write_bytes(bytes(1952))
+        for reason in sorted(bridge.EXOS_REFUSALS):
+            with self.subTest(reason):
+                self.result.write_text(f'state=refused\nreason={reason}\n')
+                expected = {'state': 'refused', 'reason': reason, 'image_versions': self.IMAGE,
+                            'checkpoint_key': {'state': 'absent'}}
+                self.assertEqual(self.health(), expected)
+                self.result.write_text(f'state=refused\nreason={reason}\n' + self.RECORD)
+                self.assertEqual(self.health(), dict(expected, state_versions=self.POOL))
+
+    def test_a_refused_provider_is_named_with_its_reason_while_exos_runs(self):
+        self.list.write_text(self.LIST + 'exos-caddy 902 1\n')
+        self.step()
+        ready = self.health()
+        self.assertNotIn('refused_providers', ready)
+        for reason in sorted(bridge.EXOS_REFUSALS):
+            with self.subTest(reason):
+                self.result.write_text(f'state=ready\n{self.RECORD}refused=exos-incus:{reason}\n')
+                self.assertEqual(self.health(), dict(ready, refused_providers={'exos-incus': reason}))
+        self.result.write_text(
+            f'state=ready\n{self.RECORD}refused=exos-incus:state_newer exos-caddy:no_space\n')
+        self.assertEqual(self.health()['refused_providers'],
+                         {'exos-incus': 'state_newer', 'exos-caddy': 'no_space'})
+        # A retry would restart an exOS that works.
+        self.deliver(self.seed())
+        self.result.write_text(f'state=ready\n{self.RECORD}refused=exos-caddy:no_space\n')
+        self.calls.clear()
+        self.watch(3)
+        self.assertEqual(self.calls, [])
+
+    def test_unknown_providers_and_reasons_are_left_out(self):
+        for line in ('', 'exos-incus', 'exos-incus:', 'exos-incus:SECRET', 'exos-incus:no_space:x',
+                     # Not in this image, and not a provider.
+                     'exos-old:no_space', 'exos:no_space', 'keys:no_space', ':no_space'):
+            with self.subTest(line):
+                self.result.write_text(f'state=ready\n{self.RECORD}refused={line}\n')
+                self.assertNotIn('refused_providers', self.health())
+                self.result.write_text(
+                    f'state=ready\n{self.RECORD}refused={line} exos-incus:no_space\n')
+                self.assertEqual(self.health()['refused_providers'], {'exos-incus': 'no_space'})
+
+    def test_the_reasons_are_those_of_the_storage_step(self):
+        script = (test_bridge.BRIDGE.parent / 'storage.sh').read_text()
+        for reason in bridge.EXOS_REFUSALS:
+            self.assertRegex(script, rf'(exos_refuse|echo|exos_drop "[^"]+") {reason}\b')
+
+    def test_a_key_that_is_missing_or_damaged(self):
+        self.step()
+        for status, state in (('65', 'damaged'), ('1', 'absent'), ('0', 'absent'), ('', 'absent')):
+            for content in (None, b'', bytes(1951), bytes(1953), b'SECRET'):
+                with self.subTest(status=status, size=content and len(content)):
+                    self.key_status = status
+                    self.key.unlink(missing_ok=True)
+                    if content is not None:
+                        self.key.write_bytes(content)
+                    self.assertEqual(self.health()['checkpoint_key'], {'state': state})
+        self.key.unlink()
+        self.key.mkdir()
+        self.assertEqual(self.health()['checkpoint_key'], {'state': 'absent'})
+
+    def test_a_systemd_that_does_not_answer_leaves_the_guest_healthy(self):
+        self.step()
+        self.key.unlink()
+        for error in (FileNotFoundError('systemctl'), subprocess.TimeoutExpired('systemctl', 2)):
+            with mock.patch.object(bridge.subprocess, 'run', side_effect=error):
+                self.assertEqual(self.health()['checkpoint_key'], {'state': 'absent'})
+
+    def test_malformed_files_are_never_guessed(self):
+        for text in ('', 'exos', 'exos 900\n', 'exos 900 0\n', 'exos 900 1\nexos 901 2\n', 'exos 900 x\n',
+                     'EXOS 900 1\n', '\n' + self.LIST, '\xff'):
+            with self.subTest(list=text):
+                self.list.write_text(text, encoding='latin-1')
+                self.assertNotIn('image_versions', self.health())
+        self.list.write_text(self.LIST)
+        for text in ('', 'state\n', 'state=other\n', 'state=refused\n', 'state=refused\nreason=SECRET\n', '\xff'):
+            with self.subTest(result=text):
+                self.result.write_text(text, encoding='latin-1')
+                self.assertEqual(self.health(), {'state': 'absent', 'image_versions': self.IMAGE,
+                                                 'checkpoint_key': {'state': 'absent'}})
+        self.result.write_text('state=ready\nrecord=exos=1,exos=2\n')
+        self.assertNotIn('state_versions', self.health())
+        for path in (self.list, self.result):
+            path.unlink()
+            path.mkdir()
+        self.assertEqual(self.health(), {'state': 'absent', 'checkpoint_key': {'state': 'absent'}})
+
+    def test_the_private_key_is_never_opened(self):
+        """Any file beside the expected ones is a trap, whoever opens it."""
+        opened = []
+
+        def trap(real):
+            def opening(path, *args, **kwargs):
+                opened.append(str(path))
+                return real(path, *args, **kwargs)
+            return opening
+        with mock.patch('builtins.open', trap(open)), mock.patch.object(bridge.os, 'open', trap(os.open)):
+            self.step()
+            self.health()
+            self.key.unlink()
+            for status in ('0', '65'):
+                self.key_status = status
+                self.health()
+            bridge.retry_exos_state()
+        self.assertTrue(opened)
+        self.assertEqual(set(opened) - {str(path) for path in (self.list, self.result, self.key)}, set())
+        self.assertNotIn('checkpoint.der', test_bridge.BRIDGE.read_text())
+        self.assertNotIn('/var/lib/tama-exos', test_bridge.BRIDGE.read_text())
+
+    # Seeds and retries.
+
+    def refuse(self, reason):
+        self.step = lambda: self.result.write_text(f'state=refused\nreason={reason}\n')
+
+    def test_a_seed_is_installed_although_the_state_is_refused(self):
+        # Sent again every 30 seconds otherwise, with a restart for each.
+        for reason in sorted(bridge.EXOS_REFUSALS):
+            with self.subTest(reason):
+                self.refuse(reason)
+                self.active = False
+                seed = self.seed()
+                self.assertEqual(self.deliver(seed)[1]['state'], 'installed')
+                self.assertEqual(self.deliver(seed)[1]['state'], 'unchanged')
+                self.assertEqual(self.reported()['state'], 'installed')
+
+    def test_a_seed_is_installed_although_the_key_is_damaged(self):
+        self.key_status, self.active = '65', False
+        self.step = lambda: self.result.write_text('state=ready\n')
+        self.assertEqual(self.deliver(self.seed())[1]['state'], 'installed')
+
+    def test_exos_that_does_not_run_or_a_step_without_result_keeps_the_seed_pending(self):
+        self.active = False
+        self.assertEqual(self.deliver(self.seed()), (503, {'error': 'exos_not_restarted'}))
+        self.result.unlink()
+        self.step = lambda: None
+        self.assertEqual(self.deliver(self.seed()), (503, {'error': 'exos_not_restarted'}))
+        self.assertEqual(self.reported()['state'], 'pending')
+
+    def watch(self, rounds):
+        """`rounds` minutes of the thread that `main` starts."""
+        waits = []
+
+        def sleep(seconds):
+            waits.append(seconds)
+            if len(waits) > rounds:
+                raise KeyboardInterrupt
+        with contextlib.redirect_stdout(io.StringIO()) as log, self.assertRaises(KeyboardInterrupt):
+            bridge.watch_exos_state(sleep)
+        self.assertEqual(set(waits), {60})
+        return log.getvalue()
+
+    def test_a_refusal_that_can_pass_is_tried_again_until_it_does(self):
+        for reason in ('no_space', 'mount_failed'):
+            with self.subTest(reason):
+                self.refuse(reason)
+                self.deliver(self.seed())
+                self.calls.clear()
+                self.assertEqual(self.watch(5), '')
+                self.assertEqual(self.restarts, 5)
+                self.step = lambda: self.result.write_text('state=ready\n')
+                self.watch(5)
+                self.assertEqual(self.restarts, 6)
+
+    def test_other_refusals_and_a_damaged_key_are_not_tried_again(self):
+        for reason in sorted(bridge.EXOS_REFUSALS - {'no_space', 'mount_failed'}):
+            with self.subTest(reason):
+                self.refuse(reason)
+                self.deliver(self.seed())
+                self.calls.clear()
+                self.watch(3)
+                self.assertEqual(self.calls, [])
+        self.step = lambda: self.result.write_text('state=ready\n')
+        self.key_status = '65'
+        self.deliver(self.seed())
+        self.calls.clear()
+        self.watch(3)
+        self.assertEqual(self.calls, [])
+
+    def test_nothing_is_tried_without_a_seed_or_while_the_mac_sends_it_again(self):
+        self.refuse('no_space')
+        self.step()
+        self.watch(2)
+        self.assertEqual(self.calls, [])
+        self.deliver(self.seed())
+        self.pending.touch()
+        self.assertEqual(self.reload()['state'], 'pending')
+        self.calls.clear()
+        self.watch(2)
+        self.assertEqual(self.calls, [])
+
+    def test_a_failing_retry_does_not_end_the_thread(self):
+        self.refuse('no_space')
+        self.deliver(self.seed())
+        self.calls.clear()
+        with mock.patch.object(bridge, 'exos_state', side_effect=ValueError):
+            self.assertEqual(self.watch(3), 'TAMA_EXOS_RETRY_FAILED: ValueError\n' * 3)
+
+    def test_exos_that_does_not_start_after_a_retry_is_left_to_the_mac(self):
+        self.refuse('no_space')
+        seed = self.seed()
+        self.deliver(seed)
+        # Now there is room, and exOS does not start for another reason.
+        self.step, self.active = self.ready, False
+        self.calls.clear()
+        self.assertEqual(self.watch(3), 'TAMA_EXOS_RETRY_FAILED: CalledProcessError\n')
+        self.assertEqual((self.restarts, self.health()['state']), (1, 'ready'))
+        # The Mac sends it again for this state, also after the helper has restarted.
+        self.assertEqual(self.reported()['state'], 'pending')
+        self.assertEqual(self.reload()['state'], 'pending')
+        self.active = True
+        self.assertEqual(self.deliver(seed)[1]['state'], 'installed')
+        self.assertEqual(self.restarts, 2)
+
+    def test_only_such_an_image_gets_the_thread(self):
+        for present in (True, False):
+            if not present:
+                self.list.unlink()
+            with mock.patch.object(bridge.threading, 'Thread') as threads, \
+                    mock.patch.object(bridge, 'run_or_exit'), contextlib.redirect_stdout(io.StringIO()):
+                bridge.main()
+            targets = [call.kwargs['target'] for call in threads.call_args_list]
+            self.assertEqual(bridge.watch_exos_state in targets, present)
 
 
 if __name__ == '__main__':

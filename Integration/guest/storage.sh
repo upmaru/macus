@@ -27,6 +27,16 @@ fi
 kill_cmd=${TAMA_KILL:-kill}
 release_wait=${TAMA_RELEASE_WAIT:-10}
 inspect=$root/mnt/tama-inspect
+# exOS state. The image lists its directories, the pool remembers which ones were created and
+# the state version of each, and the guest helper reads the result of this boot.
+exos_list=$root/etc/macus-exos-state
+exos_base=${TAMA_EXOS_BASE:-/var/lib}
+exos_property=tama:exos-state
+exos_result=$run_dir/tama-exos-state
+# Room that workloads cannot take, the limit for all of exOS, and the room of each provider.
+exos_reservation=2147483648
+exos_quota=8589934592
+exos_provider_reservation=67108864
 # Guest-visible gate only. A 4096 MiB VZ configuration reports MemTotal below 4096 MiB.
 # This check does not reject every host configuration below 4096 MiB.
 min_mem_kib=3670016
@@ -464,19 +474,29 @@ incus_alive() {
     return 1
 }
 
+exos_mounts() {
+    # The datasets (1) or the directories (2) of all mounted exOS state.
+    awk -v base="$pool/exos/" -v column="$1" 'index($1, base) == 1 { print $column }' \
+        "${TAMA_PROC_MOUNTS:-/proc/mounts}" 2>/dev/null || true
+}
+
 mount_holders() {
     # Processes whose cwd, root, executable or open files are under the
-    # metadata mount. Never pid 1 or this script.
+    # metadata mount or a mounted exOS directory. Never pid 1 or this script.
+    held="$metadata_mount $(exos_mounts 2 | tr '\n' ' ')"
     for entry in "$proc"/[0-9]*; do
         pid=${entry##*/}
         [ "$pid" != 1 ] && [ "$pid" != "$$" ] || continue
         for link in "$entry/cwd" "$entry/root" "$entry/exe" "$entry"/fd/*; do
-            case $(readlink "$link" 2>/dev/null) in
-                "$metadata_mount" | "$metadata_mount"/*)
-                    printf '%s\n' "$pid"
-                    break
-                    ;;
-            esac
+            path=$(readlink "$link" 2>/dev/null) || continue
+            for mount_point in $held; do
+                case $path in
+                    "$mount_point" | "$mount_point"/*)
+                        printf '%s\n' "$pid"
+                        break 2
+                        ;;
+                esac
+            done
         done
     done
 }
@@ -485,6 +505,8 @@ release_dead_incus() {
     # Only after incusd itself is gone. A crashed incusd leaves its tmpfs
     # mounts and orphaned children (for example dnsmasq holding its lease
     # file) under the metadata mount, which keeps the pool from exporting.
+    # systemd has stopped exOS before this, so what still holds its directories
+    # is left over too.
     # Datasets are never touched here; zpool export still unmounts those.
     if incus_alive; then
         note "TAMA_STORAGE_INCUS_ALIVE: export failed while incusd runs; nothing released"
@@ -585,8 +607,264 @@ ready_storage() {
     note "TAMA_STORAGE_DRIVER_OK"
 }
 
+# The state of exOS, apart from the storage of Incus: nothing here can fail `start`. A refusal
+# names one reason for the guest helper. Everything that can be seen without mounting a dataset
+# is checked before anything is changed.
+
+exos_rules='
+    function named(name) {
+        # /var/lib/exos-seed holds the seed and is no state.
+        return name == "exos" || name == "keys" ||
+            (name ~ /^exos(-[a-z0-9]+)+$/ && length(name) <= 31 && name != "exos-seed")
+    }
+    function versioned(value) { return value ~ /^[1-9][0-9]*$/ && length(value) <= 9 }
+'
+
+exos_wanted() {
+    # NAME USER-ID VERSION for each directory of this image, or nothing and a failure.
+    awk "$exos_rules"'
+        $0 != $1 " " $2 " " $3 || !named($1) || !versioned($3) || ($1 in names) || ($2 in ids) ||
+            $2 !~ /^(0|[1-9][0-9]*)$/ || $2 > 65533 || ($1 == "keys") != ($2 == 0) || NR > 32 { bad = 1; exit }
+        { names[$1]; ids[$2]; lines = lines $0 "\n" }
+        END {
+            if (bad || !("exos" in names) || !("keys" in names)) exit 1
+            printf "%s", lines
+        }
+    ' "$exos_list"
+}
+
+exos_recorded() {
+    # NAME VERSION for each NAME=VERSION in the record of the pool.
+    [ "$1" != - ] || return 0
+    printf '%s\n' "$1" | awk -F, "$exos_rules"'
+        NR > 1 { bad = 1; exit }
+        {
+            for (i = 1; i <= NF; i++) {
+                if (split($i, item, "=") != 2 || !named(item[1]) || !versioned(item[2]) || (item[1] in names)) {
+                    bad = 1; exit
+                }
+                names[item[1]]
+                lines = lines item[1] " " item[2] "\n"
+            }
+        }
+        END { if (bad || lines == "") exit 1; printf "%s", lines }
+    '
+}
+
+exos_column() { printf '%s\n' "$1" | awk -v name="$2" -v column="$3" '$1 == name { print $column }'; }
+
+exos_path() {
+    case "$1" in
+        keys) printf '%s\n' "$exos_base/tama-exos" ;;
+        *) printf '%s\n' "$exos_base/$1" ;;
+    esac
+}
+
+exos_exists() { printf '%s\n' "$datasets" | grep -qxF "$pool/exos/$1"; }
+
+exos_mounted() { [ "$(mounted_source "$(exos_path "$1")")" = "$pool/exos/$1" ]; }
+
+exos_empty() { entries=$(ls -A "$1") && [ -z "$entries" ]; }
+
+exos_report() {
+    report="state=$1"
+    [ -z "${2:-}" ] || report="$report
+reason=$2"
+    [ -z "$record" ] || report="$report
+record=$record"
+    [ -z "$refused" ] || report="$report
+refused=${refused# }"
+    write_atomic "$exos_result" "$report"
+}
+
+exos_refuse() {
+    trap - EXIT
+    # What this run or an earlier one has mounted goes again, so that no service can use it.
+    for name in $(exos_mounts 1); do zfs unmount "$name" || true; done
+    exos_report refused "$1"
+    # The helper tries again every minute. The same refusal is logged once.
+    [ "$(cat "$exos_result")" != "$previous" ] || exit 1
+    refuse "exos: $1: $2"
+}
+
+exos_drop() {
+    # A problem with one provider stops only that provider: its directory is not mounted, and
+    # its service needs the mount. A problem with exOS itself or the key stops all of exOS.
+    case "$1" in exos | keys) exos_refuse "$2" "$1" ;; esac
+    if exos_mounted "$1"; then
+        zfs unmount "$pool/exos/$1" || exos_refuse mount_failed "cannot unmount the refused $1"
+    fi
+    note "TAMA_EXOS_PROVIDER_REFUSED $1 $2"
+    refused="$refused $1:$2"
+    kept=
+    for name in $usable; do [ "$name" = "$1" ] || kept="$kept $name"; done
+    usable=$kept
+}
+
+exos_check() {
+    # Prints the reason to refuse this directory, or nothing. It changes nothing.
+    version=$(exos_column "$known" "$1" 2)
+    path=$(exos_path "$1")
+    if exos_exists "$1"; then
+        [ "$(zfs get -H -o value mountpoint "$pool/exos/$1")" = "$path" ] || { echo state_unsafe; return 0; }
+    elif [ -n "$version" ]; then
+        echo state_missing
+        return 0
+    fi
+    if [ -n "$version" ] && [ "$version" -gt "$(exos_column "$wanted" "$1" 3)" ]; then
+        echo state_newer
+        return 0
+    fi
+    case $(mounted_source "$path") in
+        "$pool/exos/$1") ;;
+        '') if [ -L "$path" ] || { [ -e "$path" ] && ! exos_empty "$path"; }; then echo root_state_present; fi ;;
+        *) echo state_unsafe ;;
+    esac
+}
+
+exos_number() { zfs get -Hp -o value "$1" "$2"; }
+
+exos_remember() {
+    # One property holds the whole record, so it changes at once or not at all.
+    [ "$1" != "$record" ] || return 0
+    exos_recorded "$1" >/dev/null || exos_refuse mount_failed "refusing to write a bad record"
+    zfs set "$exos_property=$1" "$pool" || exos_refuse mount_failed "cannot write the record of the pool"
+    record=$1
+}
+
+exos_raised() {
+    # The record with the version of this image for each usable name.
+    [ -n "$known" ] || return 0
+    printf '%s\n' "$known" | while read -r name version; do
+        case " $usable " in *" $name "*) version=$(exos_column "$wanted" "$name" 3) ;; esac
+        printf '%s=%s\n' "$name" "$version"
+    done | paste -s -d , -
+}
+
+exos_mount() {
+    exos_mounted "$1" || zfs mount "$pool/exos/$1" || return 1
+    exos_mounted "$1"
+}
+
+exos_create() {
+    # Leaves an empty directory that belongs to its service. The record does not name it yet,
+    # so a stop at any point is continued here.
+    if ! exos_exists "$1"; then
+        room=none
+        case "$1" in
+            exos | keys) ;;
+            *)
+                room=$exos_provider_reservation
+                [ "$(exos_number available "$pool/exos")" -ge "$room" ] || {
+                    exos_drop "$1" no_space
+                    return 0
+                }
+                ;;
+        esac
+        zfs create -o canmount=noauto -o "mountpoint=$(exos_path "$1")" -o "reservation=$room" "$pool/exos/$1" || {
+            exos_drop "$1" mount_failed
+            return 0
+        }
+    fi
+    path=$(exos_path "$1")
+    owner=$(exos_column "$wanted" "$1" 2)
+    if ! exos_mount "$1"; then
+        exos_drop "$1" mount_failed
+    elif ! exos_empty "$path"; then
+        exos_drop "$1" state_unsafe
+    elif ! chown "$owner:$owner" "$path" || ! chmod 700 "$path"; then
+        exos_drop "$1" mount_failed
+    fi
+}
+
+exos_room() {
+    # Set at each start, so a later version can change them. Unchanged values are not written.
+    if ! printf '%s\n' "$datasets" | grep -qxF "$pool/exos"; then
+        [ "$(exos_number available "$pool")" -ge "$exos_reservation" ] || exos_refuse no_space "no room for the reservation"
+        zfs create -o canmount=off -o mountpoint=none -o devices=off -o setuid=off -o exec=off \
+            -o "quota=$exos_quota" -o "reservation=$exos_reservation" "$pool/exos" ||
+            exos_refuse mount_failed "cannot create the parent dataset"
+        return 0
+    fi
+    if [ "$(exos_number quota "$pool/exos")" != "$exos_quota" ]; then
+        # A limit below what is used is refused by ZFS. The earlier one then stays.
+        zfs set "quota=$exos_quota" "$pool/exos" || note "TAMA_EXOS_LIMIT_UNCHANGED"
+    fi
+    reserved=$(exos_number reservation "$pool/exos")
+    [ "$reserved" != "$exos_reservation" ] || return 0
+    taken=$(exos_number used "$pool/exos")
+    [ "$taken" -ge "$reserved" ] || taken=$reserved
+    [ "$(exos_number available "$pool")" -ge $((exos_reservation - taken)) ] ||
+        exos_refuse no_space "no room for the reservation"
+    zfs set "reservation=$exos_reservation" "$pool/exos" || exos_refuse no_space "cannot reserve room"
+}
+
+exos_storage() {
+    previous=$(cat "$exos_result" 2>/dev/null) || previous=
+    # A run that is killed must not leave the result of an earlier one.
+    rm -f "$exos_result"
+    [ -e "$exos_list" ] || refuse "exos: this image has no list of exOS state"
+    record=
+    refused=
+    usable=
+    trap 'exos_refuse mount_failed "the step ended early"' EXIT
+    trap 'exit 1' HUP INT TERM
+    wanted=$(exos_wanted) || exos_refuse state_unsafe "the list of the image is not valid"
+    case $(read_token "$run_dir/tama-storage-backend") in
+        zfs) ;;
+        ext4) exos_refuse unsupported_storage "the data disk is ext4" ;;
+        *) exos_refuse mount_failed "storage has not started" ;;
+    esac
+    [ "$(zpool get -H -o value guid "$pool")" = "$(read_token "$identity/pool-guid")" ] ||
+        exos_refuse mount_failed "the imported pool is not the owned one"
+    value=$(zfs get -H -o value "$exos_property" "$pool") || exos_refuse state_unsafe "cannot read the record of the pool"
+    known=$(exos_recorded "$value") || exos_refuse state_unsafe "the record of the pool is not valid"
+    [ "$value" = - ] || record=$value
+    datasets=$(zfs list -H -o name -r -d 2 "$pool") || exos_refuse mount_failed "cannot list the pool"
+    if [ -n "$record" ] && ! printf '%s\n' "$datasets" | grep -qxF "$pool/exos"; then
+        exos_refuse state_missing "the pool has a record and no exOS datasets"
+    fi
+    # exOS and the key come first: with a problem there, nothing is done for a provider.
+    names="exos keys $(printf '%s\n' "$wanted" | awk '$1 != "exos" && $1 != "keys" { print $1 }' | tr '\n' ' ')"
+    for item in $names; do
+        reason=$(exos_check "$item")
+        if [ -n "$reason" ]; then exos_drop "$item" "$reason"; else usable="$usable $item"; fi
+    done
+
+    exos_room
+    # Before anything is mounted: from here on each record says what may have changed the state.
+    exos_remember "$(exos_raised)"
+    added=
+    for item in $usable; do
+        [ -n "$(exos_column "$known" "$item" 2)" ] || added="$added $item"
+    done
+    for item in $added; do exos_create "$item"; done
+    sync
+    longer=$record
+    for item in $added; do
+        case " $usable " in
+            *" $item "*) longer="$longer${longer:+,}$item=$(exos_column "$wanted" "$item" 3)" ;;
+        esac
+    done
+    exos_remember "$longer"
+    for item in $usable; do
+        path=$(exos_path "$item")
+        if ! exos_mount "$item"; then
+            exos_drop "$item" mount_failed
+        elif [ "$(stat -c %u "$path")" != "$(exos_column "$wanted" "$item" 2)" ]; then
+            exos_drop "$item" state_unsafe
+        elif [ "$(stat -c %a "$path")" != 700 ] && ! chmod 700 "$path"; then
+            exos_drop "$item" mount_failed
+        fi
+    done
+    trap - EXIT
+    exos_report ready
+    note "TAMA_EXOS_STATE_READY $record"
+}
+
 case "$action" in
     start) start_storage ;;
+    exos) exos_storage ;;
     stop) stop_storage ;;
     ready) ready_storage ;;
     mark-ready) mark_ready ;;

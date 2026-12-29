@@ -1,6 +1,6 @@
 # Design
 
-**Status: proposed. The owner accepts the choices marked *Owner choice* by merging the pull request that adds this change.**
+**Status: accepted. The owner accepted the choices marked *Owner choice* by merging [the pull request that added this change](https://github.com/upmaru/macus/pull/172).**
 
 The facts about other repositories are from upmaru/exos at [`cc6299f`](https://github.com/upmaru/exos/tree/cc6299f7d6a942cc35093171534ee4e95de10c69) and upmaru/macus-appliance at [`b5ee1e8`](https://github.com/upmaru/macus-appliance/tree/b5ee1e8b2807a91a8afc7b64132f79f20a474e43). They were read, not run.
 
@@ -129,9 +129,12 @@ The helper adds to the `exos` part of its health:
 - `state`: `ready`, `absent` (this image has no such step, or no seed has arrived) or `refused` with a reason: `unsupported_storage`, `no_space`, `state_missing`, `state_unsafe`, `state_newer`, `root_state_present`, `mount_failed`;
 - `image_versions`: the names and versions from `/etc/macus-exos-state`, from the start and also without a seed;
 - `state_versions`: the names and versions in the record of the pool, once the step has read it. Providers that the image no longer has are in it too;
+- `refused_providers`: the name of each provider of this image whose own state was refused, with one of the reasons above. The field is missing if there is none;
 - `checkpoint_key`: `present` with the raw public key in base64url, `absent` or `damaged`.
 
 The key appears only while `state` is `ready`. The helper never opens the private file. None of this decides whether the guest is healthy.
+
+A provider that was refused alone is not tried again every minute, also not after `no_space`: that would restart an exOS that works. The step checks it again when the appliance starts or a new seed arrives.
 
 Macus turns each reason into a sentence in the exOS part of `macus runtime status` and in `macus doctor`, with what the owner can do.
 
@@ -226,7 +229,7 @@ A rollback restores only the root if the Incus package is the same and, for each
 | X5 | Add a user ID option to `services.exos.providers.<id>`. The module refuses a second definition of the user, so the image cannot set the number from outside | The provider test in CI checks the numbers and that two providers cannot have the same one |
 | X6 | Keep staged uploads apart from receipts and outcomes, with a limit of their own. They do not have to survive an upgrade. Needed before stage 2, where Docker sends large ones | A test that a full upload area still lets an outcome be written |
 
-X1, X2 and X5 are needed for the image. X3 and X4 are needed before the first release that changes a schema while real state exists.
+X1, X2 and X5 are needed for the image. X4 is needed before the first release that real state depends on, because the older version is the one that refuses. A check that comes one release later cannot protect a host that goes back to the first. X3 is needed before the first release that changes a schema while real state exists.
 
 **Tasks that would follow in upmaru/macus-appliance.**
 
@@ -243,7 +246,7 @@ Order: Macus 1.x and 2.x can come first, because no image calls them yet. Then X
 - **Must survive:** receipts and outcomes. Without the receipts exOS has to treat open steps as unknown. Without the outcomes the journal misses results. Both are in the provider's directory and covered by decisions 1 to 4 and by X3.
 - **Must stay together with exOS.** exOS acknowledges outcomes by their number, and a lost file starts again at 1. All of them are on one disk and go back together.
 - **Does not have to survive:** staged uploads and crash dumps.
-- **The client certificate of `exos-incus`.** Incus remembers it on the data disk. If its key were on the root, each upgrade would break the access and leave an old entry in the trust store. So it belongs into `/var/lib/tama-exos`, for root only. No task says who makes it. It has to be decided before task 2.6 of `route-workloads-through-exos`.
+- **The client certificate of `exos-incus`.** Incus remembers it on the data disk. If its key were on the root, each upgrade would break the access and leave an old entry in the trust store. So it belongs into `/var/lib/tama-exos`, for root only. exOS [proposes](https://github.com/upmaru/exos/pull/116) that the deployment makes it, in one step inside the guest as root. What is still open is listed in task 2.6 of [`route-workloads-through-exos`](../route-workloads-through-exos/tasks.md).
 
 ## Risks
 

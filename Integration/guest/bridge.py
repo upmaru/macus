@@ -76,6 +76,25 @@ EXOS_SEED_TEMPORARY = '.seed-'
 EXOS_RESTART_PENDING = '/run/macus-exos-restart'
 # Longer than systemd gives exOS to stop.
 EXOS_RESTART_TIMEOUT = 120
+# The state of exOS on the data disk. Only an image that keeps it there has the list, one line
+# "NAME USER-ID VERSION" for each directory. storage.sh writes the result of its exOS step, and
+# exOS's key step the public half of the signing key. Nothing here ever opens the private one.
+EXOS_STATE_LIST = '/etc/macus-exos-state'
+EXOS_STATE_RESULT = '/run/tama-exos-state'
+EXOS_CHECKPOINT_KEY = '/run/tama-exos/checkpoint.pub'
+EXOS_KEY_UNIT = 'exos-checkpoint-key.service'
+EXOS_KEY_DAMAGED = '65'
+# In such an image the target holds the state step, the key step, exOS and its providers.
+EXOS_TARGET = 'tama-exos.target'
+EXOS_UNITS = ('tama-exos-state.service', 'exos*.service')
+EXOS_REFUSALS = {'unsupported_storage', 'no_space', 'state_missing', 'state_unsafe',
+                 'state_newer', 'root_state_present', 'mount_failed'}
+# These can pass while the guest runs. The others need the owner or another image.
+EXOS_RETRIED_REFUSALS = {'no_space', 'mount_failed'}
+EXOS_RETRY_SECONDS = 60
+EXOS_LIST_LINE = re.compile(r'([a-z][a-z0-9-]{0,30}) [0-9]{1,5} ([1-9][0-9]{0,8})')
+EXOS_RECORD_ITEM = re.compile(r'([a-z][a-z0-9-]{0,30})=([1-9][0-9]{0,8})')
+QUIET = {'stdin': subprocess.DEVNULL, 'stdout': subprocess.DEVNULL, 'stderr': subprocess.DEVNULL}
 EXOS_IDENTIFIER = re.compile(r'[A-Za-z0-9._:-]{1,128}')
 EXOS_DOMAIN = re.compile(r'(?=.{1,253}\Z)[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?'
                          r'(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)*')
@@ -352,17 +371,114 @@ def load_exos_seed():
     exos_seed_state['value'] = result
 
 
+def exos_versions(items, pattern):
+    """The state version of each name, or None unless every item is well formed."""
+    matches = [pattern.fullmatch(item) for item in items]
+    versions = {match[1]: int(match[2]) for match in matches if match}
+    return versions if versions and len(versions) == len(items) else None
+
+
+def exos_state():
+    """The state of exOS on the data disk, as the image and the storage step describe it."""
+    if not os.path.lexists(EXOS_STATE_LIST):
+        return {'state': 'absent'}
+    result = {'state': 'absent', 'checkpoint_key': {'state': 'absent'}}
+    try:
+        with open(EXOS_STATE_LIST, encoding='ascii') as stream:
+            versions = exos_versions(stream.read(4096).splitlines(), EXOS_LIST_LINE)
+        if versions:
+            result['image_versions'] = versions
+    except (OSError, ValueError):
+        pass
+    try:
+        with open(EXOS_STATE_RESULT, encoding='ascii') as stream:
+            fields = dict(line.split('=', 1) for line in stream.read(4096).splitlines())
+    except (OSError, ValueError):
+        return result
+    if fields.get('state') == 'ready':
+        result['state'] = 'ready'
+    elif fields.get('state') == 'refused' and fields.get('reason') in EXOS_REFUSALS:
+        result.update(state='refused', reason=fields['reason'])
+    versions = exos_versions(fields.get('record', '').split(','), EXOS_RECORD_ITEM)
+    if versions:
+        result['state_versions'] = versions
+    # Only providers of this image: a problem with exOS or its key refuses all of it above.
+    providers = set(result.get('image_versions', ())) - {'exos', 'keys'}
+    refused = dict(item.split(':', 1) for item in fields.get('refused', '').split() if ':' in item)
+    refused = {name: reason for name, reason in refused.items()
+               if name in providers and reason in EXOS_REFUSALS}
+    if refused:
+        result['refused_providers'] = refused
+    return result
+
+
+def exos_checkpoint_key():
+    """The public half that the key step wrote in this boot, or why there is none."""
+    try:
+        with open(EXOS_CHECKPOINT_KEY, 'rb') as stream:
+            raw = stream.read(MLDSA65_PUBLIC_KEY_BYTES + 1)
+        if len(raw) == MLDSA65_PUBLIC_KEY_BYTES:
+            return {'state': 'present',
+                    'public_key': base64.urlsafe_b64encode(raw).rstrip(b'=').decode()}
+    except OSError:
+        pass
+    try:
+        status = subprocess.run(
+            ['systemctl', 'show', EXOS_KEY_UNIT, '-p', 'ExecMainStatus', '--value'], check=True,
+            timeout=EXOS_PROBE_TIMEOUT, **dict(QUIET, stdout=subprocess.PIPE)).stdout.decode().strip()
+    except (OSError, ValueError, subprocess.SubprocessError):
+        status = ''
+    return {'state': 'damaged' if status == EXOS_KEY_DAMAGED else 'absent'}
+
+
 def restart_exos():
-    quiet = {'stdin': subprocess.DEVNULL, 'stdout': subprocess.DEVNULL,
-             'stderr': subprocess.DEVNULL}
+    """Restarts exOS, and its state step, key step and providers in an image that has them."""
+    whole = os.path.lexists(EXOS_STATE_LIST)
     try:
         # Without a seed file the unit fails until systemd stops trying, and would refuse this
         # start.
-        subprocess.run(['systemctl', 'reset-failed', 'exos.service'], check=False, timeout=5, **quiet)
-        subprocess.run(['systemctl', 'restart', 'exos.service'], check=True,
-                       timeout=EXOS_RESTART_TIMEOUT, **quiet)
+        subprocess.run(['systemctl', 'reset-failed', *(EXOS_UNITS if whole else ['exos.service'])],
+                       check=False, timeout=5, **QUIET)
+        subprocess.run(['systemctl', 'restart', EXOS_TARGET if whole else 'exos.service'],
+                       check=True, timeout=EXOS_RESTART_TIMEOUT, **QUIET)
+        if (not whole or exos_state()['state'] == 'refused'
+                or exos_checkpoint_key()['state'] == 'damaged'):
+            # Refused state and a damaged key keep exOS off, whatever the seed is. Health says so,
+            # and sending the seed again would not help.
+            return
+        # The target also starts when a unit in it fails.
+        subprocess.run(['systemctl', 'is-active', '--quiet', 'exos.service'], check=True,
+                       timeout=5, **QUIET)
     except OSError:
         raise subprocess.SubprocessError('systemctl did not run') from None
+
+
+def restart_with_seed(description):
+    """The restart that EXOS_RESTART_PENDING announces. The mark stays if it fails."""
+    exos_seed_state['value'] = dict(description, state='pending')
+    restart_exos()
+    os.unlink(EXOS_RESTART_PENDING)
+    exos_seed_state['value'] = description
+
+
+def retry_exos_state():
+    """Tries once more after a refusal that can pass. exOS does not run then, so this stops
+    nothing. If the state is ready now and exOS still does not start, the seed stays `pending`
+    and the Mac sends it again."""
+    with exos_seed_lock:
+        seed = exos_seed_state['value']
+        if exos_state().get('reason') in EXOS_RETRIED_REFUSALS and seed['state'] == 'installed':
+            os.close(os.open(EXOS_RESTART_PENDING, os.O_CREAT | os.O_WRONLY, 0o600))
+            restart_with_seed(seed)
+
+
+def watch_exos_state(sleep=time.sleep):
+    while True:
+        sleep(EXOS_RETRY_SECONDS)
+        try:
+            retry_exos_state()
+        except Exception as error:
+            print(f'TAMA_EXOS_RETRY_FAILED: {type(error).__name__}', flush=True)
 
 
 def install_exos_seed(data):
@@ -385,10 +501,7 @@ def install_exos_seed(data):
                 if not pending:
                     os.unlink(EXOS_RESTART_PENDING)
                 raise
-        exos_seed_state['value'] = dict(description, state='pending')
-        restart_exos()
-        os.unlink(EXOS_RESTART_PENDING)
-        exos_seed_state['value'] = description
+        restart_with_seed(description)
         return description
 
 
@@ -404,9 +517,12 @@ def exos_router_answers():
 
 def exos_health():
     """The exOS side of this appliance. It never decides whether the guest is healthy."""
-    return {'relay_version': FLOW_VERSION,
-            'router': 'available' if exos_router_answers() else 'unavailable',
-            'seed': exos_seed_state['value']}
+    result = {'relay_version': FLOW_VERSION,
+              'router': 'available' if exos_router_answers() else 'unavailable',
+              'seed': exos_seed_state['value'], **exos_state()}
+    if result['state'] == 'ready':
+        result['checkpoint_key'] = exos_checkpoint_key()
+    return result
 
 
 def incus_health():
@@ -892,6 +1008,8 @@ def run_or_exit(port, handler, ready=None):
 def main():
     load_exos_seed()
     threading.Thread(target=watch_incus_package, daemon=True).start()
+    if os.path.lexists(EXOS_STATE_LIST):
+        threading.Thread(target=watch_exos_state, daemon=True).start()
     for port, handler, ready in ((RELAY_PORT, flow_relay, relay_ready),
                                  (EXOS_RELAY_PORT, exos_relay, exos_ready),
                                  (INVENTORY_PORT, inventory, None),
