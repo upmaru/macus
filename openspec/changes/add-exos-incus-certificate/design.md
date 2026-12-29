@@ -32,11 +32,13 @@ What happens after a start, with a change by hand and with damaged files is a ch
 
 The owner names the agent projects with `macus mcp client projects`. The server keeps them already, at most 16, as records with events. They are the only source. Nothing else is one, neither the seed nor the policy or what Incus has now.
 
-The server signs the list with the key with which it signs requests for exOS. The VM knows its public half from the seed. The format is that of the exOS plan: a number that rises (`revision`), the projects, the certificate that Macus wants (`generation`), and the fingerprints of earlier certificates that must not work any more (`revoked`).
+The server signs the list with the key with which it signs requests for exOS. The VM knows its public half from the seed. The format is that of the exOS plan: a number that rises (`revision`), the projects, the certificate that Macus wants (`generation`), the fingerprints of earlier certificates that must not work any more (`revoked`), and the value of the present start of the VM (`start`).
 
 - **`revision`** goes up with each change of the list, also of the last two fields. If the server's store is new, it goes on above the number that health reports.
 - **`generation`** goes up only with the owner's command (decision 5). A new store goes on with the one that health reports, so nothing is replaced without need.
 - **`revoked`** has every certificate that health has named before and that is not the present one, at most the newest 64. So a certificate whose files were lost in the VM cannot stay in Incus.
+
+- **`start`** comes from health. The program makes a new one at each start of the VM and takes only a list that names it. So the server signs again after each start, and a list from before a restored backup is never valid. The number stays the same.
 
 The list does not depend on the path of agents. It is also in force before the switch, so that the switch can check it, and after going back, when exOS has no grants.
 
@@ -49,7 +51,7 @@ server ── signed list ──► daemon ──► guest helper ──► cont
 
 - The daemon gets a private route like the one for the seed. It refuses it while the runtime is not ready, or an upgrade, a rollback or a reset runs. The gateway does not publish it.
 - The helper takes it on the port of the seed and hands the exact bytes to the program. Neither the daemon nor the helper reads or changes the list. **If one of them changed it, the signature would be wrong.**
-- The helper asks the program for its status once a minute and after each list, and puts it into health as `incus_access`. An image without the program gives `absent`.
+- The helper asks the program for its status once a minute and after each list, and puts it into health as `incus_access`. An image without the program gives `absent`. Without a seed the program does not run, and health says `waiting`. Doctor then speaks only of the missing seed.
 - The server compares health with its list at intervals, as it does for the seed, and sends again if they differ. So a lost answer needs nothing special.
 
 `incus.sock` is not used. It goes away in stage 3 of `route-workloads-through-exos`, and a list over it would need no signature.
@@ -145,7 +147,7 @@ On the Mac, in the server's store. Every state changes only through Eventful, ea
 | **Project list**: revision, generation, projects | `sent` → `confirmed` or `superseded`; `confirmed` → `altered` → `confirmed`; `confirmed`, `altered` → `superseded` | Before it is sent, when the VM confirms it, and when the program had to correct Incus |
 | **Certificate**: fingerprint, generation, end | `current` → `replacing` → `replaced`; `current` → `gone` → `current` | When health first names it, when the owner replaces it, and when a reset, lost files or a restored backup bring another one |
 
-A start of the VM sends the same number again and makes no record. No record has a key. If the store is lost, the server no longer knows earlier certificates and revokes none, the same as for its other records. Task 2.5 says that in the guide.
+A start of the VM sends the same number again, signed for that start, and makes no record. No record has a key. If the store is lost, the server no longer knows earlier certificates and revokes none, the same as for its other records. Task 2.5 says that in the guide.
 
 ### 9. Tasks for upmaru/macus-appliance
 

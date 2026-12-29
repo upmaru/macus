@@ -10,12 +10,12 @@ Evidence is recorded in three separate kinds: fixtures on any Mac (1 and 2), the
 
 ## 1. Way into the VM
 
-- [ ] 1.1 Let the helper hand a list to the program on the port of the seed, and report `incus_access` in health. Embed the payload again. Verification: bridge fixtures with a scripted program: the same bytes arrive, another peer than the Mac, a list over the size limit, a program that does not answer, an image without it, each state and reason, and a guest that stays healthy in all of them.
+- [ ] 1.1 Let the helper hand a list to the program on the port of the seed, and report `incus_access` in health. Embed the payload again. Verification: bridge fixtures with a scripted program: the same bytes arrive, another peer than the Mac, a list over the size limit, a program that does not answer, an image without it, a guest without a seed, each state and reason, and a guest that stays healthy in all of them.
 - [ ] 1.2 Add the private route to the daemon. Verification: Swift tests for a runtime that is not ready, an upgrade, a rollback and a reset under way, a guest without the feature, and a size over the limit. The gateway refuses the route.
 
 ## 2. Server and commands
 
-- [ ] 2.1 Sign the list. Verification: the test vector of upmaru/exos, byte for byte, and a list that the program's own check accepts.
+- [ ] 2.1 Sign the list. Verification: the test vector of upmaru/exos, byte for byte, a list that the program's own check accepts, and a new start of the VM, which gives another signature and the same number.
 - [ ] 2.2 Add the records of lists and certificates, each with Eventful and its own table of events. Verification: tests of every transition in design decision 8 and of every one that is not allowed, an upgraded store, and a start of the VM that makes no record.
 - [ ] 2.3 Send the list and compare it with health. Verification: tests of each scenario in “Agent projects delivered to the appliance”, a stop of the server before and after sending, a store that is new while the VM has higher numbers, and a certificate that is lost, comes back and is revoked.
 - [ ] 2.4 Close projects on every route. Verification: tests of each scenario in “Closing a project to agents” with fixtures of exOS and the VM, confirmations in both orders, a lost answer from each, an agent with changes in two projects, and the last project.

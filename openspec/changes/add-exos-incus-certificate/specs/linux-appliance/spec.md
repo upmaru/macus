@@ -38,7 +38,7 @@ Incus SHALL accept the certificate of exOS on one loopback address of the applia
 
 ### Requirement: Signed list handed over unchanged
 
-The guest helper SHALL take the signed list on a port that admits only the Mac, and SHALL hand exactly these bytes to the program. It SHALL NOT change the certificate or its projects itself. It SHALL report the program's state in the exOS part of health at least once a minute, and `absent` for an image without it. That state SHALL NOT make the guest unhealthy.
+The guest helper SHALL take the signed list on a port that admits only the Mac, and SHALL hand exactly these bytes to the program. It SHALL NOT change the certificate or its projects itself. It SHALL report the program's state in the exOS part of health at least once a minute, `waiting` while there is no seed, and `absent` for an image without the program. That state SHALL NOT make the guest unhealthy.
 
 #### Scenario: List arrives
 

@@ -6,13 +6,14 @@
 
 The agent projects in the server's store SHALL be the only source for the projects that the certificate of exOS covers in Incus. The server SHALL sign the whole list in the format of exOS with its key for exOS, and SHALL send it over the private runtime socket whenever the appliance reports another one, on every route of the agents. The daemon SHALL pass it on unchanged and SHALL refuse it while the runtime is not ready or an upgrade, a rollback or another operation runs. The gateway SHALL NOT publish this route.
 
+- The server SHALL sign the list for the start of the VM that health names, and again after each start.
 - The server SHALL store each list before it sends it, and SHALL raise its number with each change.
 - The list SHALL revoke every earlier certificate that the server knows, up to the newest 64, and never the present one.
 
 #### Scenario: After a start
 
 - **WHEN** the runtime becomes ready and reports that no list is in force
-- **THEN** the server sends the present list with its number and makes no new record
+- **THEN** the server signs the present list for this start, sends it with the same number and makes no new record
 
 #### Scenario: Projects named before the switch
 
