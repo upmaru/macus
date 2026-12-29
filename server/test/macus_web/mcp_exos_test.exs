@@ -44,7 +44,7 @@ defmodule MacusWeb.MCPExOSTest do
   end
 
   setup do
-    root = Path.join("/private/tmp", "mx-#{System.unique_integer([:positive])}")
+    root = Path.join("/private/tmp", "mx-#{System.pid()}-#{System.unique_integer([:positive])}")
     File.mkdir!(root)
     File.chmod!(root, 0o700)
     on_exit(fn -> File.rm_rf!(root) end)

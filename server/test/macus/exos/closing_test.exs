@@ -23,7 +23,9 @@ defmodule Macus.ExOS.ClosingTest do
   @create "incus_instance_create"
 
   setup do
-    root = Path.join("/private/tmp", "mc-close-#{System.unique_integer([:positive])}")
+    root =
+      Path.join("/private/tmp", "mc-close-#{System.pid()}-#{System.unique_integer([:positive])}")
+
     File.mkdir_p!(Path.join(root, "server"))
     for path <- [root, Path.join(root, "server")], do: File.chmod!(path, 0o700)
     on_exit(fn -> File.rm_rf!(root) end)
