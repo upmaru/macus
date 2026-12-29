@@ -98,7 +98,7 @@ Design decision 12. Tasks 2.8 to 2.13 come before the switch, and 2.14 belongs t
   - **Outage.** Stop exOS while one create waits. Both agents get `exos_unavailable`, host operations work and Ready says why. After recovery the create ran at most once, and only if it was approved in time.
   - **Rotation.** Replace the token of `change` with the same access while a create waits, then approve it: one create. Repeat with a replacement without changes: no create. The earlier tokens are refused.
   - **Revocation.** Remove `change` while a create waits, and again while exOS is down. No create, no grant left in `GET /policy` after recovery, and `look` is unaffected.
-  - **Journal (2.22).** Upgrade the runtime: the checks continue without a warning. Restore older data: Macus warns, `look` keeps working, and after the owner accepts the state the warning ends.
+  - **Journal (2.22).** Upgrade the runtime: the checks continue without a warning (`verified`). Restore older data: Macus warns with `rolled_back`, `look` keeps working, and after the owner accepts the state the warning ends. As the last step of the whole run, after “Rollback”, because it deletes the disks: reset the runtime and start it again. Macus warns with `wrong_key` and pins the new key only after the owner accepts it. Then the warning ends. This step also covers 6.4 of `keep-exos-state-on-data-disk`.
   - **Rollback.** Roll stage 1 back. Neither agent reaches an instance and no waiting request runs. Connect `look` again: it works on the direct path with today's texts. Switch once more: no token gains anything.
 
   Retain a redacted record, separate from 2.6 and from the first run.
