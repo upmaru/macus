@@ -1,6 +1,6 @@
 # Design
 
-**Status: proposed. Nothing is built before the owner merges this change and [`add-incus-access-program`](https://github.com/upmaru/exos/tree/develop/openspec/changes/add-incus-access-program) in upmaru/exos.** That one is called "the exOS plan" here, and its program "the program".
+**Status: proposed. Nothing is built before the owner merges this change and [`add-incus-access-program`](https://github.com/upmaru/exos/pull/130) in upmaru/exos.** That one is called "the exOS plan" here, and its program "the program".
 
 Facts are from upmaru/exos at [`663c38a`](https://github.com/upmaru/exos/tree/663c38a0229a2a8053cd326914a171ccaf949f26), upmaru/macus-appliance at [`b5ee1e8`](https://github.com/upmaru/macus-appliance/tree/b5ee1e8b2807a91a8afc7b64132f79f20a474e43) and the source of [Incus 7.0.1](https://github.com/lxc/incus/tree/v7.0.1). They were read, not run.
 

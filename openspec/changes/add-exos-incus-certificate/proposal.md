@@ -4,7 +4,7 @@
 
 exOS signs in to Incus with a client certificate. Which projects it covers has to follow what the owner opened to agents. Task 2.6 of [`route-workloads-through-exos`](../route-workloads-through-exos/tasks.md) lists this as open.
 
-The owner decided that the part with administrator's access to Incus belongs to exOS, because other hosts of exOS need the same. upmaru/exos plans it in [`add-incus-access-program`](https://github.com/upmaru/exos/tree/develop/openspec/changes/add-incus-access-program): a small program, `exos-incus-access`, makes the certificate in the VM and sets its projects to those of a signed list. **This change waits for that one.** It has only what is particular to Macus.
+The owner decided that the part with administrator's access to Incus belongs to exOS, because other hosts of exOS need the same. upmaru/exos plans it in [`add-incus-access-program`](https://github.com/upmaru/exos/pull/130): a small program, `exos-incus-access`, makes the certificate in the VM and sets its projects to those of a signed list. **This change waits for that one.** It has only what is particular to Macus.
 
 ## What Changes
 
