@@ -11,6 +11,8 @@ extension BackupCatalog {
     let hasConfig: Bool
     /// Recorded and still present: a later rollback may have moved it back into `runtime/`.
     let hasDataCopy: Bool
+    /// The versions of the exOS state in its data disk copy.
+    let stateRecord: ExosStateRecord
     let allocatedBytes: UInt64
 
     var status: String {
@@ -22,12 +24,21 @@ extension BackupCatalog {
 
 /// What an explicit rollback does with `data.raw` (decision 5, explicit rollback).
 enum RestoreData: String, Codable, Sendable {
-  /// Case 1: the root's package equals the current data's; the data disk stays.
+  /// Case 1: the root's package and exOS state versions fit the current data; the disk stays.
   case kept
   /// Case 2: the backup's own data copy, at its root's package.
   case own
-  /// Case 3: the earliest later backup's data copy recorded at the root's package.
+  /// Case 3: the earliest later backup's data copy recorded at the root's package, with exOS
+  /// state versions that fit the root.
   case later
+}
+
+/// What a root has to match to run against a data disk.
+struct DataDiskRecord: Sendable, Equatable {
+  var incusPackage: String?
+  /// The pool on the disk, when it is known.
+  var poolGuid: String?
+  var state: ExosStateRecord
 }
 
 struct RestoreDecision: Equatable, Sendable {
@@ -116,7 +127,21 @@ enum BackupCatalog {
       id: id, record: record,
       hasRoot: try FileIdentity.of(directory.appendingPathComponent("root.raw")) != nil,
       hasConfig: try FileIdentity.of(directory.appendingPathComponent("config.json")) != nil,
-      hasDataCopy: hasData, allocatedBytes: allocated(directory))
+      hasDataCopy: hasData, stateRecord: stateRecord(directory, poolGuid: record?.poolGuid),
+      allocatedBytes: allocated(directory))
+  }
+
+  /// The storage identity saved with a backup. It was copied after the root stopped, so it
+  /// belongs to the backup's data copy.
+  static func savedIdentity(_ directory: URL, poolGuid: String?) -> StorageIdentityRecord? {
+    let file = directory.appendingPathComponent(UpgradeJournal.storageIdentityName)
+    guard let record = try? GuestRecordStore.storageIdentity(at: file) else { return nil }
+    if let poolGuid, !poolGuid.isEmpty, record.poolGuid != poolGuid { return nil }
+    return record
+  }
+
+  private static func stateRecord(_ directory: URL, poolGuid: String?) -> ExosStateRecord {
+    savedIdentity(directory, poolGuid: poolGuid)?.stateRecord ?? .unknown
   }
 
   private static func allocated(_ directory: URL) -> UInt64 {
@@ -134,16 +159,21 @@ enum BackupCatalog {
     return total
   }
 
-  /// The pool the current data disk holds, when it is known.
-  static func currentPool(paths: RuntimePaths) -> String? {
-    (try? UpgradePlanner.identity(paths: paths))?.poolGuid
+  static func currentData(paths: RuntimePaths, catalog: ApplianceCatalogEntry) throws
+    -> DataDiskRecord
+  {
+    DataDiskRecord(
+      incusPackage: try UpgradePlanner.recordedState(paths: paths, catalog: catalog).incusPackage,
+      poolGuid: (try? UpgradePlanner.identity(paths: paths))?.poolGuid,
+      state: GuestRecordStore.stateRecord(paths: paths))
   }
 
-  /// The pairing rules: a restored root never boots against data at another Incus package,
-  /// nor against a pool other than the one it owns.
-  static func decide(
-    _ entry: Entry, all: [Entry], currentPackage: String?, currentPool: String?
-  ) -> Result<RestoreDecision, RuntimeError> {
+  /// The pairing rules: a restored root never boots against data at another Incus package, a
+  /// pool other than the one it owns, or exOS state of another version. A backup's own copy
+  /// was made after its root stopped, so it always fits.
+  static func decide(_ entry: Entry, all: [Entry], current: DataDiskRecord) -> Result<
+    RestoreDecision, RuntimeError
+  > {
     guard let record = entry.record, entry.hasRoot, entry.hasConfig else {
       let reason =
         entry.record == nil
@@ -154,25 +184,34 @@ enum BackupCatalog {
     let package = record.rootIncusPackage
     // The root imports only the pool it owns; an empty GUID matches nothing.
     let pool = record.poolGuid.isEmpty ? nil : record.poolGuid
-    if let package, package == currentPackage, let pool, pool == currentPool {
+    let image = record.rootExosStateVersions
+    let fitsWithoutState =
+      package != nil && package == current.incusPackage && pool != nil && pool == current.poolGuid
+    if fitsWithoutState, current.state.fits(image) {
       return .success(RestoreDecision(data: .kept))
     }
     if entry.hasDataCopy {
       return .success(RestoreDecision(data: .own, dataFrom: entry.id))
     }
-    if let package,
-      let later = all.first(where: {
-        $0.id > entry.id && $0.hasDataCopy && $0.record?.rootIncusPackage == package
-          && pool != nil && $0.record?.poolGuid == pool
-      })
-    {
-      return .success(RestoreDecision(data: .later, dataFrom: later.id))
+    let later = all.filter {
+      $0.id > entry.id && $0.hasDataCopy && package != nil && $0.record?.rootIncusPackage == package
+        && pool != nil && $0.record?.poolGuid == pool
     }
-    if let package, package == currentPackage {
+    if let fitting = later.first(where: { $0.stateRecord.fits(image) }) {
+      return .success(RestoreDecision(data: .later, dataFrom: fitting.id))
+    }
+    if fitsWithoutState || !later.isEmpty {
       return .failure(
         RuntimeError(
           .conflict,
-          "Backup \(entry.id) holds a root that owns \(pool.map { "pool \($0)" } ?? "an unrecorded pool"), but the data disk holds \(currentPool.map { "pool \($0)" } ?? "an unrecorded pool") and no data disk copy of the root's pool remains. Restoring the root would boot it against a pool it refuses. Nothing was changed."
+          "Backup \(entry.id) holds a root with its own versions of the exOS state, but \(misfit(image, fitsWithoutState ? current.state : nil)) and no data disk copy that is known to match remains. Restoring the root would run exOS on state of another version. Nothing was changed."
+        ))
+    }
+    if let package, package == current.incusPackage {
+      return .failure(
+        RuntimeError(
+          .conflict,
+          "Backup \(entry.id) holds a root that owns \(pool.map { "pool \($0)" } ?? "an unrecorded pool"), but the data disk holds \(current.poolGuid.map { "pool \($0)" } ?? "an unrecorded pool") and no data disk copy of the root's pool remains. Restoring the root would boot it against a pool it refuses. Nothing was changed."
         ))
     }
     guard let package else {
@@ -185,16 +224,26 @@ enum BackupCatalog {
     return .failure(
       RuntimeError(
         .conflict,
-        "Backup \(entry.id) holds a root that ran Incus package \(package), but the data disk is now at \(currentPackage ?? "an unknown package") and no data disk copy at \(package) remains. Restoring the root alone would boot it against a different Incus database. Nothing was changed."
+        "Backup \(entry.id) holds a root that ran Incus package \(package), but the data disk is now at \(current.incusPackage ?? "an unknown package") and no data disk copy at \(package) remains. Restoring the root alone would boot it against a different Incus database. Nothing was changed."
       ))
   }
 
-  static func summaries(paths: RuntimePaths, currentPackage: String?) throws -> [BackupSummary] {
+  /// Why the data disk in place cannot be used, in the words of a refusal. Nil stands for a
+  /// disk that another rule already excludes.
+  private static func misfit(_ image: [String: Int]?, _ state: ExosStateRecord?) -> String {
+    guard let state else { return "the data disk does not fit it" }
+    guard case .known(let recorded) = state, let image,
+      let (name, version) = image.sorted(by: { $0.key < $1.key })
+        .first(where: { recorded[$0.key] != nil && recorded[$0.key] != $0.value })
+    else { return "it is not known whether they fit the data disk" }
+    return
+      "\(ExosStateVersions.label(name)) is at version \(version) in the root and at version \(recorded[name]!) on the data disk"
+  }
+
+  static func summaries(paths: RuntimePaths, current: DataDiskRecord) throws -> [BackupSummary] {
     let all = try load(paths: paths)
-    let currentPool = currentPool(paths: paths)
     return all.map { entry in
-      let decision = decide(
-        entry, all: all, currentPackage: currentPackage, currentPool: currentPool)
+      let decision = decide(entry, all: all, current: current)
       let record = entry.record
       var summary = BackupSummary(
         id: entry.id, status: entry.status,
@@ -206,8 +255,7 @@ enum BackupCatalog {
         rootIncusPackage: record?.rootIncusPackage,
         rootIncusPackageSource: record?.rootIncusPackageSource, dataCopy: entry.hasDataCopy,
         allocatedBytes: entry.allocatedBytes, restorable: false,
-        pruneBreaks: breaks(
-          pruning: entry.id, all: all, currentPackage: currentPackage, currentPool: currentPool))
+        pruneBreaks: breaks(pruning: entry.id, all: all, current: current))
       switch decision {
       case .success(let value):
         summary.restorable = true
@@ -224,18 +272,11 @@ enum BackupCatalog {
   }
 
   /// Backups restorable now that would not be once `id` is removed.
-  static func breaks(
-    pruning id: String, all: [Entry], currentPackage: String?, currentPool: String?
-  ) -> [String] {
+  static func breaks(pruning id: String, all: [Entry], current: DataDiskRecord) -> [String] {
     let remaining = all.filter { $0.id != id }
     return remaining.filter { entry in
-      guard
-        case .success = decide(
-          entry, all: all, currentPackage: currentPackage, currentPool: currentPool)
-      else { return false }
-      guard
-        case .failure = decide(
-          entry, all: remaining, currentPackage: currentPackage, currentPool: currentPool)
+      guard case .success = decide(entry, all: all, current: current),
+        case .failure = decide(entry, all: remaining, current: current)
       else { return false }
       return true
     }.map(\.id)
@@ -326,10 +367,8 @@ enum BackupRollback {
       selected = latest
     }
     let current = try UpgradePlanner.recordedState(paths: paths, catalog: catalog)
-    let currentPool = BackupCatalog.currentPool(paths: paths)
-    let decision = try BackupCatalog.decide(
-      selected, all: all, currentPackage: current.incusPackage, currentPool: currentPool
-    ).get()
+    let data = try BackupCatalog.currentData(paths: paths, catalog: catalog)
+    let decision = try BackupCatalog.decide(selected, all: all, current: data).get()
     let copyTime = decision.dataFrom.flatMap { source in
       all.first { $0.id == source }?.record?.dataTakenAt
     }
@@ -353,7 +392,7 @@ enum BackupRollback {
     }
     return PreparedRollback(
       entry: selected, decision: decision, configuration: configuration, current: current,
-      currentPool: currentPool, dataCopyCreatedAt: copyTime)
+      currentPool: data.poolGuid, dataCopyCreatedAt: copyTime)
   }
 
   /// The journal for a prepared rollback, with the identities of the files as they are now.
@@ -400,7 +439,8 @@ enum BackupRollback {
       rootIncusPackageSource: prepared.current.incusPackageSource, dataCopy: replacesData,
       poolGuid: prepared.currentPool ?? "", macusPackage: macusPackage,
       operation: UpgradeBackupRecord.rollbackOperation, restoredFrom: prepared.entry.id,
-      dataFrom: prepared.decision.dataFrom, dataCopiedAt: replacesData ? createdAt : nil)
+      dataFrom: prepared.decision.dataFrom, dataCopiedAt: replacesData ? createdAt : nil,
+      rootExosStateVersions: prepared.current.exosStateVersions)
     return RollbackJournal.Intent(
       id: id, source: prepared.entry.id, restoreData: prepared.decision.data,
       dataFrom: prepared.decision.dataFrom, step: .journaled, moves: moves, record: record)
@@ -488,7 +528,7 @@ enum RollbackJournal {
     try save(intent, paths: paths)
     try hook?("moved")
     try restoreRecords(from: source, paths: paths)
-    if intent.dataFrom != nil { try adoptIdentity(of: intent.source, paths: paths) }
+    if let dataFrom = intent.dataFrom { try adoptIdentity(of: dataFrom, paths: paths) }
     intent.step = .recordsRestored
     try save(intent, paths: paths)
     try hook?("records_restored")
@@ -572,19 +612,13 @@ enum RollbackJournal {
   }
 
   /// The storage identity follows the data disk. After a rollback exchanged the disk, the
-  /// record names the restored root's pool: the identity saved with that backup when it names
-  /// the same pool, else one written from the backup's recorded pool. A backup that recorded
-  /// no pool leaves none in place, so the next ready guest reports it; nothing is guessed.
+  /// record is the one saved with the backup that the copy came from, with the versions of the
+  /// exOS state in that copy. If it does not name the backup's pool, one is written from the
+  /// backup's recorded pool. A backup that recorded no pool leaves none in place, so the next
+  /// ready guest reports it; nothing is guessed.
   private static func adoptIdentity(of source: String, paths: RuntimePaths) throws {
     let pool = try BackupCatalog.entry(source, paths: paths).record?.poolGuid ?? ""
-    let saved = paths.backup(source).appendingPathComponent(UpgradeJournal.storageIdentityName)
-    var identity: StorageIdentityRecord?
-    if try FileIdentity.of(saved) != nil {
-      identity = try? JSON.decoder().decode(
-        StorageIdentityRecord.self, from: Data(contentsOf: saved))
-      if let found = identity, found.backend != "zfs" || found.poolGuid.isEmpty { identity = nil }
-      if let found = identity, !pool.isEmpty, found.poolGuid != pool { identity = nil }
-    }
+    var identity = BackupCatalog.savedIdentity(paths.backup(source), poolGuid: pool)
     if identity == nil, !pool.isEmpty {
       identity = StorageIdentityRecord(
         backend: "zfs", poolGuid: pool, layout: StorageAdoption.supportedLayout,
@@ -594,6 +628,11 @@ enum RollbackJournal {
       try PrivateFile.write(try JSON.encoder().encode(identity), to: paths.storageIdentity)
     } else if try FileIdentity.of(paths.storageIdentity) != nil {
       try FileManager.default.removeItem(at: paths.storageIdentity)
+    }
+    // The disk in place is not new, whatever the replaced one was. If this is undone, the
+    // record of that one counts as lost, which only costs a copy.
+    if try FileIdentity.of(paths.newDataDisk) != nil {
+      try FileManager.default.removeItem(at: paths.newDataDisk)
     }
     try PrivateFile.sync(paths.runtimeDirectory)
   }

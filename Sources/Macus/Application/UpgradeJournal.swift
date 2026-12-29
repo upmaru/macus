@@ -79,6 +79,10 @@ struct UpgradeBackupRecord: Codable, Sendable, Equatable {
   /// When the data disk copy was taken, after the root stopped: the copy holds nothing
   /// written later. Nil in records written before it was kept.
   var dataCopiedAt: String? = nil
+  /// The versions of the exOS state that the backed-up root's image has. Nil for an image
+  /// without such state, as in every record written before this was kept. The versions of the
+  /// data copy are in the storage identity beside it.
+  var rootExosStateVersions: [String: Int]? = nil
 
   /// The time the data disk copy holds the data of; nil without a copy.
   var dataTakenAt: String? { dataCopy ? (dataCopiedAt ?? createdAt) : nil }

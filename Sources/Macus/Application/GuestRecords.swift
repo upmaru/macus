@@ -23,6 +23,9 @@ struct GuestRecord: Codable, Sendable, Equatable {
   var incusPackageSource: String?
   /// The Macus package that made the observation, when the build records one.
   var lastReadyPackage: String?
+  /// The versions of the exOS state that the image of this root has. Nil for an image without
+  /// such state, and empty if it has a list that cannot be read.
+  var exosStateVersions: [String: Int]? = nil
 
   static let healthSource = "health"
   static let catalogSource = "catalog"
@@ -43,6 +46,10 @@ struct StorageIdentityRecord: Codable, Sendable, Equatable {
   /// True after the record was lost or damaged, until the guest has reported the record of the
   /// pool. `stateVersions` is then incomplete.
   var stateVersionsUnknown: Bool? = nil
+
+  var stateRecord: ExosStateRecord {
+    stateVersionsUnknown == true ? .unknown : .known(stateVersions ?? [:])
+  }
 
   static let healthSource = "health"
   /// Written by a rollback from the pool its backup recorded.
@@ -69,7 +76,11 @@ enum GuestRecordStore {
   }
 
   static func loadStorageIdentity(paths: RuntimePaths) throws -> StorageIdentityRecord? {
-    guard let data = try read(paths.storageIdentity) else { return nil }
+    try storageIdentity(at: paths.storageIdentity)
+  }
+
+  static func storageIdentity(at file: URL) throws -> StorageIdentityRecord? {
+    guard let data = try read(file) else { return nil }
     let value = try JSON.decoder().decode(StorageIdentityRecord.self, from: data)
     guard value.schemaVersion == 1, value.backend == "zfs", !value.poolGuid.isEmpty,
       value.stateVersions.map(ExosStateVersions.areValid) ?? true
@@ -81,7 +92,7 @@ enum GuestRecordStore {
 
   /// The record to continue from, or nil if it was lost or is damaged. A file that this Macus
   /// must not replace is an error: a link, one that cannot be read, or one of a later schema.
-  private static func usableStorageIdentity(paths: RuntimePaths) throws -> StorageIdentityRecord? {
+  static func usableStorageIdentity(paths: RuntimePaths) throws -> StorageIdentityRecord? {
     struct Schema: Decodable { let schemaVersion: Int }
     guard let data = try read(paths.storageIdentity) else { return nil }
     if let schema = try? JSON.decoder().decode(Schema.self, from: data), schema.schemaVersion > 1 {
@@ -100,6 +111,21 @@ enum GuestRecordStore {
     return pool.poolGuid
   }
 
+  /// The state versions of the current data disk. A record that is missing counts as never
+  /// written only for a new disk; otherwise it was lost.
+  static func stateRecord(paths: RuntimePaths) -> ExosStateRecord {
+    do {
+      if let record = try usableStorageIdentity(paths: paths) { return record.stateRecord }
+      return try neverRecorded(paths: paths) ? .known([:]) : .unknown
+    } catch {
+      return .unknown
+    }
+  }
+
+  private static func neverRecorded(paths: RuntimePaths) throws -> Bool {
+    try FileIdentity.of(paths.storageIdentity) == nil && FileIdentity.of(paths.newDataDisk) != nil
+  }
+
   /// The record for a ready guest's health. Every field reflects this health, so a restored
   /// backup or an older guest cannot leave a stale value, with one exception: a package the
   /// same appliance reported earlier is kept while its guest has not yet reported it again.
@@ -111,7 +137,8 @@ enum GuestRecordStore {
       guestContract: health.guestContract
         ?? (health.servesFlowRelay ? nil : GuestContract.preFlowRelay),
       payloadRevision: health.payloadRevision, applianceId: health.applianceId,
-      lastReadyPackage: macusPackage)
+      lastReadyPackage: macusPackage,
+      exosStateVersions: health.exos?.imageVersions)
     if let package = health.incusPackage {
       record.incusPackage = package
       record.incusPackageSource = GuestRecord.healthSource
@@ -157,10 +184,7 @@ enum GuestRecordStore {
       backend: "zfs", poolGuid: guid, layout: layout, source: StorageIdentityRecord.healthSource,
       stateVersions: existing?.stateVersions, stateVersionsUnknown: existing?.stateVersionsUnknown)
     if existing == nil {
-      let neverWritten =
-        try FileIdentity.of(paths.storageIdentity) == nil
-        && FileIdentity.of(paths.newDataDisk) != nil
-      record.stateVersionsUnknown = neverWritten ? nil : true
+      record.stateVersionsUnknown = try neverRecorded(paths: paths) ? nil : true
     }
     if let pool = health.exos?.stateVersions {
       record.stateVersions = ExosStateVersions.raised(record.stateVersions, to: pool)

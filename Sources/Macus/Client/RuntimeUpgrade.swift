@@ -351,7 +351,7 @@ extension HumanPresentation {
       "Incus \(plan.recordedIncusPackage ?? "unknown") to \(plan.targetIncusPackage ?? "unknown")"
     switch plan.upgradeClass {
     case .reversible?: field("Class", "Reversible (\(incus))")
-    case .migrating?: field("Class", "Migrating (\(incus))")
+    case .migrating?: field("Class", "Migrating (\(incus)\(stateReason(plan)))")
     case nil: field("Class", "None")
     }
     if let storage = plan.storage {
@@ -372,16 +372,35 @@ extension HumanPresentation {
     return "\(catalog ?? "unknown appliance") (guest payload \(payload))"
   }
 
+  private func stateReason(_ plan: UpgradePlan) -> String {
+    let reasons = plan.dataCopyReasons ?? []
+    if reasons.contains(UpgradePlan.exosReason) { return ", newer exOS state" }
+    return reasons.contains(UpgradePlan.exosUnknownReason) ? ", unknown exOS state" : ""
+  }
+
+  /// A runtime service of an earlier package gives no reasons, and Incus was then the only one.
+  private func copyReason(_ plan: UpgradePlan) -> String {
+    let reasons = plan.dataCopyReasons ?? [UpgradePlan.incusReason]
+    return reasons.map {
+      switch $0 {
+      case UpgradePlan.exosReason: "exOS will convert its state"
+      case UpgradePlan.exosUnknownReason:
+        "it is not known which version of the exOS state it holds"
+      default: "Incus will migrate its database"
+      }
+    }.joined(separator: " and ")
+  }
+
   private func copies(_ plan: UpgradePlan) -> String {
     let kept =
       "The previous root disk, firmware store, seed and configuration are kept as a backup."
     switch plan.dataCopy {
     case UpgradePlan.cloneCopy:
       return
-        "\(kept) The data disk is cloned into it first, because Incus will migrate its database."
+        "\(kept) The data disk is cloned into it first, because \(copyReason(plan))."
     case UpgradePlan.fullCopy:
       return
-        "\(kept) The data disk is copied in full into it first (this volume cannot clone), because Incus will migrate its database."
+        "\(kept) The data disk is copied in full into it first (this volume cannot clone), because \(copyReason(plan))."
     default:
       return "\(kept) The data disk stays in place."
     }
