@@ -64,9 +64,11 @@ extension Character {
 }
 
 public enum UpgradeClass: String, Codable, Sendable {
-  /// The Incus package is exactly equal: only the root is replaced.
+  /// The Incus package is exactly equal and no version of the exOS state rises: only the root is
+  /// replaced.
   case reversible
-  /// The Incus package is newer or unknown: the data disk is copied before the new root boots.
+  /// The Incus package or a version of the exOS state is newer or unknown: the data disk is
+  /// copied before the new root boots.
   case migrating
 }
 
@@ -94,6 +96,8 @@ public struct UpgradePlan: Codable, Sendable, Equatable {
   public var storage: UpgradeStorageIdentity?
   /// `none`, `clone` or `full`: how the data disk is copied.
   public var dataCopy: String
+  /// Why it is copied: `incus_package`, `exos_state` or `exos_state_unknown`. Nil without a copy.
+  public var dataCopyReasons: [String]?
   /// Free space the upgrade needs before it stops the runtime.
   public var requiredFreeBytes: UInt64
   public var availableBytes: UInt64
@@ -103,6 +107,9 @@ public struct UpgradePlan: Codable, Sendable, Equatable {
   static let noCopy = "none"
   static let cloneCopy = "clone"
   static let fullCopy = "full"
+  static let incusReason = "incus_package"
+  static let exosReason = "exos_state"
+  static let exosUnknownReason = "exos_state_unknown"
 }
 
 /// What the last storage line in serial.log says about the pool.
@@ -133,8 +140,15 @@ enum UpgradePlanner {
       availableBytes: try volume.availableBytes(at: paths.directory), backupWorstCaseBytes: 0)
     if plan.current { return plan }
     plan.storage = try identity(paths: paths)
-    let upgradeClass = try classify(recorded: recordedPackage, target: target)
+    let reasons = [
+      try classify(recorded: recordedPackage, target: target) == .migrating
+        ? UpgradePlan.incusReason : nil,
+      try stateReason(
+        recorded: GuestRecordStore.stateRecord(paths: paths), target: catalog.exosStateVersions),
+    ].compactMap(\.self)
+    let upgradeClass = reasons.isEmpty ? UpgradeClass.reversible : .migrating
     plan.upgradeClass = upgradeClass
+    plan.dataCopyReasons = reasons.isEmpty ? nil : reasons
     let root = GuestImageManager.rootBytes(imageBytes: UInt64(max(catalog.rawBytes, 0)))
     plan.requiredFreeBytes = root
     if upgradeClass == .migrating {
@@ -161,6 +175,8 @@ enum UpgradePlanner {
     var payloadRevision: String?
     var incusPackage: String?
     var incusPackageSource: String?
+    /// The versions of the exOS state in the image of the root.
+    var exosStateVersions: [String: Int]?
   }
 
   /// The state's appliance, payload and Incus package as recorded: the daemon's guest record,
@@ -184,6 +200,10 @@ enum UpgradePlanner {
       state.incusPackage = package
       state.incusPackageSource = GuestRecord.catalogSource
     }
+    let manifest = (try? StateStore(paths: paths).load())?.applianceManifestPath
+    state.exosStateVersions =
+      record?.exosStateVersions
+      ?? ExosStateVersions.ofAppliance(catalogId, catalog: catalog, manifestPath: manifest)
     return state
   }
 
@@ -220,10 +240,27 @@ enum UpgradePlanner {
     return .migrating
   }
 
+  /// Why the exOS state needs a copy of the data disk, or nil if it needs none. A version lower
+  /// than that of the data disk is refused. A name that only one side has changes nothing.
+  static func stateReason(recorded: ExosStateRecord, target: [String: Int]?) throws -> String? {
+    guard case .known(let versions) = recorded else { return UpgradePlan.exosUnknownReason }
+    let target = target ?? [:]
+    let changed = target.filter { versions[$0.key] != nil && versions[$0.key] != $0.value }
+    if let (name, version) = changed.sorted(by: { $0.key < $1.key })
+      .first(where: { $0.value < versions[$0.key]! })
+    {
+      throw RuntimeError(
+        .conflict,
+        "The data disk has state of \(ExosStateVersions.label(name)) at version \(versions[name]!), newer than version \(version) in the installed Macus appliance. This state is never downgraded: install a Macus whose appliance has version \(versions[name]!) or newer. Nothing was changed."
+      )
+    }
+    return changed.isEmpty ? nil : UpgradePlan.exosReason
+  }
+
   /// Decision 2: the daemon's record, then the last storage marker in serial.log. Nothing is
-  /// guessed, and a legacy ext4 state is refused.
+  /// guessed, and a legacy ext4 state is refused. A damaged record counts as a missing one.
   static func identity(paths: RuntimePaths) throws -> UpgradeStorageIdentity {
-    if let record = try GuestRecordStore.loadStorageIdentity(paths: paths) {
+    if let record = try GuestRecordStore.usableStorageIdentity(paths: paths) {
       guard record.layout == StorageAdoption.supportedLayout else {
         throw RuntimeError(
           .conflict,

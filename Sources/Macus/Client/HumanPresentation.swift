@@ -122,6 +122,10 @@ struct HumanPresentation {
       field("Incus socket", jsonString(object["incus_socket"]))
     }
     if object["upgrade_available"] as? Bool == true { field("Upgrade", upgradeAvailableText) }
+    let exos = object["exos"] as? [String: Any]
+    for problem in exos?["problems"] as? [[String: Any]] ?? [] {
+      if let detail = jsonString(problem["detail"]) { field("exOS", detail) }
+    }
     if let error = jsonString(object["last_error"]), !error.isEmpty { field("Last error", error) }
   }
   func host(_ object: [String: Any], title: String = "Host support") {

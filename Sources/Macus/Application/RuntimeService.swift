@@ -319,6 +319,7 @@ public actor RuntimeService {
     }
     let paths = store.paths
     let catalog = self.catalog
+    let root = try UpgradePlanner.recordedState(paths: paths, catalog: catalog)
     let staged = try await Task.detached {
       try UpgradeStaging.verify(id: stagingID, paths: paths, entry: catalog, plan: plan)
     }.value
@@ -450,7 +451,8 @@ public actor RuntimeService {
         rootIncusPackage: plan.recordedIncusPackage,
         rootIncusPackageSource: plan.recordedIncusPackageSource,
         dataCopy: intent.dataCopy != nil, poolGuid: storage.poolGuid, macusPackage: macusPackage,
-        dataCopiedAt: intent.dataCopy == nil ? nil : dataCopiedAt)
+        dataCopiedAt: intent.dataCopy == nil ? nil : dataCopiedAt,
+        rootExosStateVersions: root.exosStateVersions)
       try UpgradeJournal.commit(intent, record: record, paths: paths, hook: upgradeHook)
       // Only now is the relay served to the server and clients.
       guestHealth = health
@@ -578,8 +580,8 @@ public actor RuntimeService {
     let paths = store.paths
     let catalog = self.catalog
     return try await Task.detached {
-      let current = try UpgradePlanner.recordedState(paths: paths, catalog: catalog)
-      return try BackupCatalog.summaries(paths: paths, currentPackage: current.incusPackage)
+      let current = try BackupCatalog.currentData(paths: paths, catalog: catalog)
+      return try BackupCatalog.summaries(paths: paths, current: current)
     }.value
   }
 
@@ -670,10 +672,8 @@ public actor RuntimeService {
       guard let entry = all.first(where: { $0.id == id }) else {
         throw RuntimeError(.notFound, "No backup \(id)")
       }
-      let current = try UpgradePlanner.recordedState(paths: paths, catalog: catalog)
-      let breaks = BackupCatalog.breaks(
-        pruning: id, all: all, currentPackage: current.incusPackage,
-        currentPool: BackupCatalog.currentPool(paths: paths))
+      let current = try BackupCatalog.currentData(paths: paths, catalog: catalog)
+      let breaks = BackupCatalog.breaks(pruning: id, all: all, current: current)
       let dependents =
         breaks.isEmpty
         ? ""
@@ -858,7 +858,12 @@ public actor RuntimeService {
   /// the record of the data disk to them. An image without such state leaves the record as it is.
   private func recordStateVersions(_ health: GuestHealth) throws {
     let image = health.exos?.imageVersions
-    guard image == catalogStateVersions(health.applianceId) else {
+    guard
+      image
+        == ExosStateVersions.ofAppliance(
+          health.applianceId, catalog: catalog,
+          manifestPath: configuration?.applianceManifestPath)
+    else {
       throw RuntimeError(
         .unavailable,
         "exOS was not started: the appliance does not report the versions of the exOS state in its catalog entry."
@@ -875,18 +880,6 @@ public actor RuntimeService {
         "exOS was not started: the versions of its state could not be recorded on this Mac. Check that its disk is writable and has free space."
       )
     }
-  }
-
-  /// The state versions in the catalog entry of the running appliance: that of the installed
-  /// package, or the manifest the root was made from if the root is older. Nil if neither has any.
-  private func catalogStateVersions(_ applianceID: String?) -> [String: Int]? {
-    if applianceID == catalog.id { return catalog.exosStateVersions }
-    guard let applianceID, let path = configuration?.applianceManifestPath,
-      let data = try? Data(contentsOf: URL(fileURLWithPath: path)),
-      let manifest = try? JSON.decoder().decode(ApplianceManifest.self, from: data),
-      manifest.id == applianceID
-    else { return nil }
-    return manifest.exosStateVersions
   }
 
   // MARK: exOS readiness
@@ -936,8 +929,13 @@ public actor RuntimeService {
         state: .incompatible,
         detail: "This appliance does not relay to exOS. \(Self.upgradeRemedy).")
     }
+    let problems = guestHealth.exos?.problems ?? []
     switch exosAnswer {
-    case .ready: return ExosStatus(state: .ready, detail: nil)
+    case .ready:
+      // exOS runs, so only a provider can still be off.
+      let providers = problems.filter { !$0.stopsExos }
+      return ExosStatus(
+        state: .ready, detail: nil, problems: providers.isEmpty ? nil : providers)
     case .incompatible:
       return ExosStatus(
         state: .incompatible,
@@ -945,10 +943,16 @@ public actor RuntimeService {
           "exOS does not serve \(ExosProbe.routerProtocol), which this Macus requires. \(Self.upgradeRemedy)."
       )
     case .silent, nil:
+      if let problem = problems.first(where: \.stopsExos) {
+        return ExosStatus(state: .unavailable, detail: problem.detail, problems: problems)
+      }
       let sinceBoot = startedAt.map { Date().timeIntervalSince($0) } ?? 0
+      let providers = problems.isEmpty ? nil : problems
       return !exosWasReady && sinceBoot < Double(exosStartLimit.components.seconds)
-        ? ExosStatus(state: .starting, detail: "exOS has not answered since the runtime started.")
-        : ExosStatus(state: .unavailable, detail: "exOS does not answer.")
+        ? ExosStatus(
+          state: .starting, detail: "exOS has not answered since the runtime started.",
+          problems: providers)
+        : ExosStatus(state: .unavailable, detail: "exOS does not answer.", problems: providers)
     }
   }
 

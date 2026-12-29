@@ -274,6 +274,8 @@ You see `Macus is healthy`, or `Macus needs attention` with a diagnosis and the 
 
 *Unavailable* means Macus couldn't check something, for example because Linux is stopped. *Unsupported* means it checked and your system can't do it. `--json` adds the full list of Incus API extensions.
 
+If exOS or one of its providers can't use its state on your data disk, an *exOS* line says why and what you can do. `macus runtime status` shows the same line. Your containers and virtual machines keep running, so Macus can still be healthy.
+
 ### macus capabilities
 
 Shows what your Mac supports, such as virtual machines inside Linux. It works before you start Macus.
@@ -325,13 +327,13 @@ The plan shows one of two kinds of upgrade:
 
 | Kind | What it means |
 | --- | --- |
-| Reversible | Incus stays at the same version. Your data stays in place. A rollback keeps your newest data |
-| Migrating | Incus gets a new version, or Macus doesn't know the current one. Macus copies your data first, because Incus may change its database |
+| Reversible | Incus and the state of exOS stay at the same version. Your data stays in place. A rollback keeps your newest data |
+| Migrating | Incus or the state of exOS gets a new version, or Macus doesn't know the current one. Macus copies your data first, because Incus or exOS may change its database |
 
 Macus refuses to upgrade when:
 
 - your data isn't stored on ZFS, which only affects old installations
-- the new appliance has an older Incus version
+- the new appliance has an older Incus version, or an older version of the exOS state
 - Macus can't identify your data disk
 - there isn't enough free space
 
@@ -346,7 +348,7 @@ macus start
 
 A rollback leaves Linux stopped, so you start it yourself. The system you had becomes a new backup, so you can undo a rollback too.
 
-An older system only runs with data from the same Incus version. If your data now belongs to another version, Macus also restores the copy it made at the time. **You then lose everything written since that copy.** Macus tells you when the copy was made and does nothing until you add `--discard-data-since-upgrade`. If there is no matching copy, Macus refuses the rollback.
+An older system only runs with data from the same Incus version and the same version of the exOS state. If your data now belongs to another version, Macus also restores the copy it made at the time. **You then lose everything written since that copy.** Macus tells you when the copy was made and does nothing until you add `--discard-data-since-upgrade`. If there is no matching copy, Macus refuses the rollback.
 
 ### macus runtime backups
 

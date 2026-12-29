@@ -14,36 +14,58 @@ public struct GuestExos: Codable, Sendable, Equatable {
   public let imageVersions: [String: Int]?
   /// The versions in the record of the pool, once the guest has read it.
   public let stateVersions: [String: Int]?
+  /// What the guest refused on the data disk: exOS as a whole, or single providers.
+  public let problems: [ExosProblem]
   public init(
     relayVersion: Int, router: String, seed: GuestExosSeed? = nil,
-    imageVersions: [String: Int]? = nil, stateVersions: [String: Int]? = nil
+    imageVersions: [String: Int]? = nil, stateVersions: [String: Int]? = nil,
+    problems: [ExosProblem] = []
   ) {
     self.relayVersion = relayVersion
     self.router = router
     self.seed = seed
     self.imageVersions = imageVersions
     self.stateVersions = stateVersions
+    self.problems = problems
   }
   private enum CodingKeys: String, CodingKey {
-    case relayVersion, router, seed, imageVersions, stateVersions
+    case relayVersion, router, seed, imageVersions, stateVersions, problems
   }
-  /// The helper reports this key exactly for the images that have a list.
-  private enum ListKeys: String, CodingKey { case checkpointKey }
+  /// What the helper reports and `problems` holds. It has `checkpoint_key` exactly for the
+  /// images that have a list.
+  private enum ReportKeys: String, CodingKey {
+    case state, reason, refusedProviders, checkpointKey
+  }
   public init(from decoder: any Decoder) throws {
     let values = try decoder.container(keyedBy: CodingKeys.self)
     func versions(_ key: CodingKeys) -> [String: Int]? {
       guard let found = try? values.decode([String: Int].self, forKey: key) else { return nil }
       return ExosStateVersions.areValid(found) ? found : nil
     }
-    let hasList =
-      try values.contains(.imageVersions)
-      || decoder.container(keyedBy: ListKeys.self).contains(.checkpointKey)
+    let report = try decoder.container(keyedBy: ReportKeys.self)
+    let hasList = values.contains(.imageVersions) || report.contains(.checkpointKey)
     self.init(
       relayVersion: try values.decode(Int.self, forKey: .relayVersion),
       router: try values.decode(String.self, forKey: .router),
       seed: try values.decodeIfPresent(GuestExosSeed.self, forKey: .seed),
       imageVersions: hasList ? versions(.imageVersions) ?? [:] : nil,
-      stateVersions: versions(.stateVersions))
+      stateVersions: versions(.stateVersions), problems: Self.problems(report))
+  }
+
+  /// None of it can make the report unreadable: a part that is not as expected is left out.
+  private static func problems(_ report: KeyedDecodingContainer<ReportKeys>) -> [ExosProblem] {
+    struct Key: Decodable { let state: String }
+    if (try? report.decode(String.self, forKey: .state)) == "refused" {
+      let reason = (try? report.decode(String.self, forKey: .reason)) ?? ""
+      return [ExosProblem(name: "exos", reason: ExosRefusal(guest: reason))]
+    }
+    let providers =
+      (try? report.decode([String: String].self, forKey: .refusedProviders)) ?? [:]
+    let damaged = (try? report.decode(Key.self, forKey: .checkpointKey))?.state == "damaged"
+    return (damaged ? [ExosProblem(name: "keys", reason: .checkpointKeyDamaged)] : [])
+      + providers.sorted { $0.key < $1.key }
+      .filter { ExosStateVersions.isName($0.key) && $0.key != "exos" && $0.key != "keys" }
+      .map { ExosProblem(name: $0.key, reason: ExosRefusal(guest: $0.value)) }
   }
   var servesRelay: Bool { relayVersion == FlowRelayProtocol.version }
 }
@@ -70,6 +92,9 @@ public struct ExosStatus: Codable, Sendable, Equatable {
   public let state: State
   /// Why exOS is not ready, and what to do about it where the owner can do something.
   public let detail: String?
+  /// What the guest refused on the data disk. Absent if there is nothing, and it can name a
+  /// provider while exOS itself is ready.
+  public var problems: [ExosProblem]? = nil
 }
 
 /// `GET /runtime/health`: the guest's own health, with exOS readiness and the installed seed's

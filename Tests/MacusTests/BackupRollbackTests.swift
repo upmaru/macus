@@ -629,7 +629,8 @@ func daemonStartUndoesAnInterruptedRollback(point: String) async throws {
   #expect(restored.source == StorageIdentityRecord.backupSource)
   // The record that belonged to this disk is gone, so its state versions are not known.
   #expect(restored.stateVersionsUnknown == true)
-  #expect(BackupCatalog.currentPool(paths: fixture.paths) == "999")
+  #expect(
+    try BackupCatalog.currentData(paths: fixture.paths, catalog: fixture.entry).poolGuid == "999")
   let safety = fixture.paths.backup(result.safetyBackupId)
   #expect(try Data(contentsOf: safety.appendingPathComponent("storage-identity.json")) == replaced)
   // The replaced root is no longer offered against the earlier pool's data disk.

@@ -478,6 +478,23 @@ private final class ServiceBox: @unchecked Sendable {
   #expect(try storageRecord(paths).stateVersions == first)
 }
 
+/// The plan was made for the versions of that moment.
+@Test func stagedUpgradeIsRefusedAfterASeedRaisedTheVersions() async throws {
+  let fixture = try await SeedFixture(recorded: nil)
+  defer { fixture.clean() }
+  try fixture.writeManifest(id: "older", first)
+  await fixture.driver.machine.set(health(image: first))
+  let service = try fixture.service()
+  _ = try await service.start()
+  let id = try await stage(fixture)
+  _ = try await service.deliverExosSeed(seed)
+  let refused = await #expect(throws: RuntimeError.self) {
+    try await service.upgrade(stagingID: id)
+  }
+  #expect(refused?.message.contains("Stage it again; nothing was changed.") == true)
+  #expect(await service.status().state == .ready)
+}
+
 /// The first record that an operation saw.
 private final class LockedRecord: @unchecked Sendable {
   private let lock = NSLock()
@@ -552,6 +569,570 @@ private func daemonThatStopsAroundTheSeedNeverLeavesTheRecordTooLow(point: StopP
   _ = try await again.deliverExosSeed(seed)
   #expect(await fixture.driver.recorded.allSatisfy { $0 == both })
   #expect(try storageRecord(fixture.paths).stateVersions == both)
+}
+
+// MARK: Class of an upgrade
+
+private let unknownRecord = #"{"schema_version":1}"#
+
+/// Every case of the table in the design, with the same Incus package.
+@Test(
+  arguments: [
+    // Recorded, in the new image, reason for the copy.
+    (nil, nil, nil), (nil, first, nil), (first, nil, nil), (first, first, nil),
+    (first, ["exos": 2, "keys": 1], "exos_state"),
+    (first, ["exos": 1, "keys": 1, "exos-incus": 2], "exos_state"),
+    (first, ["exos": 1, "keys": 2], "exos_state"),
+    // Names that only one side has.
+    (first, ["exos": 1, "keys": 1], nil), (second, ["exos": 2, "keys": 1, "exos-incus": 9], nil),
+  ] as [([String: Int]?, [String: Int]?, String?)])
+func stateVersionsDecideTheClassWithTheIncusPackage(
+  recorded: [String: Int]?, target: [String: Int]?, reason: String?
+) async throws {
+  var fixture = try await SeedFixture(recorded: recorded)
+  defer { fixture.clean() }
+  fixture.entry.exosStateVersions = target
+  let plan = try fixture.plan()
+  #expect(plan.upgradeClass == (reason == nil ? .reversible : .migrating))
+  #expect(plan.dataCopy == (reason == nil ? "none" : "clone"))
+  #expect(plan.dataCopyReasons == reason.map { [$0] })
+  // A newer Incus package is a reason of its own.
+  fixture.entry.qualifiedPackages["incus"] = "7.0.2-r0"
+  #expect(try fixture.plan().dataCopyReasons == ["incus_package"] + (reason.map { [$0] } ?? []))
+}
+
+@Test(arguments: [
+  (["exos": 1, "keys": 1], "exOS at version 2, newer than version 1"),
+  (["exos": 3, "keys": 2, "exos-incus": 4], "provider exos-incus at version 5"),
+  (["exos": 2, "keys": 1], "the exOS signing key at version 2"),
+])
+func upgradeToLowerStateVersionIsRefusedBeforeTheStop(target: [String: Int], reason: String)
+  async throws
+{
+  let fixture = try await SeedFixture(recorded: ["exos": 2, "keys": 2, "exos-incus": 5])
+  defer { fixture.clean() }
+  try fixture.writeManifest(id: "older", nil)
+  await fixture.driver.machine.set(health(image: nil))
+  let entry = try fixture.image("lower", target)
+  let service = try fixture.service(entry)
+  _ = try await service.start()
+  let before = try fixture.base.snapshot()
+  for refused in [
+    await #expect(throws: RuntimeError.self) { _ = try await service.upgradePlan() },
+    await #expect(throws: RuntimeError.self) {
+      _ = try await service.upgrade(stagingID: UpgradeID.make())
+    },
+  ] {
+    #expect(refused?.message.contains(reason) == true)
+    #expect(refused?.message.contains("Nothing was changed.") == true)
+  }
+  #expect(await service.status().state == .ready)
+  #expect(try fixture.base.snapshot() == before)
+}
+
+@Test(arguments: [nil, "{", unknownRecord]) func unknownVersionsMakeEveryUpgradeMigrating(
+  damaged: String?
+) async throws {
+  var fixture = try await SeedFixture()
+  defer { fixture.clean() }
+  try Data("TAMA_STORAGE_ZFS_READY \(poolGuid)\n".utf8).write(to: fixture.paths.serialLog)
+  func damage() throws {
+    try FileManager.default.removeItem(at: fixture.paths.storageIdentity)
+    if let damaged {
+      try PrivateFile.write(Data(damaged.utf8), to: fixture.paths.storageIdentity)
+    }
+  }
+  try damage()
+  // Before the next health, after it, and also for an image that would be too old.
+  for observed in [false, true] {
+    if observed { try observe(fixture.paths) }
+    for versions in [nil, first, second, ["exos": 1, "keys": 1]] {
+      fixture.entry.exosStateVersions = versions
+      let plan = try fixture.plan()
+      #expect(plan.upgradeClass == .migrating && plan.dataCopyReasons == ["exos_state_unknown"])
+      #expect(plan.storage?.poolGuid == poolGuid)
+    }
+  }
+  // Known again.
+  try observe(fixture.paths, pool: first)
+  fixture.entry.exosStateVersions = first
+  #expect(try fixture.plan().upgradeClass == .reversible)
+  // A new data disk was never recorded, and nothing of it is lost.
+  try FileManager.default.removeItem(at: fixture.paths.storageIdentity)
+  try PrivateFile.write(Data(), to: fixture.paths.newDataDisk)
+  #expect(try fixture.plan().upgradeClass == .reversible)
+}
+
+@Test func planTextNamesTheReasonForTheCopy() async throws {
+  var fixture = try await SeedFixture()
+  defer { fixture.clean() }
+  func text() throws -> String {
+    let capture = StartCapture()
+    HumanPresentation(streams: capture.streams, environment: [:]).upgradePlan(try fixture.plan())
+    return capture.output
+  }
+  var output = try text()
+  #expect(output.contains("Class: Migrating (Incus 7.0.1-r2 to 7.0.1-r2, newer exOS state)"))
+  #expect(output.contains("cloned into it first, because exOS will convert its state."))
+  fixture.entry.qualifiedPackages["incus"] = "7.0.2-r0"
+  output = try text()
+  #expect(
+    output.contains("because Incus will migrate its database and exOS will convert its state."))
+  try PrivateFile.write(Data("{".utf8), to: fixture.paths.storageIdentity)
+  try observe(fixture.paths)
+  fixture.entry.qualifiedPackages["incus"] = "7.0.1-r2"
+  output = try text()
+  #expect(output.contains("(Incus 7.0.1-r2 to 7.0.1-r2, unknown exOS state)"))
+  #expect(
+    output.contains("because it is not known which version of the exOS state it holds."))
+  // Without state, and from a runtime service that gives no reasons, the texts are as before.
+  fixture.entry.exosStateVersions = nil
+  try observe(fixture.paths, pool: first)
+  fixture.entry.qualifiedPackages["incus"] = "7.0.2-r0"
+  output = try text()
+  #expect(output.contains("Class: Migrating (Incus 7.0.1-r2 to 7.0.2-r0)\n"))
+  #expect(output.contains("cloned into it first, because Incus will migrate its database."))
+  var earlier = try fixture.plan()
+  earlier.dataCopyReasons = nil
+  let capture = StartCapture()
+  HumanPresentation(streams: capture.streams, environment: [:]).upgradePlan(earlier)
+  #expect(capture.output == output)
+}
+
+// MARK: Upgrades and rollbacks
+
+extension SeedFixture {
+  fileprivate func plan() throws -> UpgradePlan {
+    try UpgradePlanner.plan(
+      paths: paths, catalog: entry, payloadRevision: base.targetPayload, volume: TestVolume())
+  }
+
+  /// Another appliance in the cache, with its own root and the same Incus package.
+  fileprivate func image(_ id: String, _ versions: [String: Int]?) throws -> ApplianceCatalogEntry {
+    var image = entry
+    let root = Data("root-\(id)".utf8)
+    let raw = root + Data(repeating: 0, count: 4096 - root.count)
+    image.id = id
+    image.exosStateVersions = versions
+    image.rawBytes = Int64(raw.count)
+    image.rawSHA256 = GuestImageManager.digestData(raw)
+    let cache = paths.applianceCache(id)
+    try FileManager.default.createDirectory(at: cache, withIntermediateDirectories: true)
+    try raw.write(to: cache.appendingPathComponent("root.raw"))
+    return image
+  }
+
+  fileprivate func service(_ entry: ApplianceCatalogEntry, hook: UpgradeHook? = nil) throws
+    -> RuntimeService
+  {
+    try RuntimeService(
+      driver: driver, store: StateStore(paths: paths), stallLimit: .seconds(300), catalog: entry,
+      payloadRevision: base.targetPayload, macusPackage: "test", volume: TestVolume(),
+      upgradeHook: hook, inventory: FakeInventory())
+  }
+
+  /// Upgrades the stopped runtime, sends a seed as the server does, and stops. The guest never
+  /// reports the record of the pool. Gives the ID of the backup.
+  @discardableResult
+  fileprivate func upgrade(
+    to image: ApplianceCatalogEntry, _ expected: UpgradeClass, seeded: Bool = true
+  ) async throws -> String {
+    let service = try service(image)
+    let plan = try await service.upgradePlan()
+    let id = try await UpgradeStaging.stage(
+      plan: plan, cache: paths.applianceCache(image.id), entry: image, paths: paths,
+      runner: ProcessCommandRunner(), timeout: 30, environment: [:])
+    await driver.machine.setAfterBoot(
+      health(image.id, payload: base.targetPayload, image: image.exosStateVersions))
+    let result = try await service.upgrade(stagingID: id)
+    #expect(result.upgradeClass == expected)
+    if seeded { _ = try await service.deliverExosSeed(seed) }
+    _ = try await service.stop(force: false)
+    return result.backupId
+  }
+
+  /// What is on the data disk, without the zeros behind it.
+  fileprivate func data() throws -> String {
+    let handle = try FileHandle(forReadingFrom: paths.dataDisk)
+    defer { try? handle.close() }
+    let bytes = try handle.read(upToCount: 32) ?? Data()
+    return String(decoding: bytes.prefix { $0 != 0 }, as: UTF8.self)
+  }
+  fileprivate func setData(_ text: String) throws {
+    let handle = try FileHandle(forWritingTo: paths.dataDisk)
+    defer { try? handle.close() }
+    try handle.write(contentsOf: Data(text.utf8) + Data(repeating: 0, count: 32 - text.utf8.count))
+  }
+  fileprivate func root() throws -> String {
+    let bytes = try Data(contentsOf: paths.rootDisk).prefix(32)
+    return String(decoding: bytes.prefix { $0 != 0 }, as: UTF8.self)
+  }
+  fileprivate var record: StorageIdentityRecord { get throws { try storageRecord(paths) } }
+}
+
+private func summary(_ id: String, _ service: RuntimeService) async throws -> BackupSummary {
+  try #require(try await service.backups().first { $0.id == id })
+}
+
+@Test func rollbackWithTheSameVersionsKeepsTheDataDisk() async throws {
+  let fixture = try await SeedFixture(recorded: nil)
+  defer { fixture.clean() }
+  try await fixture.upgrade(to: fixture.image("one", first), .reversible)
+  #expect(try fixture.record.stateVersions == first)
+  // The next image has no provider any more. Its name stays on record.
+  let latest = try fixture.image("two", ["exos": 1, "keys": 1])
+  let backup = try await fixture.upgrade(to: latest, .reversible)
+  #expect(try fixture.record.stateVersions == first)
+  try fixture.setData("written later")
+  let service = try fixture.service(latest)
+  #expect(try await summary(backup, service).restoreData == "kept")
+  let result = try await service.rollback(backupID: backup, discardDataSinceUpgrade: false)
+  #expect(try fixture.root() == "root-one" && fixture.data() == "written later")
+  #expect(try fixture.record.stateVersions == first)
+  // The root that was replaced fits the same data disk.
+  #expect(try await summary(result.safetyBackupId, service).restoreData == "kept")
+  // The restored root gets its seed again, from the manifest that it was made from.
+  await fixture.driver.machine.set(
+    health("one", payload: fixture.base.targetPayload, image: first))
+  _ = try await service.start()
+  _ = try await service.deliverExosSeed(seed)
+  #expect(try fixture.record.stateVersions == first)
+}
+
+@Test func rollbackAcrossConvertedStateRestoresDataAndRecordTogether() async throws {
+  let fixture = try await SeedFixture(recorded: nil)
+  defer { fixture.clean() }
+  try await fixture.upgrade(to: fixture.image("one", first), .reversible)
+  try fixture.setData("state 1")
+  let latest = try fixture.image("two", second)
+  let backup = try await fixture.upgrade(to: latest, .migrating)
+  try fixture.setData("state 2")
+  #expect(try fixture.record.stateVersions == both)
+  let service = try fixture.service(latest)
+  let listed = try await summary(backup, service)
+  #expect(listed.restoreData == "own" && listed.discardsDataSince != nil)
+  let refused = await #expect(throws: RuntimeError.self) {
+    try await service.rollback(backupID: backup, discardDataSinceUpgrade: false)
+  }
+  #expect(refused?.message.contains("--discard-data-since-upgrade") == true)
+  #expect(try fixture.root() == "root-two" && fixture.data() == "state 2")
+  let result = try await service.rollback(backupID: backup, discardDataSinceUpgrade: true)
+  #expect(try fixture.root() == "root-one" && fixture.data() == "state 1")
+  #expect(try fixture.record.stateVersions == first)
+  #expect(try fixture.record.stateVersionsUnknown == nil)
+  // And back again: the newer root with its state and its record.
+  let safety = result.safetyBackupId
+  #expect(try await summary(safety, service).restoreData == "own")
+  _ = try await service.rollback(backupID: safety, discardDataSinceUpgrade: true)
+  #expect(try fixture.root() == "root-two" && fixture.data() == "state 2")
+  #expect(try fixture.record.stateVersions == both)
+}
+
+/// The daemon stops around the first seed of a newer image, before any later health.
+@Test(arguments: StopPoint.allCases)
+private func rollbackAfterAStopAroundTheSeed(point: StopPoint) async throws {
+  let fixture = try await SeedFixture(recorded: nil)
+  defer { fixture.clean() }
+  try await fixture.upgrade(to: fixture.image("one", first), .reversible)
+  try fixture.setData("state 1")
+  let latest = try fixture.image("two", second)
+  let backup = try await fixture.upgrade(to: latest, .migrating, seeded: false)
+  let service = try fixture.service(latest) { label in
+    if point == .recorded, label == "state_versions_recorded" { throw UpgradeInterruption() }
+  }
+  _ = try await service.start()
+  if point == .sent { await fixture.driver.set(answer: .lost) }
+  if point != .committed { _ = try? await service.deliverExosSeed(seed) }
+  await fixture.driver.machine.setRunning(false)
+  try fixture.setData("maybe state 2")
+  let again = try fixture.service(latest)
+  // Without the record nothing of exOS ran, and the root alone is right. With it the data copy.
+  let kept = point == .committed
+  #expect(try await summary(backup, again).restoreData == (kept ? "kept" : "own"))
+  _ = try await again.rollback(backupID: backup, discardDataSinceUpgrade: true)
+  #expect(try fixture.root() == "root-one")
+  #expect(try fixture.data() == (kept ? "maybe state 2" : "state 1"))
+  #expect(try fixture.record.stateVersions == first)
+}
+
+@Test func rollbackOverTwoUpgradesUsesTheCopyThatFits() async throws {
+  let fixture = try await SeedFixture(recorded: nil)
+  defer { fixture.clean() }
+  try await fixture.upgrade(to: fixture.image("one", ["exos": 1, "keys": 1]), .reversible)
+  // A new provider needs no copy. Then two that convert the state.
+  let toOne = try await fixture.upgrade(to: fixture.image("one-b", first), .reversible)
+  try fixture.setData("state 1")
+  let toOneB = try await fixture.upgrade(to: fixture.image("two", second), .migrating)
+  try fixture.setData("state 2")
+  let latest = try fixture.image("three", ["exos": 3, "keys": 1])
+  let toTwo = try await fixture.upgrade(to: latest, .migrating)
+  try fixture.setData("state 3")
+  let service = try fixture.service(latest)
+  let listed = try await summary(toOne, service)
+  #expect(listed.restoreData == "later" && listed.dataFrom == toOneB)
+  #expect(try await summary(toOneB, service).pruneBreaks == [toOne])
+  _ = try await service.rollback(backupID: toOne, discardDataSinceUpgrade: true)
+  #expect(try fixture.root() == "root-one" && fixture.data() == "state 1")
+  // The record is that of the copy. The one saved with the root does not know the provider yet.
+  #expect(try fixture.record.stateVersions == first)
+  // The copy at version 2 is still there, but it fits neither root of version 1.
+  #expect(try await summary(toTwo, service).restoreData == "own")
+}
+
+@Test func rollbackWithoutAFittingCopyIsRefused() async throws {
+  let fixture = try await SeedFixture(recorded: nil)
+  defer { fixture.clean() }
+  try await fixture.upgrade(to: fixture.image("one", first), .reversible)
+  let toOne = try await fixture.upgrade(to: fixture.image("one-b", first), .reversible)
+  let toOneB = try await fixture.upgrade(to: fixture.image("two", second), .migrating)
+  let latest = try fixture.image("three", ["exos": 3, "keys": 1])
+  try await fixture.upgrade(to: latest, .migrating)
+  let service = try fixture.service(latest)
+  let warned = await #expect(throws: RuntimeError.self) {
+    try await service.pruneBackup(id: toOneB, confirm: false)
+  }
+  #expect(warned?.message.contains(toOne) == true)
+  let pruned = try await service.pruneBackup(id: toOneB, confirm: true)
+  #expect(pruned.noLongerRestorable == [toOne])
+  // A later copy at the same Incus package remains, but its state is at version 2.
+  let listed = try await summary(toOne, service)
+  #expect(!listed.restorable)
+  #expect(
+    listed.refusal?.contains("exOS is at version 1 in the root and at version 3 on the data disk")
+      == true)
+  let before = try fixture.base.snapshot()
+  let refused = await #expect(throws: RuntimeError.self) {
+    try await service.rollback(backupID: toOne, discardDataSinceUpgrade: true)
+  }
+  #expect(refused?.message == listed.refusal)
+  #expect(try fixture.base.snapshot() == before)
+}
+
+@Test func providerThatWasDroppedComesBackWithItsVersion() async throws {
+  let fixture = try await SeedFixture(recorded: nil)
+  defer { fixture.clean() }
+  try await fixture.upgrade(to: fixture.image("one", first), .reversible)
+  try await fixture.upgrade(to: fixture.image("without", ["exos": 1, "keys": 1]), .reversible)
+  // Lower than the one that stayed on the data disk, the same, and higher.
+  try raise(fixture.paths, to: ["exos": 1, "keys": 1, "exos-incus": 2])
+  let refused = await #expect(throws: RuntimeError.self) {
+    try await fixture.service(fixture.image("back-1", first)).upgradePlan()
+  }
+  #expect(refused?.message.contains("provider exos-incus at version 2") == true)
+  try await fixture.upgrade(
+    to: fixture.image("back-2", ["exos": 1, "keys": 1, "exos-incus": 2]), .reversible)
+  let latest = try fixture.image("back-3", ["exos": 1, "keys": 1, "exos-incus": 3])
+  let backup = try await fixture.upgrade(to: latest, .migrating)
+  #expect(try await summary(backup, fixture.service(latest)).restoreData == "own")
+}
+
+@Test func imageWithoutStateInBetweenKeepsTheVersions() async throws {
+  let fixture = try await SeedFixture(recorded: nil)
+  defer { fixture.clean() }
+  let old = try fixture.root()
+  let one = try fixture.image("one", first)
+  let backup = try await fixture.upgrade(to: one, .reversible)
+  // The root from before this change ignores the state, so it goes back alone.
+  _ = try await fixture.service(one).rollback(backupID: backup, discardDataSinceUpgrade: false)
+  #expect(try fixture.root() == old)
+  #expect(try fixture.record.stateVersions == first)
+  try await fixture.upgrade(to: fixture.image("two", second), .migrating)
+}
+
+@Test func unknownRecordNeverLetsARootWithStateGoBackAlone() async throws {
+  let fixture = try await SeedFixture(recorded: nil)
+  defer { fixture.clean() }
+  let toOld = try await fixture.upgrade(to: fixture.image("one", first), .reversible)
+  let toOne = try await fixture.upgrade(to: fixture.image("one-b", first), .reversible)
+  let latest = try fixture.image("one-c", first)
+  let service = try fixture.service(latest)
+  try Data("{".utf8).write(to: fixture.paths.storageIdentity)
+  try Data("TAMA_STORAGE_ZFS_READY \(poolGuid)\n".utf8).write(to: fixture.paths.serialLog)
+  // Damaged, and then replaced and marked. The root from before this change can go back alone.
+  for replaced in [false, true] {
+    if replaced { #expect(try observe(fixture.paths).stateVersionsUnknown == true) }
+    let listed = try await summary(toOne, service)
+    #expect(!listed.restorable)
+    #expect(listed.refusal?.contains("not known whether they fit the data disk") == true)
+    #expect(try await summary(toOld, service).restoreData == "kept")
+  }
+  // The next upgrade makes a copy. It fits its own root, although its record is unknown, and
+  // it helps the earlier root only if that one has no state.
+  let toOneB = try await fixture.upgrade(to: latest, .migrating)
+  #expect(try await summary(toOneB, service).restoreData == "own")
+  #expect(try await summary(toOne, service).restorable == false)
+  _ = try await service.rollback(backupID: toOneB, discardDataSinceUpgrade: true)
+  #expect(try fixture.record.stateVersionsUnknown == true)
+  // Known again, so the earlier root fits without a copy.
+  try observe(fixture.paths, pool: first)
+  #expect(try await summary(toOne, service).restoreData == "kept")
+}
+
+/// What the guest said comes first. The manifest or the catalog helps a root whose guest was
+/// recorded by an earlier Macus or was never ready.
+@Test func versionsOfTheRootComeFromItsGuestOrItsManifest() async throws {
+  let fixture = try await SeedFixture()
+  defer { fixture.clean() }
+  let paths = fixture.paths
+  func versions() throws -> [String: Int]? {
+    try UpgradePlanner.recordedState(paths: paths, catalog: fixture.entry).exosStateVersions
+  }
+  func observed(_ health: GuestHealth) throws {
+    try GuestRecordStore.saveGuest(
+      GuestRecordStore.observe(health, previous: nil, catalogPackage: nil, macusPackage: nil),
+      paths: paths)
+  }
+  try observed(health(image: nil))
+  #expect(try versions() == nil)
+  try fixture.writeManifest(id: "older", first)
+  #expect(try versions() == first)
+  try fixture.writeManifest(id: "other", first)
+  #expect(try versions() == nil)
+  try observed(health(image: second))
+  #expect(try versions() == second)
+  try observed(health(image: [:]))
+  #expect(try versions() == [:])
+  try observed(health(fixture.entry.id, image: nil))
+  #expect(try versions() == fixture.entry.exosStateVersions)
+}
+
+/// A list that nobody can read is not the same as an image without state.
+@Test func rootWithAnUnreadableListOnlyFitsItsOwnCopy() {
+  for record in [ExosStateRecord.known([:]), .known(first), .unknown] {
+    #expect(!record.fits([:]))
+    #expect(record.fits(nil))
+  }
+  #expect(ExosStateRecord.known([:]).fits(first))
+  #expect(ExosStateRecord.known(both).fits(second))
+  #expect(!ExosStateRecord.known(both).fits(first))
+  #expect(!ExosStateRecord.known(first).fits(second))
+  #expect(!ExosStateRecord.unknown.fits(first))
+}
+
+@Test func backupFromBeforeThisChangeHasNoStateVersions() async throws {
+  let fixture = try await SeedFixture(recorded: nil)
+  defer { fixture.clean() }
+  let latest = try fixture.image("one", first)
+  let backup = try await fixture.upgrade(to: latest, .reversible)
+  let url = fixture.paths.backup(backup).appendingPathComponent("backup.json")
+  let object = try #require(
+    try JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? [String: Any])
+  // The root had no state, so the record has the same fields as before.
+  #expect(object["root_exos_state_versions"] == nil)
+  #expect(try await summary(backup, fixture.service(latest)).restoreData == "kept")
+  let next = try await fixture.upgrade(to: fixture.image("two", first), .reversible)
+  #expect(
+    try BackupCatalog.entry(next, paths: fixture.paths).record?.rootExosStateVersions == first)
+}
+
+@Test(arguments: ["move:runtime/data.raw", "moved", "records_restored", "rollback_recorded"])
+func interruptedRollbackPutsTheRecordBackWithTheData(point: String) async throws {
+  let fixture = try await SeedFixture(recorded: nil)
+  defer { fixture.clean() }
+  try await fixture.upgrade(to: fixture.image("one", first), .reversible)
+  try fixture.setData("state 1")
+  let latest = try fixture.image("two", second)
+  let backup = try await fixture.upgrade(to: latest, .migrating)
+  try fixture.setData("state 2")
+  let service = try fixture.service(latest) { if $0 == point { throw UpgradeInterruption() } }
+  await #expect(throws: UpgradeInterruption.self) {
+    try await service.rollback(backupID: backup, discardDataSinceUpgrade: true)
+  }
+  let again = try fixture.service(latest)
+  #expect(await again.status().state == .stopped)
+  #expect(try fixture.root() == "root-two" && fixture.data() == "state 2")
+  #expect(try fixture.record.stateVersions == both)
+  _ = try await again.rollback(backupID: backup, discardDataSinceUpgrade: true)
+  #expect(try fixture.data() == "state 1")
+  #expect(try fixture.record.stateVersions == first)
+}
+
+@Test(arguments: [nil, "{", "another pool"])
+func copyWithoutItsOwnRecordIsUnknown(saved: String?) async throws {
+  let fixture = try await SeedFixture(recorded: nil)
+  defer { fixture.clean() }
+  try await fixture.upgrade(to: fixture.image("one", first), .reversible)
+  let toOne = try await fixture.upgrade(to: fixture.image("one-b", first), .reversible)
+  let latest = try fixture.image("two", second)
+  let toOneB = try await fixture.upgrade(to: latest, .migrating)
+  let service = try fixture.service(latest)
+  #expect(try await summary(toOne, service).restoreData == "later")
+  let file = fixture.paths.backup(toOneB).appendingPathComponent("storage-identity.json")
+  var record = try JSON.decoder().decode(StorageIdentityRecord.self, from: Data(contentsOf: file))
+  try FileManager.default.removeItem(at: file)
+  record.poolGuid = "999"
+  if let saved {
+    let other = try JSON.encoder().encode(record)
+    try PrivateFile.write(saved == "{" ? Data(saved.utf8) : other, to: file)
+  }
+  #expect(try await summary(toOne, service).restorable == false)
+  #expect(try await summary(toOneB, service).restoreData == "own")
+  _ = try await service.rollback(backupID: toOneB, discardDataSinceUpgrade: true)
+  #expect(try fixture.record.poolGuid == poolGuid)
+  #expect(try fixture.record.stateVersionsUnknown == true)
+}
+
+/// A state that was never ready has its marker. The disk that a rollback puts in place is not
+/// new, so the marker must not speak for it.
+@Test func restoredDataDiskIsNotANewOne() async throws {
+  let fixture = try await SeedFixture(recorded: nil)
+  defer { fixture.clean() }
+  let latest = try fixture.image("one", first)
+  let backup = try await fixture.upgrade(to: latest, .reversible)
+  let paths = fixture.paths
+  // As if the runtime was made again: no record yet, and a backup without a pool.
+  try FileManager.default.removeItem(at: paths.storageIdentity)
+  try PrivateFile.write(Data(), to: paths.newDataDisk)
+  let directory = paths.backup(backup)
+  var record = try #require(try BackupCatalog.entry(backup, paths: paths).record)
+  record.poolGuid = ""
+  record.dataCopy = true
+  try PrivateFile.write(
+    JSON.encoder().encode(record), to: directory.appendingPathComponent("backup.json"))
+  try FileManager.default.removeItem(
+    at: directory.appendingPathComponent("storage-identity.json"))
+  try PrivateFile.write(Data("copy".utf8), to: directory.appendingPathComponent("data.raw"))
+  _ = try await fixture.service(latest).rollback(backupID: backup, discardDataSinceUpgrade: true)
+  #expect(GuestRecordStore.stateRecord(paths: paths) == .unknown)
+  #expect(try observe(paths).stateVersionsUnknown == true)
+}
+
+// MARK: No seed before the commit
+
+@Test(arguments: [false, true])
+func newRootGetsNoSeedBeforeTheCommit(fails: Bool) async throws {
+  let fixture = try await SeedFixture()
+  defer { fixture.clean() }
+  try fixture.setData("state 1")
+  await fixture.driver.machine.set(health(image: nil))
+  let box = ServiceBox()
+  let driver = fixture.driver
+  // The new root is up and answers, and the upgrade still compares its inventory.
+  let inventory = FakeInventory(
+    fails ? [.success(FakeInventory.standard), .success(IncusInventory(projects: []))] : [],
+    onRead: {
+      guard await driver.machine.startCount == 2, let service = box.service else { return }
+      do { _ = try await service.deliverExosSeed(seed) } catch { box.refused = true }
+    })
+  let service = try fixture.service(inventory: inventory)
+  _ = try await service.start()
+  let id = try await stage(fixture)
+  await driver.machine.setAfterBoot(fixture.target(image: second))
+  box.service = service
+  if fails {
+    await #expect(throws: RuntimeError.self) { try await service.upgrade(stagingID: id) }
+    // exOS never ran on the new root, and its state and record are those of before.
+    #expect(try fixture.root() == "old-root" && fixture.data() == "state 1")
+  } else {
+    _ = try await service.upgrade(stagingID: id)
+  }
+  #expect(box.refused)
+  #expect(await driver.machine.startCount == 2)
+  try await fixture.expectNoSeed()
+  if !fails {
+    _ = try await service.deliverExosSeed(seed)
+    #expect(await driver.recorded == [both])
+  }
 }
 
 // MARK: Life of the data disk

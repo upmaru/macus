@@ -93,6 +93,8 @@ support; Workload support reports effective container/OCI/VM availability,
 separately from usable guest KVM and configured nesting. Missing live observations
 are unavailable; only JSON includes the full API-extension list. Paths, failure details and next commands are printed in full.
 
+`runtime status` and `doctor` print one `exOS` line for each entry in `exos.problems` and nothing else about exOS. The exit status and `Macus is healthy` don't depend on it.
+
 The report examples in [the command reference](cli.md) are presentation examples based on fixtures, not hardware evidence.
 Spacing and optional Noora table borders depend on terminal width.
 
@@ -108,11 +110,11 @@ an explicit status inspection. A healthy fixture reports `Macus is healthy`.
 
 `start` never replaces the root disk of an existing state. The daemon records each ready guest's contract, guest payload revision, appliance and Incus package beside the disks. With that record, `start` and `runtime status` report `upgrade_available` when the appliance or payload is older than the installed package's, and `start` refuses with `conflict` before booting a guest this Macus can no longer serve. A state without a record is booted and probed; a guest without the flow-controlled relay is then stopped gracefully, recorded, and reported as `unavailable`. Each message names `macus runtime upgrade`, and no runtime data is removed.
 
-`runtime upgrade` activates the runtime and server jobs the way `start` does, under the same bootstrap lock, but boots nothing, so it works after `start` refused the guest. It then asks the daemon for a read-only plan (`POST /runtime/upgrade/plan`). The plan is refused for an ext4 state, an older target Incus package, a pool identity that cannot be found (neither `runtime/storage-identity.json` nor a `TAMA_STORAGE_ZFS_READY` line in `serial.log`) or too little free space. Otherwise it names:
+`runtime upgrade` activates the runtime and server jobs the way `start` does, under the same bootstrap lock, but boots nothing, so it works after `start` refused the guest. It then asks the daemon for a read-only plan (`POST /runtime/upgrade/plan`). The plan is refused for an ext4 state, an older target Incus package, a target with a lower version of the exOS state than the data disk, a pool identity that cannot be found (neither `runtime/storage-identity.json` nor a `TAMA_STORAGE_ZFS_READY` line in `serial.log`) or too little free space. Otherwise it names:
 
 - the current and target catalog IDs;
-- the class: `reversible` when the recorded Incus package equals the target's exactly, `migrating` when the target is newer or the recorded one is unknown;
-- the data copy: none, a `clonefile(2)` clone, or a full copy where the volume cannot clone;
+- the class: `reversible` when the recorded Incus package equals the target's exactly, `migrating` when the target is newer or the recorded one is unknown. A higher version of the exOS state in the target, or a data disk whose versions are unknown, makes it `migrating` too;
+- the data copy and the reason for it: none, a `clonefile(2)` clone, or a full copy where the volume cannot clone;
 - the space needed, and that every workload restarts.
 
 The human output prints the plan before anything is stopped. `--dry-run` ends there, and downloads, stages and stops nothing. A state that is already current reports so and changes nothing.
@@ -131,10 +133,10 @@ Instances come back according to their own Incus autostart settings; the upgrade
 
 ### Rollback and backups
 
-`runtime upgrade --rollback` restores the latest backup that still holds a root, or the one named, and leaves the runtime stopped; `start` then boots it. A root never boots against data at a different Incus package or holding a different pool:
+`runtime upgrade --rollback` restores the latest backup that still holds a root, or the one named, and leaves the runtime stopped; `start` then boots it. A root never boots against data at a different Incus package, holding a different pool, or with exOS state of another version:
 
-- when the backup's Incus package and pool equal the current data's, only the root, firmware store and seed are restored and the data disk stays;
-- otherwise its own data copy, or the earliest later backup's copy at its package and pool, is restored with it;
+- when the backup's Incus package and pool equal the current data's and the versions of the exOS state fit, only the root, firmware store and seed are restored and the data disk stays;
+- otherwise its own data copy, or the earliest later backup's copy at its package and pool whose versions fit, is restored with it;
 - otherwise rollback is refused.
 
 Restoring a data copy discards everything written since that copy, so it needs `--discard-data-since-upgrade`, and the error without it names when that copy was taken. Rollback only renames files. The state it replaces becomes a new backup, so a rollback can itself be rolled back.

@@ -160,7 +160,7 @@ Macus turns each reason into a sentence in the exOS part of `macus runtime statu
 | **Another or an empty disk in its place** | `storage.sh` refuses it, as today, because the root knows the ID of its pool. Neither Incus nor exOS starts |
 | **A part of the disk is damaged** | ZFS reports a read error instead of wrong bytes. If the pool cannot be imported at all, neither Incus nor exOS starts, as today. A journal that cannot be read or whose chain is broken keeps exOS off, and the file stays. The other datasets still work |
 | **Power loss** | The pool is consistent. exOS and the providers write to disk before they answer. A key or dataset that was half made is finished at the next start |
-| **Runtime reset** | The disks are gone, as the command says. Backups stay. The server still has its pin and checkpoint, so the new key gives `wrong_key`. The reset says so and names `macus exos journal accept` |
+| **Runtime reset** | The disks are gone, as the command says. Backups stay. The server still has its pin and checkpoint, so the new key gives `wrong_key`. The reset says so and names `macus exos journal accept` (task 2.22) |
 
 *Owner choice:* **reserve 2 GiB for exOS and its providers, and limit them to 8 GiB.** exOS keeps up to 1 GiB of sealed content and refuses work below 512 MiB free, so less than 2 GiB would not be enough. Workloads can then use 2 GiB less of the data disk (32 GiB by default). Within that, each provider has 64 MiB of its own for receipts and outcomes. The limit matters because no entry of the journal is removed yet, and how fast it grows has not been measured (task 5.3). Both values are set at each start, so a later version can change them.
 
@@ -204,6 +204,8 @@ How the host does this:
 - A root can be older than the installed Macus, whose catalog has only its own image. So Macus also writes the versions into the manifest from which it makes a root, and compares the running image with that one if its ID is not the one in the catalog. An image that reports versions which neither has gets no seed.
 - A new data disk gets the file `runtime/data-disk-new`. The daemon removes it once the identity of the pool is recorded. While it is there, a missing record was never written. Without it, the record was lost and is unknown. A data disk from an earlier Macus that never had a record counts as unknown too, until the guest has reported the record of the pool.
 - A record of another pool or of a later Macus is not replaced, and no seed is sent.
+- `backup.json` has the versions of the image of its root, as the guest reported them. The record of the data copy is the `storage-identity.json` that each backup has already. If a rollback uses the copy of a later backup, it takes the record of that backup too.
+- A root whose image has a list of versions that cannot be read fits only its own copy.
 - No seed is sent while an upgrade, a rollback or another operation runs, because that operation may have read the record already.
 
 A rollback restores only the root if the Incus package is the same and, for each name in the image of that root, the record of the Mac has the same version. Otherwise it needs a data copy that matches, by the rules that exist, or it is refused.
