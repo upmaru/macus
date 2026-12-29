@@ -119,7 +119,7 @@ defmodule Macus.ExOS.Client do
     @moduledoc "One response being read. Only the process that opened it can use it."
     @derive {Inspect, only: [:status]}
     @enforce_keys [:conn, :ref]
-    defstruct [:conn, :ref, :status, :headers, :failed, parts: [], done: false]
+    defstruct [:conn, :ref, :spare, :status, :headers, :failed, parts: [], done: false]
 
     @type t :: %__MODULE__{}
   end
@@ -182,7 +182,13 @@ defmodule Macus.ExOS.Client do
 
   @doc "Closes the connection. Closing twice is harmless."
   @spec close(Exchange.t()) :: :ok
-  def close(%Exchange{conn: conn}), do: hang_up(conn)
+  def close(%Exchange{conn: conn, spare: spare}) do
+    # Drops what the runtime still holds of a body. Otherwise the close waits
+    # seconds for a router that no longer reads.
+    if spare, do: :inet.setopts(Mint.HTTP.get_socket(conn), linger: {true, 0})
+    hang_up(conn)
+    close_spare(spare)
+  end
 
   defp start(client, caller, request, deadline) do
     with {:ok, request} <- prepare(client, request, deadline),
@@ -341,17 +347,20 @@ defmodule Macus.ExOS.Client do
   defp dispatch(conn, request, headers, stream, deadline) do
     {headers, body} = frame(request, headers)
 
-    with :ok <- send_within(conn, deadline, :not_sent) do
+    with :ok <- send_within(conn, deadline, :not_sent),
+         {:ok, spare} <- spare(conn, body) do
       case Mint.HTTP.request(conn, request.method, request.path, headers, body) do
         {:ok, conn, ref} ->
-          answer(%Exchange{conn: conn, ref: ref}, request.body, stream, deadline)
+          answer(%Exchange{conn: conn, ref: ref, spare: spare}, request.body, stream, deadline)
 
         {:error, conn, %Mint.HTTPError{}} ->
           hang_up(conn)
+          close_spare(spare)
           failure(:invalid_request, :not_sent)
 
         {:error, conn, error} ->
           hang_up(conn)
+          close_spare(spare)
           failure(code(error), :unknown)
       end
     else
@@ -359,6 +368,31 @@ defmodule Macus.ExOS.Client do
         hang_up(conn)
         error
     end
+  end
+
+  # A write that fails closes the socket, and with it goes an answer that nobody
+  # has read yet. A second descriptor of the connection keeps it (`stream/2`).
+  # Only a body is written after the router can have answered.
+  #
+  # Closing it makes the connection blocking, for both descriptors. A read of
+  # the socket would then hold a whole scheduler, so the socket closes first.
+  defp spare(_conn, nil), do: {:ok, nil}
+
+  defp spare(conn, :stream) do
+    with {:ok, fd} <- :inet.getfd(Mint.HTTP.get_socket(conn)),
+         {:ok, spare} <-
+           :socket.open(fd, %{domain: :local, type: :stream, protocol: 0, dup: true}) do
+      {:ok, spare}
+    else
+      _ -> failure(:exos_unavailable, :not_sent)
+    end
+  end
+
+  defp close_spare(nil), do: :ok
+
+  defp close_spare(spare) do
+    _ = :socket.close(spare)
+    :ok
   end
 
   # exOS takes an empty GET without a length; every other inline body states it.
@@ -458,16 +492,21 @@ defmodule Macus.ExOS.Client do
   end
 
   defp write(exchange, part, deadline) do
-    case send_within(exchange.conn, deadline, :unknown) do
-      :ok ->
-        case Mint.HTTP.stream_request_body(exchange.conn, exchange.ref, part) do
-          {:ok, conn} -> {:ok, %{exchange | conn: conn}}
-          {:error, _conn, error} -> last_words(exchange, code(error))
-        end
-
-      {:error, error} ->
-        {:error, error, exchange}
+    with :ok <- send_within(exchange.conn, deadline, :unknown),
+         {:ok, conn} <- Mint.HTTP.stream_request_body(exchange.conn, exchange.ref, part) do
+      {:ok, %{exchange | conn: conn}}
+    else
+      {:error, %Error{code: :timeout} = error} -> {:error, error, exchange}
+      {:error, %Error{code: code}} -> closed(exchange, code)
+      {:error, _conn, error} -> closed(exchange, code(error))
     end
+  end
+
+  # Closing a socket removes the message that says so from the mailbox. It goes
+  # back behind an answer that may be there.
+  defp closed(exchange, code) do
+    send(self(), {:tcp_closed, Mint.HTTP.get_socket(exchange.conn)})
+    last_words(exchange, code)
   end
 
   # A reader that keeps returning nothing must not outlast the deadline.
@@ -479,7 +518,7 @@ defmodule Macus.ExOS.Client do
   end
 
   # The router may answer and close while a part is being read or written. Its
-  # answer is then already in the mailbox and says more than the failure.
+  # answer has then already arrived and says more than the failure.
   defp last_words(exchange, code) do
     case poll(exchange) do
       {:ok, %{headers: headers} = exchange} when headers != nil -> {:ok, exchange}
@@ -557,7 +596,7 @@ defmodule Macus.ExOS.Client do
   # What arrived before a failure is still delivered; the failure follows it.
   defp consume(exchange, message) do
     {conn, responses, failed} =
-      case Mint.HTTP.stream(exchange.conn, message) do
+      case stream(exchange, message) do
         {:ok, conn, responses} -> {conn, responses, nil}
         {:error, conn, error, responses} -> {conn, responses, code(error)}
       end
@@ -566,6 +605,39 @@ defmodule Macus.ExOS.Client do
       %Exchange{done: true} = exchange -> {:ok, exchange}
       %Exchange{} = exchange -> {:ok, %{exchange | failed: failed}}
       :invalid -> failure(:invalid_response, :unknown, exchange)
+    end
+  end
+
+  # The runtime closes the socket as soon as a write fails, also a write that it
+  # had accepted and still held. What the kernel then has is read from the spare
+  # descriptor. Without an answer in it the failure stands.
+  defp stream(%{conn: conn, spare: spare}, {:tcp, socket, bytes} = message) do
+    with {:error, _conn, %Mint.TransportError{}, _responses} = failed <-
+           Mint.HTTP.stream(conn, message) do
+      case unread(spare, []) do
+        "" -> failed
+        more -> Mint.HTTP.stream(conn, {:tcp, socket, bytes <> more})
+      end
+    end
+  end
+
+  defp stream(%{conn: conn, spare: spare}, message) do
+    case unread(spare, []) do
+      "" -> Mint.HTTP.stream(conn, message)
+      bytes -> Mint.HTTP.stream(conn, {:tcp, elem(message, 1), bytes})
+    end
+  end
+
+  # Only for a socket that is closed: both descriptors read the same bytes.
+  # Does not wait, because nothing more arrives.
+  defp unread(nil, _read), do: ""
+
+  defp unread(spare, read) do
+    with true <- IO.iodata_length(read) <= @response_limit,
+         {:ok, bytes} <- :socket.recv(spare, 0, [], 0) do
+      unread(spare, [read, bytes])
+    else
+      _ -> IO.iodata_to_binary(read)
     end
   end
 

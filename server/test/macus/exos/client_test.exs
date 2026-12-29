@@ -331,6 +331,111 @@ defmodule Macus.ExOS.ClientTest do
       assert mailbox() == []
     end
 
+    # The next write fails and closes the socket, often before the runtime has
+    # read the answer. One request can miss that order, so there are many.
+    test "keeps an answer that comes with the close right before a write", ctx do
+      parent = self()
+
+      hand_over = fn socket ->
+        send(parent, {:socket, socket})
+        Process.sleep(:infinity)
+      end
+
+      router(ctx, admit: false, handler: fn _ -> {:raw, hand_over} end)
+      complete = "HTTP/1.1 403 Fixture\r\ncontent-length: 7\r\n\r\nrefused"
+
+      for {answer, expected} <- [
+            {complete, {403, "refused"}},
+            {binary_part(complete, 0, byte_size(complete) - 1), {:exos_unavailable, :unknown}},
+            {binary_part(complete, 0, 30), {:exos_unavailable, :unknown}},
+            {"", {:exos_unavailable, :unknown}}
+          ],
+          _ <- 1..300 do
+        # The reader runs in the client's process, between two of its writes.
+        refuse = fn ->
+          receive do
+            {:socket, socket} ->
+              :ok = :gen_tcp.send(socket, answer)
+              :ok = :gen_tcp.close(socket)
+          end
+
+          {:more, "b", endless("c")}
+        end
+
+        body = {:stream, nil, fn -> {:more, "a", refuse} end}
+        assert outcome(ctx.client, body) == expected
+      end
+
+      assert mailbox() == []
+    end
+
+    # In two pieces: about one request in 300 has read only the first when a
+    # write fails.
+    test "that fits inline keeps an answer that comes with the close", ctx do
+      refuse = fn socket ->
+        :gen_tcp.send(socket, "HTTP/1.1 403 Fixture\r\ncontent-length: 7\r\n\r\n")
+        :gen_tcp.send(socket, "refused")
+      end
+
+      router(ctx, admit: false, handler: fn _ -> {:raw, refuse} end)
+      body = :binary.copy("x", @inline_limit)
+
+      for _ <- 1..2_000, do: assert(outcome(ctx.client, body) == {403, "refused"})
+      assert mailbox() == []
+    end
+
+    test "does not wait for a router that has answered and reads no more", ctx do
+      stay = fn socket ->
+        Process.sleep(50)
+        :gen_tcp.send(socket, "HTTP/1.1 403 Fixture\r\ncontent-length: 7\r\n\r\nrefused")
+        Process.sleep(:infinity)
+      end
+
+      router(ctx, admit: false, handler: fn _ -> {:raw, stay} end)
+      {time, result} = :timer.tc(fn -> outcome(ctx.client, held_back()) end)
+      assert result == {403, "refused"}
+      assert time < 2_000_000
+    end
+
+    test "leaves no descriptor behind", ctx do
+      router(ctx)
+      agent = %{principal: "agent", scopes: ["catalog.read"]}
+      failing = fn -> {:error, :closed} end
+
+      for {caller, body} <- [
+            {@owner, "{}"},
+            {agent, "{}"},
+            {@owner, {:stream, nil, parts(["ab"])}},
+            {@owner, {:stream, nil, fn -> {:more, "ab", failing} end}}
+          ] do
+        request = %{api: :docker, method: "POST", path: "/build", body: body}
+        Client.request(ctx.client, caller, request)
+        assert :socket.which_sockets(self()) == []
+      end
+    end
+
+    # A read that blocks in the kernel would hold a scheduler until the router
+    # closes, and no deadline could end it.
+    test "leaves the wait for the rest of an answer to the deadline", ctx do
+      stall = fn socket ->
+        for part <- ["HTTP/1.1 200 Fixture\r\ncontent-length: 7\r\n\r\n", "p", "a"] do
+          :ok = :gen_tcp.send(socket, part)
+          Process.sleep(50)
+        end
+
+        Process.sleep(1_500)
+      end
+
+      router(ctx, admit: false, handler: fn _ -> {:raw, stall} end)
+
+      for body <- ["{}", {:stream, nil, parts(["{}"])}] do
+        request = %{api: :docker, method: "POST", path: "/build", body: body}
+
+        assert {:error, %Error{code: :timeout, outcome: :unknown}} =
+                 Client.request(ctx.client, @owner, request, timeout_ms: 300)
+      end
+    end
+
     test "that fails after exOS refused the request reports the refusal", ctx do
       router(ctx)
       agent = %{principal: "agent", scopes: ["catalog.read"]}
@@ -618,6 +723,28 @@ defmodule Macus.ExOS.ClientTest do
     assert {:ok, %Response{status: status, body: body}} = Client.request(client, caller, request)
     error = Jason.decode!(body)["error"]
     {status, error["code"], error["field"]}
+  end
+
+  # The socket buffer has no room for the second part, so the runtime holds it
+  # while the reader waits for the third.
+  defp held_back do
+    part = :binary.copy("x", 5_000)
+
+    late = fn ->
+      Process.sleep(200)
+      {:done, part}
+    end
+
+    {:stream, nil, fn -> {:more, part, fn -> {:more, part, late} end} end}
+  end
+
+  defp outcome(client, body) do
+    request = %{api: :docker, method: "POST", path: "/build", body: body}
+
+    case Client.request(client, @owner, request) do
+      {:ok, response} -> {response.status, response.body}
+      {:error, error} -> {error.code, error.outcome}
+    end
   end
 
   # The bytes of a request without a body, as another process could send them.
