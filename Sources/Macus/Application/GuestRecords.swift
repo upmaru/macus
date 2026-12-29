@@ -90,6 +90,16 @@ enum GuestRecordStore {
     return try? loadStorageIdentity(paths: paths)
   }
 
+  /// The pool that a damaged record still names. The damage of another field is no reason to
+  /// take a different pool for the one of this state.
+  private static func damagedRecordPool(paths: RuntimePaths) throws -> String? {
+    struct Pool: Decodable { let poolGuid: String }
+    guard let data = try read(paths.storageIdentity),
+      let pool = try? JSON.decoder().decode(Pool.self, from: data), !pool.poolGuid.isEmpty
+    else { return nil }
+    return pool.poolGuid
+  }
+
   /// The record for a ready guest's health. Every field reflects this health, so a restored
   /// backup or an older guest cannot leave a stale value, with one exception: a package the
   /// same appliance reported earlier is kept while its guest has not yet reported it again.
@@ -140,8 +150,8 @@ enum GuestRecordStore {
       let guid = storage.poolGuid, let layout = storage.layout
     else { return .notApplicable }
     let existing = try usableStorageIdentity(paths: paths)
-    if let existing, existing.poolGuid != guid {
-      return .conflict(recorded: existing.poolGuid, reported: guid)
+    if let recorded = try existing?.poolGuid ?? damagedRecordPool(paths: paths), recorded != guid {
+      return .conflict(recorded: recorded, reported: guid)
     }
     var record = StorageIdentityRecord(
       backend: "zfs", poolGuid: guid, layout: layout, source: StorageIdentityRecord.healthSource,

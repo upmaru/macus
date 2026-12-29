@@ -182,6 +182,29 @@ private func decodedExos(_ fields: [String: Any]) throws -> GuestExos {
   #expect(try observe(fixture.paths).stateVersionsUnknown == true)
 }
 
+@Test(arguments: [
+  #""schema_version":1,"state_versions":{"exos":0}"#,
+  #""schema_version":1,"state_versions":"exos""#, #""schema_version":"one""#,
+]) func damagedRecordStillProtectsItsPool(damage: String) throws {
+  let fixture = try Fixture()
+  defer { fixture.clean() }
+  let paths = fixture.paths
+  func damaged(_ pool: String) -> Data {
+    Data(
+      #"{"backend":"zfs","layout":"zfs-v1","pool_guid":"\#(pool)","source":"health",\#(damage)}"#
+        .utf8)
+  }
+  try damaged("1").write(to: paths.storageIdentity)
+  #expect(
+    try GuestRecordStore.recordStorage(health(), paths: paths)
+      == .conflict(recorded: "1", reported: poolGuid))
+  #expect(throws: RuntimeError.self) { try raise(paths, to: first) }
+  #expect(try Data(contentsOf: paths.storageIdentity) == damaged("1"))
+  // The record of this pool is made new, with versions that nobody knows.
+  try damaged(poolGuid).write(to: paths.storageIdentity)
+  #expect(try observe(paths).stateVersionsUnknown == true)
+}
+
 @Test func recordThatMustNotBeReplacedStopsTheRaise() throws {
   let fixture = try Fixture()
   defer { fixture.clean() }
@@ -209,7 +232,8 @@ private func decodedExos(_ fields: [String: Any]) throws -> GuestExos {
 
 /// A guest that writes down what the record of the Mac said when each seed arrived.
 private actor SeedVM: VirtualMachineDriver {
-  enum Answer { case installed, lost }
+  /// `held` keeps the request open until the Mac ends it.
+  enum Answer { case installed, lost, held }
   let machine = UpgradeVM()
   let paths: RuntimePaths
   var answer = Answer.installed
@@ -247,6 +271,7 @@ private actor SeedVM: VirtualMachineDriver {
       if answer == .installed {
         try? guest.write(httpMessage(headers: [], body: Data(#"{"state":"installed"}"#.utf8)))
       }
+      if answer == .held { while let chunk = try? guest.read(), !chunk.isEmpty {} }
       guest.shutdown()
     }
     return GuestStream(socket: host) {}
@@ -423,6 +448,42 @@ private final class ServiceBox: @unchecked Sendable {
   _ = try await service.upgrade(stagingID: id)
   #expect(box.refused)
   try await fixture.expectNoSeed(nil)
+}
+
+/// A seed that is on its way when an upgrade starts goes to the old root, whose versions are
+/// recorded by then. So the upgrade reads what this seed can lead to.
+@Test func upgradeThatStartsDuringADeliveryReadsTheRaisedRecord() async throws {
+  let fixture = try await SeedFixture(recorded: nil)
+  defer { fixture.clean() }
+  try fixture.writeManifest(id: "older", first)
+  await fixture.driver.machine.set(health(image: first))
+  await fixture.driver.set(answer: .held)
+  let paths = fixture.paths
+  let read = LockedRecord()
+  let inventory = FakeInventory(onRead: {
+    read.set(try? GuestRecordStore.loadStorageIdentity(paths: paths))
+  })
+  let service = try fixture.service(inventory: inventory)
+  _ = try await service.start()
+  #expect(try storageRecord(paths).stateVersions == nil)
+  let delivery = Task { try await service.deliverExosSeed(seed) }
+  while await fixture.driver.seeds.isEmpty { try await Task.sleep(for: .milliseconds(5)) }
+  let id = try await stage(fixture)
+  await fixture.driver.machine.setAfterBoot(fixture.target(image: second))
+  _ = try await service.upgrade(stagingID: id)
+  #expect(read.first?.stateVersions == first)
+  // The upgrade ended the request, and the new root got nothing of it.
+  await #expect(throws: (any Error).self) { try await delivery.value }
+  #expect(await fixture.driver.recorded == [first])
+  #expect(try storageRecord(paths).stateVersions == first)
+}
+
+/// The first record that an operation saw.
+private final class LockedRecord: @unchecked Sendable {
+  private let lock = NSLock()
+  private var value: StorageIdentityRecord?
+  var first: StorageIdentityRecord? { lock.withLock { value } }
+  func set(_ record: StorageIdentityRecord?) { lock.withLock { value = value ?? record } }
 }
 
 @Test func upgradeNeedsTheStateVersionsOfItsCatalogEntryInTheManifest() async throws {
