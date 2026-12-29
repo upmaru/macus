@@ -108,6 +108,10 @@ defmodule MacusWeb.ActivityRealExOSTest do
       assert {[], _} = complete!()
 
       before = if where == "before the cursor", do: ExOSCore.boundary(exos(ctx))
+      # A renewal of the join adds an entry too. The next one is seconds away then,
+      # so the cursor is the last entry when the connection ends.
+      renewed = renewals(ctx)
+      until(fn -> renewals(ctx) > renewed end)
       cursor = own_event!(ctx)
       ExOSPassage.live(ctx.passage, :down)
       at = if where == "exactly at the cursor", do: ExOSCore.boundary(exos(ctx))
