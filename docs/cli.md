@@ -274,6 +274,8 @@ You see `Macus is healthy`, or `Macus needs attention` with a diagnosis and the 
 
 *Unavailable* means Macus couldn't check something, for example because Linux is stopped. *Unsupported* means it checked and your system can't do it. `--json` adds the full list of Incus API extensions.
 
+If exOS or one of its providers can't use its state on your data disk, an *exOS* line says why and what you can do. `macus runtime status` shows the same line. Your containers and virtual machines keep running, so Macus can still be healthy.
+
 ### macus capabilities
 
 Shows what your Mac supports, such as virtual machines inside Linux. It works before you start Macus.

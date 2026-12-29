@@ -93,6 +93,8 @@ support; Workload support reports effective container/OCI/VM availability,
 separately from usable guest KVM and configured nesting. Missing live observations
 are unavailable; only JSON includes the full API-extension list. Paths, failure details and next commands are printed in full.
 
+`runtime status` and `doctor` print one `exOS` line for each entry in `exos.problems` and nothing else about exOS. The exit status and `Macus is healthy` don't depend on it.
+
 The report examples in [the command reference](cli.md) are presentation examples based on fixtures, not hardware evidence.
 Spacing and optional Noora table borders depend on terminal width.
 

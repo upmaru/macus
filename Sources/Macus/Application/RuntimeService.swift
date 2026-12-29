@@ -929,8 +929,13 @@ public actor RuntimeService {
         state: .incompatible,
         detail: "This appliance does not relay to exOS. \(Self.upgradeRemedy).")
     }
+    let problems = guestHealth.exos?.problems ?? []
     switch exosAnswer {
-    case .ready: return ExosStatus(state: .ready, detail: nil)
+    case .ready:
+      // exOS runs, so only a provider can still be off.
+      let providers = problems.filter { !$0.stopsExos }
+      return ExosStatus(
+        state: .ready, detail: nil, problems: providers.isEmpty ? nil : providers)
     case .incompatible:
       return ExosStatus(
         state: .incompatible,
@@ -938,10 +943,16 @@ public actor RuntimeService {
           "exOS does not serve \(ExosProbe.routerProtocol), which this Macus requires. \(Self.upgradeRemedy)."
       )
     case .silent, nil:
+      if let problem = problems.first(where: \.stopsExos) {
+        return ExosStatus(state: .unavailable, detail: problem.detail, problems: problems)
+      }
       let sinceBoot = startedAt.map { Date().timeIntervalSince($0) } ?? 0
+      let providers = problems.isEmpty ? nil : problems
       return !exosWasReady && sinceBoot < Double(exosStartLimit.components.seconds)
-        ? ExosStatus(state: .starting, detail: "exOS has not answered since the runtime started.")
-        : ExosStatus(state: .unavailable, detail: "exOS does not answer.")
+        ? ExosStatus(
+          state: .starting, detail: "exOS has not answered since the runtime started.",
+          problems: providers)
+        : ExosStatus(state: .unavailable, detail: "exOS does not answer.", problems: providers)
     }
   }
 
