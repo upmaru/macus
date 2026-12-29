@@ -115,7 +115,7 @@ The owner SHALL be able to close agent projects at any time with `macus mcp clie
 
 ### Requirement: Access of exOS to Incus shown
 
-`macus runtime status` and `macus doctor` SHALL say if exOS cannot use Incus or one of the agent projects, why, and what the owner can do. They SHALL report a change that was made by hand in Incus and put back. The status and the health that the gateway publishes SHALL have only the state and the reason of this access, each one of a fixed set of words and never a text of the guest. The full report SHALL be only on a private route of the daemon. The gateway SHALL refuse that route for every token and method, and no MCP operation SHALL use it.
+`macus runtime status` and `macus doctor` SHALL say if exOS cannot use Incus or one of the agent projects, why, and what the owner can do. They SHALL report a change that was made by hand in Incus and put back. The health that the gateway publishes SHALL have only the state and the reason of this access, each one of a fixed set of words. The status that the gateway publishes SHALL say nothing about this access. Neither SHALL have a project, a fingerprint, the address of the listener or a text of the guest about it. The full report SHALL be only on a private route of the daemon. The gateway SHALL refuse that route for every token and method, and no MCP operation SHALL use it.
 
 - While agents use exOS, `look` and `create` in `project_access` SHALL be `working` only in a project that the certificate covers. A project that was left out SHALL be `refused`, one that the list has not reached yet `waiting`, and one that the appliance does not report `unknown`.
 - Macus SHALL refuse the switch of agents to exOS until the access is `ready` and covers every agent project.
@@ -128,8 +128,8 @@ The owner SHALL be able to close agent projects at any time with `macus mcp clie
 
 #### Scenario: Look-only agent reads the runtime status
 
-- **WHEN** an agent with `runtime.read` reads the status or the health of the runtime
-- **THEN** the answer has no name of a project, no fingerprint and no address of the listener
+- **WHEN** an agent with `runtime.read` reads the public status and the public health of the runtime
+- **THEN** the status says nothing about this access, the health has only its state and its reason, and neither has a name of a project, a fingerprint, the address of the listener or a text of the guest about it
 
 #### Scenario: Guest sends an unknown reason or field
 

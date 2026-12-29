@@ -823,6 +823,9 @@ func publicHealthHasNothingOfTheReportButTwoKnownWords(
 
   let health = try await runtime.json("/runtime/health")
   #expect(health["exos_incus_access"] as? [String: String] == published)
+  // Public status says nothing about this access.
+  let status = "\(try await runtime.json("/runtime/status"))"
+  #expect(!status.contains("incus_access") && !status.contains(reason ?? "incus_access"))
   var events = try await runtime.service.openEvents().makeAsyncIterator()
   var texts = [String(decoding: try JSON.encoder().encode(await events.next()), as: UTF8.self)]
   for path in ["health", "status", "capabilities", "progress"] {

@@ -135,7 +135,7 @@ A firewall rule for users was considered and left out. It would stop only those 
 
 `entry_exchanged` also says that somebody inside the VM may have the old key, because only its holder or an administrator can do that.
 
-- **Agents never see this.** The public `/runtime` status and health have only the state and the reason, no project, no fingerprint and no address, because a look-only agent can read them. `macus runtime status` and `macus doctor` therefore get the rest from the server, for the owner only, and not from this health. The gateway refuses the private route for every token, and no MCP operation uses it.
+- **Agents never see this.** Public health, `GET /runtime/health`, has only the state and the reason. Public status, `GET /runtime/status`, says nothing about this access. Neither has a project, a fingerprint, an address or a text of the guest about it, because a look-only agent can read both. `macus runtime status` and `macus doctor` therefore get the details from the server, for the owner only, and not from public health or status. The gateway refuses the private route for every token, and no MCP operation uses it.
 - **Access shown for each agent.** `project_access` calls a project `working` only if the certificate covers it too. A project that was left out is `refused`, one that the list has not reached yet is `waiting`, and one that the VM does not report is `unknown`. The four words and the JSON output stay as they are, so the app needs no change.
 - **The switch** gets one more condition: `incus_access` is `ready` and every agent project is in force.
 
