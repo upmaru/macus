@@ -179,7 +179,7 @@ defmodule Macus.Dex.RuntimeDocument do
         id: "macus_runtime_delete",
         summary: "Delete the runtime",
         description:
-          "Destroy the VM's writable root and persistent data, including all Incus state, workloads and images. Keeps the source appliance, seed and logs. Requires a stopped VM (a running VM is a native 409 conflict) and confirm set to \"delete-runtime\".",
+          "Destroy the VM's writable root and persistent data, including all Incus state, workloads and images. Keeps the backups with their data copies, the server's tokens and certificates, the downloaded appliances and the serial log. Requires a stopped VM (a running VM is a native 409 conflict) and confirm set to \"delete-runtime\".",
         scope: :delete,
         destructive: true,
         input:
