@@ -1,0 +1,38 @@
+# Tasks
+
+Evidence is recorded in three separate kinds: fixtures on any Mac (1 and 2), the tests of the image in CI (3, in upmaru/macus-appliance), and the hardware test (4). None of them counts for another. The tests of the program itself belong to upmaru/exos.
+
+## 0. Decision
+
+- [ ] 0.1 [`add-incus-access-program`](https://github.com/upmaru/exos/pull/130) in upmaru/exos is merged. Verification: a link to it here. If its format or its status changed, correct this change first.
+- [ ] 0.2 **Owner decision:** the five choices at the start of the design. Verification: strict OpenSpec validation after the answers are recorded.
+- [ ] 0.3 Agree P1 to P3 of [design decision 9](design.md#9-tasks-for-upmarumacus-appliance) with upmaru/macus-appliance. Verification: a link to the change there.
+
+## 1. Way into the VM
+
+- [ ] 1.1 Let the helper hand a list to the program on the port of the seed, and report `incus_access` in health. Embed the payload again. Verification: bridge fixtures with a scripted program: the same bytes arrive, another peer than the Mac, a list over the size limit, a program that does not answer, an image without it, a guest without a seed, each state and reason, and a guest that stays healthy in all of them.
+- [ ] 1.2 Add the private route to the daemon. Verification: Swift tests for a runtime that is not ready, an upgrade, a rollback and a reset under way, a guest without the feature, and a size over the limit. The gateway refuses the route.
+
+## 2. Server and commands
+
+- [ ] 2.1 Sign the list. Verification: the test vector of upmaru/exos, byte for byte, a list that the program's own check accepts, and a new start of the VM, which gives another signature and the same number.
+- [ ] 2.2 Add the records of lists and certificates, each with Eventful and its own table of events. Verification: tests of every transition in design decision 8 and of every one that is not allowed, an upgraded store, and a start of the VM that makes no record.
+- [ ] 2.3 Send the list and compare it with health. Verification: tests of each scenario in “Agent projects delivered to the appliance”, a stop of the server before and after sending, a store that is new while the VM has higher numbers, and a certificate that is lost, comes back and is revoked.
+- [ ] 2.4 Close projects on every route. Verification: tests of each scenario in “Closing a project to agents” with fixtures of exOS and the VM, confirmations in both orders, a lost answer from each, an agent with changes in two projects, and the last project.
+- [ ] 2.5 Add `macus exos incus-certificate replace`, the texts of design decision 7, the state in `project_access`, and the condition of the switch. Verification: tests of each scenario in “Replacing the exOS certificate” and “Access of exOS to Incus shown”, human and JSON output for each row of the table, a refusal for every bearer token and on the gateway, and unchanged output on the direct route. Describe command, reasons, what a backup contains and a lost store in `docs/cli.md` and `docs/server.md`. What concerns the switch is published with the switch.
+- [ ] 2.6 Run `Integration/scripts/check.sh` and strict OpenSpec validation. For each guard in 1.1, 1.2, 2.3 and 2.4, break it once and confirm that a test fails.
+
+## 3. Image
+
+- [ ] 3.1 P1 to P3 are done. Verification: links to the passing runs.
+- [ ] 3.2 In the test of the image: the listener answers only on its own address, and not to an instance on the bridge or on the VM's network address. An address that was set before stays. A container can publish port 8443. A copy between two Incus servers still works. The certificate is the same after a restart and an upgrade, and covers nothing before the first list of each start. Verification: the test itself. If one of these is different, correct the design first.
+- [ ] 3.3 Pin the new image in the catalog in a separate change, after 4 passes with its draft.
+
+## 4. Hardware test
+
+**Needs the owner's explicit OK for each run.** On Apple Silicon, with isolated state, the draft image, and a seed and keys made for the test. Never against the owner's installation.
+
+- [ ] 4.1 First start, restart, upgrade, and rollback without a copy. Verification: the same fingerprint after each, no project before the first list of each start, and one read through exOS in an open project.
+- [ ] 4.2 Close a project while a create runs and another one waits for approval. Verification: exactly one new instance, its real result in exOS, and a refused read there. An instance that was there before keeps running.
+- [ ] 4.3 Restore a backup from before a project was closed, and one from before the certificate was replaced. Reset the runtime last. Verification: no access to the closed project at any time, the old certificate is replaced before it covers a project, and a new one after the reset.
+- [ ] 4.4 From the Mac, try the port of the listener through the port relay and on the address of the VM. Verification: Incus answers neither.

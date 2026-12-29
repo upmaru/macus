@@ -326,7 +326,7 @@ The server SHALL count route changes, a switch to exOS or a rollback, and SHALL 
 - The owner agrees by issuing a new token with changes allowed after the switch, with `macus mcp client add NAME --allow-changes` or the app. Macus SHALL then write owner grants that name that agent, the operations it may ask for and the agent projects. It SHALL NOT report that changes are allowed before exOS has activated them.
 - An operation that exOS offers later SHALL need a new agreement, also when it uses a scope the agent already has.
 - Tokens issued by `macus mcp client` on the exOS route SHALL NOT carry `incus.exec`.
-- The owner SHALL name the agent projects before the switch. Every agent grant SHALL cover only those projects. Macus SHALL refuse a switch without them, and SHALL refuse to change them while agents use exOS.
+- The owner SHALL name the agent projects before the switch. Every agent grant SHALL cover only those projects. Macus SHALL refuse a switch without them, and SHALL refuse to open another one while agents use exOS. Closing one is possible at any time, as “Closing a project to agents” in `add-exos-incus-certificate` requires.
 - After the switch Macus SHALL write grants for the instance reads in the agent projects for each connected agent, without a new agreement.
 - Macus SHALL keep everything else in the owner grants as it is, except that an agent whose access ends SHALL be named in none of them.
 - Every change SHALL need the owner's approval of its exact plan. The signed deadline of a submission SHALL leave the owner up to five minutes and SHALL NOT be cut to the wait of the MCP call.
