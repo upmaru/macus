@@ -199,7 +199,7 @@ Several requirements here supersede text in changes that are not yet archived, s
 
 ### 10. The server is the only exOS client
 
-**Who connects.** Only the Elixir server talks to exOS. It signs each request, calls the exOS REST routes and joins the exOS Channels, then serves the results on its own surfaces. The Swift daemon carries bytes between `exos.sock` and vsock 8446 and never parses them. Macus.app stays a client of the public gateway: it sees exOS data only through `/live`, and the macOS adapter in `upmaru/opsmaru-desktop` follows the same Channels contract as the Swift reference client. Opsmaru follows the same pattern from its own Elixir server.
+**Who connects.** Only the Elixir server talks to exOS. It signs each request, calls the exOS REST routes and joins the exOS Channels, then serves the results on its own surfaces. The Swift daemon carries bytes between `exos.sock` and vsock 8446 and never parses them. Macus.app stays a client of the public gateway: it sees exOS data through `/live` and, for the requests and projects of agents that the owner opens, through its bundled `macus`, which asks this server on the control socket ([decision 15](#15-opening-sealed-content)). The app never talks to exOS, and the macOS adapter in `upmaru/opsmaru-desktop` follows the same Channels contract as the Swift reference client. Opsmaru follows the same pattern from its own Elixir server.
 
 **REST: Mint over `exos.sock`.** The server already pins Mint and uses it over the daemon's Unix socket in `Macus.Runtime.Client`. The exOS client uses the same pattern: `Mint.HTTP.connect(:http, {:local, path}, 0, hostname: "macus.internal")`, so the router sees the exOS apex as the host. Mint gives the control this relay needs:
 - request bodies are streamed, so the server can hash a large body as it sends it and append the signed end record;
@@ -537,9 +537,9 @@ The server opens `exos-seal/1` with X-Wing as [`adopt-post-quantum-crypto`](../a
 
 | Content | Who gets it | When |
 | --- | --- | --- |
-| The preview of a create that waits for the owner's decision | The owner, on the control socket | Stage 1, with task 2.11 |
+| The preview of a create that waits for the owner's decision | The owner, on the control socket. The command may come from a terminal or from the bundled `macus` of the app, while the owner has this request open ([`allow-app-agent-requests`](../allow-app-agent-requests/design.md#5-the-details-in-the-app)) | Stage 1, with task 2.11 |
 | What an agent sent, or the result of an execution that has ended | The owner, on the control socket | Later, under a change of its own |
-| Anything sealed | An agent, any bearer token, `/mcp`, `/live`, the gateway port, Macus.app | Never in this change |
+| Anything sealed | An agent, any bearer token, `/mcp`, `/live`, the gateway port | Never in this change |
 
 *Owner choice:* **stage 1 opens only the waiting previews.** That is all the owner needs to decide. Everything else would need the [content grant](https://github.com/upmaru/exos/blob/2907257894ef03ae7efde2b8863ea046ab02ebda/docs/execution-intake.md#read-the-journal), which only the host configuration of exOS can give, and it can show passwords that an agent sent. How a create ended is visible without it (decision 16).
 
@@ -548,8 +548,8 @@ The server opens `exos-seal/1` with X-Wing as [`adopt-post-quantum-crypto`](../a
 1. Read the content at the item's sequence, signed as `macus:owner` with `approvals.decide`.
 2. Check the envelope against `content_sha256`, and choose the private key by the key ID in the entry. A retired key counts too.
 3. Open it with the context `journal/<host ID>/<content ID>`, from Macus's own host ID.
-4. Compare the preview with the waiting item: gateway, target, execution, operation, contract version and expiry. If one differs, show nothing and offer no decision.
-5. Show it. The decision then carries the `plan_sha256` of that same item. Macus cannot recompute that digest, because it is keyed in exOS.
+4. Compare the preview with the waiting item: gateway, target, execution, operation, contract version and expiry. If one differs, show nothing and offer no approval. The owner can still deny.
+5. Show it. An approval then carries the `plan_sha256` of that same item. Macus cannot recompute that digest, because it is keyed in exOS.
 
 **Opened content exists only in memory, for that one answer.** It is not written to the store, a cache, a log, the access log, an error, telemetry or a crash report. The process that holds it is marked as sensitive, and the answer has `Cache-Control: no-store`. Content that does not open gives one error, `content_unreadable`, whatever the cause. A private key that is gone gives `reader_key_missing`, and content that exOS has removed gives `content_removed`.
 
@@ -571,7 +571,7 @@ exOS counts a name only if every active document has it. So both entries stand i
 
 The policy is enough for both. No host configuration of exOS is needed, once exOS has built [its plan for approvals](https://github.com/upmaru/exos/pull/96).
 
-Macus signs these scopes as `macus:owner`, only for a request on the control socket or for the few requests of the server itself that `exos-relay` "Scopes signed for agents" names:
+Macus signs these scopes as `macus:owner`, only for a request on the control socket, for the reads of the [live topic of the owner](../allow-app-agent-requests/design.md#4-the-topic-agent-requests), or for the few requests of the server itself that `exos-relay` "Scopes signed for agents" names:
 
 | Request to exOS | Signed scopes | Shows |
 | --- | --- | --- |
@@ -707,6 +707,6 @@ The alternative is to switch first and add checkpoints after. Agents would move 
 
 ## Open questions
 
-- **Approvals.** How does the owner approve a pending exOS execution: CLI, the native app, or both? And what happens while the app is closed? The owner has at most five minutes (decision 12). Stage 1 needs at least the CLI.
+- **Approvals.** Answered on 30 December 2026: with the CLI and in the app, which uses the CLI ([`allow-app-agent-requests`](../allow-app-agent-requests/design.md)). Stage 1 needs only the CLI. While the app is closed, nothing tells the owner that a request waits, and it ends after at most five minutes (decision 12).
 - **Leaf certificate type.** Should control-name leaves be ECDSA P-256, for TEALS compatibility with Docker clients, or match the gateway's P-384?
 - **Root CA storage.** Is the root CA key in the login Keychain reachable from the headless server job on every supported macOS version, or does the owner-only file become the default?
