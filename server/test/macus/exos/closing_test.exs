@@ -69,12 +69,12 @@ defmodule Macus.ExOS.ClosingTest do
   describe "while agents use exOS, a project" do
     setup ctx do
       switch!(ctx, "exos")
-      deliver!(ctx)
-      agents!(ctx)
+      delivery = deliver!(ctx, ctx[:delivery_interval] || 50)
+      agents = agents!(ctx)
       token = agent!(ctx, "claude")
       eventually(fn -> AccessProgram.covered(ctx.vm) == ["agents", "builds"] end)
       eventually(fn -> confirmed(ctx) == ["agents", "builds"] end)
-      %{token: token}
+      %{token: token, delivery: delivery, agents: agents}
     end
 
     test "is closed once both have confirmed it", ctx do
@@ -106,7 +106,7 @@ defmodule Macus.ExOS.ClosingTest do
 
     test "is confirmed by Incus while exOS holds its answer back", ctx do
       hold_exos!(ctx)
-      assert change(ctx, ["agents"], 300) == left(["agents"], [], "builds", ["exos"])
+      assert_waiting_for(ctx, "exos")
       assert AccessProgram.covered(ctx.vm) == ["agents"]
       assert {access(ctx), waiting(ctx)} == {:none, [{"builds", ["exos"]}]}
 
@@ -139,7 +139,7 @@ defmodule Macus.ExOS.ClosingTest do
           AccessProgram.answer(ctx.vm, request)
         end)
 
-      assert change(ctx, ["agents"], 300) == left(["agents"], [], "builds", ["incus"])
+      assert_waiting_for(ctx, "incus")
       assert granted(ctx) == ["agents"]
       # exOS has it no more, so the agent works in the other project.
       assert access(ctx) == :changes
@@ -155,8 +155,9 @@ defmodule Macus.ExOS.ClosingTest do
     # list, and the projects of the one before.
     test "is not closed as long as Incus still covers it", ctx do
       AccessProgram.change(ctx.vm, stalled: ["agents", "builds"])
-      assert change(ctx, ["agents"], 1_000) == left(["agents"], [], "builds", ["incus"])
+      assert_waiting_for(ctx, "incus")
       assert granted(ctx) == ["agents"]
+      eventually(fn -> AccessProgram.get(ctx.vm, :list)["revision"] == 2 end)
 
       {:ok, client} = Macus.Runtime.Client.new(ctx.state, ctx.uid)
       {:ok, %{body: body}} = Macus.Runtime.exos_incus_access(client, [])
@@ -169,6 +170,9 @@ defmodule Macus.ExOS.ClosingTest do
              } = Jason.decode!(body)
 
       # The VM keeps trying by itself, so the list is not sent again.
+      reads = AccessProgram.get(ctx.vm, :reads)
+      eventually(fn -> AccessProgram.get(ctx.vm, :reads) > reads end)
+      assert :sys.get_state(ctx.delivery).outcome == :current
       assert for(list <- AccessProgram.sent(ctx.vm), do: list["revision"]) == [1, 2]
       assert waiting(ctx) == [{"builds", ["incus"]}]
 
@@ -198,21 +202,41 @@ defmodule Macus.ExOS.ClosingTest do
       assert List.last(AccessProgram.sent(ctx.vm))["projects"] == ["agents"]
     end
 
+    # Each command triggers delivery. Keep the periodic check from taking the final
+    # answer before the command that should report the project as closed.
+    @tag delivery_interval: 3_600_000
     test "is not confirmed by a list or a document that did not arrive", ctx do
       AccessProgram.change(ctx.vm, answer: :dropped)
       ExOSPolicy.set(ctx.policy, put: :held)
-      assert change(ctx, ["agents"], 300) == left(["agents"], [], "builds", ["incus", "exos"])
+      before = length(exos_requests())
+      assert change(ctx, ["agents"], 0) == left(["agents"], [], "builds", ["incus", "exos"])
+
+      # Both workers must finish their first attempt before the fixtures change.
+      assert :sys.get_state(ctx.delivery).outcome == :failed
+      assert match?({:error, _}, :sys.get_state(ctx.agents).outcome)
+      assert Enum.any?(Enum.drop(exos_requests(), before), &(&1.method == "PUT"))
+      assert List.last(AccessProgram.sent(ctx.vm))["projects"] == ["agents"]
+      assert waiting(ctx) == [{"builds", ["incus", "exos"]}]
       assert AccessProgram.covered(ctx.vm) == ["agents", "builds"]
+      assert granted(ctx) == ["agents", "builds"]
+
+      sent = length(AccessProgram.sent(ctx.vm))
       AccessProgram.change(ctx.vm, answer: :ignored)
       ExOSPolicy.set(ctx.policy, put: :answered)
-      assert change(ctx, ["agents"], 300) == left(["agents"], [], "builds", ["incus"])
+      assert_waiting_for(ctx, "incus")
+      assert :sys.get_state(ctx.delivery).outcome == :failed
+      assert length(AccessProgram.sent(ctx.vm)) > sent
+      assert granted(ctx) == ["agents"]
+      assert AccessProgram.covered(ctx.vm) == ["agents", "builds"]
+
       AccessProgram.change(ctx.vm, answer: :given)
       assert change(ctx, ["agents"]) == done(["agents"], ["builds"])
+      assert confirmed(ctx) == ["agents"]
     end
 
     test "is refused by Incus at once while exOS does not answer", ctx do
       :ok = stop_supervised(ExOSRouter)
-      assert change(ctx, ["agents"], 500) == left(["agents"], [], "builds", ["exos"])
+      assert_waiting_for(ctx, "exos")
       assert AccessProgram.covered(ctx.vm) == ["agents"]
       assert access(ctx) == :none
     end
@@ -238,7 +262,7 @@ defmodule Macus.ExOS.ClosingTest do
 
     test "is not taken as gone from Incus because the daemon does not answer", ctx do
       :ok = stop_supervised(HTTPFixture)
-      assert change(ctx, ["agents"], 100) == left(["agents"], [], "builds", ["incus"])
+      assert_waiting_for(ctx, "incus")
     end
 
     test "can be the last one", ctx do
@@ -309,7 +333,7 @@ defmodule Macus.ExOS.ClosingTest do
       switch!(ctx, "direct")
       deliver!(ctx)
       eventually(fn -> confirmed(ctx) == ["agents", "builds"] end)
-      assert change(ctx, ["agents"], 500) == left(["agents"], [], "builds", ["exos"])
+      assert_waiting_for(ctx, "exos")
       assert AccessProgram.covered(ctx.vm) == ["agents"]
       exos!(ctx)
       assert change(ctx, ["agents"]) == done(["agents"], [])
@@ -350,6 +374,16 @@ defmodule Macus.ExOS.ClosingTest do
 
   defp change(ctx, names, wait_ms \\ 10_000),
     do: run(ctx, fn -> Closing.change(ctx.state, ctx.uid, names, wait_ms: wait_ms) end)
+
+  # A short command can return before either worker answers. Keep one side blocked
+  # and check the exact reply again once the other has confirmed.
+  defp assert_waiting_for(ctx, side) do
+    expected = left(["agents"], [], "builds", [side])
+    both = left(["agents"], [], "builds", ["incus", "exos"])
+    assert change(ctx, ["agents"], 0) in [expected, both]
+    eventually(fn -> waiting(ctx) == [{"builds", [side]}] end)
+    assert change(ctx, ["agents"], 0) == expected
+  end
 
   defp waiting(ctx) do
     for %{"project" => name, "waiting_for" => sides} <-
