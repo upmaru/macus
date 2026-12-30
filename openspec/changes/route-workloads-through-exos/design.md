@@ -199,7 +199,7 @@ Several requirements here supersede text in changes that are not yet archived, s
 
 ### 10. The server is the only exOS client
 
-**Who connects.** Only the Elixir server talks to exOS. It signs each request, calls the exOS REST routes and joins the exOS Channels, then serves the results on its own surfaces. The Swift daemon carries bytes between `exos.sock` and vsock 8446 and never parses them. Macus.app stays a client of the public gateway: it sees exOS data only through `/live`, and the macOS adapter in `upmaru/opsmaru-desktop` follows the same Channels contract as the Swift reference client. Opsmaru follows the same pattern from its own Elixir server.
+**Who connects.** Only the Elixir server talks to exOS. It signs each request, calls the exOS REST routes and joins the exOS Channels, then serves the results on its own surfaces. The Swift daemon carries bytes between `exos.sock` and vsock 8446 and never parses them. Macus.app stays a client of the public gateway: it sees exOS data through `/live` and, for the requests and projects of agents that the owner opens, through its bundled `macus`, which asks this server on the control socket ([decision 15](#15-opening-sealed-content)). The app never talks to exOS, and the macOS adapter in `upmaru/opsmaru-desktop` follows the same Channels contract as the Swift reference client. Opsmaru follows the same pattern from its own Elixir server.
 
 **REST: Mint over `exos.sock`.** The server already pins Mint and uses it over the daemon's Unix socket in `Macus.Runtime.Client`. The exOS client uses the same pattern: `Mint.HTTP.connect(:http, {:local, path}, 0, hostname: "macus.internal")`, so the router sees the exOS apex as the host. Mint gives the control this relay needs:
 - request bodies are streamed, so the server can hash a large body as it sends it and append the signed end record;
@@ -548,8 +548,8 @@ The server opens `exos-seal/1` with X-Wing as [`adopt-post-quantum-crypto`](../a
 1. Read the content at the item's sequence, signed as `macus:owner` with `approvals.decide`.
 2. Check the envelope against `content_sha256`, and choose the private key by the key ID in the entry. A retired key counts too.
 3. Open it with the context `journal/<host ID>/<content ID>`, from Macus's own host ID.
-4. Compare the preview with the waiting item: gateway, target, execution, operation, contract version and expiry. If one differs, show nothing and offer no decision.
-5. Show it. The decision then carries the `plan_sha256` of that same item. Macus cannot recompute that digest, because it is keyed in exOS.
+4. Compare the preview with the waiting item: gateway, target, execution, operation, contract version and expiry. If one differs, show nothing and offer no approval. The owner can still deny.
+5. Show it. An approval then carries the `plan_sha256` of that same item. Macus cannot recompute that digest, because it is keyed in exOS.
 
 **Opened content exists only in memory, for that one answer.** It is not written to the store, a cache, a log, the access log, an error, telemetry or a crash report. The process that holds it is marked as sensitive, and the answer has `Cache-Control: no-store`. Content that does not open gives one error, `content_unreadable`, whatever the cause. A private key that is gone gives `reader_key_missing`, and content that exOS has removed gives `content_removed`.
 

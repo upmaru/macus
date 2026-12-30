@@ -11,7 +11,7 @@ Each start, stop or restart SHALL need its own confirmation that names the insta
 The application MAY create one instance in the `default` project after the owner confirmed its name, type, size, image and image source on one page. The source MUST be one that is built into the application. The application SHALL send one request for each confirmation through the public native `/1.0` API with its own certificate, and that request MAY also start the new instance. A request that the gateway may have accepted MUST NOT be sent again without a new confirmation. The application MUST NOT approve an image source for any other client.
 
 The application MAY show and answer the waiting requests of agents, and MAY list, open, change and close the projects of agents. It SHALL do so only through the `macus` inside its own bundle, one run for each explicit action of the owner, and never through the gateway or a private socket.
-- An answer SHALL name the request and what the owner was shown. An answer that may have been accepted MUST NOT be sent again without a new action of the owner.
+- An approval SHALL name the request and what the owner was shown: the plan of a container, or the revision of a request for a project. A denial SHALL name the request. An answer that may have been accepted MUST NOT be sent again without a new action of the owner. The application MAY run its `macus` once more to ask what became of it.
 - Before an approval, before opening a project and before giving a project another agent or address, the application SHALL have macOS confirm the owner with Touch ID or the password. If that is not confirmed or not possible, nothing SHALL be sent.
 - The application SHALL read the details of a request only while the owner has that request open, SHALL keep them in memory only, and SHALL discard them when it closes or ends.
 - The application MUST NOT turn on automatic approval, and MUST NOT change a normal other than with an approval.
@@ -66,10 +66,15 @@ The application MAY show and answer the waiting requests of agents, and MAY list
 - **WHEN** the application creates, starts, stops or restarts an instance
 - **THEN** it sends no event on `/live`, and the change appears there as it does for any other client
 
-#### Scenario: Request approved
+#### Scenario: Container approved
 
-- **WHEN** the owner opens a waiting request, approves it and confirms with Touch ID
+- **WHEN** the owner opens a waiting request for a container, approves it and confirms with Touch ID
 - **THEN** the application runs its bundled `macus` once for the details and once for the approval, which names the plan that was shown
+
+#### Scenario: Agent let into a project
+
+- **WHEN** the owner opens a request to join a project, approves it and confirms with Touch ID
+- **THEN** the approval names the revision of the request that was shown, and no plan
 
 #### Scenario: Touch ID canceled
 
@@ -83,5 +88,5 @@ The application MAY show and answer the waiting requests of agents, and MAY list
 
 #### Scenario: Request changed meanwhile
 
-- **WHEN** the owner approves a request that changed after it was shown
+- **WHEN** the owner approves a request whose revision, or whose normal for a new normal, changed after it was shown
 - **THEN** nothing is approved, and the application shows the present request

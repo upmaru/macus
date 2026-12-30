@@ -7,7 +7,8 @@
 The live channel SHALL have the read-only topic `agent-requests`. It SHALL publish how agents reach instances, the projects of agents with their state and the agents in them, and the requests that wait for the owner with their ID, kind, agent, project, time and end. A join SHALL reply with the whole present state, and later changes SHALL be pushed. The end of a request SHALL be pushed once.
 
 - Joining SHALL require the owner-local credential of the selected state. A certificate of any scope and every other bearer credential SHALL be refused before anything is read.
-- The topic SHALL NOT carry an address, the name of a folder, a description, the name, image or size of a requested container, a digest, or any sealed content.
+- For a request to open a project, the project SHALL be the name that Macus would give it (`exos-relay` “Names of projects”). This name is made from the address or folder. Nothing else that an agent sent SHALL be on the topic.
+- The topic SHALL NOT carry an address or the name of a folder as the agent sent it, a description, the name, image or size of a requested container, a digest, or any sealed content.
 - Requests for containers SHALL come from exOS. If exOS does not answer, the topic SHALL say that they are unavailable and why, SHALL NOT present earlier ones as current, and SHALL go on with projects and the requests for them.
 - For this topic Macus SHALL read from exOS only while somebody is joined, and once for all subscribers.
 - No event on the topic SHALL answer a request.
@@ -16,6 +17,11 @@ The live channel SHALL have the read-only topic `agent-requests`. It SHALL publi
 
 - **WHEN** a create of `claude` in `shop` waits for the owner while the app is joined
 - **THEN** the app is pushed the ID, the kind, `claude`, `shop` and the times, and nothing of the preview
+
+#### Scenario: Agent asks for a project
+
+- **WHEN** `claude` asks for the project of its folder `My_Shop`, and there is none
+- **THEN** the app is pushed the project `my-shop`, and `My_Shop` is in no payload
 
 #### Scenario: Agent joins
 

@@ -58,7 +58,8 @@ Each with `--json`. Everything else of `macus mcp project` stays in the terminal
   | Container, with a new normal | That, and `--normal -`. The whole normal comes on stdin, with the revision that it replaces |
   | Project | `--revision` with the revision of the request. It changes when the kind changes or another agent joins or leaves, because the owner then agrees to something else |
 
-- **`deny` needs only the ID.** It gives nobody anything, so what changed meanwhile does not matter.
+- **`deny` needs only the ID,** also if the details cannot be opened. It gives nobody anything. exOS wants a `plan_sha256` with every decision, so Macus takes the one of the waiting item. That is the plan that the owner saw, because a waiting request has one plan for its whole life. Another plan is another request with another ID.
+- **What can change while a container request waits is the normal,** and not the plan. Then exOS refuses the new normal, and the result is `changed`. A `--plan` that does not fit the ID gives `changed` too, and nothing is decided.
 - **The result** is one of `recorded`, `changed` with the present request, `normal_not_possible`, `ended` with how it ended, and `unknown`. `recorded` does not say that a container was made. The end comes from exOS.
 - **`unknown` is not sent again.** Macus sends one decision to exOS for each command. exOS answers the same decision on the same plan a second time without deciding again, but the owner may have changed their mind.
 - **The details go to stdout only,** which is a pipe to the app. No detail and no normal stands in an argument, because other programs can read those. The text of an agent is a JSON string, and the app shows control and direction characters visibly.
@@ -74,8 +75,8 @@ One topic, read-only, versioned like the others. A join answers with the whole s
 | `requests` | `id`, `kind`, `agent`, `project`, `asked_at`, `ends_at` |
 
 - **An ended request is pushed once with its `end`** and is then gone from the list. Who was not joined finds it in the history.
-- **What is left out:** the address, the name of a folder, the description, the name of the container, its image and its size, what differs from the normal, and every digest. The kind says for a request to join that another agent is there, and not which one.
-- **The name of a project comes from the address,** so an agent has an influence on it. It has at most 63 characters of `a` to `z`, `0` to `9` and `-`. For a request it is the name that the project would get.
+- **What is left out:** the address and the name of a folder as the agent sent them, the description, the name of the container, its image and its size, what differs from the normal, and every digest. The kind says for a request to join that another agent is there, and not which one.
+- **The one exception is the name of the project.** Macus makes it from the address or the folder, so a folder `shop` gives a project `shop`, and an agent has an influence on it. It has at most 63 characters of `a` to `z`, `0` to `9` and `-`. For a request it is the name that the project would get. Without it the app could not say what somebody waits for.
 - **Two sources, two states.** Requests for projects and the projects are in Macus's store. Requests for containers are in exOS. If exOS does not answer, `containers` is `unavailable` with the reason, their requests are not shown as current, and the rest stays.
 
 **Who may join.** Only the owner-local credential, as for `access`. The app has it. A certificate is not enough, also not one with the `incus` scope, and neither is any token of an agent. So a remote client does not learn which agents and projects there are.
