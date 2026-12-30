@@ -198,6 +198,7 @@ Macus compares each of its entries with **what the owner agreed to for that agen
 
 | Part of the new entry | Value |
 | --- | --- |
+| `principals` | The agent of the agreement, and nobody else. The old entry has to name the same one, and the baseline has to allow it under `new_principals`. The baseline's own `principals` are empty and do not count here |
 | Projects | Those that the old entry, the agreement **and** the baseline have |
 | Images | For each version in the old entry, Macus looks up its name in the store. If the agreement has that name, the entry gets its present versions. A version that the store does not know is dropped |
 | Size | The smaller one of the old entry and the agreement |
@@ -209,7 +210,7 @@ Macus compares each of its entries with **what the owner agreed to for that agen
 Macus does it only if all of this is true. Otherwise it ends the access, as today, and the owner has to agree again:
 
 - The store has the agreement in force, for the present route, and the agent has a valid token for it.
-- exOS still has an entry of that agreement. If the disk is from before the agreement, there is none, and Macus does not make one from memory.
+- exOS still has an entry of that agreement, for the same agent. If the disk is from before the agreement, there is none, and Macus does not make one from memory.
 - The entry has every operation of the agreement, and at least one project is left.
 
 An agent without any image left keeps its agreement and can create nothing until the owner picks one.
@@ -227,7 +228,7 @@ An agent without any image left keeps its agreement and can create nothing until
 
 `add` and `update` work like this:
 
-1. The server reads the catalog of `images.linuxcontainers.org` with the client of opsmaru_incus, and looks up the version for a container on ARM64.
+1. The server reads the catalog of `images.linuxcontainers.org` with a small reader of its own, and looks up the version for a container on ARM64.
 2. The owner confirms.
 3. Incus copies exactly this version to each agent project, with automatic updates off. If one copy fails, nothing else changes.
 4. The new baseline lists the new version and the one before it. So creates work all the time. An older version stays on the list until exOS has confirmed owner grants without it (decision 5).
@@ -237,7 +238,9 @@ An agent without any image left keeps its agreement and can create nothing until
 
 An alias of the same name that Macus did not make is never moved. The command says so and stops. At most 16 names are possible.
 
-Macus asks Incus for copies and aliases on the path that the owner's requests take at that time. After stage 3 of `route-workloads-through-exos` that is exOS.
+**The reader is part of Macus and not of opsmaru_incus,** because stage 3 of `route-workloads-through-exos` removes that library from the server, and the check of the release refuses it. The catalog is a public JSON file over HTTPS, so the reader needs no Incus client. It uses Mint, which the server already has, and the certificate authorities of macOS. It only reads this one server, follows no redirect to another one, and has a limit for the size and the time of an answer.
+
+Macus asks Incus for copies and aliases on the path that the owner's requests take at that time. After stage 3 that is exOS. The lookup of the version stays in Macus, before and after stage 3.
 
 ### 7. Size
 

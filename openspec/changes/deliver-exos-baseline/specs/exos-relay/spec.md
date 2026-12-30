@@ -71,7 +71,7 @@ Something SHALL get into the baseline only because the owner chose it. A project
 
 ### Requirement: Entry narrowed instead of access ended
 
-Macus SHALL compare each entry that it wrote for an agent with what the owner agreed to for that agent, as its store has it. If the entry goes further, or the baseline does not allow it, Macus SHALL replace it with a narrower one, and the agent SHALL keep its token and its agreement. The new entry SHALL have no operation, project, image name or size that the earlier entry or the agreement does not have. It SHALL have only versions of images that the owner has confirmed.
+Macus SHALL compare each entry that it wrote for an agent with what the owner agreed to for that agent, as its store has it. If the entry goes further, or the baseline does not allow it, Macus SHALL replace it with a narrower one, and the agent SHALL keep its token and its agreement. The new entry SHALL have no operation, project, image name or size that the earlier entry or the agreement does not have. It SHALL have only versions of images that the owner has confirmed. It SHALL name the same agent as the earlier entry and the agreement, and nobody else.
 
 Macus SHALL do this only while its store has the agreement in force for the present route, the agent has a valid token for it, and exOS has an entry of it with all its operations and at least one project that stays. Otherwise it SHALL end the access, and the owner SHALL have to agree again.
 
@@ -103,6 +103,7 @@ The owner SHALL choose the images for agents by their names on `images.linuxcont
 - Macus SHALL let Incus copy the version to every agent project before the policy names it.
 - Macus SHALL NOT move an alias or delete an image that it did not make.
 - Macus SHALL connect to the image server only for a command of the owner about images.
+- The lookup SHALL NOT need `opsmaru_incus` or another Incus client, so that it still works when Macus has none.
 
 #### Scenario: New version
 
