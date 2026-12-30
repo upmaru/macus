@@ -85,6 +85,7 @@ defmodule Macus.MCP.ExOS do
   # `dispatched: true` alone reads like an uncertain write.
   @harmless "Nothing was changed, and calling again is safe."
   @repeat "Repeat this call with the same idempotency_key and input"
+  @unreadable "Macus has lost the key that opens exOS's records, and the owner has to decide first."
   @new_key "Another try needs a new idempotency_key."
 
   @doc "The operations that are forwarded to exOS."
@@ -251,7 +252,10 @@ defmodule Macus.MCP.ExOS do
 
   defp unavailable(code, reason \\ nil) do
     message =
-      case code do
+      case if(reason == "reader_key_missing", do: reason, else: code) do
+        "reader_key_missing" ->
+          "exOS was not searched. #{@unreadable}"
+
         "invalid_search" ->
           "exOS was not searched. It needs a query of 1 to 16 words and at most 256 bytes."
 
@@ -669,6 +673,13 @@ defmodule Macus.MCP.ExOS do
       error("invalid_input", "This Macus does not run the target in target_id. Nothing was run.")
 
   defp not_submitted(%{code: "not_permitted"}), do: not_found()
+
+  defp not_submitted(%{outcome: :not_sent, code: "reader_key_missing" = code}),
+    do:
+      error("not_ready", "Nothing was run. #{@unreadable}", %{
+        "code" => "exos_unavailable",
+        "reason" => code
+      })
 
   defp not_submitted(%{outcome: :refused, code: "execution_forbidden" = code}),
     do:

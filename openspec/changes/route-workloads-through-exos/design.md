@@ -443,9 +443,27 @@ exOS seals the arguments, previews and results in its journal to a [reader key](
 
 The server makes the reader key together with the signing key of decision 3, the first time a ready guest reports an exOS relay. Neither key switches anything. Agents, Docker and `/1.0` stay on their paths.
 
-It makes a reader key only if its store has no record of one **and** the appliance reports none. In every other case a missing key is an error to report. A new key would hide that the old content is lost.
+It makes a reader key only if its store has no record of one, the appliance reports none **and** the data disk belongs to no host yet. In every other case a missing key is an error to report. A new key would hide that the old content is lost.
 
 The order is fixed: write the private key and sync it to disk, load it again and test it with one encapsulation, record it, and only then send the public key to the appliance. exOS therefore never seals to a key that Macus does not have on disk.
+
+#### Which host this is
+
+**Decided by the owner on 30 December 2026: Macus generates the host ID, and nobody types it.** It is `macus-` and 32 random hex characters, made once for an installation and kept in the server's store. The target is `local`, the gateway `macus` and the domain `macus.internal` on every Mac. The seed's `targets` lists the host ID and the target, because requests about the policy and the journal are signed for the host. A name that people choose for their Mac is for display only. It is never an ID and never reaches exOS.
+
+exOS ends its policy with every approval, for good, when its seed names another host. So Macus compares with the data disk before it sends a seed. Health names the disk's host as `exos_seed.host_id`, and `null` for a disk without one:
+
+| Store | Data disk | Macus |
+| --- | --- | --- |
+| no ID | no host | makes the ID |
+| no ID | a host | takes that ID. It is the same host with a new store, and its reader key is reported as missing unless the file is there |
+| an ID | the same | goes on |
+| an ID | no host | keeps the ID and sends the same seed to the new disk |
+| an ID | another host | sends nothing, changes nothing and reports `other_host` |
+
+**The appliance must be able to say it.** Today's helper does not report `host_id`, and the seed file is on the root disk, so a new root hides whose data disk it has. Until the helper keeps the host ID with the data disk and reports it, Macus makes no ID, no key and no seed.
+
+A key that only the appliance names, for example after an older copy of the store was brought back, becomes the current one in the store. exOS seals to it, so without its file it is missing, even if Macus still has an older key.
 
 #### Where the private key lives
 

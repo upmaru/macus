@@ -8,7 +8,7 @@ defmodule MacusWeb.MCPExOSTest do
   use ExUnit.Case, async: false
 
   alias Macus.{Configuration, Store}
-  alias Macus.ExOS.{Client, Executions, Key}
+  alias Macus.ExOS.{Client, Executions, Identity, Key, ReaderKey}
   alias Macus.MCP.{CallLimit, IncusHost}
   alias Macus.Store.{AgentClients, BearerTokens, DispatchSecret, WorkloadRoutes}
 
@@ -1567,6 +1567,63 @@ defmodule MacusWeb.MCPExOSTest do
     key = {Macus.ExOS.AgentAccess, Configuration.gateway_dir(ctx.state)}
     [{pid, _}] = Registry.lookup(Store.registry(), key)
     {:ok, pid}
+  end
+
+  describe "without the reader key" do
+    setup ctx do
+      exos(ctx)
+      look = agent!(ctx, "look", false)
+      none = %{"state" => "absent", "reader_key_id" => nil, "host_id" => nil}
+      :ok = Identity.settle(ctx.state, ctx.uid, none)
+      %{next_reader_key: id, host_id: host} = Identity.status(ctx.state, ctx.uid)
+
+      :ok =
+        Identity.settle(ctx.state, ctx.uid, %{none | "reader_key_id" => id, "host_id" => host})
+
+      Map.merge(ctx, %{look: look, key_file: ReaderKey.path(ctx.state, id)})
+    end
+
+    test "exOS gets no search and no submission, and host operations go on", ctx do
+      change = agent!(ctx, "change", true)
+      # With the key everything works.
+      assert %{"result" => _} = execute(ctx.look, "incus_instance_list", %{})
+      refute Map.has_key?(search(ctx.look, %{"query" => "instance"}), "unavailable")
+      both = both!(ctx)
+      before = length(ExOSRouter.requests(ctx.router))
+      File.rename!(ctx.key_file, ctx.key_file <> ".away")
+
+      for damage <- [fn -> :ok end, fn -> File.write!(ctx.key_file, "{}") end] do
+        damage.()
+
+        for token <- [ctx.look, change, both] do
+          assert %{"unavailable" => [entry]} = search(token, %{"query" => "runtime status"})
+          assert %{"code" => "exos_unavailable", "reason" => "reader_key_missing"} = entry
+          assert entry["message"] =~ "exOS was not searched"
+          assert %{"error" => error} = execute(token, "incus_instance_list", %{})
+          assert %{"kind" => "not_ready", "dispatched" => false} = error
+          assert error["details"]["reason"] == "reader_key_missing"
+        end
+
+        create = Map.put(create(), "idempotency_key", "k")
+        assert %{"error" => %{"dispatched" => false}} = execute(change, @create, create)
+        assert "macus_runtime_status" in ids(search(both, %{"query" => "runtime status"}))
+        assert not_ended?(host(both))
+      end
+
+      assert length(ExOSRouter.requests(ctx.router)) == before
+      refute_received :incus_reached
+
+      File.rename!(ctx.key_file <> ".away", ctx.key_file)
+      assert %{"result" => _} = execute(ctx.look, "incus_instance_list", %{})
+    end
+
+    test "the switch waits for the key", ctx do
+      switch!(ctx, "direct")
+      StoreFixtures.projects!(ctx.state, ctx.uid)
+      assert :reader_key not in Macus.ExOS.Switch.missing(ctx.state)
+      File.rm!(ctx.key_file)
+      assert :reader_key in Macus.ExOS.Switch.missing(ctx.state)
+    end
   end
 
   describe "the owner's switch and rollback" do

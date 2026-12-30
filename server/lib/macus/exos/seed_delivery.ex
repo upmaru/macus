@@ -16,8 +16,10 @@ defmodule Macus.ExOS.SeedDelivery do
 
   `config :macus, Macus.ExOS.SeedDelivery, seed: {module, function, args}`
   names a function that returns `{:ok, values}` for `Macus.ExOS.Seed.build/1`.
-  No release sets it yet, and without it this process does not start.
-  `interval_ms` changes how often health is read.
+  Without it this process does not start. `settle: {module, function, args}`
+  names one that is called before it, with the installed seed's report as its
+  last argument. Nothing is sent unless it returns `:ok`. A release sets both
+  (`Macus.ExOS.Identity`). `interval_ms` changes how often health is read.
 
   Neither the seed nor a part of it is logged or kept in this process.
   """
@@ -26,7 +28,8 @@ defmodule Macus.ExOS.SeedDelivery do
 
   require Logger
 
-  alias Macus.ExOS.Seed
+  alias Macus.Configuration
+  alias Macus.ExOS.{Identity, Seed}
   alias Macus.Runtime
   alias Macus.Runtime.{Client, Response}
 
@@ -45,6 +48,7 @@ defmodule Macus.ExOS.SeedDelivery do
           | :not_ready
           | :unsupported
           | :no_seed
+          | {:problem, Identity.problem()}
           | :refused
           | :failed
 
@@ -61,19 +65,40 @@ defmodule Macus.ExOS.SeedDelivery do
 
       {_module, _function, _args} = seed ->
         {:ok, client} = Client.new(state, uid)
-        opts = [client: client, seed: seed] ++ Keyword.take(env, [:interval_ms])
+        opts = [client: client, seed: seed, name: name(state)]
+        opts = opts ++ Keyword.take(env, [:settle, :interval_ms])
         [{__MODULE__, opts}]
     end
   end
 
   @spec start_link(keyword()) :: GenServer.on_start()
-  def start_link(opts), do: GenServer.start_link(__MODULE__, opts)
+  def start_link(opts),
+    do: GenServer.start_link(__MODULE__, opts, Keyword.take(opts, [:name]))
+
+  defp name(state), do: {:via, Registry, {Macus.Store.registry(), key(state)}}
+  defp key(state), do: {__MODULE__, Configuration.gateway_dir(state)}
+
+  @doc "Compares with the appliance now. Does nothing if this process does not run."
+  @spec kick(Configuration.t()) :: :ok
+  def kick(state), do: GenServer.cast(name(state), :check)
+
+  @doc "What kept the last check from sending a seed, or nil. Does not wait for a check."
+  @spec problem(Configuration.t()) :: Identity.problem() | nil
+  def problem(state) do
+    case Registry.lookup(Macus.Store.registry(), key(state)) do
+      [{_pid, {:problem, reason}}] -> reason
+      _ -> nil
+    end
+  end
 
   @impl true
   def init(opts) do
     state = %{
       client: Keyword.fetch!(opts, :client),
       seed: Keyword.fetch!(opts, :seed),
+      settle: opts[:settle],
+      name: opts[:name],
+      timer: nil,
       interval: Keyword.get(opts, :interval_ms, @interval),
       failures: 0,
       outcome: nil
@@ -88,13 +113,34 @@ defmodule Macus.ExOS.SeedDelivery do
   @impl true
   def handle_info(:check, state), do: {:noreply, check(state)}
 
+  @impl true
+  def handle_cast(:check, state), do: {:noreply, check(state)}
+
   defp check(state) do
+    if state.timer, do: Process.cancel_timer(state.timer)
     outcome = guarded(state)
     if outcome != state.outcome, do: log(outcome)
-    failures = if outcome in [:no_seed, :refused, :failed], do: state.failures + 1, else: 0
-    Process.send_after(self(), :check, delay(state.interval, failures))
-    %{state | outcome: outcome, failures: failures}
+    publish(state.name, outcome)
+    failures = if failure?(outcome), do: state.failures + 1, else: 0
+
+    # What the appliance has now is recorded at once, but it is asked only once.
+    wait =
+      if outcome == :delivered and state.outcome != :delivered,
+        do: 0,
+        else: delay(state.interval, failures)
+
+    timer = Process.send_after(self(), :check, wait)
+    %{state | outcome: outcome, failures: failures, timer: timer}
   end
+
+  defp failure?({:problem, _}), do: true
+  defp failure?(outcome), do: outcome in [:no_seed, :refused, :failed]
+
+  # For `problem/1`, which must not wait for a delivery.
+  defp publish({:via, Registry, {registry, key}}, outcome),
+    do: Registry.update_value(registry, key, fn _ -> outcome end)
+
+  defp publish(nil, _outcome), do: :ok
 
   @doc false
   # A refused seed stays refused, and each failed restart of exOS is one more,
@@ -109,14 +155,26 @@ defmodule Macus.ExOS.SeedDelivery do
     _, _ -> :failed
   end
 
-  defp compare(%{client: client, seed: {module, function, args}}) do
+  defp compare(%{client: client, seed: {module, function, args}, settle: settle}) do
     with {:ok, installed} <- installed(client),
+         :ok <- settle(settle, installed),
          {:seed, {:ok, values}} <- {:seed, apply(module, function, args)},
          {:seed, {:ok, seed}} <- {:seed, Seed.build(values)} do
       if same?(installed, seed), do: :current, else: deliver(client, seed)
     else
       {:seed, _} -> :no_seed
       outcome -> outcome
+    end
+  end
+
+  defp settle(nil, _installed), do: :ok
+
+  defp settle({module, function, args}, installed) do
+    case apply(module, function, args ++ [installed]) do
+      :ok -> :ok
+      # A helper that cannot name the data disk's host. An upgrade replaces it.
+      {:error, :host_unreported} -> :unsupported
+      {:error, reason} -> {:problem, reason}
     end
   end
 
@@ -158,6 +216,10 @@ defmodule Macus.ExOS.SeedDelivery do
   end
 
   defp log(:delivered), do: Logger.info("exOS seed delivered to the appliance")
+
+  defp log({:problem, reason}),
+    do: Logger.warning("exOS seed not delivered: #{elem(Identity.describe(reason), 0)}")
+
   defp log(:no_seed), do: Logger.warning("exOS seed not delivered: this Mac has no valid seed")
   defp log(:refused), do: Logger.warning("exOS seed not delivered: the appliance refused it")
   defp log(:failed), do: Logger.warning("exOS seed not delivered: no success reported, retrying")

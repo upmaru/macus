@@ -415,10 +415,39 @@ Macus SHALL deliver the exOS seed to a running appliance, and SHALL NOT put valu
 - **WHEN** the helper receives a seed with a private key or any other unknown field
 - **THEN** it refuses the whole seed, keeps the installed one and does not restart exOS
 
+### Requirement: Host ID of the installation
+
+Macus SHALL generate its exOS host ID itself, as `macus-` and 32 random hex characters, once for each installation, and SHALL keep it in the server's store as a governed record.
+- The ID SHALL NOT change and SHALL NOT contain a name of the Mac, its owner or anything they chose.
+- Macus SHALL make an ID only for a data disk that the appliance reports to have no host. If the appliance cannot report that, Macus SHALL make nothing and deliver no seed.
+- A store without an ID SHALL take the one that the data disk has.
+- If the data disk has another host ID than the store, Macus SHALL deliver no seed, SHALL change neither, and SHALL tell the owner.
+- The seed SHALL list both the host ID and the target in `targets`.
+
+#### Scenario: Two starts at once
+
+- **WHEN** two servers start with the same state for the first time, or one stops while it makes the ID
+- **THEN** there is one ID with its creation event, and every later start uses it
+
+#### Scenario: New store with an existing data disk
+
+- **WHEN** the store is new and the data disk belongs to a host
+- **THEN** Macus uses that host's ID, exOS keeps its policy and history, and the owner is told that the reader key is missing
+
+#### Scenario: New data disk
+
+- **WHEN** the store has an ID and the data disk has no host
+- **THEN** Macus delivers the seed with the same host ID and the same reader key
+
+#### Scenario: Data disk of another installation
+
+- **WHEN** the store and the data disk name different hosts
+- **THEN** exOS receives nothing, both stay as they are, and the status reports `other_host`
+
 ### Requirement: Reader key for sealed content
 
 Macus SHALL hold the private X-Wing key to which exOS seals journal content.
-- It SHALL create the key without the owner's help only when neither its own record nor the appliance names one. The complete private key SHALL be on disk and tested before exOS learns the public key.
+- It SHALL create the key without the owner's help only when neither its own record nor the appliance names one and the data disk belongs to no host. The complete private key SHALL be on disk and tested before exOS learns the public key.
 - The private key SHALL be stored in a file with mode 0600 in a directory with mode 0700, both of the owner. Macus SHALL refuse a link, another owner or mode, an oversized file, an unknown field, a wrong length, and parts that do not match each other or the key ID.
 - Neither the key nor any part of its file SHALL appear in a log, an error, an answer or the seed.
 - Creating, replacing or losing the key SHALL NOT change the path of any request.
@@ -439,6 +468,11 @@ Macus SHALL hold the private X-Wing key to which exOS seals journal content.
 - **WHEN** the private key's file is gone and exOS still seals to its public key
 - **THEN** status reports `reader_key_missing` and says what can no longer be opened
 - **AND** an agent's search returns host operations and says that exOS was not searched, its submission is refused, exOS receives neither, and no new key is made
+
+#### Scenario: Key that only the appliance knows
+
+- **WHEN** the appliance reports a reader key that Macus has no record of, while no replacement waits
+- **THEN** Macus records it as the current key, and treats it as missing if its file is not there, also if it has an earlier key
 
 #### Scenario: Unsafe key file
 
