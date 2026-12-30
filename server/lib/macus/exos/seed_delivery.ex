@@ -16,10 +16,13 @@ defmodule Macus.ExOS.SeedDelivery do
 
   `config :macus, Macus.ExOS.SeedDelivery, seed: {module, function, args}`
   names a function that returns `{:ok, values}` for `Macus.ExOS.Seed.build/1`.
-  Without it this process does not start. `settle: {module, function, args}`
-  names one that is called before it, with the installed seed's report as its
-  last argument. Nothing is sent unless it returns `:ok`. A release sets both
-  (`Macus.ExOS.Identity`). `interval_ms` changes how often health is read.
+  Without it this process does not start. `compare` and `settle` name functions
+  in the same way. They are called before it, in this order, with the installed
+  seed's report as the last argument. Nothing is sent unless both return `:ok`.
+  `compare` looks only at the host of the data disk, and `host/1` has its
+  result, whatever `settle` finds wrong with a key. A release sets all of them
+  (`Macus.ExOS.Identity`), and `signer` for `Macus.ExOS.AccessDelivery`.
+  `interval_ms` changes how often health is read.
 
   Neither the seed nor a part of it is logged or kept in this process.
   """
@@ -66,7 +69,7 @@ defmodule Macus.ExOS.SeedDelivery do
       {_module, _function, _args} = seed ->
         {:ok, client} = Client.new(state, uid)
         opts = [client: client, seed: seed, name: name(state)]
-        opts = opts ++ Keyword.take(env, [:settle, :interval_ms])
+        opts = opts ++ Keyword.take(env, [:compare, :settle, :interval_ms])
         [{__MODULE__, opts}]
     end
   end
@@ -86,21 +89,21 @@ defmodule Macus.ExOS.SeedDelivery do
   @spec problem(Configuration.t()) :: Identity.problem() | nil
   def problem(state) do
     case Registry.lookup(Macus.Store.registry(), key(state)) do
-      [{_pid, {{:problem, reason}, _settled?}}] -> reason
+      [{_pid, {{:problem, reason}, _host}}] -> reason
       _ -> nil
     end
   end
 
   @doc """
   Whether what is signed for this Mac's host may go to the appliance. `:ok` if
-  the last check found that the data disk has this host or none, also if exOS
-  did not take the seed. `:unknown` without such a check. Does not wait for one.
+  the last check found that the data disk has this host or none, also if no seed
+  can be made or exOS did not take it. `:unknown` without such a check. Does not
+  wait for one.
   """
   @spec host(Configuration.t()) :: :ok | :other_host | :unknown
   def host(state) do
     case Registry.lookup(Macus.Store.registry(), key(state)) do
-      [{_pid, {_outcome, true}}] -> :ok
-      [{_pid, {{:problem, :other_host}, _}}] -> :other_host
+      [{_pid, {_outcome, host}}] -> host
       _ -> :unknown
     end
   end
@@ -110,6 +113,7 @@ defmodule Macus.ExOS.SeedDelivery do
     state = %{
       client: Keyword.fetch!(opts, :client),
       seed: Keyword.fetch!(opts, :seed),
+      compare: opts[:compare],
       settle: opts[:settle],
       name: opts[:name],
       timer: nil,
@@ -132,9 +136,9 @@ defmodule Macus.ExOS.SeedDelivery do
 
   defp check(state) do
     if state.timer, do: Process.cancel_timer(state.timer)
-    {outcome, settled?} = compare(state)
+    {outcome, host} = compare(state)
     if outcome != state.outcome, do: log(outcome)
-    publish(state.name, {outcome, settled?})
+    publish(state.name, {outcome, host})
     failures = if failure?(outcome), do: state.failures + 1, else: 0
 
     # What the appliance has now is recorded at once, but it is asked only once.
@@ -169,32 +173,44 @@ defmodule Macus.ExOS.SeedDelivery do
     _, _ -> :failed
   end
 
-  # The outcome, and whether the data disk is one for this host.
+  # The outcome, and what `host/1` says. The host is compared first and by
+  # itself, so nothing that goes wrong with a key or a seed changes it.
   defp compare(state) do
-    case guarded(fn -> settled(state) end) do
-      {:ok, installed} -> {guarded(fn -> bring_in_line(state, installed) end), true}
-      outcome -> {outcome, false}
+    case guarded(fn -> compared(state) end) do
+      {:ok, installed} ->
+        host = if state.compare, do: :ok, else: :unknown
+        {guarded(fn -> bring_in_line(state, installed) end), host}
+
+      {:problem, :other_host} = outcome ->
+        {outcome, :other_host}
+
+      outcome ->
+        {outcome, :unknown}
     end
   end
 
-  defp settled(%{client: client, settle: settle}) do
+  defp compared(%{client: client, compare: compare}) do
     with {:ok, installed} <- installed(client),
-         :ok <- settle(settle, installed),
+         :ok <- ask(compare, installed),
          do: {:ok, installed}
   end
 
-  defp bring_in_line(%{client: client, seed: {module, function, args}}, installed) do
-    with {:seed, {:ok, values}} <- {:seed, apply(module, function, args)},
+  defp bring_in_line(%{client: client, settle: settle} = state, installed) do
+    {module, function, args} = state.seed
+
+    with :ok <- ask(settle, installed),
+         {:seed, {:ok, values}} <- {:seed, apply(module, function, args)},
          {:seed, {:ok, seed}} <- {:seed, Seed.build(values)} do
       if same?(installed, seed), do: :current, else: deliver(client, seed)
     else
       {:seed, _} -> :no_seed
+      outcome -> outcome
     end
   end
 
-  defp settle(nil, _installed), do: :ok
+  defp ask(nil, _installed), do: :ok
 
-  defp settle({module, function, args}, installed) do
+  defp ask({module, function, args}, installed) do
     case apply(module, function, args ++ [installed]) do
       :ok -> :ok
       # A helper that cannot name the data disk's host. An upgrade replaces it.

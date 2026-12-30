@@ -449,6 +449,11 @@ Macus SHALL generate its exOS host ID itself, as `macus-` and 32 random hex char
 - **WHEN** the server has not yet compared the host of the data disk, or the appliance cannot name it
 - **THEN** Macus sends no list of agent projects and records no report about one
 
+#### Scenario: Project closed while the reader key is lost
+
+- **WHEN** the file of the reader key is missing or damaged, the data disk has this host, and the owner takes a project away
+- **THEN** Macus sends the new list of agent projects, and still sends no seed
+
 ### Requirement: Reader key for sealed content
 
 Macus SHALL hold the private X-Wing key to which exOS seals journal content.

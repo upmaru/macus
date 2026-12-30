@@ -19,11 +19,15 @@ defmodule Macus.ExOS.AccessDelivery do
   asked, recorded or sent before that comparison allows it. The disk of another
   installation has its own list and certificate, which are not this Mac's.
 
+  A lost reader key stops the seed and not the list. Taking a project away must
+  not wait for a key that only opens content.
+
   ## Configuration
 
-  It uses the source of the seed of `Macus.ExOS.SeedDelivery`, so that both name
-  the same host and gateway, and the first key of the seed signs. Without that
-  source this process does not start.
+  It uses `signer` in the configuration of `Macus.ExOS.SeedDelivery`, a function
+  that returns the host, the gateway and the keys as the seed names them. Without
+  one it uses the source of the seed. The first key signs. Without a source of
+  the seed this process does not start.
   `config :macus, Macus.ExOS.AccessDelivery, interval_ms: ...` changes how often
   the report is read.
 
@@ -76,9 +80,10 @@ defmodule Macus.ExOS.AccessDelivery do
         {:ok, client} = Client.new(state, uid)
         env = Application.get_env(:macus, __MODULE__, [])
 
-        opts =
-          [state: state, client: client, seed: seed, compares_host: source[:settle] != nil] ++
-            Keyword.take(env, [:interval_ms])
+        # `SeedDelivery.host/1` allows nothing unless `compare` is set.
+        compares? = source[:compare] != nil or source[:settle] != nil
+        opts = [state: state, client: client, seed: source[:signer] || seed]
+        opts = [compares_host: compares?] ++ opts ++ Keyword.take(env, [:interval_ms])
 
         [{__MODULE__, opts}]
     end
@@ -209,7 +214,10 @@ defmodule Macus.ExOS.AccessDelivery do
       )
 
   defp log(:no_seed),
-    do: Logger.warning("List of agent projects not delivered: this Mac has no valid seed")
+    do:
+      Logger.warning(
+        "List of agent projects not delivered: this Mac has no host ID or signing key"
+      )
 
   defp log(:refused),
     do: Logger.warning("List of agent projects not delivered: the appliance refused it")

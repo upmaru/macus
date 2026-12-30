@@ -8,7 +8,16 @@ defmodule Macus.ExOS.AccessDeliveryTest do
   alias Macus.{Configuration, Repo, Store}
   alias Macus.ExOS.{AccessDelivery, Identity, Key, SeedDelivery}
   alias Macus.Runtime.Client
-  alias Macus.Store.{AgentProjects, ExOSAccess, ExOSCertificate, ProjectList, WorkloadRoutes}
+
+  alias Macus.Store.{
+    AgentProjects,
+    ExOSAccess,
+    ExOSCertificate,
+    ExOSIdentity,
+    ProjectList,
+    WorkloadRoutes
+  }
+
   alias Macus.TestSupport.{AccessProgram, HTTPFixture, StoreFixtures}
 
   @interval 20
@@ -172,6 +181,16 @@ defmodule Macus.ExOS.AccessDeliveryTest do
       # A new disk, for which Macus made its host ID.
       :ok = Identity.settle(ctx.state, ctx.uid, %{"state" => "absent", "host_id" => nil})
       {:ok, %{host_id: host}} = Identity.seed(ctx.state, ctx.uid)
+      AccessProgram.change(ctx.vm, host: host)
+      args = [ctx.state, ctx.uid]
+      source = for name <- [:seed, :compare, :settle, :signer], do: {name, {Identity, name, args}}
+      Application.put_env(:macus, SeedDelivery, source ++ [interval_ms: @interval])
+      Application.put_env(:macus, AccessDelivery, interval_ms: @interval)
+
+      on_exit(fn ->
+        for m <- [SeedDelivery, AccessDelivery], do: Application.delete_env(:macus, m)
+      end)
+
       %{host: host}
     end
 
@@ -231,21 +250,71 @@ defmodule Macus.ExOS.AccessDeliveryTest do
       assert SeedDelivery.host(ctx.state) == :ok
     end
 
+    for {name, reason} <- [{"deleted", :missing}, {"damaged", :invalid}] do
+      @tag :capture_log
+      test "of this host: with a #{name} reader key a closed project leaves the VM, and no seed goes",
+           ctx do
+        disk!(ctx, ctx.host)
+        {:ok, _} = run(ctx, fn -> AgentProjects.set(ctx.uid, ["agents", "builds"]) end)
+        [file] = Path.wildcard(Path.join(ctx.state.state_dir, "server/exos-reader/*.key"))
+        if unquote(reason) == :missing, do: File.rm!(file), else: File.write!(file, "damaged")
+
+        seed_delivery!(ctx)
+        compare!(ctx)
+        eventually(fn -> in_force?(ctx) end)
+        assert covered(ctx) == ["agents", "builds"]
+
+        {:ok, _} = run(ctx, fn -> AgentProjects.set(ctx.uid, ["agents"]) end)
+        eventually(fn -> covered(ctx) == ["agents"] end)
+        eventually(fn -> lists(ctx) == [{1, "superseded"}, {2, "confirmed"}] end)
+
+        # The seed was tried again at this moment, and the key is still lost.
+        SeedDelivery.kick(ctx.state)
+        reads = health_reads(ctx)
+        eventually(fn -> health_reads(ctx) > reads end)
+        assert SeedDelivery.problem(ctx.state) == {:reader_key, unquote(reason)}
+        assert SeedDelivery.host(ctx.state) == :ok
+        assert seeds(ctx) == 0
+      end
+    end
+
+    @tag :capture_log
+    test "of this host gets nothing without the signing key", ctx do
+      disk!(ctx, ctx.host)
+      run(ctx, fn -> ExOSIdentity.move_host!("install") end)
+      File.rm!(Path.join(ctx.state.state_dir, "server/exos-signing.key"))
+      seed_delivery!(ctx)
+      pid = compare!(ctx)
+      eventually(fn -> :sys.get_state(pid).outcome == :no_seed end)
+      assert {sent(ctx), seeds(ctx), records(ctx)} == {[], 0, [[], [], [], []]}
+    end
+
+    @tag :capture_log
+    test "gets nothing if only `settle` is configured, because nothing compared the host", ctx do
+      disk!(ctx, ctx.host)
+      env = Application.get_env(:macus, SeedDelivery)
+      Application.put_env(:macus, SeedDelivery, Keyword.delete(env, :compare))
+      seed_delivery!(ctx)
+      pid = compare!(ctx)
+      eventually(fn -> seeds(ctx) >= 2 end)
+      assert {SeedDelivery.host(ctx.state), :sys.get_state(pid).outcome} == {:unknown, :not_ready}
+      assert sent(ctx) == []
+    end
+
+    defp seeds(ctx),
+      do: Enum.count(HTTPFixture.requests(ctx.fixture), &(&1.target == "/exos/seed"))
+
     defp disk!(ctx, host),
       do: Agent.update(ctx.disk, fn _ -> %{"state" => "absent", "host_id" => host} end)
 
-    defp seed_delivery!(ctx) do
-      args = [ctx.state, ctx.uid]
-      source = [seed: {Identity, :seed, args}, settle: {Identity, :settle, args}]
-      Application.put_env(:macus, SeedDelivery, source ++ [interval_ms: @interval])
-      on_exit(fn -> Application.delete_env(:macus, SeedDelivery) end)
-      gateway = struct(Macus.Gateway, state: ctx.state, uid: ctx.uid)
-      [spec] = SeedDelivery.child_specs(gateway)
+    # Both as a serving gateway starts them.
+    defp seed_delivery!(ctx), do: serve!(ctx, SeedDelivery)
+    defp compare!(ctx), do: serve!(ctx, AccessDelivery)
+
+    defp serve!(ctx, module) do
+      [spec] = module.child_specs(struct(Macus.Gateway, state: ctx.state, uid: ctx.uid))
       start_supervised!(spec)
     end
-
-    defp compare!(ctx),
-      do: start!(ctx, {Identity, :seed, [ctx.state, ctx.uid]}, @interval, compares_host: true)
 
     defp untouched?(ctx) do
       asked = for r <- HTTPFixture.requests(ctx.fixture), r.target != "/runtime/health", do: r
@@ -447,12 +516,14 @@ defmodule Macus.ExOS.AccessDeliveryTest do
   test "a release compares the host" do
     config = Config.Reader.read!(Path.expand("../../../config/prod.exs", __DIR__), env: :prod)
     source = config[:macus][SeedDelivery]
-    assert {source[:seed], source[:settle]} == {{Identity, :seed, []}, {Identity, :settle, []}}
+
+    for name <- [:seed, :compare, :settle, :signer],
+        do: assert(source[name] == {Identity, name, []})
   end
 
-  defp start!(ctx, seed \\ nil, interval \\ @interval, more \\ []) do
+  defp start!(ctx, seed \\ nil, interval \\ @interval) do
     seed = seed || {Function, :identity, [ctx.seed]}
-    opts = [state: ctx.state, client: ctx.client, seed: seed, interval_ms: interval] ++ more
+    opts = [state: ctx.state, client: ctx.client, seed: seed, interval_ms: interval]
     start_supervised!({AccessDelivery, opts}, id: :delivery)
   end
 

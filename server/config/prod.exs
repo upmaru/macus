@@ -12,4 +12,6 @@ config :macus, Macus.Build,
 # host of its data disk (Macus.ExOS.SeedDelivery).
 config :macus, Macus.ExOS.SeedDelivery,
   seed: {Macus.ExOS.Identity, :seed, []},
-  settle: {Macus.ExOS.Identity, :settle, []}
+  compare: {Macus.ExOS.Identity, :compare, []},
+  settle: {Macus.ExOS.Identity, :settle, []},
+  signer: {Macus.ExOS.Identity, :signer, []}

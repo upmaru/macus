@@ -12,7 +12,7 @@ defmodule Macus.ExOS.Identity do
 
   exOS's policy and journal are on the data disk and belong to one host ID. exOS
   ends its policy for good when its seed names another one. So Macus compares
-  with the disk before it sends a seed (`settle/3`). Health names the disk's
+  with the disk before it sends a seed (`compare/3`). Health names the disk's
   host in `exos_seed` as `host_id`, `null` for a disk without one.
 
   | Store | Data disk | |
@@ -25,6 +25,10 @@ defmodule Macus.ExOS.Identity do
 
   An appliance that does not report `host_id` cannot tell whether its disk has a
   host. Macus makes and sends nothing then.
+
+  The comparison does not depend on a key. The list of agent projects needs only
+  it and the values of `signer/2`, so the owner can still take a project away
+  while the reader key is lost.
 
   ## The reader key
 
@@ -58,6 +62,24 @@ defmodule Macus.ExOS.Identity do
           | {:reader_key, ReaderKey.reason()}
           | :store_unavailable
 
+  @doc "`compare/3` for the served state, as `Macus.ExOS.SeedDelivery` calls it."
+  @spec compare(map()) :: :ok | {:error, problem()}
+  def compare(installed) do
+    with {:ok, state, uid} <- owner(), do: compare(state, uid, installed)
+  end
+
+  @doc """
+  Compares the host with the data disk of `installed`, the `exos_seed` of
+  runtime health, and makes or adopts the ID if that is safe. `:ok` means that
+  what is signed for this host may be sent. No key is read.
+  """
+  @spec compare(Configuration.t(), non_neg_integer(), map()) :: :ok | {:error, problem()}
+  def compare(state, _uid, %{} = installed) do
+    Store.run(state, fn ->
+      with {:ok, _host} <- host(ExOSIdentity.host(), installed), do: :ok
+    end)
+  end
+
   @doc "`settle/3` for the served state, as `Macus.ExOS.SeedDelivery` calls it."
   @spec settle(map()) :: :ok | {:error, problem()}
   def settle(installed) do
@@ -65,8 +87,8 @@ defmodule Macus.ExOS.Identity do
   end
 
   @doc """
-  Compares with `installed`, the `exos_seed` of runtime health, and makes what
-  is missing if that is safe. `:ok` means that `seed/2` may be sent. Calling it
+  Compares with `installed` like `compare/3`, and also makes the keys that are
+  missing if that is safe. `:ok` means that `seed/2` may be sent. Calling it
   again changes nothing more.
   """
   @spec settle(Configuration.t(), non_neg_integer(), map()) :: :ok | {:error, problem()}
@@ -199,6 +221,29 @@ defmodule Macus.ExOS.Identity do
            keys: [key],
            reader: reader.pair.public_key
          }}
+      else
+        {:signing_key, {:error, reason}} -> {:error, {:signing_key, reason}}
+        error -> error
+      end
+    end)
+  end
+
+  @doc "`signer/2` for the served state."
+  @spec signer() :: {:ok, map()} | {:error, problem()}
+  def signer do
+    with {:ok, state, uid} <- owner(), do: signer(state, uid)
+  end
+
+  @doc """
+  What `Macus.ExOS.AccessDelivery` needs to sign a list: the host, the gateway
+  and the signing key, as `seed/2` names them. Does not need the reader key.
+  """
+  @spec signer(Configuration.t(), non_neg_integer()) :: {:ok, map()} | {:error, problem()}
+  def signer(state, uid) do
+    Store.run(state, fn ->
+      with %{host_id: host_id} <- ExOSIdentity.host() || {:error, :host_unknown},
+           {:signing_key, {:ok, key}} <- {:signing_key, Key.load(state, uid)} do
+        {:ok, %{host_id: host_id, gateway: @gateway, keys: [key]}}
       else
         {:signing_key, {:error, reason}} -> {:error, {:signing_key, reason}}
         error -> error

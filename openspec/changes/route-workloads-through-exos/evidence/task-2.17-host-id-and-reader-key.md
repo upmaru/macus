@@ -12,6 +12,8 @@ Recorded on 30 December 2026. **Fixture evidence only.** No appliance, VM, exOS 
 | Kept store, new data disk | `a new disk gets the same ID and the same keys` |
 | Store and data disk of different installations | `the disk of another installation gets nothing, and nothing is changed` |
 | No list of agent projects for the disk of another installation, before the comparison, or for an appliance that cannot name the host | `of another installation: nothing is asked, recorded or sent until it is gone`, `is compared before the first request, also right after a start`, `whose host the appliance does not name gets nothing`, `a release compares the host` |
+| A lost or damaged reader key: a closed project leaves the VM, and no seed goes | `of this host: with a deleted reader key a closed project leaves the VM, and no seed goes`, and the same with a `damaged` one |
+| Without the signing key, or if nothing compared the host, no list goes | `of this host gets nothing without the signing key`, ``gets nothing if only `settle` is configured, because nothing compared the host`` |
 | A seed that exOS does not take does not stop the list | `of this host gets its list also if exOS does not take the seed` |
 | An appliance that cannot name the host | `nothing is made for an appliance that cannot name the host` |
 | First key: on disk and tried before it is recorded, a stop at each step | `are on disk and work before exOS can learn them`, `a stop after the file and before the record leads to no second key`, `a stop before delivery sends the same key` |
