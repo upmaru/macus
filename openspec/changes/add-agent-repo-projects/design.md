@@ -170,8 +170,8 @@ Every state changes only through Eventful, each kind with its own table of event
 
 | Command | What it does |
 | --- | --- |
-| `macus mcp project list` | Projects with address, agents, use, and what is not finished |
-| `macus mcp project requests` | Requests that wait |
+| `macus mcp project list`, `list PROJECT` | Projects with address, agents, use, and what is not finished. With a name, also its normals and how its requests ended |
+| `macus mcp project requests`, `requests ID` | Requests that wait, for projects and containers. With an ID, everything about one |
 | `macus mcp project approve ID`, `deny ID` | Answers one. `approve` shows what will happen and needs a confirmation |
 | `macus mcp project open ADDRESS --agent NAME` | Opens one without a request |
 | `macus mcp project add PROJECT --agent NAME`, `remove` | Lets another agent in, or takes one out |
@@ -189,7 +189,7 @@ Every state changes only through Eventful, each kind with its own table of event
 
 The server keeps this rule, and not only the command. *Rejected: naming the projects that would close, and asking for a confirmation.* A list can have 64 names, a script passes the confirmation along, and a project can be opened between the question and the answer. With the limit, there is nothing to overlook.
 
-All of them go over the control socket. None is a route of the gateway or an operation for agents.
+All of them go over the control socket. None is a route of the gateway or an operation for agents. The app uses some of them with `--json`, in the form that [`allow-app-agent-requests`](../allow-app-agent-requests/design.md#3-the-form-with---json) describes.
 
 ### 10. Limits
 

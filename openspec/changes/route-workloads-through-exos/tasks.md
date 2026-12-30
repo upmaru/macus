@@ -80,6 +80,7 @@ Design decision 12. Tasks 2.8 to 2.13 come before the switch, and 2.14 belongs t
   - Done with 2.9, which needs it to tell the tokens apart: the count of route changes, the count stored with each token, and the tests of an upgraded store without counts and of two switches with a rollback between them. The route is a governed record (`add-server-store`), and the count is its lock version. Only the owner's command changes the route (2.21).
   - Everything else is in place with fixtures ([evidence](evidence/task-2.10-agent-grants.md)). No release configures an exOS client yet, and the switch is refused (2.21). The relay of approvals has to ask `Macus.Store.AgentGrants.outstanding?/1` (2.11).
 - [ ] 2.11 Server and CLI: show waiting requests to the owner with their plan and remaining time, and relay approval or denial from the control socket as `macus:owner`. Verification: tests of approval, denial, expiry, a server restart while one waits, a second decision, and an attempt through `/mcp` and with every kind of token.
+  - The commands are `macus mcp project requests`, `approve` and `deny`, for containers and projects alike. Their `--json` form for the app is task 3.1 of [`allow-app-agent-requests`](../allow-app-agent-requests/tasks.md).
 
 > **Projects belong to one agent each.** [`add-agent-repo-projects`](../add-agent-repo-projects/design.md) changes what 2.10 and 2.21 built: one set of projects for all agents, named before the switch. Its tasks 1.1 and 1.5 correct that. 2.12, 2.13 and 2.20 follow the corrected requirements.
 

@@ -187,7 +187,7 @@ Tabs for Claude Code, Codex and Other MCP client.
 
 Linking the command line tool is an owner action too, but it runs no `macus`. Opening the app, relaunching it and following a running setup run nothing. The app still never opens the private sockets, never runs another installation's `macus` or `incus`, never writes another program's configuration, and shows a token secret only in the one-time Issue Token sheet.
 
-Updates and removing the services stay with `add-app-distribution`, whose task 1.1 adds them to the rule when they are built. The later version adds its own actions.
+Updates and removing the services stay with `add-app-distribution`, whose task 1.1 adds them to the rule when they are built. The later version adds its own actions. [`allow-app-agent-requests`](../allow-app-agent-requests/design.md#2-what-the-app-may-run) adds the requests and projects of agents.
 
 ### 11. Later version
 

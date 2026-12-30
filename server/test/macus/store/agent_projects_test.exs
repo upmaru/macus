@@ -46,12 +46,40 @@ defmodule Macus.Store.AgentProjectsTest do
     end)
   end
 
+  test "while agents use exOS the owner closes projects, also the last, and opens none", ctx do
+    run(ctx, fn ->
+      {:ok, _} = AgentProjects.set(ctx.uid, ["agents", "builds", "tests"])
+      {:ok, 1} = WorkloadRoutes.change(ctx.uid, "exos")
+      before = events()
+
+      # Also when others are closed by the same command.
+      for names <- [["agents", "new"], ["new"], ["agents", "builds", "tests", "new"]] do
+        assert AgentProjects.set(ctx.uid, names) == {:error, :projects_in_use}
+        assert {AgentProjects.list(), events()} == {["agents", "builds", "tests"], before}
+      end
+
+      assert AgentProjects.set(ctx.uid, ["builds", "agents"]) == {:ok, ["agents", "builds"]}
+      assert AgentProjects.set(ctx.uid, []) == {:ok, []}
+      # A closed one is a new one.
+      assert AgentProjects.set(ctx.uid, ["agents"]) == {:error, :projects_in_use}
+
+      owner = Macus.Auth.owner_key(ctx.uid)
+
+      assert [{"tests", "remove", ^owner} | rest] = events() -- before
+      assert Enum.sort(rest) == [{"agents", "remove", owner}, {"builds", "remove", owner}]
+
+      assert WorkloadRoutes.change(ctx.uid, "direct") == {:ok, 2}
+      assert AgentProjects.set(ctx.uid, ["agents"]) == {:ok, ["agents"]}
+      assert AgentProjects.set(ctx.uid, []) == {:ok, []}
+      assert WorkloadRoutes.change(ctx.uid, "exos") == {:error, :no_agent_projects}
+    end)
+  end
+
   test "only exact names are taken", ctx do
     run(ctx, fn ->
       for names <- [
             nil,
             "agents",
-            [],
             ["*"],
             [""],
             ["a b"],

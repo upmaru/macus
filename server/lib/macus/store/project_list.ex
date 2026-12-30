@@ -11,8 +11,8 @@ defmodule Macus.Store.ProjectList do
 
   | State | Meaning |
   | --- | --- |
-  | `sent` | Stored to be sent. The VM has not confirmed it |
-  | `confirmed` | The VM has it in force |
+  | `sent` | Stored to be sent. The VM may have it, but has not confirmed it |
+  | `confirmed` | Incus has it, as the VM says |
   | `altered` | Somebody changed the rights of exOS in Incus by hand, and the VM is not `ready` with this list again |
   | `superseded` | There is a later list |
 

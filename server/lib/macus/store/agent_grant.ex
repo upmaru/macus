@@ -6,8 +6,9 @@ defmodule Macus.Store.AgentGrant do
   `principal` is the agent's, `agent:NAME`. `access` is `look` for the reads
   or `changes` for what the owner agreed that the agent may ask for.
   `operations` and `projects` are exactly those, so an operation that comes
-  later is not part of an earlier agreement. `route_count` is the number of
-  route changes at that time.
+  later is not part of an earlier agreement. The projects get fewer once exOS
+  has confirmed that it has one no more that the owner closed. `route_count` is
+  the number of route changes at the time of the agreement.
 
   | State | Meaning |
   | --- | --- |
@@ -21,7 +22,8 @@ defmodule Macus.Store.AgentGrant do
   Graph (`Transitions`): `requested` → `active` (activate), `refused`
   (refuse), `unanswered` (lose) or `withdrawing` (withdraw), `active` and
   `unanswered` → `withdrawing` (withdraw), `unanswered` and `withdrawing` →
-  `withdrawn` (confirm).
+  `withdrawn` (confirm). `requested` and `active` stay as they are when closed
+  projects are taken out of the record (narrow).
   """
 
   use Ecto.Schema
@@ -66,6 +68,16 @@ defmodule Macus.Store.AgentGrant do
 
     AgentGrant
     |> transition([from: "requested", to: "active", via: "activate"], fn changes ->
+      transit(changes)
+    end)
+
+    AgentGrant
+    |> transition([from: "requested", to: "requested", via: "narrow"], fn changes ->
+      transit(changes)
+    end)
+
+    AgentGrant
+    |> transition([from: "active", to: "active", via: "narrow"], fn changes ->
       transit(changes)
     end)
 
