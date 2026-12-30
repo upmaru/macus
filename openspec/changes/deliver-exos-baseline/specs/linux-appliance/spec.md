@@ -4,19 +4,19 @@
 
 ### Requirement: Baseline stored in the appliance
 
-The guest helper SHALL take the baseline on a port that admits only the Mac, and SHALL store exactly these bytes in the policy directory of exOS on the root disk. It SHALL replace the file in one step and SHALL NOT leave another file in that directory. It SHALL restart exOS once if the Mac asks for it and exOS has not read these bytes yet, and otherwise not. It SHALL give the report of exOS back to the Mac unchanged, and SHALL NOT put it into health. No image SHALL contain a baseline.
+The guest helper SHALL take the baseline on a port that admits only the Mac, and SHALL store exactly these bytes in the policy directory of exOS on the root disk. It SHALL replace the file in one step. Only root SHALL be able to write the file, and exOS SHALL be able to read it. The helper SHALL NOT restart exOS for it. It SHALL give the report of exOS back to the Mac unchanged, and SHALL NOT put it into health. No image SHALL contain a baseline.
 
 The baseline SHALL NOT be needed for exOS, Incus or the workloads to run.
 
 #### Scenario: Same bytes twice
 
 - **WHEN** the Mac sends a baseline that exOS has already read
-- **THEN** the file stays and exOS is not restarted
+- **THEN** the file stays as it is
 
-#### Scenario: For the next start
+#### Scenario: New baseline while exOS runs
 
-- **WHEN** the Mac sends a baseline for the next start
-- **THEN** the file is replaced, exOS runs on, and the report still names the earlier file
+- **WHEN** the Mac sends another baseline
+- **THEN** the file is replaced, exOS keeps running, and its report names the new file within a few seconds
 
 #### Scenario: Interrupted write
 
