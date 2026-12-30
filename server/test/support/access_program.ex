@@ -21,6 +21,7 @@ defmodule Macus.TestSupport.AccessProgram do
       Agent.start_link(fn ->
         %{
           key: key.public_key,
+          host: "host-1",
           mode: :ready,
           answer: :given,
           start: @start,
@@ -98,7 +99,7 @@ defmodule Macus.TestSupport.AccessProgram do
   defp failure(status), do: %{status: status, body: %{error: %{code: "x", message: "SECRET"}}}
 
   defp accepted?(list, state) do
-    list["issuer"] == "macus" and list["target"] == "host-1" and list["start"] == state.start and
+    list["issuer"] == "macus" and list["target"] == state.host and list["start"] == state.start and
       newer?(list, state.seen)
   end
 

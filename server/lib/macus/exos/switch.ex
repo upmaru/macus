@@ -23,13 +23,11 @@ defmodule Macus.ExOS.Switch do
   """
 
   alias Macus.{Configuration, Store}
-  alias Macus.ExOS.{AgentAccess, Client}
+  alias Macus.ExOS.{AgentAccess, Client, Identity}
   alias Macus.Store.{AgentProjects, RouteGate}
 
   # Codes of what does not exist yet, with the task that builds it.
   @not_built [
-    # 2.17, 2.18
-    :reader_key,
     # 2.5, with a release of exOS that has the operations
     :instance_reads,
     # 2.11
@@ -47,6 +45,9 @@ defmodule Macus.ExOS.Switch do
           | :exos_answers
           | :agent_projects
           | :reader_key
+          | :signing_key
+          | :other_host
+          | :host_unknown
           | :instance_reads
           | :owner_approvals
           | :journal_checkpoint
@@ -58,7 +59,7 @@ defmodule Macus.ExOS.Switch do
   def missing(state) do
     case Application.get_env(:macus, __MODULE__, [])[:missing] do
       {module, function, args} -> apply(module, function, [state | args])
-      nil -> connection() ++ projects(state) ++ @not_built
+      nil -> connection() ++ projects(state) ++ reader_key(state) ++ @not_built
     end
   end
 
@@ -76,6 +77,19 @@ defmodule Macus.ExOS.Switch do
     end
   end
 
+  # exOS has it only once it is the current one.
+  defp reader_key(state) do
+    with {:ok, _state, uid} <- Macus.Auth.owner(),
+         %{reader_key: id, problem: nil} when id != nil <- Identity.status(state, uid) do
+      []
+    else
+      # The key itself may be in order then.
+      %{problem: problem} when problem in [:other_host, :host_unknown] -> [problem]
+      %{problem: {:signing_key, _reason}} -> [:signing_key]
+      _ -> [:reader_key]
+    end
+  end
+
   @doc "What is missing, for the owner."
   @spec describe(requirement()) :: String.t()
   def describe(:exos_connection), do: "This Macus is not connected to exOS."
@@ -83,7 +97,13 @@ defmodule Macus.ExOS.Switch do
   def describe(:agent_projects), do: "You have not named the projects that agents may use."
 
   def describe(:reader_key),
-    do: "Macus has no key yet to read what exOS records, and without one exOS runs nothing."
+    do: "Macus has no key to read what exOS records, and without one exOS runs nothing."
+
+  def describe(:signing_key),
+    do: "Macus cannot use the key with which it signs its requests to exOS."
+
+  def describe(problem) when problem in [:other_host, :host_unknown],
+    do: problem |> Identity.describe() |> elem(1)
 
   def describe(:instance_reads),
     do: "Macus cannot confirm yet that exOS lets agents look at instances."

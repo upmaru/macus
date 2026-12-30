@@ -6,6 +6,11 @@ defmodule Macus.ExOS.Policy do
   exOS replaces the whole owner grants document at once. `replace/4` sends one
   once and says whether exOS has it, has not taken it, or whether that is not
   known. It never sends it again.
+
+  The policy belongs to the host. So these requests name the host as their
+  target, and both documents name it too (`host/1`). The target that agents use
+  stands only in the grants. exOS refuses the one in place of the other with
+  `policy_wrong_target`.
   """
 
   alias Macus.ExOS.{Agent, Client, Error, OwnerGrants}
@@ -34,11 +39,15 @@ defmodule Macus.ExOS.Policy do
   """
   @type failure :: {:not_sent | :refused | :unknown, String.t()}
 
+  @doc "The ID that the policy documents and the requests about them name as their target."
+  @spec host(Client.t()) :: String.t()
+  def host(%Client{audience: host}), do: host
+
   @doc "The policy exOS has."
   @spec read(Client.t(), non_neg_integer()) :: {:ok, t()} | {:error, failure()}
   def read(client, timeout_ms) do
     with {:ok, body} <- send_request(client, "GET", "/policy", "policy.read", "", timeout_ms) do
-      parse(body, client.target)
+      parse(body, host(client))
     end
   end
 
@@ -65,6 +74,7 @@ defmodule Macus.ExOS.Policy do
     caller = %{principal: Agent.owner_principal(), scopes: [scope], api_version: "1"}
     headers = if body == "", do: [], else: [{"content-type", "application/json"}]
     request = %{api: :core, method: method, path: path, headers: headers, body: body}
+    client = %{client | target: host(client)}
 
     case Client.request(client, caller, request, timeout_ms: timeout_ms) do
       {:ok, %Response{status: status, body: body}} -> answer(status, decode(body))

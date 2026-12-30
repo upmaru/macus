@@ -76,6 +76,7 @@ Once the switchover is complete, Macus SHALL have no path to Incus or a Docker e
 
 Macus SHALL authenticate callers before forwarding over `exos.sock`, except for the narrowly scoped server peers below and the preview tunnel in `gateway-names`. In both cases Macus authenticates itself to exOS and grants no general client authority.
 - Macus SHALL sign each request and channel join under [`gateway-assertions`](https://github.com/upmaru/exos/blob/1d98bd03672414f60565202e32fd5b4c78c03cba/openspec/changes/define-gateway-assertions/specs/gateway-assertions/spec.md). Its admission deadline SHALL stay within the caller's remaining budget. For an execution that can wait for the owner, that budget is the time to decide, as "Agreement to changes through exOS" defines.
+- A request about the deployment policy, and the owner grants that Macus writes, SHALL name the host ID as their target. The grants in them SHALL name the target that agents use.
 - Macus SHALL remove all client-supplied `exos-*` headers and trailers before signing.
 - The host Macus signs and sends SHALL be the canonical name of the API the request belongs to, whichever entry point the client used: `incus.<domain>` for native Incus and `docker.<domain>` for Docker, whether the request came on a control name, the gateway port or the Mac Unix socket. Macus SHALL replace the client's `Host` with that name before relaying, so the signed host and the exOS router's choice always agree.
 - The gateway public key SHALL be written into the appliance seed, and the private key SHALL stay owner-private on the Mac.
@@ -86,6 +87,11 @@ Macus SHALL authenticate callers before forwarding over `exos.sock`, except for 
 
 - **WHEN** a client sends its own `exos-assertion` header on a Docker request
 - **THEN** Macus discards it and forwards only the assertion it signed for that client's principal
+
+#### Scenario: Host ID and target differ
+
+- **WHEN** the seed gives the host another ID than the target that agents use, and the owner agrees to changes for an agent
+- **THEN** exOS takes the owner grants, because the request and the document name the host, and the agent's grants name the target
 
 #### Scenario: Native Incus on the gateway port
 
@@ -409,10 +415,49 @@ Macus SHALL deliver the exOS seed to a running appliance, and SHALL NOT put valu
 - **WHEN** the helper receives a seed with a private key or any other unknown field
 - **THEN** it refuses the whole seed, keeps the installed one and does not restart exOS
 
+### Requirement: Host ID of the installation
+
+Macus SHALL generate its exOS host ID itself, as `macus-` and 32 random hex characters, once for each installation, and SHALL keep it in the server's store as a governed record.
+- The ID SHALL NOT change and SHALL NOT contain a name of the Mac, its owner or anything they chose.
+- Macus SHALL make an ID only for a data disk that the appliance reports to have no host. If the appliance cannot report that, Macus SHALL make nothing and deliver no seed.
+- A store without an ID SHALL take the one that the data disk has.
+- If the data disk has another host ID than the store, Macus SHALL deliver no seed and no list of agent projects, SHALL change neither, SHALL record nothing that the appliance reports about its list or certificate, and SHALL tell the owner.
+- The seed SHALL list both the host ID and the target in `targets`.
+
+#### Scenario: Two starts at once
+
+- **WHEN** two servers start with the same state for the first time, or one stops while it makes the ID
+- **THEN** there is one ID with its creation event, and every later start uses it
+
+#### Scenario: New store with an existing data disk
+
+- **WHEN** the store is new and the data disk belongs to a host
+- **THEN** Macus uses that host's ID, exOS keeps its policy and history, and the owner is told that the reader key is missing
+
+#### Scenario: New data disk
+
+- **WHEN** the store has an ID and the data disk has no host
+- **THEN** Macus delivers the seed with the same host ID and the same reader key
+
+#### Scenario: Data disk of another installation
+
+- **WHEN** the store and the data disk name different hosts
+- **THEN** exOS receives nothing, both stay as they are, and the status reports `other_host`
+
+#### Scenario: List of agent projects before the comparison
+
+- **WHEN** the server has not yet compared the host of the data disk, or the appliance cannot name it
+- **THEN** Macus sends no list of agent projects and records no report about one
+
+#### Scenario: Project closed while the reader key is lost
+
+- **WHEN** the file of the reader key is missing or damaged, the data disk has this host, and the owner takes a project away
+- **THEN** Macus sends the new list of agent projects, and still sends no seed
+
 ### Requirement: Reader key for sealed content
 
 Macus SHALL hold the private X-Wing key to which exOS seals journal content.
-- It SHALL create the key without the owner's help only when neither its own record nor the appliance names one. The complete private key SHALL be on disk and tested before exOS learns the public key.
+- It SHALL create the key without the owner's help only when neither its own record nor the appliance names one and the data disk belongs to no host. The complete private key SHALL be on disk and tested before exOS learns the public key.
 - The private key SHALL be stored in a file with mode 0600 in a directory with mode 0700, both of the owner. Macus SHALL refuse a link, another owner or mode, an oversized file, an unknown field, a wrong length, and parts that do not match each other or the key ID.
 - Neither the key nor any part of its file SHALL appear in a log, an error, an answer or the seed.
 - Creating, replacing or losing the key SHALL NOT change the path of any request.
@@ -433,6 +478,11 @@ Macus SHALL hold the private X-Wing key to which exOS seals journal content.
 - **WHEN** the private key's file is gone and exOS still seals to its public key
 - **THEN** status reports `reader_key_missing` and says what can no longer be opened
 - **AND** an agent's search returns host operations and says that exOS was not searched, its submission is refused, exOS receives neither, and no new key is made
+
+#### Scenario: Key that only the appliance knows
+
+- **WHEN** the appliance reports a reader key that Macus has no record of, while no replacement waits
+- **THEN** Macus records it as the current key, and treats it as missing if its file is not there, also if it has an earlier key
 
 #### Scenario: Unsafe key file
 

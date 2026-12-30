@@ -15,11 +15,19 @@ defmodule Macus.ExOS.AccessDelivery do
 
   This does not depend on the route of the agents.
 
+  If `Macus.ExOS.SeedDelivery` compares the host of the data disk, nothing is
+  asked, recorded or sent before that comparison allows it. The disk of another
+  installation has its own list and certificate, which are not this Mac's.
+
+  A lost reader key stops the seed and not the list. Taking a project away must
+  not wait for a key that only opens content.
+
   ## Configuration
 
-  It uses the source of the seed of `Macus.ExOS.SeedDelivery`, so that both name
-  the same host and gateway, and the first key of the seed signs. No release
-  sets that source yet, and without it this process does not start.
+  It uses `signer` in the configuration of `Macus.ExOS.SeedDelivery`, a function
+  that returns the host, the gateway and the keys as the seed names them. Without
+  one it uses the source of the seed. The first key signs. Without a source of
+  the seed this process does not start.
   `config :macus, Macus.ExOS.AccessDelivery, interval_ms: ...` changes how often
   the report is read.
 
@@ -48,21 +56,35 @@ defmodule Macus.ExOS.AccessDelivery do
   failures.
   """
   @type outcome ::
-          :current | :delivered | :not_ready | :unsupported | :no_seed | :refused | :failed
+          :current
+          | :delivered
+          | :not_ready
+          | :other_host
+          | :unsupported
+          | :no_seed
+          | :refused
+          | :failed
 
   @doc "The delivery process of a serving gateway, if the source of a seed is configured."
   @spec child_specs(Macus.Gateway.t() | nil) :: [Supervisor.child_spec()]
   def child_specs(nil), do: []
 
   def child_specs(%Macus.Gateway{state: state, uid: uid}) do
-    case Application.get_env(:macus, SeedDelivery, [])[:seed] do
+    source = Application.get_env(:macus, SeedDelivery, [])
+
+    case source[:seed] do
       nil ->
         []
 
       {_module, _function, _args} = seed ->
         {:ok, client} = Client.new(state, uid)
         env = Application.get_env(:macus, __MODULE__, [])
-        opts = [state: state, client: client, seed: seed] ++ Keyword.take(env, [:interval_ms])
+
+        # `SeedDelivery.host/1` allows nothing unless `compare` is set.
+        compares? = source[:compare] != nil or source[:settle] != nil
+        opts = [state: state, client: client, seed: source[:signer] || seed]
+        opts = [compares_host: compares?] ++ opts ++ Keyword.take(env, [:interval_ms])
+
         [{__MODULE__, opts}]
     end
   end
@@ -76,6 +98,7 @@ defmodule Macus.ExOS.AccessDelivery do
       state: Keyword.fetch!(opts, :state),
       client: Keyword.fetch!(opts, :client),
       seed: Keyword.fetch!(opts, :seed),
+      compares_host: Keyword.get(opts, :compares_host, false),
       interval: Keyword.get(opts, :interval_ms, @interval),
       failures: 0,
       outcome: nil
@@ -112,13 +135,21 @@ defmodule Macus.ExOS.AccessDelivery do
   end
 
   defp compare(%{seed: {module, function, args}} = state) do
-    with {:ok, report} <- report(state.client),
+    with :ok <- host(state),
+         {:ok, report} <- report(state.client),
          {:ok, %{gateway: _, host_id: _, keys: [_ | _]} = values} <- apply(module, function, args) do
       bring_in_line(state, values, report, 0)
     else
-      outcome when outcome in [:not_ready, :unsupported] -> outcome
+      outcome when outcome in [:not_ready, :other_host, :unsupported] -> outcome
       _ -> :no_seed
     end
+  end
+
+  defp host(%{compares_host: false}), do: :ok
+
+  defp host(%{state: state}) do
+    # Not compared yet, or an appliance that cannot name the host of its disk.
+    with :unknown <- SeedDelivery.host(state), do: :not_ready
   end
 
   defp report(client) do
@@ -176,8 +207,17 @@ defmodule Macus.ExOS.AccessDelivery do
 
   defp log(:delivered), do: Logger.info("List of agent projects delivered to the appliance")
 
+  defp log(:other_host),
+    do:
+      Logger.warning(
+        "List of agent projects not delivered: the data disk belongs to another Macus"
+      )
+
   defp log(:no_seed),
-    do: Logger.warning("List of agent projects not delivered: this Mac has no valid seed")
+    do:
+      Logger.warning(
+        "List of agent projects not delivered: this Mac has no host ID or signing key"
+      )
 
   defp log(:refused),
     do: Logger.warning("List of agent projects not delivered: the appliance refused it")

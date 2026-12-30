@@ -83,6 +83,11 @@ defmodule Macus.ExOS.SeedTest do
     assert length(Enum.uniq([seed.sha256 | others])) == 7
   end
 
+  test "lists the host beside another target", %{values: values} do
+    {:ok, seed} = Seed.build(%{values | target: "local"})
+    assert Jason.decode!(seed.bytes)["targets"] == ["host-1", "local"]
+  end
+
   test "a seed without a reader key says so", %{values: values} do
     assert {:ok, %{reader_key_id: nil} = seed} = Seed.build(%{values | reader: nil})
     refute Map.has_key?(Jason.decode!(seed.bytes), "reader")

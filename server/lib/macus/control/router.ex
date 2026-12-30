@@ -30,6 +30,10 @@ defmodule Macus.Control.Router do
                                              switch to exOS still needs
       POST /control/agent-route              change it {route: "exos" | "direct", confirm}
       GET  /control/agent-grants             what exOS has, or has to confirm, for each agent
+      GET  /control/exos                     this installation's exOS host ID, its reader
+                                             keys and what is wrong with them
+      POST /control/exos/reader-key          make the next reader key {confirm,
+                                             lose_sealed_content}
       GET  /control/docker                   the Docker engine record, or null
       GET  /control/events?record=KIND&id=ID a record's events, oldest first
 
@@ -43,7 +47,7 @@ defmodule Macus.Control.Router do
 
   alias Macus.Auth.Token
   alias Macus.Docker.State
-  alias Macus.ExOS.{AgentAccess, Switch}
+  alias Macus.ExOS.{AgentAccess, Identity, Switch}
   alias Macus.{Repo, Store}
 
   alias Macus.Store.{
@@ -261,6 +265,36 @@ defmodule Macus.Control.Router do
     end)
   end
 
+  get "/control/exos" do
+    run(conn, fn store ->
+      status = Identity.status(store.state, store.uid)
+
+      problem =
+        with {code, message} <- status.problem && Identity.describe(status.problem),
+             do: %{"code" => code, "message" => message}
+
+      {:ok, 200,
+       %{
+         "host_id" => status.host_id,
+         "reader_key" => status.reader_key,
+         "next_reader_key" => status.next_reader_key,
+         "problem" => problem
+       }}
+    end)
+  end
+
+  post "/control/exos/reader-key" do
+    run(conn, fn store ->
+      opts = [
+        confirmed: conn.body_params["confirm"] == true,
+        lose: conn.body_params["lose_sealed_content"] == true
+      ]
+
+      with {:ok, id} <- Identity.replace(store.state, store.uid, opts),
+           do: {:ok, 200, %{"next_reader_key" => id}}
+    end)
+  end
+
   get "/control/docker" do
     run(conn, fn _store ->
       engine =
@@ -459,6 +493,26 @@ defmodule Macus.Control.Router do
   def describe({:switch_refused, missing}) do
     reasons = Enum.map_join(missing, " ", &Switch.describe/1)
     {409, "conflict", "Agents cannot use exOS yet, and nothing was changed. #{reasons}"}
+  end
+
+  def describe(:no_reader_key),
+    do: {409, "conflict", "exOS is not set up on this Macus yet, so there is no key to replace"}
+
+  def describe(:replacement_not_confirmed),
+    do:
+      {400, "invalid_request",
+       "exOS restarts with the new key. Requests that wait for your approval end, and agents have to ask again. What is recorded already stays readable. It was not confirmed, so nothing was changed"}
+
+  def describe({:sealed_content, reason}) do
+    {_code, message} = Identity.describe({:reader_key, reason})
+
+    {409, "conflict",
+     "#{message} If you have the file in a backup of this Mac, bring it back instead. A new key opens nothing that was sealed to the old one. Nothing was changed"}
+  end
+
+  def describe({kind, _reason} = problem) when kind in [:reader_key, :signing_key] do
+    {_code, message} = Identity.describe(problem)
+    {409, "conflict", message <> " Nothing was changed"}
   end
 
   def describe(:route_not_confirmed),

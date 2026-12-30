@@ -50,7 +50,7 @@ defmodule Macus.ExOS.AgentAccessTest do
       "version" => 1,
       "host_id" => "vz",
       "domain" => "macus.internal",
-      "targets" => ["vz-1"],
+      "targets" => ["vz", "vz-1"],
       "gateways" => [%{"id" => "macus", "keys" => [Key.seed_entry(key)]}]
     }
 
@@ -121,6 +121,28 @@ defmodule Macus.ExOS.AgentAccessTest do
       end
 
       assert methods(ctx) == ["GET", "PUT"]
+    end
+
+    test "requests and documents name the host, and only the grants the target of agents", ctx do
+      assert {ctx.client.audience, ctx.client.target} == {"vz", "vz-1"}
+      switch!(ctx, "exos")
+      add!(ctx, "claude", true)
+
+      assert for(%{claims: claims} <- requests(ctx), do: claims["target"]) == ["vz", "vz"]
+      document = ExOSPolicy.document(ctx.policy)
+      assert document["target"] == "vz"
+      assert document["grants"] |> Enum.map(& &1["targets"]) |> Enum.uniq() == [["vz-1"]]
+
+      # A client that has them the wrong way round reads and changes nothing.
+      wrong = %{ctx.client | audience: "vz-1", target: "vz"}
+      assert {:error, {:refused, _}} = Policy.read(wrong, 5_000)
+      assert {:error, {:refused, _}} = Policy.replace(wrong, document, 5_000)
+
+      # exOS checks the document apart from the request.
+      other = %{document | "target" => "vz-1", "revision" => document["revision"] + 1}
+      refused = {:error, {:refused, "policy_wrong_target"}}
+      assert Policy.replace(ctx.client, other, 5_000) == refused
+      assert ExOSPolicy.document(ctx.policy) == document
     end
 
     test "a new token with the same access needs nothing from exOS", ctx do
@@ -840,7 +862,7 @@ defmodule Macus.ExOS.AgentAccessTest do
         "format" => "exos-policy/1",
         "kind" => "owner_grants",
         "issuer" => "macus:owner",
-        "target" => "vz-1",
+        "target" => "vz",
         "revision" => 7,
         "grants" => [own]
       }
@@ -935,7 +957,7 @@ defmodule Macus.ExOS.AgentAccessTest do
       document = put_in(ExOSPolicy.document(ctx.policy)["grants"], odd)
 
       answer = %{
-        "target" => "vz-1",
+        "target" => "vz",
         "status" => "active",
         "baseline" => %{"document" => ExOSPolicy.baseline()},
         "owner_grants" => %{"revision" => 1, "digest" => "sha256:0", "document" => document}

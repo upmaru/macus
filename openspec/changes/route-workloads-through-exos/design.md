@@ -315,6 +315,7 @@ Macus signs fixed sets for each route and never copies a token's scopes. The `ex
 
 - **What is stored.** The store keeps a record of each agent's grant for reads and for changes, with its operations and projects, and one of each document sent, with its revision and digest. A token that ends and the withdrawal it causes are written in one transaction.
 - **What an entry allows.** An entry is one baseline grant, narrowed to one agent, its projects and the agreed operations. For changes it always asks for an approval, until [automatic approval](../add-agent-repo-projects/design.md#6-what-is-normal-for-an-agent) is on in the project. If the baseline does not cover every project of the agent, the agreement is refused. When the baseline gets wider, an entry is rewritten only for agents that the owner's confirmation names, as [`deliver-exos-baseline`](../deliver-exos-baseline/design.md#5-more-and-less) says. For reads no agreement is needed, so an agent gets them in each of its projects where the baseline allows all three, also if that is only some of them. A baseline grant that asks for an approval of a read takes that project away, whatever other grants say, because exOS then refuses the read and nobody can approve it. Once the baseline allows reads in more of the agent's projects, Macus writes those entries again.
+- **Which target it names.** The policy belongs to the host. So both requests are signed with the host ID as target, and the document names it too. Only its grants name the target that agents use. exOS [refuses anything else](https://github.com/upmaru/exos/blob/3d76c7461fb823b17ed93aa04ce303e17852affa/lib/exos/policy/owner_grants.ex) with `policy_wrong_target`. If the two IDs differ, the seed has to list both as targets.
 - **What a lost answer means.** If `GET /policy` shows the document, exOS has it. If not, it can still arrive. So Macus calls it neither made nor refused until exOS has a later revision.
 - **A failed agreement issues no token.** The agent keeps the access it had. Only an agent that lost access is stopped until exOS confirms the withdrawal.
 - **A rollback withdraws all grants,** because no agent uses them on the direct route. After another switch the reads come back by themselves, and changes need a new agreement.
@@ -442,9 +443,33 @@ exOS seals the arguments, previews and results in its journal to a [reader key](
 
 The server makes the reader key together with the signing key of decision 3, the first time a ready guest reports an exOS relay. Neither key switches anything. Agents, Docker and `/1.0` stay on their paths.
 
-It makes a reader key only if its store has no record of one **and** the appliance reports none. In every other case a missing key is an error to report. A new key would hide that the old content is lost.
+It makes a reader key only if its store has no record of one, the appliance reports none **and** the data disk belongs to no host yet. In every other case a missing key is an error to report. A new key would hide that the old content is lost.
 
 The order is fixed: write the private key and sync it to disk, load it again and test it with one encapsulation, record it, and only then send the public key to the appliance. exOS therefore never seals to a key that Macus does not have on disk.
+
+#### Which host this is
+
+**Decided by the owner on 30 December 2026: Macus generates the host ID, and nobody types it.** It is `macus-` and 32 random hex characters, made once for an installation and kept in the server's store. The target is `local`, the gateway `macus` and the domain `macus.internal` on every Mac. The seed's `targets` lists the host ID and the target, because requests about the policy and the journal are signed for the host. A name that people choose for their Mac is for display only. It is never an ID and never reaches exOS.
+
+exOS ends its policy with every approval, for good, when its seed names another host. So Macus compares with the data disk before it sends a seed. Health names the disk's host as `exos_seed.host_id`, and `null` for a disk without one:
+
+| Store | Data disk | Macus |
+| --- | --- | --- |
+| no ID | no host | makes the ID |
+| no ID | a host | takes that ID. It is the same host with a new store, and its reader key is reported as missing unless the file is there |
+| an ID | the same | goes on |
+| an ID | no host | keeps the ID and sends the same seed to the new disk |
+| an ID | another host | sends nothing, changes nothing and reports `other_host` |
+
+The [list of agent projects](../add-exos-incus-certificate/design.md) waits for the same comparison. The disk of another installation has its own list and certificate, and Macus must not record them as its own. So Macus asks the appliance for that report, records it and sends a list only after the last check found this host or none on the disk. A seed that exOS refuses for another reason does not stop the list.
+
+**A lost or damaged reader key stops the seed and not the list.** The host comparison has its own result, and the list needs only that, the host ID, the gateway and the signing key. So the owner can still take a project away in the VM while the reader key is lost: taking rights away must not wait for a key that only opens content. This works while the appliance has its seed. A new root has none, so there the certificate covers nothing until the key is back or replaced.
+
+The seed and the list are separate checks, so a disk that is exchanged between them is noticed at the next check of the seed: usually within 30 seconds, and at most five minutes after repeated failures.
+
+**The appliance must be able to say it.** Today's helper does not report `host_id`, and the seed file is on the root disk, so a new root hides whose data disk it has. Until the helper keeps the host ID with the data disk and reports it, Macus makes no ID, no key and no seed.
+
+A key that only the appliance names, for example after an older copy of the store was brought back, becomes the current one in the store. exOS seals to it, so without its file it is missing, even if Macus still has an older key.
 
 #### Where the private key lives
 
