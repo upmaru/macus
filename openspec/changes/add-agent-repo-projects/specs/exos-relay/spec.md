@@ -61,15 +61,36 @@ After the owner's yes, Macus SHALL make a restricted project in Incus with a dis
 
 An agent SHALL be able to look and ask for creates only in the projects that the owner gave to this agent. The owner SHALL be able to add an agent to a project and to take it out, without a new token. An agent without a project SHALL see no instance.
 
+Whatever makes Macus write an agent's grants again, such as a new token, a new connection, a lost policy or a new switch, SHALL give the agent only its own projects. An agent with active access SHALL be able to get another project while the earlier ones keep working. An agent that was removed SHALL have no project when it is added again. `macus mcp client list` SHALL show each agent's own projects. The switch of agents to exOS SHALL be refused as long as this does not hold.
+
 #### Scenario: Two agents
 
 - **WHEN** `claude` has `macus` and `codex` has `exos`
 - **THEN** neither can see or ask for anything in the other's project
 
+#### Scenario: Connected again
+
+- **WHEN** `claude` has `macus`, `codex` has `exos`, and the owner gives `claude` a new token
+- **THEN** `claude` can use `macus` and nothing in `exos`
+
+#### Scenario: Second project
+
+- **WHEN** `claude` has active access to `macus`, and the owner approves `exos` for it
+- **THEN** it can use both with its present token, and `macus` worked all the time
+
 #### Scenario: Agent added by the owner
 
 - **WHEN** the owner adds an agent that may only look to `macus`
 - **THEN** it can look at the instances there with its present token, and cannot ask for a create
+
+### Requirement: Closing a project that Macus made
+
+A project that Macus made SHALL close only by a command that names this one project. `macus mcp client projects` SHALL name and close only projects that the owner made themselves, and SHALL say that others stay open. If it names a project that Macus made, it SHALL change nothing and say which command to use. The server SHALL refuse it too.
+
+#### Scenario: Project opened a moment ago
+
+- **WHEN** the owner has just approved `macus` for `claude`, and runs `macus mcp client projects builds`
+- **THEN** `macus` stays open, and the output says that projects made by Macus are not changed
 
 ### Requirement: Names of projects
 

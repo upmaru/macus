@@ -66,7 +66,7 @@ Macus cannot see in which folder an agent works. **An agent can name any reposit
 | --- | --- | --- |
 | 1 | The project is stored as `opening`, with its final name, address and agent, together with the owner's answer | Macus goes on after its start, without asking again |
 | 2 | Macus makes the project in Incus, restricted, with the mark `user.macus.agent-project` and its own number. It sets the profile and adds the images that the owner allows | It finds the project by the mark and adds what is missing |
-| 3 | The longer list goes to the program for the certificate | Wait until its report has it |
+| 3 | The longer list goes to the program for the certificate | Wait until its report has it. The project has to be there and restricted by then. Otherwise the program leaves it out and looks again only after up to 50 seconds |
 | 4 | The baseline with the project goes to exOS | Wait until exOS reports it as active |
 | 5 | The owner grants name this agent for this project | The rules for a lost answer are those that exist |
 | 6 | The project is `active`, and the agent's access too | |
@@ -149,8 +149,22 @@ Every state changes only through Eventful, each kind with its own table of event
 | **Access:** one agent in one project | `granting` → `active` → `ended`; `granting` → `ended` |
 
 - The database allows one waiting request for each agent and address, one project for each name and for each address, and one access that has not ended for each agent and project.
-- `active` for an access means that exOS has confirmed it.
+- **An access says what the owner gave.** It becomes `active` when exOS has confirmed it for the first time. It ends when the owner takes the agent out, closes the project or removes the agent. An agent that is added later under the same name starts without a project.
+- **The grant** (exists, `Macus.Store.AgentGrant`) says what exOS was asked for and has now.
 - **The agreement of an agent stays what it was:** which operations it may ask for. Where it may ask comes from its accesses. So a new project needs no new token.
+
+**The code on `develop` does the opposite today,** because it was built for one set of projects for all agents. This change has to turn it around:
+
+| Today | After this change |
+| --- | --- |
+| `AgentGrants.wanted/2` gives each new grant **all** agent projects | It gives the projects of this agent's own accesses |
+| So an agent would get the projects of all others when it is connected again, gets a new token, or has its reads written again (`ensure!/3`, `prepare!/1`) | In each of these cases it gets its own projects and no other |
+| A grant keeps the projects with which it was made, and can only be narrowed | An agent with active access can get another project. The grant is widened with the event `widen`, only from an access that the owner gave. The earlier projects keep working meanwhile |
+| `agree!/2` compares the operations, and answers `:active` if only the projects differ | It compares the projects too, and asks exOS for the missing ones |
+| An agent has a grant in any case | Without a project there is nothing to ask exOS for. The agreement holds in the store, and the first project makes the grant |
+| `macus mcp client list` shows all agent projects for every agent, in `projects` and `project_access` | It shows each agent's own projects |
+
+**Until this is built, no agent may move to exOS.** Task 1.1 is therefore a condition of the switch.
 
 ### 9. The owner's commands
 
@@ -165,7 +179,15 @@ Every state changes only through Eventful, each kind with its own table of event
 | `macus mcp project address PROJECT ADDRESS` | Another address for the same project |
 | `macus mcp project normal`, `automatic` | [Decision 6](#6-what-is-normal-for-an-agent) |
 
-`macus mcp client projects` stays for a restricted project that the owner made themselves. It has no address, and it too belongs only to agents that the owner adds. **An agent's request never leads to a project that Macus did not make.**
+`macus mcp client projects` stays for restricted projects that the owner made themselves. They have no address, and naming one gives no agent anything: the owner adds agents with `macus mcp project add`. **An agent's request never leads to a project that Macus did not make.**
+
+**This command no longer touches projects that Macus made.** It closes every project that it does not name. Today that would include one that the owner approved a moment ago. So from now on:
+
+- `macus mcp client projects a b` and `--none` close only projects that the owner made themselves. The output says so, and names how many others stay open.
+- If it names a project that Macus made, it changes nothing and points to `macus mcp project`.
+- A project that Macus made closes only with `macus mcp project close PROJECT`, one at a time and by name.
+
+The server keeps this rule, and not only the command. *Rejected: naming the projects that would close, and asking for a confirmation.* A list can have 64 names, a script passes the confirmation along, and a project can be opened between the question and the answer. With the limit, there is nothing to overlook.
 
 All of them go over the control socket. None is a route of the gateway or an operation for agents.
 

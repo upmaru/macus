@@ -60,7 +60,7 @@ server ── signed list ──► daemon ──► guest helper ──► cont
 
 ### 3. Closing a project while requests run
 
-Today `route-workloads-through-exos` refuses every change of the projects while agents use exOS. The reason was right for opening, as long as every agent got every project: an agent would have reached more than the owner agreed to. With [projects for each agent](../add-agent-repo-projects/design.md#4-opening-a-project) opening gets its own order. The reason is wrong for closing. This change allows it, with the same command: `macus mcp client projects agents` closes every other project. `--none` closes all.
+Today `route-workloads-through-exos` refuses every change of the projects while agents use exOS. The reason was right for opening, as long as every agent got every project: an agent would have reached more than the owner agreed to. With [projects for each agent](../add-agent-repo-projects/design.md#4-opening-a-project) opening gets its own order. The reason is wrong for closing. This change allows it, with the same command: `macus mcp client projects agents` closes every other project. `--none` closes all. Once Macus makes projects itself, [both leave those alone](../add-agent-repo-projects/design.md#9-the-owners-commands), and `macus mcp project close` closes them.
 
 1. The server records the closing and withdraws the grants there, in one transaction. What an agent may do in the other projects stays, without a new agreement.
 2. It sends the shorter list to the VM and the new grants to exOS, both at once. Neither waits for the other. From here on the rule for ended access holds: until exOS has confirmed, Macus signs no request for the agents concerned. They wait for that moment in their other projects too.
