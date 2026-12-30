@@ -544,6 +544,55 @@ private func withoutTimes(_ text: String) -> String {
   #expect(client["exos_answers"] as? Bool == true)
 }
 
+@Test func theListSaysWhichPathAgentsUseAlsoWithoutAnAgent() async throws {
+  let fixture = try ClientFixture()
+  defer { fixture.remove() }
+  func list() async throws -> [String: Any] {
+    let result = await fixture.cli("list", "--json")
+    #expect(result.status == 0, "\(result.error)")
+    return try jsonObject(Data(result.output.utf8))
+  }
+
+  for count in 0...1 {
+    if count == 1 { _ = try await fixture.add("claude") }
+    for route in ["direct", "exos"] {
+      fixture.server.setRoute(route)
+      let listing = try await list()
+      #expect(Set(listing.keys) == ["clients", "workload_route"])
+      #expect(listing["workload_route"] as? String == route)
+      let clients = try #require(listing["clients"] as? [[String: Any]])
+      #expect(
+        clients.map { $0["workload_route"] as? String } == Array(repeating: route, count: count))
+    }
+  }
+
+  // After a rollback the token reaches no path, and the path of agents is the direct one.
+  fixture.server.setRoute("none")
+  let ended = try await list()
+  #expect(ended["workload_route"] as? String == "direct")
+  #expect(try await fixture.listed()["claude"]?["workload_route"] as? String == "none")
+}
+
+@Test func aServerThatDoesNotSayThePathIsNotReadAsDirect() async throws {
+  let fixture = try ClientFixture()
+  defer { fixture.remove() }
+  fixture.server.answerAsEarlierServer()
+  for _ in 0...1 {
+    let listing = try jsonObject(Data(await fixture.cli("list", "--json").output.utf8))
+    #expect(listing["workload_route"] is NSNull)
+    _ = try await fixture.add("claude")
+  }
+
+  // A value that is there and not one of the two is no answer.
+  for value in [#""none""#, #""later""#, "null", "1"] {
+    let answer = try jsonObject(Data(#"{"clients":[],"workload_route":\#(value)}"#.utf8))
+    let data = mustJSON(200, answer)
+    fixture.server.intercept = { _, path in path == "/control/agent-clients" ? data : nil }
+    let result = await fixture.cli("list", "--json")
+    #expect(result.status != 0 && result.output.isEmpty)
+  }
+}
+
 /// `project_access` of a client in the JSON output: the project, `look` and `create`.
 private func states(_ client: [String: Any]?) -> [String] {
   (client?["project_access"] as? [[String: Any]] ?? []).map {

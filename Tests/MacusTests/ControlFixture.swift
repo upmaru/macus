@@ -231,8 +231,12 @@ final class ControlServerFixture: @unchecked Sendable {
             message: "The token is \(state ?? "unknown") and can no longer be revoked"))
       }
     case ("GET", ["control", "agent-clients"]):
-      return mustJSON(
-        200, ["clients": clients.filter { $0["state"] as? String == "active" }.map(client)])
+      var listing: [String: Any] = [
+        "clients": clients.filter { $0["state"] as? String == "active" }.map(client)
+      ]
+      // `none` is the state of a token. The path itself is one of the two.
+      if !earlier { listing["workload_route"] = route == "exos" ? "exos" : "direct" }
+      return mustJSON(200, listing)
     case ("POST", ["control", "agent-clients"]):
       guard let name = request["name"] as? String, MCPClients.isName(name),
         let allowChanges = jsonBool(request["allow_changes"])
