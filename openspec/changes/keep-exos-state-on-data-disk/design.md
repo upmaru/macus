@@ -88,6 +88,7 @@ The pool remembers which datasets were created and which state version each of t
 | A dataset with another mount point or owner than expected | Refuses with `state_unsafe` |
 | A pool without a host and without a record | Records the host of the seed, then creates the datasets |
 | A pool with another host than the seed | Refuses with `other_host` |
+| A seed that is missing, damaged or names no valid host | Refuses with `mount_failed`, because it does not say whose disk this is |
 | A record without a host, although there is a seed | Refuses with `state_unsafe` |
 
 **The host** is a second property, `tama:exos-host`: the host ID of the seed with which the state was made. It is written before anything else, so a stop never leaves state without it, and it never changes. exOS ends its policy for good when its seed names another host. So exOS must not start on the data disk of another installation, also when that disk was exchanged under a root that has a seed already.

@@ -6,7 +6,8 @@ Recorded on 30 December 2026. **Fixture evidence only.** No appliance, VM, real 
 | --- | --- |
 | The host is on the data disk before any exOS state | `test_a_new_pool_gets_the_host_of_the_seed_before_any_state` |
 | A stop at each of the 10 steps never leaves state without a host | `test_a_stop_after_any_step_never_leaves_state_without_a_host` |
-| An installed seed for another host, a damaged one or none does not open the state | `test_the_seed_of_another_host_finds_no_state` |
+| An installed seed for another host does not open the state | `test_the_seed_of_another_host_finds_no_state` |
+| A seed that is missing, damaged or without a valid host does not open it either, and is not reported as another host | `test_a_seed_without_a_valid_host_is_not_taken_for_another_host` |
 | No host without a valid ID, and no state without a host | `test_a_pool_that_cannot_get_a_host_gets_no_state` |
 | A disk without a host is `null`, also on a new root | `test_a_new_data_disk_has_no_host_until_exos_has_state_on_it`, `test_a_host_is_reported_although_exos_did_not_start` |
 | A host that is not known is never reported as none, and no seed is installed | `test_a_host_that_is_not_known_is_never_a_disk_without_one` |
@@ -19,7 +20,7 @@ Recorded on 30 December 2026. **Fixture evidence only.** No appliance, VM, real 
 
 The tests are in `Integration/tests/test_storage_exos.py`, `Integration/tests/test_exos_bridge.py`, `Tests/MacusTests/ExosRelayTests.swift` and `Tests/MacusTests/ExosReaderKeyTests.swift`.
 
-Each of 29 guards was broken once, one at a time. Tests failed every time.
+Each of 30 guards was broken once, one at a time. Tests failed every time.
 
 ## Choices
 

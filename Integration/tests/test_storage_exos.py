@@ -566,25 +566,39 @@ esac
                     return
         self.fail('the step never ran to its end')
 
-    def test_the_seed_of_another_host_finds_no_state(self):
+    def assert_seeds_open_no_state(self, reason, changes):
         self.seed()
         self.step()
         (self.path('exos') / 'exos.db').write_text('journal')
-        seed = self.root / 'var/lib/exos-seed/seed.json'
-        damaged = {'not json': '{', 'no host': '{}', 'a number': '{"host_id": 1}'}
-        for name, change in {'another host': lambda: self.seed('host-2'), 'its start': lambda: self.seed('host'),
-                             'no seed': seed.unlink,
-                             **{name: lambda text=text: seed.write_text(text) for name, text in damaged.items()}}.items():
+        for name, change in changes.items():
             with self.subTest(name):
                 # Also what an earlier run has mounted goes.
                 self.seed()
                 self.assertEqual(self.step(), 0)
                 change()
-                self.assert_refused('other_host', self.step(), RECORD)
+                self.assert_refused(reason, self.step(), RECORD)
                 self.assertEqual(self.host(), 'host-1')
         self.seed()
         self.assertEqual(self.step(), 0)
         self.assertEqual((self.path('exos') / 'exos.db').read_text(), 'journal')
+
+    def test_the_seed_of_another_host_finds_no_state(self):
+        self.assert_seeds_open_no_state('other_host', {
+            'another host': lambda: self.seed('host-2'),
+            'its start': lambda: self.seed('host'),
+        })
+
+    def test_a_seed_without_a_valid_host_is_not_taken_for_another_host(self):
+        seed = self.root / 'var/lib/exos-seed/seed.json'
+        whole = json.dumps({'version': 1, 'host_id': 'host-1'})
+        texts = {'empty': '', 'truncated': whole[:-1], 'truncated in the host': whole[:-4], 'no object': '[]',
+                 'no host': '{"version": 1}', 'null': '{"host_id": null}', 'a number': '{"host_id": 1}',
+                 'an empty host': '{"host_id": ""}', 'a bad ID': '{"host_id": "a b"}',
+                 'the word of ZFS for nothing': '{"host_id": "-"}', 'not ASCII': '{"host_id": "h\u00f6st"}'}
+        self.assert_seeds_open_no_state('mount_failed', {
+            'no seed': seed.unlink,
+            **{name: lambda text=text: seed.write_text(text, encoding='utf-8') for name, text in texts.items()},
+        })
 
     def test_a_pool_that_cannot_get_a_host_gets_no_state(self):
         for name, prepare, extra, reason, record in (

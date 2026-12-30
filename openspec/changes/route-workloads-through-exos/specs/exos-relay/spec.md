@@ -424,6 +424,7 @@ Macus SHALL generate its exOS host ID itself, as `macus-` and 32 random hex char
 - If the data disk has another host ID than the store, Macus SHALL deliver no seed and no list of agent projects, SHALL change neither, SHALL record nothing that the appliance reports about its list or certificate, and SHALL tell the owner.
 - The appliance SHALL keep the host ID with the exOS state on the data disk, from before it makes any of that state, and SHALL NOT change it. It SHALL report a disk without a host differently from a disk whose host it does not know.
 - The appliance SHALL refuse a seed for another host than the one of the data disk, and SHALL NOT start exOS with one that is installed already.
+- With an installed seed that is damaged or names no valid host the appliance SHALL NOT start exOS either, and SHALL NOT report that the data disk belongs to another host.
 - The seed SHALL list both the host ID and the target in `targets`.
 
 #### Scenario: Two starts at once
@@ -460,6 +461,11 @@ Macus SHALL generate its exOS host ID itself, as `macus-` and 32 random hex char
 
 - **WHEN** the appliance starts with a seed on its root disk and the data disk belongs to another host
 - **THEN** exOS does not start, its state on the data disk is neither mounted nor changed, and the owner is told
+
+#### Scenario: Damaged seed with the right data disk
+
+- **WHEN** the appliance starts, its data disk has a host, and the installed seed is cut off or names no valid host
+- **THEN** exOS does not start, its state on the data disk is neither mounted nor changed, and the reason is `mount_failed` and not `other_host`
 
 #### Scenario: Host of the data disk is not known
 

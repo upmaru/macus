@@ -845,13 +845,11 @@ exos_storage() {
     seed_host=
     # Units start this step only with a seed.
     if [ "$host" != - ] || [ -e "$exos_seed" ]; then
-        seed_host=$(exos_seed_host) || seed_host=
-        if [ "$host" != - ]; then
-            [ "$seed_host" = "$host" ] || exos_refuse other_host "the seed is not for the host of the pool"
-        else
-            [ -z "$record" ] || exos_refuse state_unsafe "the pool has a record and no host"
-            [ -n "$seed_host" ] || exos_refuse mount_failed "the seed names no host"
-        fi
+        [ "$host" != - ] || [ -z "$record" ] || exos_refuse state_unsafe "the pool has a record and no host"
+        # A missing or damaged seed says nothing about whose disk this is.
+        seed_host=$(exos_seed_host) || exos_refuse mount_failed "the seed names no valid host"
+        [ "$host" = - ] || [ "$seed_host" = "$host" ] ||
+            exos_refuse other_host "the seed is not for the host of the pool"
     fi
     # exOS and the key come first: with a problem there, nothing is done for a provider.
     names="exos keys $(printf '%s\n' "$wanted" | awk '$1 != "exos" && $1 != "keys" { print $1 }' | tr '\n' ' ')"
