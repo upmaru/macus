@@ -421,7 +421,7 @@ Macus SHALL generate its exOS host ID itself, as `macus-` and 32 random hex char
 - The ID SHALL NOT change and SHALL NOT contain a name of the Mac, its owner or anything they chose.
 - Macus SHALL make an ID only for a data disk that the appliance reports to have no host. If the appliance cannot report that, Macus SHALL make nothing and deliver no seed.
 - A store without an ID SHALL take the one that the data disk has.
-- If the data disk has another host ID than the store, Macus SHALL deliver no seed, SHALL change neither, and SHALL tell the owner.
+- If the data disk has another host ID than the store, Macus SHALL deliver no seed and no list of agent projects, SHALL change neither, SHALL record nothing that the appliance reports about its list or certificate, and SHALL tell the owner.
 - The seed SHALL list both the host ID and the target in `targets`.
 
 #### Scenario: Two starts at once
@@ -443,6 +443,11 @@ Macus SHALL generate its exOS host ID itself, as `macus-` and 32 random hex char
 
 - **WHEN** the store and the data disk name different hosts
 - **THEN** exOS receives nothing, both stay as they are, and the status reports `other_host`
+
+#### Scenario: List of agent projects before the comparison
+
+- **WHEN** the server has not yet compared the host of the data disk, or the appliance cannot name it
+- **THEN** Macus sends no list of agent projects and records no report about one
 
 ### Requirement: Reader key for sealed content
 

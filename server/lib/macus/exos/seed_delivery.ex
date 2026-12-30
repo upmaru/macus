@@ -86,8 +86,22 @@ defmodule Macus.ExOS.SeedDelivery do
   @spec problem(Configuration.t()) :: Identity.problem() | nil
   def problem(state) do
     case Registry.lookup(Macus.Store.registry(), key(state)) do
-      [{_pid, {:problem, reason}}] -> reason
+      [{_pid, {{:problem, reason}, _settled?}}] -> reason
       _ -> nil
+    end
+  end
+
+  @doc """
+  Whether what is signed for this Mac's host may go to the appliance. `:ok` if
+  the last check found that the data disk has this host or none, also if exOS
+  did not take the seed. `:unknown` without such a check. Does not wait for one.
+  """
+  @spec host(Configuration.t()) :: :ok | :other_host | :unknown
+  def host(state) do
+    case Registry.lookup(Macus.Store.registry(), key(state)) do
+      [{_pid, {_outcome, true}}] -> :ok
+      [{_pid, {{:problem, :other_host}, _}}] -> :other_host
+      _ -> :unknown
     end
   end
 
@@ -118,9 +132,9 @@ defmodule Macus.ExOS.SeedDelivery do
 
   defp check(state) do
     if state.timer, do: Process.cancel_timer(state.timer)
-    outcome = guarded(state)
+    {outcome, settled?} = compare(state)
     if outcome != state.outcome, do: log(outcome)
-    publish(state.name, outcome)
+    publish(state.name, {outcome, settled?})
     failures = if failure?(outcome), do: state.failures + 1, else: 0
 
     # What the appliance has now is recorded at once, but it is asked only once.
@@ -136,11 +150,11 @@ defmodule Macus.ExOS.SeedDelivery do
   defp failure?({:problem, _}), do: true
   defp failure?(outcome), do: outcome in [:no_seed, :refused, :failed]
 
-  # For `problem/1`, which must not wait for a delivery.
-  defp publish({:via, Registry, {registry, key}}, outcome),
-    do: Registry.update_value(registry, key, fn _ -> outcome end)
+  # For `problem/1` and `host/1`, which must not wait for a delivery.
+  defp publish({:via, Registry, {registry, key}}, value),
+    do: Registry.update_value(registry, key, fn _ -> value end)
 
-  defp publish(nil, _outcome), do: :ok
+  defp publish(nil, _value), do: :ok
 
   @doc false
   # A refused seed stays refused, and each failed restart of exOS is one more,
@@ -149,21 +163,32 @@ defmodule Macus.ExOS.SeedDelivery do
     do: min(interval * Integer.pow(2, min(failures, 10)), max(interval, @longest))
 
   # An exception could carry the seed into a crash report.
-  defp guarded(state) do
-    compare(state)
+  defp guarded(fun) do
+    fun.()
   catch
     _, _ -> :failed
   end
 
-  defp compare(%{client: client, seed: {module, function, args}, settle: settle}) do
+  # The outcome, and whether the data disk is one for this host.
+  defp compare(state) do
+    case guarded(fn -> settled(state) end) do
+      {:ok, installed} -> {guarded(fn -> bring_in_line(state, installed) end), true}
+      outcome -> {outcome, false}
+    end
+  end
+
+  defp settled(%{client: client, settle: settle}) do
     with {:ok, installed} <- installed(client),
          :ok <- settle(settle, installed),
-         {:seed, {:ok, values}} <- {:seed, apply(module, function, args)},
+         do: {:ok, installed}
+  end
+
+  defp bring_in_line(%{client: client, seed: {module, function, args}}, installed) do
+    with {:seed, {:ok, values}} <- {:seed, apply(module, function, args)},
          {:seed, {:ok, seed}} <- {:seed, Seed.build(values)} do
       if same?(installed, seed), do: :current, else: deliver(client, seed)
     else
       {:seed, _} -> :no_seed
-      outcome -> outcome
     end
   end
 

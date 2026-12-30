@@ -11,6 +11,8 @@ Recorded on 30 December 2026. **Fixture evidence only.** No appliance, VM, exOS 
 | New store, existing data disk | `a new store takes the ID of the disk, and says that the key is gone`, `a new store beside the kept key files needs no decision` |
 | Kept store, new data disk | `a new disk gets the same ID and the same keys` |
 | Store and data disk of different installations | `the disk of another installation gets nothing, and nothing is changed` |
+| No list of agent projects for the disk of another installation, before the comparison, or for an appliance that cannot name the host | `of another installation: nothing is asked, recorded or sent until it is gone`, `is compared before the first request, also right after a start`, `whose host the appliance does not name gets nothing`, `a release compares the host` |
+| A seed that exOS does not take does not stop the list | `of this host gets its list also if exOS does not take the seed` |
 | An appliance that cannot name the host | `nothing is made for an appliance that cannot name the host` |
 | First key: on disk and tried before it is recorded, a stop at each step | `are on disk and work before exOS can learn them`, `a stop after the file and before the record leads to no second key`, `a stop before delivery sends the same key` |
 | Missing, damaged and unsafe files, and a key that only the appliance knows | `a deleted file is reported, and no other key is made`, `an unsafe file is refused and left alone, also by a replacement`, `a key that only the appliance knows is missing until its file is back` |
@@ -20,9 +22,9 @@ Recorded on 30 December 2026. **Fixture evidence only.** No appliance, VM, exOS 
 | No byte of a private key in the log, the database, an answer, the seed or a forced crash | `is made, delivered, replaced and reported without a byte of a key` |
 | The switch to exOS waits for the key | `the switch waits for the key` |
 
-The tests are in `server/test/macus/exos/identity_test.exs`, `seed_test.exs` and `server/test/macus_web/mcp_exos_test.exs`. The checks of a key file are in `reader_key_test.exs`.
+The tests are in `server/test/macus/exos/identity_test.exs`, `seed_test.exs` and `server/test/macus_web/mcp_exos_test.exs`. The checks of a key file are in `reader_key_test.exs`, and those of the list of agent projects in `access_delivery_test.exs`.
 
-Each of 26 guards was broken once, one at a time. Tests failed every time.
+Each of 35 guards was broken once, one at a time. Tests failed every time.
 
 ## Choices
 

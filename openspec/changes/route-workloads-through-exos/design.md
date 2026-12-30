@@ -461,6 +461,8 @@ exOS ends its policy with every approval, for good, when its seed names another 
 | an ID | no host | keeps the ID and sends the same seed to the new disk |
 | an ID | another host | sends nothing, changes nothing and reports `other_host` |
 
+The [list of agent projects](../add-exos-incus-certificate/design.md) waits for the same comparison. The disk of another installation has its own list and certificate, and Macus must not record them as its own. So Macus asks the appliance for that report, records it and sends a list only after the last check found this host or none on the disk. A seed that exOS refuses for another reason does not stop the list. The two are separate checks, so a disk that is exchanged between them is noticed at the next check of the seed: usually within 30 seconds, and at most five minutes after repeated failures.
+
 **The appliance must be able to say it.** Today's helper does not report `host_id`, and the seed file is on the root disk, so a new root hides whose data disk it has. Until the helper keeps the host ID with the data disk and reports it, Macus makes no ID, no key and no seed.
 
 A key that only the appliance names, for example after an older copy of the store was brought back, becomes the current one in the store. exOS seals to it, so without its file it is missing, even if Macus still has an older key.
