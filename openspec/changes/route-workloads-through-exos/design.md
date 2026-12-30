@@ -248,7 +248,7 @@ An agent client holds `runtime.read` and `incus.read`, and with changes allowed 
 | [Intake](https://github.com/upmaru/exos/blob/2ee300a25653e46ea7b69a5483805a178ec96cc1/docs/execution-intake.md#host-authorization) needs `executions.read` and `executions.submit` for every submission, also for a read | With today's scopes alone, exOS refuses every submission |
 | A write also needs `executions.mutate`, which lets the host attach an approval to it | Without it no write can run |
 | [Every operation that is not read-only needs an approval](https://github.com/upmaru/exos/blob/2ee300a25653e46ea7b69a5483805a178ec96cc1/docs/capability-dispatch.md#governed-operations), even where the policy asks for none. The requester cannot give it | An agent with changes allowed can only ask |
-| [Policy](https://github.com/upmaru/exos/blob/2ee300a25653e46ea7b69a5483805a178ec96cc1/docs/deployment-policy.md) lists exact callers, operations, projects, images and limits, without wildcards. A governed project must be a restricted Incus project | "Everything" cannot be granted. An agent reaches only the projects that are named |
+| [Policy](https://github.com/upmaru/exos/blob/2ee300a25653e46ea7b69a5483805a178ec96cc1/docs/deployment-policy.md) lists exact callers, operations, projects, images and limits, without wildcards. Before exOS launches, its field `projects` is renamed to [`namespaces`](../deliver-exos-baseline/design.md#1-the-baseline-is-made-from-the-store). A governed project must be a restricted Incus project | "Everything" cannot be granted. An agent reaches only the projects that are named |
 | The first governed version has one Incus operation, `incus_instance_create` | No instance reads, exec, stop, update, snapshot or delete |
 
 #### Which scopes Macus signs

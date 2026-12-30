@@ -76,7 +76,7 @@ The server's store is the only source. From the agent projects it makes three th
 | `format`, `kind`, `issuer` | `exos-policy/1`, `baseline`, `macus` |
 | `target` | The **host ID** of the seed |
 | `owners` | `macus:owner` |
-| `approvers` | `macus:owner`, for the create, the target and the agent projects |
+| `approvers` | `macus:owner`, for the create, the target and the agent projects as `namespaces` |
 | `operator_readers` | `macus:owner`, for the target and for the host ID. Macus needs the second to check the journal |
 | `capacity` | For the target: the memory and disk of choice 3, and 512 MiB and 4 GiB that should stay free. exOS defines the field in its change `add-approved-normals` |
 | `not_before`, `expires_at` | Left out. A baseline that ends would stop all agents while the Mac is off |
@@ -87,7 +87,7 @@ The server's store is the only source. From the agent projects it makes three th
 | `new_principals` | `agent:` of the gateway | The same |
 | `targets` | The target that agents use | The same |
 | `operations` | `incus_instance_list`, `incus_instance_get`, `incus_instance_state_get` | `incus_instance_create` |
-| `projects` | The agent projects | The same |
+| `namespaces` | The names of the agent projects | The same |
 | `approval` | `restricted`. exOS refuses a read that asks for an approval | `always`. Later `normal`, [when the test with a real agent has passed](../add-agent-repo-projects/design.md#6-what-is-normal-for-an-agent) |
 | `limits` | None. exOS uses no grant with limits for a read | For one container: `cpu` as many as the VM has, `memory_bytes` and `disk_bytes` as in `capacity` |
 | `images`, `image_remotes` | | The exact versions, `local` |
@@ -96,9 +96,10 @@ The server's store is the only source. From the agent projects it makes three th
 | `device_types` | | `disk`, `nic` |
 | `config_keys` | | `limits.cpu`, `limits.memory` |
 
+- **`namespaces` are the Incus projects.** The policy of exOS has this general word, because other providers have no projects. exOS compares it with the field that the contract of the operation declares. For Incus that is `project`. The field was called `projects` before. exOS refuses the old name, and Macus never writes it (task 0.4). The list for the Incus certificate keeps `projects`, and the owner always reads "project".
 - **No host path and no restricted setting,** such as `security.nesting` or `raw.lxc`. exOS refuses what is not listed.
 - **The limits follow the VM.** Macus writes them again when the owner has changed its CPUs, memory or data disk and it has started. The data disk is limited here because the profile gives 2 GiB, but an agent can ask for more.
-- **With no agent project** the lists of projects are empty. Nothing is allowed then, and the owner still sees how earlier requests ended.
+- **With no agent project** the lists `namespaces` are empty. Nothing is allowed then, and the owner still sees how earlier requests ended.
 - **Owner grants follow at once,** also without any agent, because exOS counts an approver or reader only if both documents name them. That is task 2.20 of `route-workloads-through-exos`.
 - **The seed lists the target and the host ID** as targets if they differ. Today it lists only the target.
 

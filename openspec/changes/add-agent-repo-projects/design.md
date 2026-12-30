@@ -136,7 +136,7 @@ exOS keeps the approved normals, compares, and counts. **Macus stores none of th
 
 ### 7. The history of a project
 
-An entry in exOS's journal can have a `namespace`. exOS gives this word no meaning. **For Macus it is the name of the project in Incus,** because the operations of the Incus provider declare their input `project` as the namespace. It counts only within the target, so Macus asks for the target and the name together. It shows the address from its own store beside the name. **To check the journal, Macus still reads everything,** because a filtered view cannot show that nothing is missing. Its check has to know the new field in the hash (task 2.22 of `route-workloads-through-exos`).
+An entry in exOS's journal can have a `namespace`. exOS gives this word no meaning. **For Macus it is the name of the project in Incus,** because the operations of the Incus provider declare their input `project` as the namespace. The policy uses the same word: an agent's projects are the `namespaces` of its entry in the owner grants. It counts only within the target, so Macus asks for the target and the name together. It shows the address from its own store beside the name. **To check the journal, Macus still reads everything,** because a filtered view cannot show that nothing is missing. Its check has to know the new field in the hash (task 2.22 of `route-workloads-through-exos`).
 
 ### 8. Records
 
