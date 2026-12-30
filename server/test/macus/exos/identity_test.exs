@@ -533,7 +533,7 @@ defmodule Macus.ExOS.IdentityTest do
         assert Jason.decode!(body) == %{"next_reader_key" => second}
         assert {409, body} = lost
 
-        assert %{"code" => "sealed_content_lost", "message" => text} =
+        assert %{"code" => "conflict", "message" => text} =
                  Jason.decode!(body)["error"]
 
         assert text =~ "can never be opened again"

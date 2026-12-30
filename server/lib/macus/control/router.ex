@@ -503,7 +503,7 @@ defmodule Macus.Control.Router do
   def describe({:sealed_content, reason}) do
     {_code, message} = Identity.describe({:reader_key, reason})
 
-    {409, "sealed_content_lost",
+    {409, "conflict",
      "#{message} If you have the file in a backup of this Mac, bring it back instead. A new key opens nothing that was sealed to the old one. Nothing was changed"}
   end
 
