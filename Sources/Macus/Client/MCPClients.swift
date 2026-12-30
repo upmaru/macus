@@ -250,16 +250,23 @@ struct MCPClients: Sendable {
   }
 
   /// Every client, and whether its file holds the listed token. A client has more than one entry
-  /// only when a new token could not be completed.
-  func list() async throws -> [(client: MCPClient, inFile: Bool)] {
+  /// only when a new token could not be completed. `route` is the path of all agents, which is
+  /// there without a client too. It is nil if the server does not say, and then unknown.
+  func list() async throws -> (
+    clients: [(client: MCPClient, inFile: Bool)], route: AgentRoute?
+  ) {
     let response = try await control.request("GET", "/control/agent-clients")
     guard let records = response["clients"] as? [[String: Any]] else { throw malformed }
-    return try records.map { record in
+    let route = jsonString(response["workload_route"]).flatMap(AgentRoute.init)
+    guard route != nil || response["workload_route"] == nil else { throw malformed }
+    let clients = try records.map { record in
       guard let client = MCPClient(record), Self.isName(client.name) else { throw malformed }
       return (
-        client, BearerTokenStore.readLocalToken(tokenFile(client.name))?.id == client.tokenID
+        client: client,
+        inFile: BearerTokenStore.readLocalToken(tokenFile(client.name))?.id == client.tokenID
       )
     }
+    return (clients, route)
   }
 
   /// Revokes the client's tokens, then deletes its file. Finishes an earlier removal that
@@ -416,14 +423,15 @@ enum MCPClientCommand: Sendable {
         presentation.unavailable([client])
       }
     case .list:
-      let listed = try await clients.list()
+      let (listed, route) = try await clients.list()
       if json {
         let objects = listed.map { entry in
           entry.client.jsonObject.merging([
             "token_file": clients.tokenFile(entry.client.name).path, "in_token_file": entry.inFile,
           ]) { $1 }
         }
-        streams.writeOutput(try jsonText(["clients": objects]))
+        let path: Any = route.map { $0.rawValue as Any } ?? NSNull()
+        streams.writeOutput(try jsonText(["clients": objects, "workload_route": path]))
       } else {
         presentation.clients(listed, reconnect: clients.reconnectCommand)
         presentation.unavailable(listed.map(\.client))

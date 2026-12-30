@@ -17,7 +17,8 @@ defmodule Macus.Control.Router do
       POST /control/trust-tokens             issue {name, addresses, server_fingerprint,
                                                     expires_at, client_fingerprint?, scope?}
       POST /control/trust-tokens/:id/revoke  revoke
-      GET  /control/agent-clients            active agent clients
+      GET  /control/agent-clients            active agent clients, and the path of
+                                             agents to instances
       POST /control/agent-clients            issue {name, allow_changes, expires_at?}
       POST /control/agent-clients/:name/complete
                                              retire the client's other tokens {token_id}
@@ -57,7 +58,8 @@ defmodule Macus.Control.Router do
     RouteGate,
     SetupRun,
     TrustToken,
-    TrustTokens
+    TrustTokens,
+    WorkloadRoutes
   }
 
   plug :match
@@ -160,7 +162,8 @@ defmodule Macus.Control.Router do
 
   get "/control/agent-clients" do
     run(conn, fn _store ->
-      {:ok, 200, %{"clients" => shown(AgentClients.list())}}
+      clients = shown(AgentClients.list())
+      {:ok, 200, %{"clients" => clients, "workload_route" => WorkloadRoutes.current()}}
     end)
   end
 

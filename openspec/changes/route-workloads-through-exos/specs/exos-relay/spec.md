@@ -582,10 +582,11 @@ Macus SHALL keep the last journal checkpoint that it verified in its own store o
 
 `macus mcp client add` and `list`, and Ready through their JSON output, SHALL show the access an agent has on the current route, not only the scopes of its token.
 
-- Before the switch, the text output SHALL stay as `mcp-bridge` defines it. The JSON output SHALL keep every field and its meaning, and SHALL only gain the two fields below.
+- Before the switch, the text output SHALL stay as `mcp-bridge` defines it. The JSON output SHALL keep every field and its meaning. Each client SHALL only gain the two fields below, and the list the one after them.
 - After the switch it SHALL say in which projects the agent can look at instances, which changes it can ask for and where, that the owner approves each one and for how long, or in which projects a normal can do so, and which of today's operations are unavailable. It SHALL NOT say that Macus does not ask, or that the agent can look at everything.
 - It SHALL say when changes need the owner's agreement again, when a withdrawal is outstanding, when exOS does not answer, and when a rollback ended the access. For the first and the last it SHALL give the command to run.
 - In the JSON output, `allow_changes` SHALL be `true` only when changes are possible on the current route. `client` SHALL also have `workload_route` (`direct`, `exos` or `none`) and `agreement_needed` (a boolean).
+- The JSON output of `list` SHALL always have `workload_route` beside `clients`, also without a client. It SHALL be `direct` or `exos`, as the server says, and null if the server does not say. Null SHALL NOT be shown or read as `direct`.
 - While agents use exOS, `client` SHALL also have `projects`, `project_access`, `withdrawal_outstanding` and `exos_answers`. Macus SHALL read the policy for the owner who asks, and SHALL send nothing on the direct route.
 - `projects` SHALL be the projects of this agent, and `exos_answers` whether exOS answers. Neither SHALL be shown as access.
 - `project_access` SHALL have one entry for each project of this agent, with `project`, `look` and `create`. `look` and `create` SHALL be `working`, `waiting`, `refused` or `unknown`, and `create` SHALL be null unless changes are allowed. It SHALL be empty for a token that is no longer valid.
@@ -600,6 +601,11 @@ Macus SHALL keep the last journal checkpoint that it verified in its own store o
 
 - **WHEN** the owner lists agents while agents still use the direct path
 - **THEN** the texts are today's, `workload_route` is `direct` and `agreement_needed` is `false`
+
+#### Scenario: No agent yet
+
+- **WHEN** no agent has access and the owner lists agents with `--json`
+- **THEN** `clients` is empty and `workload_route` says which path an agent would use
 
 #### Scenario: Changes allowed after the switch
 
