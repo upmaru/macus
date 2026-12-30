@@ -276,6 +276,8 @@ You see `Macus is healthy`, or `Macus needs attention` with a diagnosis and the 
 
 If exOS or one of its providers can't use its state on your data disk, an *exOS* line says why and what you can do. `macus runtime status` shows the same line. Your containers and virtual machines keep running, so Macus can still be healthy.
 
+**Not available yet:** once Macus has exOS, *exOS* lines also say if the data disk belongs to another Macus installation, or if a key that Macus needs for exOS is missing. With `--json` the same report is in `exos_identity`.
+
 ### macus capabilities
 
 Shows what your Mac supports, such as virtual machines inside Linux. It works before you start Macus.
@@ -500,6 +502,24 @@ macus docker compose enroll myapp
 Use the exact name it prints with `docker compose -p NAME`. The prefix is optional. It can have 1 to 32 lowercase letters, digits, underscores or hyphens, and starts with a letter or digit. With `--json`, the name is in `project`.
 
 ## Connect an agent
+
+### macus exos reader-key replace
+
+**Not available yet:** no released Macus has exOS. Until then this command changes nothing and says so.
+
+exOS will seal what agents send, its plans and its results with a key that only Macus can open. This command makes another one, for example because somebody else may have read the file, or because it is lost.
+
+```sh
+macus exos reader-key replace
+macus exos reader-key replace --confirm
+```
+
+| Option | What it does |
+| --- | --- |
+| `--confirm` | Replace the key. Without it, you see what happens, and nothing is changed |
+| `--lose-sealed-content` | Needed if the file of the key is missing or damaged. What was sealed to it can then never be opened again |
+
+exOS restarts with the new key. Requests that wait for your approval end, and agents have to ask again. Macus keeps the earlier key, so what is recorded already stays readable. If the file is lost and you have it in a backup of your Mac, [bring it back](server.md#the-exos-host-id-and-the-reader-key) instead.
 
 ### macus mcp client
 

@@ -25,6 +25,20 @@ private final class BridgeGuest: @unchecked Sendable {
     bridge.relay_ready.set()
     bridge.exos_ready.set()
     bridge.EXOS_SEED, bridge.EXOS_RESTART_PENDING = root + "/seed/seed.json", root + "/pending"
+    if os.environ.get("DISK_HOST"):
+        # An image that keeps the state of exOS on the data disk. This file is the pool.
+        bridge.EXOS_STATE_LIST = root + "/list-of-state"
+        open(bridge.EXOS_STATE_LIST, "w").close()
+        # The daemon compares the versions of the state with a catalog, and other tests do that.
+        whole = bridge.exos_health
+        versions = ("image_versions", "checkpoint_key")
+        bridge.exos_health = lambda: {k: v for k, v in whole().items() if k not in versions}
+        def pool_host():
+            text = open(root + "/host").read() if os.path.exists(root + "/host") else ""
+            if text == "unknown":
+                raise OSError("the pool cannot be read")
+            return text or None
+        bridge.read_exos_host = pool_host
     bridge.load_exos_seed()
     report = bridge.exos_health
     bridge.exos_health = lambda: {**report(), "relay_version": exos} if exos else None
@@ -43,6 +57,9 @@ private final class BridgeGuest: @unchecked Sendable {
             stream.write(line + "\\n")
     def restart():
         log("restart")
+        if os.environ.get("DISK_HOST") and not os.path.exists(root + "/host"):
+            with open(root + "/host", "w") as stream:
+                stream.write(json.load(open(bridge.EXOS_SEED))["host_id"])
         if os.path.exists(root + "/stuck"):
             raise bridge.subprocess.SubprocessError()
     bridge.restart_exos = restart
@@ -135,7 +152,10 @@ private final class BridgeGuest: @unchecked Sendable {
   /// serves neither of the ports that came with exOS. `takesSeed` is false for the helpers that
   /// came after it and before the seed port. `access` is the program that takes the list of
   /// agent projects: in the image, `absent` from it, or `old` for a helper that takes no list.
-  init(exos: Int? = 1, takesSeed: Bool = true, access: String = "present") async throws {
+  /// With `namesHost` the image keeps the state of exOS on the data disk.
+  init(
+    exos: Int? = 1, takesSeed: Bool = true, access: String = "present", namesHost: Bool = false
+  ) async throws {
     directory = URL(fileURLWithPath: "/private/tmp/mxr-\(UUID().uuidString.prefix(8))")
     try FileManager.default.createDirectory(
       at: directory, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
@@ -146,6 +166,9 @@ private final class BridgeGuest: @unchecked Sendable {
       "\(exos ?? 0)", access,
     ]
     process.standardInput = input
+    if namesHost {
+      process.environment = ProcessInfo.processInfo.environment.merging(["DISK_HOST": "1"]) { $1 }
+    }
     try process.run()
     for _ in 0..<1_000 where log.isEmpty { try await Task.sleep(for: .milliseconds(20)) }
     guard !log.isEmpty else { throw RuntimeError(.io, "The fixture guest did not start") }
@@ -262,12 +285,13 @@ private struct ExosRuntime {
   let server: APIServer
 
   init(
-    exos: Int? = 1, takesSeed: Bool = true, access: String = "present",
+    exos: Int? = 1, takesSeed: Bool = true, access: String = "present", namesHost: Bool = false,
     startLimit: Duration = .seconds(120),
     probeTimeout: Duration = .seconds(10)
   ) async throws {
     state = try Fixture()
-    guest = try await BridgeGuest(exos: exos, takesSeed: takesSeed, access: access)
+    guest = try await BridgeGuest(
+      exos: exos, takesSeed: takesSeed, access: access, namesHost: namesHost)
     service = try RuntimeService(
       driver: BridgeVM(guest),
       store: StateStore(paths: state.paths), stallLimit: .seconds(300),
@@ -718,6 +742,51 @@ private func madeSeed(extra: String = "") -> (bytes: Data, sha256: String, reade
   #expect(try await runtime.installedSeed() == installed)
   #expect(runtime.guest.count("restart") == 1)
   await runtime.close()
+}
+
+@Test func healthNamesTheHostOfTheDataDiskAndAnotherHostIsRefused() async throws {
+  let runtime = try await ExosRuntime(namesHost: true)
+  try await runtime.start()
+  let before = try #require(
+    try await runtime.json("/runtime/health")["exos_seed"] as? [String: Any])
+  // A disk without a host, which is more than no word about it.
+  #expect(Set(before.keys) == ["state", "host_id"] && before["host_id"] is NSNull)
+
+  let seed = madeSeed()
+  let sent = try await runtime.deliver(seed.bytes)
+  #expect(sent.status == 200 && sent.value["host_id"] == nil)
+  #expect(try await runtime.installedSeed()?["host_id"] == "host-1")
+
+  let other = Data(
+    String(decoding: seed.bytes, as: UTF8.self)
+      .replacingOccurrences(of: #""host_id":"host-1""#, with: #""host_id":"host-2""#).utf8)
+  let answer = try await runtime.deliver(other)
+  #expect(answer.status == 409 && answer.text.contains("another exOS host"))
+  #expect(!answer.text.contains("host-1") && !answer.text.contains("host-2"))
+  #expect(try await runtime.installedSeed()?["sha256"] == seed.sha256)
+  #expect(runtime.guest.count("restart") == 1)
+  await runtime.close()
+}
+
+@Test(arguments: [
+  (#"{"state":"absent"}"#, GuestExosSeed.Host?.none),
+  (#"{"state":"absent","host_id":null}"#, .unowned),
+  (#"{"state":"absent","host_id":"macus-1"}"#, .id("macus-1")),
+  // Not known, and the rest of the report stays readable.
+  (#"{"state":"absent","host_id":7}"#, nil),
+])
+func diskWithoutAHostIsNotAnApplianceThatDoesNotSay(
+  report: String, host: GuestExosSeed.Host?
+) throws {
+  let seed = try JSON.decoder().decode(GuestExosSeed.self, from: Data(report.utf8))
+  #expect(seed == GuestExosSeed(state: "absent", host: host))
+  let passedOn = try #require(
+    try JSONSerialization.jsonObject(with: JSON.encoder().encode(seed)) as? [String: Any])
+  switch host {
+  case nil: #expect(passedOn["host_id"] == nil)
+  case .unowned: #expect(passedOn["host_id"] is NSNull)
+  case .id(let id): #expect(passedOn["host_id"] as? String == id)
+  }
 }
 
 @Test func exosThatDoesNotRestartLeavesTheSeedToBeSentAgain() async throws {

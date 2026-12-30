@@ -853,12 +853,37 @@ class ExosStateTests(ExosSeedTests):
         self.patch('EXOS_CHECKPOINT_KEY', str(self.key))
         self.key_status, self.active = '0', True
         self.step = self.ready
+        backend = self.root / 'storage-backend'
+        backend.write_text('zfs\n')
+        self.backend = backend
+        self.patch('STORAGE_BACKEND', str(backend))
+        # The properties of the pool.
+        self.pool = {}
+        host = mock.patch.dict(bridge.exos_host_state, {'value': {}, 'logged': False})
+        host.start()
+        self.addCleanup(host.stop)
+
+    def reported(self):
+        """The seed alone. The tests of the host look at all of it."""
+        report = super().reported()
+        report.pop('host_id', None)
+        return report
 
     def ready(self):
         self.result.write_text('state=ready\n' + self.RECORD)
         self.key.write_bytes(bytes(1952))
 
+    def zfs(self, command, timeout):
+        self.assertLessEqual(timeout, 5)
+        self.assertEqual((command[:5], command[6:]), (['zfs', 'get', '-H', '-o', 'value'], ['tama-data']))
+        value = self.pool.get(command[5], '-')
+        if value is None:
+            raise subprocess.CalledProcessError(1, command)
+        return types.SimpleNamespace(returncode=0, stdout=value.encode() + b'\n')
+
     def systemctl(self, command, check, timeout, **_):
+        if command[0] == 'zfs':
+            return self.zfs(command, timeout)
         self.calls.append(command)
         code, output = 0, b''
         if command[1] == 'restart':
@@ -1138,6 +1163,102 @@ class ExosStateTests(ExosSeedTests):
         self.active = True
         self.assertEqual(self.deliver(seed)[1]['state'], 'installed')
         self.assertEqual(self.restarts, 2)
+
+    # The host that the data disk belongs to.
+
+    def claim(self):
+        """As the state step does it: the host of the seed comes before the state."""
+        host = json.loads(self.installed.read_text())['host_id']
+        self.pool.setdefault('tama:exos-host', host)
+        self.pool['tama:exos-state'] = 'exos=2,keys=1'
+        self.ready()
+
+    def host(self):
+        return bridge.exos_health()['seed'].get('host_id', 'not reported')
+
+    def test_a_new_data_disk_has_no_host_until_exos_has_state_on_it(self):
+        self.step = self.claim
+        self.reload()
+        # Not the same as a report without the field.
+        self.assertEqual(bridge.exos_health()['seed'], {'state': 'absent', 'host_id': None})
+        seed = self.seed()
+        # The answer to a seed is as it was. Health names the host.
+        self.assertEqual(self.deliver(seed), (200, self.expected(seed)))
+        self.assertEqual(bridge.exos_health()['seed'], dict(self.expected(seed), host_id='host-1'))
+        # A new root has no seed, and the data disk still has its host.
+        self.installed.unlink()
+        self.reload()
+        self.assertEqual(bridge.exos_health()['seed'], {'state': 'absent', 'host_id': 'host-1'})
+
+    def test_a_host_is_reported_although_exos_did_not_start(self):
+        self.step, self.active = self.claim, False
+        self.assertEqual(self.deliver(self.seed())[0], 503)
+        self.assertEqual((self.reported()['state'], self.host()), ('pending', 'host-1'))
+
+    def test_a_seed_for_another_host_changes_nothing(self):
+        first = self.seed()
+        self.step = self.claim
+        self.deliver(first)
+        for other in (dict(first, host_id='host-2'), dict(first, host_id='HOST-1')):
+            self.calls.clear()
+            self.assertEqual(self.deliver(other), (409, {'error': 'other_host'}))
+            self.assertEqual(self.log, 'TAMA_EXOS_SEED_REFUSED: other_host OtherHost\n')
+            self.assertEqual((self.installed.read_bytes(), self.calls, self.pending.exists()),
+                             (json.dumps(first).encode(), [], False))
+            self.assertEqual((self.reported(), self.host()), (self.expected(first), 'host-1'))
+        # Also on a new root, where no seed is installed.
+        self.installed.unlink()
+        self.assertEqual(self.deliver(dict(first, host_id='host-2'))[0], 409)
+        self.assertEqual((self.installed.exists(), self.calls), (False, []))
+
+    def test_a_host_that_is_not_known_is_never_a_disk_without_one(self):
+        cases = {
+            'the pool does not answer': lambda: self.pool.update({'tama:exos-host': None}),
+            'the state is not known': lambda: self.pool.update({'tama:exos-state': None}),
+            'state without a host': lambda: self.pool.update({'tama:exos-state': 'exos=1,keys=1'}),
+            'no host ID': lambda: self.pool.update({'tama:exos-host': 'SECRET ?'}),
+            'storage has not started': self.backend.unlink,
+        }
+        for name, cause in cases.items():
+            with self.subTest(name):
+                self.pool.clear()
+                self.backend.write_text('zfs\n')
+                self.reload()
+                self.assertIsNone(self.host())
+                cause()
+                self.reload()
+                self.assertEqual(self.host(), 'not reported')
+                self.assertRegex(self.log, r'\ATAMA_EXOS_HOST_UNKNOWN: [a-z ID]+\n\Z')
+                self.assertNotIn('SECRET', self.log)
+                # Once is enough.
+                self.assertEqual(self.watch(3), '')
+                self.assertEqual(self.deliver(self.seed()), (503, {'error': 'seed_not_installed'}))
+                self.assertEqual((self.installed.exists(), self.calls), (False, []))
+        # It is known again a minute after the pool answers.
+        self.backend.write_text('zfs\n')
+        self.pool['tama:exos-host'] = 'host-1'
+        self.assertEqual(self.watch(1), '')
+        self.assertEqual(self.host(), 'host-1')
+
+    def test_ext4_gets_the_seed_so_that_the_refusal_of_its_state_is_seen(self):
+        self.backend.write_text('ext4\n')
+        self.pool['tama:exos-host'] = None
+        self.refuse('unsupported_storage')
+        self.assertEqual(self.deliver(self.seed())[0], 200)
+        self.assertIsNone(self.host())
+        self.assertEqual(self.health()['reason'], 'unsupported_storage')
+
+    def test_an_image_that_keeps_no_state_on_the_data_disk_reports_no_host(self):
+        self.list.unlink()
+        self.pool['tama:exos-host'] = 'host-2'
+        self.reload()
+        self.assertEqual(bridge.exos_health()['seed'], {'state': 'absent'})
+
+    def test_the_properties_are_those_of_the_storage_step(self):
+        script = (test_bridge.BRIDGE.parent / 'storage.sh').read_text()
+        for line in (f'pool={bridge.EXOS_POOL}', f'exos_host_property={bridge.EXOS_HOST_PROPERTY}',
+                     f'exos_property={bridge.EXOS_STATE_PROPERTY}'):
+            self.assertIn(f'\n{line}\n', script)
 
     def test_only_such_an_image_gets_the_thread(self):
         for present in (True, False):

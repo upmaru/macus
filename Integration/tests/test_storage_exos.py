@@ -530,6 +530,85 @@ esac
         self.assertNotEqual(self.step(ZFS_STOPS_AFTER='1'), 0)
         self.assertIsNone(self.result())
 
+    # The host that the pool belongs to. Without a seed, as above, units do not start the step.
+
+    def seed(self, host='host-1'):
+        (self.root / 'var/lib/exos-seed/seed.json').write_text(json.dumps({'version': 1, 'host_id': host}))
+
+    def host(self):
+        return json.loads((self.root / 'pool.json').read_text())['tama-data'].get('tama:exos-host')
+
+    def test_a_new_pool_gets_the_host_of_the_seed_before_any_state(self):
+        self.seed()
+        self.assertEqual(self.step(), 0)
+        self.assert_ready()
+        self.assertEqual(self.host(), 'host-1')
+        self.assertEqual(self.changes[0], 'zfs set tama:exos-host=host-1 tama-data')
+        self.boot()
+        self.assertEqual(self.step(), 0)
+        self.assert_ready()
+        self.assertEqual(self.changes, [])
+
+    def test_a_stop_after_any_step_never_leaves_state_without_a_host(self):
+        self.seed()
+        for steps in range(1, 40):
+            with self.subTest(steps=steps):
+                self.pool()
+                subprocess.run(['rm', '-rf', str(self.root / 'data')], check=True)
+                self.boot()
+                stopped = self.step(ZFS_STOPS_AFTER=str(steps)) != 0
+                self.assertEqual(self.host(), 'host-1')
+                self.boot()
+                self.assertEqual(self.step(), 0)
+                self.assert_ready()
+                if not stopped:
+                    self.assertEqual(steps, 10)
+                    return
+        self.fail('the step never ran to its end')
+
+    def test_the_seed_of_another_host_finds_no_state(self):
+        self.seed()
+        self.step()
+        (self.path('exos') / 'exos.db').write_text('journal')
+        seed = self.root / 'var/lib/exos-seed/seed.json'
+        damaged = {'not json': '{', 'no host': '{}', 'a number': '{"host_id": 1}'}
+        for name, change in {'another host': lambda: self.seed('host-2'), 'its start': lambda: self.seed('host'),
+                             'no seed': seed.unlink,
+                             **{name: lambda text=text: seed.write_text(text) for name, text in damaged.items()}}.items():
+            with self.subTest(name):
+                # Also what an earlier run has mounted goes.
+                self.seed()
+                self.assertEqual(self.step(), 0)
+                change()
+                self.assert_refused('other_host', self.step(), RECORD)
+                self.assertEqual(self.host(), 'host-1')
+        self.seed()
+        self.assertEqual(self.step(), 0)
+        self.assertEqual((self.path('exos') / 'exos.db').read_text(), 'journal')
+
+    def test_a_pool_that_cannot_get_a_host_gets_no_state(self):
+        for name, prepare, extra, reason, record in (
+                ('a bad ID', lambda: self.seed('a b'), {}, 'mount_failed', None),
+                ('the word of ZFS for nothing', lambda: self.seed('-'), {}, 'mount_failed', None),
+                ('state of nobody', lambda: self.set_record(RECORD), {}, 'state_unsafe', RECORD),
+                ('unreadable', lambda: None, {'ZFS_FAILS': 'tama:exos-host'}, 'state_unsafe', None),
+                ('unwritable', lambda: None, {'ZFS_FAILS': 'set tama:exos-host'}, 'mount_failed', None)):
+            with self.subTest(name):
+                self.pool()
+                self.boot()
+                self.seed()
+                prepare()
+                if name == 'state of nobody':
+                    pool = json.loads((self.root / 'pool.json').read_text())
+                    pool['tama-data/exos'] = {}
+                    (self.root / 'pool.json').write_text(json.dumps(pool))
+                code = self.step(**extra)
+                # A call that failed changed nothing.
+                self.calls = [call for call in self.calls if name != 'unwritable' or 'set tama:exos-host' not in call]
+                self.assert_refused(reason, code, record)
+                self.assertIsNone(self.host())
+                self.assertEqual(self.dataset('') is None, name != 'state of nobody')
+
     # The image and the storage under it.
 
     def test_a_bad_list_is_refused_as_a_whole(self):

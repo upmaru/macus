@@ -467,7 +467,9 @@ The [list of agent projects](../add-exos-incus-certificate/design.md) waits for 
 
 The seed and the list are separate checks, so a disk that is exchanged between them is noticed at the next check of the seed: usually within 30 seconds, and at most five minutes after repeated failures.
 
-**The appliance must be able to say it.** Today's helper does not report `host_id`, and the seed file is on the root disk, so a new root hides whose data disk it has. Until the helper keeps the host ID with the data disk and reports it, Macus makes no ID, no key and no seed.
+**The appliance must be able to say it.** The seed file is on the root disk, so a new root hides whose data disk it has. The host ID is therefore a property of the pool, beside the record of the exOS state ([`keep-exos-state-on-data-disk`](../keep-exos-state-on-data-disk/design.md), decision 3). For an appliance that does not report `host_id`, Macus makes no ID, no key and no seed.
+
+The appliance compares too. exOS starts with the seed on the root disk before Macus has looked at anything, so the step that opens its state refuses a seed for another host. Macus alone would be too late for a data disk that was exchanged.
 
 A key that only the appliance names, for example after an older copy of the store was brought back, becomes the current one in the store. exOS seals to it, so without its file it is missing, even if Macus still has an older key.
 

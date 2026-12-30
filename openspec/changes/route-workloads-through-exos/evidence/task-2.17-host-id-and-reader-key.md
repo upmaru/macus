@@ -39,6 +39,5 @@ Each of 46 guards was broken once, one at a time. Tests failed every time.
 
 ## Open
 
-- **Guest helper and daemon:** keep the host ID with the data disk, report it as `exos_seed.host_id`, `null` for a disk without one, and refuse a seed for another host.
-- **CLI:** `macus exos reader-key replace`, and the report in `macus runtime status` and `macus doctor`.
+- The guest helper, the daemon and the CLI have [their own evidence](task-2.17-host-id-in-the-appliance.md).
 - A run on a real appliance.

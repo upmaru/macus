@@ -337,6 +337,7 @@ private enum Command {
   case serverTrustTokenRevoke(id: String)
   case serverLogs(lines: Int, follow: Bool)
   case mcpClient(MCPClientCommand)
+  case exosReaderKeyReplace(confirmed: Bool, losingContent: Bool)
 }
 
 private struct Invocation {
@@ -395,7 +396,7 @@ private func defaultTimeout(_ command: Command) -> Int {
   case .capabilities, .runtimeStatus, .doctor, .dockerStatus, .serverConfigShow, .serverConfigSet,
     .serverConfigReset, .serverTokenIssue, .serverTokenList, .serverTokenRevoke,
     .serverTrustTokenIssue, .serverTrustTokenList, .serverTrustTokenRevoke, .serverLogs,
-    .mcpClient, .startPlan:
+    .mcpClient, .exosReaderKeyReplace, .startPlan:
     MacusCLI.readOnlyTimeout
   }
 }
@@ -433,6 +434,7 @@ private func parse(_ arguments: [String]) throws -> Invocation {
   var lines: Int?
   var follow = false
   var allowChanges = false
+  var loseSealedContent = false
   var positionals: [String] = []
   func value(for flag: String) throws -> String {
     guard index + 1 < arguments.count, !arguments[index + 1].hasPrefix("-") else {
@@ -645,6 +647,11 @@ private func parse(_ arguments: [String]) throws -> Invocation {
     case "--allow-changes":
       guard !allowChanges else { throw UsageError(message: "Duplicate --allow-changes") }
       allowChanges = true
+    case "--lose-sealed-content":
+      guard !loseSealedContent else {
+        throw UsageError(message: "Duplicate --lose-sealed-content")
+      }
+      loseSealedContent = true
     default:
       if token.hasPrefix("-") { throw UsageError(message: "Unknown flag \(token)") }
       positionals.append(token)
@@ -818,6 +825,9 @@ private func parse(_ arguments: [String]) throws -> Invocation {
       throw UsageError(message: "mcp client route takes exos or direct, or nothing to show it")
     }
     command = .mcpClient(.route(route ?? nil, confirmed: confirm))
+  } else if positionals == ["exos", "reader-key", "replace"] {
+    // Not in the help yet: no release has exOS.
+    command = .exosReaderKeyReplace(confirmed: confirm, losingContent: loseSealedContent)
   } else if positionals.prefix(2) == ["mcp", "client"] {
     throw UsageError(message: "Use mcp client add NAME, mcp client list or mcp client remove NAME")
   } else if positionals == ["list"] || positionals.first == "show" {
@@ -846,8 +856,13 @@ private func parse(_ arguments: [String]) throws -> Invocation {
   }
   if confirm, case .runtimeBackupsPrune = command {
   } else if confirm, case .mcpClient(.route(.some, _)) = command {
+  } else if confirm, case .exosReaderKeyReplace = command {
   } else if confirm {
     throw UsageError(message: "--confirm is only valid with runtime backups prune")
+  }
+  if loseSealedContent, positionals != ["exos", "reader-key", "replace"] {
+    throw UsageError(
+      message: "--lose-sealed-content is only valid with exos reader-key replace")
   }
   if stale, positionals != ["services", "remove"] {
     throw UsageError(message: "--stale is only valid with services remove")
@@ -962,6 +977,10 @@ private func parse(_ arguments: [String]) throws -> Invocation {
     guard timeout == nil else {
       throw UsageError(message: "mcp client commands do not accept --timeout")
     }
+  case .exosReaderKeyReplace:
+    guard timeout == nil else {
+      throw UsageError(message: "exos reader-key replace does not accept --timeout")
+    }
   default: break
   }
   return Invocation(
@@ -975,6 +994,10 @@ private func execute(
 ) async throws {
   let presentation = HumanPresentation(streams: streams, environment: environment)
   switch command {
+  case .exosReaderKeyReplace(let confirmed, let losingContent):
+    try await ExosReaderKey.replace(
+      confirmed: confirmed, losingContent: losingContent, directory: directory, json: json,
+      streams: streams, presentation: presentation)
   case .capabilities:
     let capabilities: HostCapabilities
     if let detect = overrides.capabilities {
@@ -991,10 +1014,13 @@ private func execute(
   case .runtimeStatus:
     let response = try await gatewayRequest(
       "GET", "/runtime/status", directory: directory, timeout: timeout, transport: gateway)
+    let identity = try await ExosIdentityView.read(directory: directory, timeout: timeout)
     if json {
-      streams.writeOutput(try jsonText(jsonObject(response.body)))
+      streams.writeOutput(try jsonText(identity.added(to: jsonObject(response.body))))
     } else {
-      presentation.runtime(try jsonObject(response.body), directory: directory)
+      presentation.runtime(
+        try jsonObject(response.body), directory: directory,
+        exosIdentity: identity.lines(everything: false))
     }
   case .runtimeStart:
     let response = try await gatewayRequest(
@@ -1239,6 +1265,7 @@ private func doctor(
   } catch {
     observations["docker"] = (error as? RuntimeError)?.message ?? error.localizedDescription
   }
+  let identity = try await ExosIdentityView.read(directory: directory, timeout: timeout)
   let report: [String: Any] = [
     "capabilities": capabilities ?? NSNull(),
     "health": health ?? NSNull(),
@@ -1248,11 +1275,11 @@ private func doctor(
     ],
   ]
   if json {
-    streams.writeOutput(try jsonText(report))
+    streams.writeOutput(try jsonText(identity.added(to: report)))
   } else {
     presentation.doctor(
       status: status, capabilities: capabilities, health: health,
-      directory: directory,
+      directory: directory, exosIdentity: identity.lines(everything: true),
       error: readinessError(status: status, capabilities: capabilities, health: health),
       observations: observations)
     if let dockerReport { presentation.docker(dockerReport) }
