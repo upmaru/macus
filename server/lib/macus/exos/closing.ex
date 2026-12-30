@@ -21,7 +21,7 @@ defmodule Macus.ExOS.Closing do
   command waits.
   """
 
-  alias Macus.{Configuration, Runtime}
+  alias Macus.{Configuration, Repo, Runtime}
   alias Macus.ExOS.{AccessDelivery, AgentAccess}
   alias Macus.Runtime.{Client, Response}
   alias Macus.Store.{AgentGrants, AgentProjects, ExOSAccess, WorkloadRoutes}
@@ -29,6 +29,7 @@ defmodule Macus.ExOS.Closing do
   @wait_ms 10_000
   @poll_ms 50
   @status_ms 2_000
+  @sides ["incus", "exos"]
 
   @typedoc "A project that is not closed yet, and the sides that have not confirmed it."
   @type waiting :: %{required(String.t()) => String.t() | [String.t(), ...]}
@@ -37,7 +38,8 @@ defmodule Macus.ExOS.Closing do
   Makes `names` the agent projects (`Macus.Store.AgentProjects.set/2`) and waits
   up to `:wait_ms` (10 seconds) for both sides. `closed` are the projects that
   this change or an earlier one closed and that are confirmed now. `closing` is
-  what is still outstanding, as in `waiting/2`.
+  what is still outstanding, as in `waiting/2`. `projects` are those that are open
+  at the same moment, which another command can have changed during the wait.
 
   On the direct route `closed` is empty. Agents reach every project there without
   exOS, so the owner must not read that one is closed to them.
@@ -50,8 +52,8 @@ defmodule Macus.ExOS.Closing do
     wait_ms = opts[:wait_ms] || env[:wait_ms] || @wait_ms
     before = AgentProjects.list() ++ names(waiting(state, uid))
 
-    with {:ok, projects} <- AgentProjects.set(uid, names) do
-      closing = settle(state, uid, wait_ms)
+    with {:ok, _projects} <- AgentProjects.set(uid, names) do
+      {projects, closing} = state |> settle(uid, wait_ms) |> present()
       {:ok, %{projects: projects, closed: closed(before, projects, closing), closing: closing}}
     end
   end
@@ -64,28 +66,36 @@ defmodule Macus.ExOS.Closing do
 
   @doc "The projects that the owner closed and that not every side has confirmed, by name."
   @spec waiting(Configuration.t(), non_neg_integer()) :: [waiting()]
-  def waiting(state, uid) do
-    if ExOSAccess.closing() != [] and off?(state, uid),
-      do: outstanding(["exos"]),
-      else: outstanding(["incus", "exos"])
+  def waiting(state, uid), do: state |> show(uid) |> elem(1)
+
+  @doc "The projects that agents may use, and with them what `waiting/2` returns."
+  @spec show(Configuration.t(), non_neg_integer()) :: {[String.t()], [waiting()]}
+  def show(state, uid) do
+    off? = ExOSAccess.closing() != [] and off?(state, uid)
+    present(if off?, do: ["exos"], else: @sides)
   end
 
+  # Both of one moment, so no project is open and closing.
+  defp present(sides) do
+    {:ok, present} = Repo.transaction(fn -> {AgentProjects.list(), outstanding(sides)} end)
+    present
+  end
+
+  # Returns the sides that have to confirm.
   defp settle(state, uid, wait_ms) do
-    if outstanding(["incus", "exos"]) == [] do
-      []
+    if outstanding(@sides) == [] do
+      @sides
     else
       AccessDelivery.kick(state)
       AgentAccess.kick(state)
       # While the VM is off, exOS cannot answer either.
-      if off?(state, uid), do: outstanding(["exos"]), else: poll(now() + wait_ms)
+      if off?(state, uid), do: ["exos"], else: poll(now() + wait_ms)
     end
   end
 
   defp poll(deadline) do
-    waiting = outstanding(["incus", "exos"])
-
-    if waiting == [] or now() >= deadline do
-      waiting
+    if outstanding(@sides) == [] or now() >= deadline do
+      @sides
     else
       Process.sleep(@poll_ms)
       poll(deadline)

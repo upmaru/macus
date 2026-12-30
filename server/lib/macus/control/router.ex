@@ -56,7 +56,6 @@ defmodule Macus.Control.Router do
     AgentClients,
     AgentGrant,
     AgentGrants,
-    AgentProjects,
     BearerToken,
     BearerTokens,
     DockerEngine,
@@ -218,8 +217,8 @@ defmodule Macus.Control.Router do
 
   get "/control/agent-projects" do
     run(conn, fn store ->
-      closing = Closing.waiting(store.state, store.uid)
-      {:ok, 200, %{"projects" => AgentProjects.list(), "closing" => closing}}
+      {projects, closing} = Closing.show(store.state, store.uid)
+      {:ok, 200, %{"projects" => projects, "closing" => closing}}
     end)
   end
 

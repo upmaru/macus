@@ -117,6 +117,15 @@ defmodule Macus.ExOS.ClosingTest do
       assert granted(ctx) == ["agents"]
     end
 
+    test "is not named as open by a command that waits while another one closes it", ctx do
+      hold_exos!(ctx)
+      first = Task.async(fn -> change(ctx, ["agents"], 1_000) end)
+      eventually(fn -> waiting(ctx) == [{"builds", ["exos"]}] end)
+      assert {:ok, %{projects: [], closed: []}} = change(ctx, [], 100)
+      assert {:ok, %{projects: [], closed: [], closing: closing}} = Task.await(first)
+      assert Enum.map(closing, & &1["project"]) == ["agents", "builds"]
+    end
+
     test "is confirmed by exOS while the VM holds its answer back", ctx do
       test = self()
 
