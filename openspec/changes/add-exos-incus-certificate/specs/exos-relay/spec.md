@@ -42,7 +42,7 @@ The agent projects in the server's store SHALL be the only source for the projec
 
 ### Requirement: Closing a project to agents
 
-The owner SHALL be able to close agent projects at any time with `macus mcp client projects`, also the last one and also while agents use exOS. Opening a project while agents use exOS SHALL stay refused.
+The owner SHALL be able to close agent projects at any time with `macus mcp client projects`, also the last one and also while agents use exOS. A project that Macus made SHALL close with the command that `add-agent-repo-projects` defines. Opening a project while agents use exOS SHALL follow `add-agent-repo-projects`, and SHALL be refused until that is built.
 
 - Closing SHALL take the project off the certificate and off the grants of all agents. Neither SHALL wait for the other. What agents may do in other projects SHALL stay without a new agreement.
 - Macus SHALL say that a project is closed only when Incus and exOS have confirmed it. Until then it SHALL say which one has not, and SHALL keep trying.
@@ -81,7 +81,7 @@ The owner SHALL be able to close agent projects at any time with `macus mcp clie
 
 #### Scenario: Opening another project
 
-- **WHEN** the owner names a new project while agents use exOS
+- **WHEN** the owner names a new project while agents use exOS, and `add-agent-repo-projects` is not built yet
 - **THEN** Macus refuses it, changes nothing and says why
 
 ### Requirement: Replacing the exOS certificate

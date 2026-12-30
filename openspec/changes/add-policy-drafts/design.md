@@ -24,6 +24,7 @@ Macus already signs gateway assertions to ExOS for requests it relays (`adopt-ex
 
 - An in-app chat (a later change, possibly with a bundled small model).
 - Editing grants by hand in the app.
+- [Projects for repositories and approved normals](../add-agent-repo-projects/design.md). An agent asks for a project with an operation of its own and never proposes a normal. A draft that would let a normal approve where the owner had to is marked as widening by exOS.
 
 ## Decisions
 

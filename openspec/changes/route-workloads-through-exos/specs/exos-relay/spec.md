@@ -323,13 +323,13 @@ The server SHALL count route changes, a switch to exOS or a rollback, and SHALL 
 
 - On the exOS route, changes SHALL be allowed only for a token of an active agent client that holds `incus.write` and has the current count. An older token SHALL be look only.
 - A route change SHALL NOT add a scope, an operation or a project to any token.
-- The owner agrees by issuing a new token with changes allowed after the switch, with `macus mcp client add NAME --allow-changes` or the app. Macus SHALL then write owner grants that name that agent, the operations it may ask for and the agent projects. It SHALL NOT report that changes are allowed before exOS has activated them.
+- The owner agrees by issuing a new token with changes allowed after the switch, with `macus mcp client add NAME --allow-changes` or the app. Macus SHALL then write owner grants that name that agent, the operations it may ask for and the projects of that agent. It SHALL NOT report that changes are allowed before exOS has activated them.
 - An operation that exOS offers later SHALL need a new agreement, also when it uses a scope the agent already has.
 - Tokens issued by `macus mcp client` on the exOS route SHALL NOT carry `incus.exec`.
-- The owner SHALL name the agent projects before the switch. Every agent grant SHALL cover only those projects. Macus SHALL refuse a switch without them, and SHALL refuse to open another one while agents use exOS. Closing one is possible at any time, as “Closing a project to agents” in `add-exos-incus-certificate` requires.
-- After the switch Macus SHALL write grants for the instance reads in the agent projects for each connected agent, without a new agreement.
+- Every agent grant SHALL cover only the projects that the owner gave to that agent. Opening another one SHALL be possible while agents use exOS, as `add-agent-repo-projects` requires, and SHALL need no new token. The switch SHALL NOT need a project. Closing one is possible at any time, as “Closing a project to agents” in `add-exos-incus-certificate` requires.
+- After the switch Macus SHALL write grants for the instance reads for each connected agent in its own projects, without a new agreement.
 - Macus SHALL keep everything else in the owner grants as it is, except that an agent whose access ends SHALL be named in none of them.
-- Every change SHALL need the owner's approval of its exact plan. The signed deadline of a submission SHALL leave the owner up to five minutes and SHALL NOT be cut to the wait of the MCP call.
+- Every change SHALL need the owner's approval of its exact plan, or later that of a normal which the owner approved and for which they turned automatic approval on. The signed deadline of a submission SHALL leave the owner up to five minutes and SHALL NOT be cut to the wait of the MCP call.
 
 #### Scenario: Agent with changes allowed before the switch
 
@@ -583,17 +583,17 @@ Macus SHALL keep the last journal checkpoint that it verified in its own store o
 `macus mcp client add` and `list`, and Ready through their JSON output, SHALL show the access an agent has on the current route, not only the scopes of its token.
 
 - Before the switch, the text output SHALL stay as `mcp-bridge` defines it. The JSON output SHALL keep every field and its meaning, and SHALL only gain the two fields below.
-- After the switch it SHALL say in which projects the agent can look at instances, which changes it can ask for and where, that the owner approves each one and for how long, and which of today's operations are unavailable. It SHALL NOT say that Macus does not ask, or that the agent can look at everything.
+- After the switch it SHALL say in which projects the agent can look at instances, which changes it can ask for and where, that the owner approves each one and for how long, or in which projects a normal can do so, and which of today's operations are unavailable. It SHALL NOT say that Macus does not ask, or that the agent can look at everything.
 - It SHALL say when changes need the owner's agreement again, when a withdrawal is outstanding, when exOS does not answer, and when a rollback ended the access. For the first and the last it SHALL give the command to run.
 - In the JSON output, `allow_changes` SHALL be `true` only when changes are possible on the current route. `client` SHALL also have `workload_route` (`direct`, `exos` or `none`) and `agreement_needed` (a boolean).
 - While agents use exOS, `client` SHALL also have `projects`, `project_access`, `withdrawal_outstanding` and `exos_answers`. Macus SHALL read the policy for the owner who asks, and SHALL send nothing on the direct route.
-- `projects` SHALL be the agent projects, and `exos_answers` whether exOS answers. Neither SHALL be shown as access.
-- `project_access` SHALL have one entry for each agent project, with `project`, `look` and `create`. `look` and `create` SHALL be `working`, `waiting`, `refused` or `unknown`, and `create` SHALL be null unless changes are allowed. It SHALL be empty for a token that is no longer valid.
+- `projects` SHALL be the projects of this agent, and `exos_answers` whether exOS answers. Neither SHALL be shown as access.
+- `project_access` SHALL have one entry for each project of this agent, with `project`, `look` and `create`. `look` and `create` SHALL be `working`, `waiting`, `refused` or `unknown`, and `create` SHALL be null unless changes are allowed. It SHALL be empty for a token that is no longer valid.
 - `look` SHALL be `working` only if the policy that exOS reports as in force allows all three instance reads there by exOS's own rules. A grant that asks for an approval SHALL count against its projects, also when another one allows them. That a search finds an operation SHALL NOT count.
 - Access that exOS has not confirmed SHALL be `waiting` while Macus still asks for it, `refused` when exOS does not allow it, and `unknown` when exOS does not say. The text output SHALL name the projects in each state and SHALL say that the agent can do something only where it is `working`.
 - `macus mcp client add` SHALL show the access that holds once the earlier token of the client is revoked. `list` SHALL say the same as long as nothing changes. With a server that does not report `project_access`, `macus` SHALL show it as `unknown`.
 - While agents use exOS, an agent whose withdrawal is outstanding or whose token is no longer valid SHALL be shown without access to instances, also before the store marks the token as expired.
-- `macus mcp client projects` SHALL show the agent projects, and name them when names are given.
+- `macus mcp client projects` SHALL show the agent projects, and name those that the owner made when names are given. `macus mcp project` SHALL do everything else about them.
 - The switch SHALL be refused while `macus` or the pinned app would still show the earlier texts.
 
 #### Scenario: Before the switch

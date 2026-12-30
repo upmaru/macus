@@ -22,8 +22,7 @@ The owner decided that the part with administrator's access to Incus belongs to 
 
 - The certificate itself, its checks, its entry in Incus and the format of the list. They belong to exOS.
 - The switch of agents to exOS. Nothing here changes a path.
-- Opening another project while agents use exOS. That also needs another baseline policy and a new agreement for each agent that may make changes.
-- Making the project for agents or restricting it. The owner does that in Incus.
+- Opening another project while agents use exOS, and making a project for agents. That is the change [`add-agent-repo-projects`](../add-agent-repo-projects/proposal.md).
 
 ## Capabilities
 
