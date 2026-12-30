@@ -266,6 +266,43 @@ defmodule Macus.ControlTest do
     assert {200, %{"tokens" => []}} = request(ctx.path, "GET", "/control/tokens")
   end
 
+  test "the list of agents says which path they use, also without an agent", ctx do
+    start_control!(ctx.store)
+    list = fn -> request(ctx.path, "GET", "/control/agent-clients") end
+
+    change = fn route ->
+      {:ok, _} =
+        Macus.Store.run(ctx.state, fn -> Macus.Store.WorkloadRoutes.change(ctx.uid, route) end)
+    end
+
+    assert list.() ==
+             {200, %{"clients" => [], "closing" => [], "workload_route" => "direct"}}
+
+    StoreFixtures.projects!(ctx.state, ctx.uid)
+    change.("exos")
+    assert list.() == {200, %{"clients" => [], "closing" => [], "workload_route" => "exos"}}
+
+    {:ok, _, _} =
+      Macus.Store.run(ctx.state, fn ->
+        Macus.Store.AgentClients.add(ctx.uid, "claude", false)
+      end)
+
+    assert {200, %{"clients" => [%{"workload_route" => "exos"}], "workload_route" => "exos"}} =
+             list.()
+
+    # The token is from before the rollback and reaches no path. The path itself is direct.
+    change.("direct")
+
+    assert {200, %{"clients" => [%{"workload_route" => "none"}], "workload_route" => "direct"}} =
+             list.()
+
+    codex = %{"name" => "codex", "allow_changes" => false}
+    assert {201, _} = request(ctx.path, "POST", "/control/agent-clients", codex)
+
+    assert {200, %{"clients" => clients, "workload_route" => "direct"}} = list.()
+    assert %{"codex" => "direct"} = Map.new(clients, &{&1["name"], &1["workload_route"]})
+  end
+
   test "the owner names the agent projects and sees what exOS has to confirm", ctx do
     start_control!(ctx.store)
     projects = "/control/agent-projects"

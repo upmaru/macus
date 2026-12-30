@@ -7,6 +7,9 @@ defmodule Macus.ExOS.Seed do
   signing keys come from `Macus.ExOS.Key.seed_entry/1`, which has no private
   part, and only the fields listed here are ever written.
 
+  `targets` lists the host ID beside the target that agents use. Requests about
+  the policy and the journal are signed for the host.
+
   The same values always give the same bytes. The appliance compares bytes, so
   another order of the fields would restart exOS for nothing.
   """
@@ -54,7 +57,13 @@ defmodule Macus.ExOS.Seed do
          {:ok, reader, reader_key_id} <- reader(Map.get(values, :reader)),
          gateways = [object(id: gateway, keys: Enum.map(keys, &entry/1))],
          {:ok, bytes} <-
-           [version: 1, host_id: host, domain: domain, targets: [target], gateways: gateways]
+           [
+             version: 1,
+             host_id: host,
+             domain: domain,
+             targets: Enum.uniq([host, target]),
+             gateways: gateways
+           ]
            |> Kernel.++(reader)
            |> object()
            |> Jason.encode(escape: :unicode_safe) do

@@ -521,7 +521,7 @@ macus mcp client remove claude
 
 If you add a name again, the new token replaces the old one and has only the access you name this time. If Macus can't revoke the old token, the command fails and says so. Add the client again to finish.
 
-`list` shows each agent's access, scopes and expiry. `remove` revokes the token and deletes its file. No command shows a token, also not with `--json`. With `--json`, `add` also gives the bridge's command as a list of arguments in `bridge`.
+`list` shows each agent's access, scopes and expiry. `remove` revokes the token and deletes its file. No command shows a token, also not with `--json`. With `--json`, `add` also gives the bridge's command as a list of arguments in `bridge`, and `list` says in `workload_route` how agents reach your instances: `direct`, `exos`, or `null` if the server is from an earlier version and doesn't say.
 
 ### macus mcp
 

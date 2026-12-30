@@ -12,11 +12,11 @@ What happens after a start, with a change by hand and with damaged files is a ch
 
 | # | Question | Recommendation | What it costs |
 | --- | --- | --- | --- |
-| 1 | Can you close a project while agents use exOS? | **Yes, at any time.** Opening one stays possible only before the switch, as today | To open a project again you have to go back to the direct path first |
+| 1 | Can you close a project while agents use exOS? | **Yes, at any time.** Opening one was possible only before the switch when you accepted this. [`add-agent-repo-projects`](../add-agent-repo-projects/design.md) now plans it for any time | Nothing any more |
 | 2 | What happens to a create that Incus has already started when you close its project? | **It finishes.** Everything later is refused. The instance stays, and it is yours | A create can still appear a moment after you closed the project, and exOS cannot report how it ended. You look for the instance in Incus |
 | 3 | The certificate nears its end after ten years | **Macus warns 90 days before, and you run one command** | Somebody has to act once in ten years |
 | 4 | You have given Incus a network address of its own | **Macus leaves it alone, and exOS stays out** until you remove it | You cannot use both |
-| 5 | May agents move to exOS before this works? | **No.** The switch waits until exOS can reach every project that you named | The switch can be later |
+| 5 | May agents move to exOS before this works? | **No.** The switch waits until exOS can reach every project that is open | The switch can be later |
 
 ## Who does what
 
@@ -30,7 +30,7 @@ What happens after a start, with a change by hand and with damaged files is a ch
 
 ### 1. The list comes from the server's store
 
-The owner names the agent projects with `macus mcp client projects`. The server keeps them already, at most 16, as records with events. They are the only source. Nothing else is one, neither the seed nor the policy or what Incus has now.
+The owner names the agent projects with `macus mcp client projects`. The server keeps them already, at most 16, as records with events. [`add-agent-repo-projects`](../add-agent-repo-projects/design.md) raises this to 64, the most that the list can have, and adds projects that agents ask for. They are the only source. Nothing else is one, neither the seed nor the policy or what Incus has now.
 
 The server signs the list with the key with which it signs requests for exOS. The VM knows its public half from the seed. The format is that of the exOS plan: a number that rises (`revision`), the projects, the certificate that Macus wants (`generation`), the fingerprints of earlier certificates that must not work any more (`revoked`), and the value of the present start of the VM (`start`).
 
@@ -60,7 +60,7 @@ server ── signed list ──► daemon ──► guest helper ──► cont
 
 ### 3. Closing a project while requests run
 
-Today `route-workloads-through-exos` refuses every change of the projects while agents use exOS. The reason is right for opening: an agent would reach more than the owner agreed to. It is wrong for closing. This change allows it, with the same command: `macus mcp client projects agents` closes every other project. `--none` closes all.
+Today `route-workloads-through-exos` refuses every change of the projects while agents use exOS. The reason was right for opening, as long as every agent got every project: an agent would have reached more than the owner agreed to. With [projects for each agent](../add-agent-repo-projects/design.md#4-opening-a-project) opening gets its own order. The reason is wrong for closing. This change allows it, with the same command: `macus mcp client projects agents` closes every other project. `--none` closes all. Once Macus makes projects itself, [both leave those alone](../add-agent-repo-projects/design.md#9-the-owners-commands), and `macus mcp project close` closes them.
 
 1. The server records the closing and withdraws the grants there, in one transaction. What an agent may do in the other projects stays, without a new agreement.
 2. It sends the shorter list to the VM and the new grants to exOS, both at once. Neither waits for the other. From here on the rule for ended access holds: until exOS has confirmed, Macus signs no request for the agents concerned. They wait for that moment in their other projects too.
@@ -178,5 +178,5 @@ Order: the exOS plan first. Tasks 1 and 2 here need only its format and its stat
 
 - **The certificate protects the other projects, not the instances in an open one.** What a taken-over exOS or provider could still do is in decision 3 of the exOS plan. That is why agents get a project of their own.
 - **The key of the server signs two things now**, requests and this list. Whoever has it could already ask exOS for anything the owner may. With this, they could also open other restricted projects.
-- **Closing is one-way until the direct path is used again.** Choice 1. If that turns out to be a burden, opening on the exOS route gets its own plan.
+- **Closing was one-way until the direct path is used again.** [`add-agent-repo-projects`](../add-agent-repo-projects/design.md) is the plan for opening on the exOS route. Until it is built, this stays so.
 - **The certificate is not post-quantum**, because Incus takes none. The exOS plan names the exception, and `docs/server.md` repeats it. The list itself has an ML-DSA-65 signature.

@@ -298,14 +298,18 @@ struct MCPClients: Sendable {
   }
 
   /// Every client, and whether its file holds the listed token. A client has more than one entry
-  /// only when a new token could not be completed.
+  /// only when a new token could not be completed. `route` is the path of all agents, which is
+  /// there without a client too. It is nil if the server does not say, and then unknown.
   func list() async throws -> (
-    clients: [(client: MCPClient, inFile: Bool)], closing: [AgentProjects.Closing]
+    clients: [(client: MCPClient, inFile: Bool)], closing: [AgentProjects.Closing],
+    route: AgentRoute?
   ) {
     let response = try await control.request("GET", "/control/agent-clients")
     guard let records = response["clients"] as? [[String: Any]],
       let closing = AgentProjects.Closing.list(response["closing"])
     else { throw malformed }
+    let route = jsonString(response["workload_route"]).flatMap(AgentRoute.init)
+    guard route != nil || response["workload_route"] == nil else { throw malformed }
     let clients = try records.map { record in
       guard let client = MCPClient(record), Self.isName(client.name) else { throw malformed }
       return (
@@ -313,7 +317,7 @@ struct MCPClients: Sendable {
         inFile: BearerTokenStore.readLocalToken(tokenFile(client.name))?.id == client.tokenID
       )
     }
-    return (clients, closing)
+    return (clients, closing, route)
   }
 
   /// Revokes the client's tokens, then deletes its file. Finishes an earlier removal that
@@ -475,14 +479,15 @@ enum MCPClientCommand: Sendable {
         presentation.unavailable([client])
       }
     case .list:
-      let (listed, closing) = try await clients.list()
+      let (listed, closing, route) = try await clients.list()
       if json {
         let objects = listed.map { entry in
           entry.client.jsonObject.merging([
             "token_file": clients.tokenFile(entry.client.name).path, "in_token_file": entry.inFile,
           ]) { $1 }
         }
-        var object: [String: Any] = ["clients": objects]
+        let path: Any = route.map { $0.rawValue as Any } ?? NSNull()
+        var object: [String: Any] = ["clients": objects, "workload_route": path]
         if !closing.isEmpty { object["closing"] = closing.map(\.jsonObject) }
         streams.writeOutput(try jsonText(object))
       } else {
@@ -588,7 +593,7 @@ extension HumanPresentation {
   private func runningCreates(in projects: [String]) {
     if projects.isEmpty { return }
     text(
-      "\n  If an agent's create was still running there, Incus finishes it, but exOS can't report how it ended.\n"
+      "\n  If exOS was still creating an instance there, Incus finishes it, but exOS can't report how it ended.\n"
     )
     text("  Look for the instance yourself:\n")
     for project in projects {

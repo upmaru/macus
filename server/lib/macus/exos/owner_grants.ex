@@ -207,16 +207,19 @@ defmodule Macus.ExOS.OwnerGrants do
     }
   end
 
-  @doc "The complete next document, with `entries` as its grants."
+  @doc """
+  The complete next document for `host` (`Macus.ExOS.Policy.host/1`), with
+  `entries` as its grants.
+  """
   @spec document(map(), [map()], pos_integer(), String.t()) :: map()
-  def document(policy, entries, revision, target) do
+  def document(policy, entries, revision, host) do
     base =
       policy.document ||
         %{
           "format" => "exos-policy/1",
           "kind" => "owner_grants",
           "issuer" => Agent.owner_principal(),
-          "target" => target
+          "target" => host
         }
 
     Map.merge(base, %{"grants" => entries, "revision" => revision})

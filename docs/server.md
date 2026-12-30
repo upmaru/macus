@@ -36,8 +36,9 @@ token. Later starts keep a valid credential unchanged.
 
 The server keeps its own records in `server/macus.db` (SQLite, owner-only):
 bearer tokens, agent clients, trust tokens, the Docker engine's state,
-finished setup runs, and the lists of agent projects and the certificates of
-exOS in Incus (never a private key), each with an append-only history of who changed it.
+finished setup runs, the lists of agent projects, the certificates of exOS in
+Incus (never a private key), the exOS host ID and the IDs of reader keys, each
+with an append-only history of who changed it.
 Policy, drafts, approvals and journals stay in exOS, and Incus objects stay
 in Incus. The `macus server token`, `macus server trust token` and
 `macus mcp client` commands change it through the owner-only
@@ -77,6 +78,39 @@ bring back earlier tokens or trust. `DELETE /runtime` needs the
 *Not available yet:* an appliance that keeps the journal of exOS and the private
 key that signs it on the data disk. Both are then in each data copy, are deleted
 with the runtime, and never enter `server/`. No released appliance does this.
+
+### The exOS host ID and the reader key
+
+*Not in use yet.* Macus makes these only for an appliance that can say which
+host its data disk belongs to, and no released appliance can.
+
+- **The host ID** is `macus-` and 32 random characters. Macus makes it once and
+  keeps it in `macus.db`. It says nothing about you or this Mac, and it never
+  changes.
+- **The signing key** is `server/exos-signing.key`. exOS takes requests only
+  from this key.
+- **The reader keys** are the files in `server/exos-reader/`. exOS seals what
+  agents send, the plans and the results with the public half. Only the file
+  opens them.
+
+**There is no second copy of a reader key.** If its file is lost, what was
+sealed to it can never be opened again, not by Macus, exOS or its authors.
+Who asked for what, when and how it ended stays readable, and instances,
+volumes, networks and images are not affected. Macus then sends no request of
+an agent to exOS until you have brought the file back or replaced the key. It
+never makes another key by itself.
+
+The runtime's backups hold the appliance's disks and none of these files. A
+backup of this Mac should include the whole `<state-dir>/server/`.
+
+**To move to another Mac, stop Macus and take the whole state directory.** What
+happens with only a part of it:
+
+| What you have | What Macus does |
+| --- | --- |
+| The data disk with a new `server/` | Takes the host ID from the disk, so exOS keeps its history. The reader key is reported as missing |
+| `server/` with a new data disk | Keeps the host ID and the keys. The history of exOS was on the old disk |
+| `server/` and the data disk of different installations | Sends exOS nothing, changes nothing and reports `other_host`. Bring back the part that belongs to the other |
 
 ## LAN or remote HTTPS
 

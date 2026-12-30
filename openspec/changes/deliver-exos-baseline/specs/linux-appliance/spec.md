@@ -1,0 +1,34 @@
+# Spec Delta
+
+## ADDED Requirements
+
+### Requirement: Baseline stored in the appliance
+
+The guest helper SHALL take the baseline on a port that admits only the Mac, and SHALL store exactly these bytes in the policy directory of exOS on the root disk. It SHALL replace the file in one step. Only root SHALL be able to write the file, and exOS SHALL be able to read it. The helper SHALL NOT restart exOS for it. It SHALL give the report of exOS back to the Mac unchanged, and SHALL NOT put it into health. No image SHALL contain a baseline.
+
+The baseline SHALL NOT be needed for exOS, Incus or the workloads to run.
+
+#### Scenario: Same bytes twice
+
+- **WHEN** the Mac sends a baseline that exOS has already read
+- **THEN** the file stays as it is
+
+#### Scenario: New baseline while exOS runs
+
+- **WHEN** the Mac sends another baseline
+- **THEN** the file is replaced, exOS keeps running, and its report names the new file within a few seconds
+
+#### Scenario: Interrupted write
+
+- **WHEN** the helper stops while it stores a baseline
+- **THEN** the directory has the whole earlier file or the whole new one
+
+#### Scenario: Another sender
+
+- **WHEN** something else than the Mac connects to the port
+- **THEN** the helper closes the connection and changes nothing
+
+#### Scenario: Appliance without the directory
+
+- **WHEN** the appliance is from before this change
+- **THEN** the answer is `unsupported`, and nothing is written

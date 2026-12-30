@@ -28,10 +28,17 @@ defmodule Macus.ExOS.Agent do
   A submission that may contain a change can wait for the owner, so its signed
   deadline is five minutes, whatever the agent's call still has left. A
   look-only submission cannot wait for anyone and ends with the call.
+
+  ## Without the reader key
+
+  exOS seals what an agent sends to a key that only Macus can open. While the
+  file of that key is missing or damaged (`Macus.ExOS.Identity.readable/2`),
+  nothing but receipts is asked for, with the code `:reader_key_missing`. The
+  receipts are not sealed.
   """
 
   alias Macus.{Configuration, Store}
-  alias Macus.ExOS.{Client, Error}
+  alias Macus.ExOS.{Client, Error, Identity}
   alias Macus.Store.WorkloadRoutes
 
   @owner "macus:owner"
@@ -68,7 +75,8 @@ defmodule Macus.ExOS.Agent do
 
     with :ok <- target(client, target),
          {:ok, principal, access} <- access(state, token_id),
-         {:ok, scopes} <- scopes(method, path, access) do
+         {:ok, scopes} <- scopes(method, path, access),
+         :ok <- if(scopes == @receipts, do: :ok, else: readable(client, state)) do
       # Only what the owner may have to approve outlives the call.
       lifetime = if "executions.mutate" in scopes, do: @decision_ms
 
@@ -106,8 +114,18 @@ defmodule Macus.ExOS.Agent do
   def changes(client, state, token_id, target_id) do
     with :ok <- target(client, target_id),
          {:ok, principal, access} <- access(state, token_id) do
-      if access == :changes, do: {:ok, principal}, else: refuse(:not_permitted)
+      cond do
+        access != :changes -> refuse(:not_permitted)
+        readable(client, state) != :ok -> refuse(:reader_key_missing)
+        true -> {:ok, principal}
+      end
     end
+  end
+
+  defp readable(client, state) do
+    if Identity.readable(state, client.owner_uid) == :ok,
+      do: :ok,
+      else: refuse(:reader_key_missing)
   end
 
   defp target(_client, nil), do: :ok

@@ -248,7 +248,7 @@ An agent client holds `runtime.read` and `incus.read`, and with changes allowed 
 | [Intake](https://github.com/upmaru/exos/blob/2ee300a25653e46ea7b69a5483805a178ec96cc1/docs/execution-intake.md#host-authorization) needs `executions.read` and `executions.submit` for every submission, also for a read | With today's scopes alone, exOS refuses every submission |
 | A write also needs `executions.mutate`, which lets the host attach an approval to it | Without it no write can run |
 | [Every operation that is not read-only needs an approval](https://github.com/upmaru/exos/blob/2ee300a25653e46ea7b69a5483805a178ec96cc1/docs/capability-dispatch.md#governed-operations), even where the policy asks for none. The requester cannot give it | An agent with changes allowed can only ask |
-| [Policy](https://github.com/upmaru/exos/blob/2ee300a25653e46ea7b69a5483805a178ec96cc1/docs/deployment-policy.md) lists exact callers, operations, projects, images and limits, without wildcards. A governed project must be a restricted Incus project | "Everything" cannot be granted. An agent reaches only the projects that are named |
+| [Policy](https://github.com/upmaru/exos/blob/2ee300a25653e46ea7b69a5483805a178ec96cc1/docs/deployment-policy.md) lists exact callers, operations, projects, images and limits, without wildcards. Before exOS launches, its field `projects` is renamed to [`namespaces`](../deliver-exos-baseline/design.md#1-the-baseline-is-made-from-the-store). A governed project must be a restricted Incus project | "Everything" cannot be granted. An agent reaches only the projects that are named |
 | The first governed version has one Incus operation, `incus_instance_create` | No instance reads, exec, stop, update, snapshot or delete |
 
 #### Which scopes Macus signs
@@ -267,7 +267,7 @@ Macus signs fixed sets for each route and never copies a token's scopes. The `ex
 
 | Client | After the switch | Agree again? |
 | --- | --- | --- |
-| Look only, connected before | Look only, in the agent projects | No. It is less than the owner allowed |
+| Look only, connected before | Look only, in the projects to which the owner adds it. At first none | No. It is less than the owner allowed |
 | Changes allowed, connected before | **Look only**, until the owner agrees | **Yes**, for each agent. The owner agreed to other operations, in all projects and without being asked. No project or limit was ever chosen |
 | Connected after the switch | What the owner chose, under the new texts | That choice is the agreement |
 | A token from `macus server token issue` | At most look only, whatever its scopes are. exOS shows it nothing unless the policy names its principal | It cannot get changes. Its principal is free text that two programs can share, so exOS could not tell who asked |
@@ -280,14 +280,14 @@ Macus signs fixed sets for each route and never copies a token's scopes. The `ex
 
 #### Projects and reads
 
-- *Owner choice:* **which projects agents may use.** Today they reach all of them. After the switch they use one new restricted project made for agents. Restricting a project that is in use, such as `default`, can break what runs there. The owner names the projects once, before the switch, and every agent's grant covers only those. [`add-exos-incus-certificate`](../add-exos-incus-certificate/design.md#3-closing-a-project-while-requests-run) proposes that the owner can also close one later.
+- *Owner choice:* **which projects agents may use.** Today they reach all of them. After the switch each agent uses restricted projects of its own, one for each repository. Restricting a project that is in use, such as `default`, can break what runs there. The agent asks, the owner approves, and Macus makes the project, also while agents use exOS: [`add-agent-repo-projects`](../add-agent-repo-projects/design.md). An agent's grant covers only its own projects. The owner can [close one](../add-exos-incus-certificate/design.md#3-closing-a-project-while-requests-run) at any time. *An earlier version of this plan had one project for all agents, named before the switch.*
 - *Owner choice:* **wait for reads.** exOS has [specified the three instance reads](https://github.com/upmaru/exos/blob/2907257894ef03ae7efde2b8863ea046ab02ebda/openspec/changes/add-governed-incus-providers/specs/governed-provider-execution/spec.md) and built them in its Incus provider. Its core does not dispatch them yet. If stage 1 switches with create alone, a look-only agent sees no instance at all, and Ready's first request, "List my Macus instances", fails. So the switch waits until exOS also offers `incus_instance_list`, `incus_instance_get` and `incus_instance_state_get`. Macus must not fill the gap from its own data, because exOS decides what an agent may see.
 
 #### Asking for a change
 
 1. The agent sends `incus_instance_create` with an idempotency key. Macus stores the dispatch before it sends anything.
 2. exOS checks the scopes, the policy and the plan, and answers with an execution ID that waits for approval. The tool result says so.
-3. The owner sees the plan and approves or denies it. The decision goes to exOS as `macus:owner` from the control socket, never through `/mcp` or a token.
+3. The owner sees the plan and approves or denies it. They can also make it [the new normal](../add-agent-repo-projects/design.md#6-what-is-normal-for-an-agent) of this agent in this project. Later, creates inside that normal can run without this step. The decision goes to exOS as `macus:owner` from the control socket, never through `/mcp` or a token.
 4. exOS checks everything again and creates the instance once.
 
 **The time to decide is at most five minutes.** exOS fixes the deadline with the first signed request, and 300 seconds is the longest it accepts. So the signed deadline of a submission must not be the 30 seconds of the MCP call. The call returns earlier and the request keeps waiting. A look-only submission has nothing to wait for, so its deadline stays within the call.
@@ -314,7 +314,8 @@ Macus signs fixed sets for each route and never copies a token's scopes. The `ex
 **How Macus writes the grants.** One process makes every policy change, because exOS replaces the whole document at once. It reads the policy, changes only the entries of agents, and sends the result under a higher revision.
 
 - **What is stored.** The store keeps a record of each agent's grant for reads and for changes, with its operations and projects, and one of each document sent, with its revision and digest. A token that ends and the withdrawal it causes are written in one transaction.
-- **What an entry allows.** An entry is one baseline grant, narrowed to one agent, the agent projects and the agreed operations. For changes it always asks for an approval. If the baseline does not cover every agent project, the agreement is refused. Its entries are not rewritten when the baseline gets wider. For reads no agreement is needed, so an agent gets them in each agent project where the baseline allows all three, also if that is only some of them. A baseline grant that asks for an approval of a read takes that project away, whatever other grants say, because exOS then refuses the read and nobody can approve it. Once the baseline allows reads in more agent projects, Macus writes those entries again.
+- **What an entry allows.** An entry is one baseline grant, narrowed to one agent, its projects and the agreed operations. For changes it always asks for an approval, until [automatic approval](../add-agent-repo-projects/design.md#6-what-is-normal-for-an-agent) is on in the project. If the baseline does not cover every project of the agent, the agreement is refused. When the baseline gets wider, an entry is rewritten only for agents that the owner's confirmation names, as [`deliver-exos-baseline`](../deliver-exos-baseline/design.md#5-more-and-less) says. For reads no agreement is needed, so an agent gets them in each of its projects where the baseline allows all three, also if that is only some of them. A baseline grant that asks for an approval of a read takes that project away, whatever other grants say, because exOS then refuses the read and nobody can approve it. Once the baseline allows reads in more of the agent's projects, Macus writes those entries again.
+- **Which target it names.** The policy belongs to the host. So both requests are signed with the host ID as target, and the document names it too. Only its grants name the target that agents use. exOS [refuses anything else](https://github.com/upmaru/exos/blob/3d76c7461fb823b17ed93aa04ce303e17852affa/lib/exos/policy/owner_grants.ex) with `policy_wrong_target`. If the two IDs differ, the seed has to list both as targets.
 - **What a lost answer means.** If `GET /policy` shows the document, exOS has it. If not, it can still arrive. So Macus calls it neither made nor refused until exOS has a later revision.
 - **A failed agreement issues no token.** The agent keeps the access it had. Only an agent that lost access is stopped until exOS confirms the withdrawal.
 - **A rollback withdraws all grants,** because no agent uses them on the direct route. After another switch the reads come back by themselves, and changes need a new agreement.
@@ -329,7 +330,7 @@ Macus signs fixed sets for each route and never copies a token's scopes. The `ex
 
 **How the switch and the rollback run (2.21).** `macus mcp client route` shows the path and what is missing. `route exos --confirm` and `route direct --confirm` change it. Without `--confirm` the command only says what would happen. The server checks the confirmation too, because another command can change the route after this one has looked. The command is not in the help text before the switch is offered.
 
-1. **Conditions.** The switch is refused before any request is interrupted, and the answer names everything that is missing: the connection to exOS, an answer from it, the agent projects, the reader key (2.17, 2.18), exOS's instance reads (2.5), the owner's approvals (2.11), a verified checkpoint (2.22), live data and DNS from exOS (2.2, 2.3) and an app with the new texts (2.13). What is not built yet counts as missing on every Macus, so today the switch is always refused. Each of those tasks replaces its entry with a check. A rollback has no conditions, because it is for a stage that failed.
+1. **Conditions.** The switch is refused before any request is interrupted, and the answer names everything that is missing: the connection to exOS, an answer from it, the [baseline](../deliver-exos-baseline/design.md#8-what-the-owner-sees) in force, [grants with each agent's own projects](../add-agent-repo-projects/design.md#8-records), the reader key (2.17, 2.18), exOS's instance reads (2.5), the owner's approvals (2.11), a verified checkpoint (2.22), live data and DNS from exOS (2.2, 2.3) and an app with the new texts (2.13). What is not built yet counts as missing on every Macus, so today the switch is always refused. Each of those tasks replaces its entry with a check. A rollback has no conditions, because it is for a stage that failed.
 2. **Closing.** One process in the server admits every agent call that takes a path, and reads the route only within that. During a change it admits none: the call gets `not_ready` with the code `route_changing`, and nothing was run. Calls that name only Macus's own host operations take no path and keep running.
 3. **Running calls** have 35 seconds, a little more than the 30 seconds of an ordinary call. So only long commands and batches are ended. An ended call says that the operation may have taken effect. Activity topics of agents are ended at once.
 4. **Change.** Only when no admitted call and no process of one is left does the route change, in one transaction with its event. Then calls are admitted again, on the new path.
@@ -346,8 +347,8 @@ The texts after the switch are for access that works. "What counts as access" be
 
 | | Before the switch | After the switch |
 | --- | --- | --- |
-| Look only | Look only | Look only. "This agent can look at the instances in these projects: `agents`. It can change nothing. It can see the names of their settings, but not a password stored there." |
-| Changes allowed | Changes allowed. "This agent can create, change and stop your containers and virtual machines and run commands in them. Macus does not ask you before each step." | Changes with approval. "This agent can ask to create instances in these projects: `agents`. You approve each one, within 5 minutes. It cannot change, stop or delete instances or run commands in them." |
+| Look only | Look only | Look only. "This agent can look at the instances in these projects: `agents`. It can change nothing. It can see the names of their settings, but not a password stored there." Without a project: "This agent has no project yet and sees nothing." |
+| Changes allowed | Changes allowed. "This agent can create, change and stop your containers and virtual machines and run commands in them. Macus does not ask you before each step." | Changes with approval. "This agent can ask to create instances in these projects: `agents`. You approve each one, within 5 minutes. It cannot change, stop or delete instances or run commands in them." Where automatic approval is on: "You are asked only about what goes beyond your normal." |
 | Changes allowed, not agreed again | Does not occur | Look only. "Changes need your agreement again", with the command |
 | exOS does not answer | Does not occur | "Macus cannot find out now whether this agent can …", and once for all agents "exOS does not answer. Agents cannot use instances until it does." |
 | Connected before a rollback | Does not occur | No access to instances. "Connect this agent again to give it access", with the command |
@@ -442,9 +443,33 @@ exOS seals the arguments, previews and results in its journal to a [reader key](
 
 The server makes the reader key together with the signing key of decision 3, the first time a ready guest reports an exOS relay. Neither key switches anything. Agents, Docker and `/1.0` stay on their paths.
 
-It makes a reader key only if its store has no record of one **and** the appliance reports none. In every other case a missing key is an error to report. A new key would hide that the old content is lost.
+It makes a reader key only if its store has no record of one, the appliance reports none **and** the data disk belongs to no host yet. In every other case a missing key is an error to report. A new key would hide that the old content is lost.
 
 The order is fixed: write the private key and sync it to disk, load it again and test it with one encapsulation, record it, and only then send the public key to the appliance. exOS therefore never seals to a key that Macus does not have on disk.
+
+#### Which host this is
+
+**Decided by the owner on 30 December 2026: Macus generates the host ID, and nobody types it.** It is `macus-` and 32 random hex characters, made once for an installation and kept in the server's store. The target is `local`, the gateway `macus` and the domain `macus.internal` on every Mac. The seed's `targets` lists the host ID and the target, because requests about the policy and the journal are signed for the host. A name that people choose for their Mac is for display only. It is never an ID and never reaches exOS.
+
+exOS ends its policy with every approval, for good, when its seed names another host. So Macus compares with the data disk before it sends a seed. Health names the disk's host as `exos_seed.host_id`, and `null` for a disk without one:
+
+| Store | Data disk | Macus |
+| --- | --- | --- |
+| no ID | no host | makes the ID |
+| no ID | a host | takes that ID. It is the same host with a new store, and its reader key is reported as missing unless the file is there |
+| an ID | the same | goes on |
+| an ID | no host | keeps the ID and sends the same seed to the new disk |
+| an ID | another host | sends nothing, changes nothing and reports `other_host` |
+
+The [list of agent projects](../add-exos-incus-certificate/design.md) waits for the same comparison. The disk of another installation has its own list and certificate, and Macus must not record them as its own. So Macus asks the appliance for that report, records it and sends a list only after the last check found this host or none on the disk. A seed that exOS refuses for another reason does not stop the list.
+
+**A lost or damaged reader key stops the seed and not the list.** The host comparison has its own result, and the list needs only that, the host ID, the gateway and the signing key. So the owner can still take a project away in the VM while the reader key is lost: taking rights away must not wait for a key that only opens content. This works while the appliance has its seed. A new root has none, so there the certificate covers nothing until the key is back or replaced.
+
+The seed and the list are separate checks, so a disk that is exchanged between them is noticed at the next check of the seed: usually within 30 seconds, and at most five minutes after repeated failures.
+
+**The appliance must be able to say it.** Today's helper does not report `host_id`, and the seed file is on the root disk, so a new root hides whose data disk it has. Until the helper keeps the host ID with the data disk and reports it, Macus makes no ID, no key and no seed.
+
+A key that only the appliance names, for example after an older copy of the store was brought back, becomes the current one in the store. exOS seals to it, so without its file it is missing, even if Macus still has an older key.
 
 #### Where the private key lives
 
@@ -539,7 +564,7 @@ The server opens `exos-seal/1` with X-Wing as [`adopt-post-quantum-crypto`](../a
 
 exOS shows a waiting request to an approver, but only while they can decide it. After the decision it disappears from the approver's view, so an approver alone never learns how the create ended. **The policy therefore names `macus:owner` twice:**
 
-- in `approvers`, for the create and the agent projects;
+- in `approvers`, for the create and every agent project;
 - in `operator_readers`, for this Mac's target.
 
 exOS counts a name only if every active document has it. So both entries stand in the baseline **and** in the owner grants. Macus writes them with every new version of the owner grants, also when it removes the last agent. Otherwise the owner would no longer see how earlier requests ended.
@@ -622,7 +647,7 @@ An exOS that does not answer is not a failed check. But an exOS that never gives
 **Accepting an older state.** `macus exos journal accept` is for an owner who restored one:
 
 - It shows the saved checkpoint, what exOS has now and the reason, and says that changes to the history before this moment can no longer be noticed. It needs a confirmation, and `--json` needs an explicit option instead.
-- It checks the chain that exOS has now from its first entry. If that fails, it accepts nothing.
+- It checks the chain that exOS has now from its first entry. Each entry has a field `namespace` that the hash covers, also when it is empty. For Macus it is the name of the project. A page for one namespace proves nothing and is refused. If that fails, it accepts nothing.
 - Then it saves the new checkpoint. The replaced one stays in the store, with the time and the owner who accepted it, as state changes through Eventful.
 - Macus never accepts by itself, also not after its own `macus runtime upgrade --rollback`. That command says that the warning will come and names this one.
 - For `wrong_key` it also shows the ID of both keys, and pins the new one only with this confirmation. The same confirmation accepts the state of the journal, so restored data that is older than the key needs one step and not two.

@@ -9,7 +9,18 @@ defmodule Macus.ExOS.ClosingTest do
   @moduletag :capture_log
 
   alias Macus.{Configuration, Repo, Store}
-  alias Macus.ExOS.{AccessDelivery, AgentAccess, Client, Closing, Key}
+
+  alias Macus.ExOS.{
+    AccessDelivery,
+    AgentAccess,
+    Client,
+    Closing,
+    Identity,
+    Key,
+    OwnerGrants,
+    SeedDelivery
+  }
+
   alias Macus.Store.{AgentProjects, ExOSAccess, WorkloadRoutes}
 
   alias Macus.TestSupport.{
@@ -78,6 +89,19 @@ defmodule Macus.ExOS.ClosingTest do
       # Nothing but the policy and the list was sent, so nothing was stopped.
       assert exos_paths() == ["/policy", "/policy/owner-grants"]
       assert daemon_targets(ctx) == ["/exos/incus-access", "/runtime/status"]
+    end
+
+    test "is closed in the policy of the host, for the target of the agents", ctx do
+      assert {ctx.client.audience, ctx.client.target} == {"vz", "vz-1"}
+      before = length(exos_requests())
+      assert change(ctx, ["agents"]) == done(["agents"], ["builds"])
+      sent = Enum.drop(exos_requests(), before)
+      assert "PUT" in Enum.map(sent, & &1.method)
+      assert sent |> Enum.map(& &1.claims["target"]) |> Enum.uniq() == ["vz"]
+      document = ExOSPolicy.document(ctx.policy)
+      assert document["target"] == "vz"
+      targets = for %{"targets" => names} <- OwnerGrants.grants(document), do: names
+      assert Enum.uniq(targets) == [["vz-1"]]
     end
 
     test "is confirmed by Incus while exOS holds its answer back", ctx do
@@ -229,6 +253,38 @@ defmodule Macus.ExOS.ClosingTest do
     end
   end
 
+  test "a lost reader key does not keep a project open", ctx do
+    # The host ID and both keys of a new disk, which then belongs to this Mac.
+    :ok = Identity.settle(ctx.state, ctx.uid, %{"state" => "absent", "host_id" => nil})
+    {:ok, %{host_id: host}} = Identity.signer(ctx.state, ctx.uid)
+    AccessProgram.change(ctx.vm, host: host)
+
+    ctx =
+      replace_daemon!(ctx, fn
+        %{target: "/runtime/health"} ->
+          %{status: 200, body: %{exos_seed: %{state: "absent", host_id: host}}}
+
+        request ->
+          AccessProgram.answer(ctx.vm, request)
+      end)
+
+    switch!(ctx, "exos")
+    identity!(ctx)
+    agents!(ctx)
+    agent!(ctx, "claude")
+    eventually(fn -> confirmed(ctx) == ["agents", "builds"] end)
+
+    [file] = Path.wildcard(Path.join(ctx.state.state_dir, "server/exos-reader/*.key"))
+    File.rm!(file)
+    SeedDelivery.kick(ctx.state)
+    eventually(fn -> SeedDelivery.problem(ctx.state) == {:reader_key, :missing} end)
+
+    assert change(ctx, ["agents"]) == done(["agents"], ["builds"])
+    assert AccessProgram.covered(ctx.vm) == ["agents"]
+    assert granted(ctx) == ["agents"]
+    assert SeedDelivery.problem(ctx.state) == {:reader_key, :missing}
+  end
+
   describe "on the direct route, a project" do
     test "waits for nobody where exOS never had access, and is not called closed", ctx do
       assert change(ctx, ["agents"]) == done(["agents"], [])
@@ -348,6 +404,21 @@ defmodule Macus.ExOS.ClosingTest do
     start_supervised!({AccessDelivery, opts})
   end
 
+  # Both deliveries with the identity of this Mac, as a release starts them.
+  defp identity!(ctx) do
+    {:ok, client} = Macus.Runtime.Client.new(ctx.state, ctx.uid)
+    args = [ctx.state, ctx.uid]
+    source = for name <- [:seed, :compare, :settle], do: {name, {Identity, name, args}}
+
+    name =
+      {:via, Registry, {Store.registry(), {SeedDelivery, Configuration.gateway_dir(ctx.state)}}}
+
+    start_supervised!({SeedDelivery, [client: client, name: name, interval_ms: 50] ++ source})
+
+    opts = [state: ctx.state, client: client, seed: {Identity, :signer, args}, interval_ms: 50]
+    start_supervised!({AccessDelivery, [compares_host: true] ++ opts})
+  end
+
   defp exos!(ctx, handler \\ nil) do
     path = Configuration.exos_socket(ctx.state)
     File.rm(path)
@@ -375,10 +446,13 @@ defmodule Macus.ExOS.ClosingTest do
     send(exos, :go)
   end
 
-  defp exos_paths do
+  defp exos_paths,
+    do: exos_requests() |> Enum.map(& &1.path) |> Enum.uniq() |> Enum.sort()
+
+  defp exos_requests do
     {:ok, supervisor} = ExUnit.fetch_test_supervisor()
     {_, pid, _, _} = List.keyfind(Supervisor.which_children(supervisor), ExOSRouter, 0)
-    pid |> ExOSRouter.verified() |> Enum.map(& &1.path) |> Enum.uniq() |> Enum.sort()
+    ExOSRouter.verified(pid)
   end
 
   defp daemon_targets(ctx),

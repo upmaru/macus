@@ -396,7 +396,7 @@ defmodule Macus.ExOS.AgentAccess do
     cond do
       entries != OwnerGrants.grants(policy.document) or PolicyChanges.open?() ->
         revision = PolicyChanges.next_revision(policy.revision)
-        document = OwnerGrants.document(policy, entries, revision, client.target)
+        document = OwnerGrants.document(policy, entries, revision, Policy.host(client))
         {:put, PolicyChanges.create!(revision, OwnerGrants.digest(document)), document}
 
       Enum.any?(unmet, &(&1.access == "look")) ->

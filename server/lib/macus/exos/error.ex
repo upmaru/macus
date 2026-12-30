@@ -12,8 +12,8 @@ defmodule Macus.ExOS.Error do
   `exos_unavailable`, is a response and not this error. Errors contain no
   paths, headers, assertions or backend text.
 
-  `:not_permitted` and `:other_target` are Macus's own refusals of an agent's
-  request (`Macus.ExOS.Agent`), and `:streaming_unavailable` is its refusal of a
+  `:not_permitted`, `:other_target` and `:reader_key_missing` are Macus's own
+  refusals of an agent's request (`Macus.ExOS.Agent`), and `:streaming_unavailable` is its refusal of a
   body above 4 MiB or of unknown length. They are always `:not_sent`.
   """
 
@@ -32,6 +32,7 @@ defmodule Macus.ExOS.Error do
           | :response_too_large
           | :not_permitted
           | :other_target
+          | :reader_key_missing
 
   @type t :: %__MODULE__{code: code(), outcome: :not_sent | :unknown}
 end
