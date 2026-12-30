@@ -32,8 +32,10 @@ defmodule Macus.Runtime.Client do
     {"POST", "/runtime/upgrade/rollback"},
     {"GET", "/runtime/backups"},
     {"POST", "/runtime/backups/prune"},
-    # Private to this server: `MacusWeb.Runtime` publishes no route for it.
-    {"PUT", "/exos/seed"}
+    # Private to this server: `MacusWeb.Runtime` publishes no route for these.
+    {"PUT", "/exos/seed"},
+    {"GET", "/exos/incus-access"},
+    {"PUT", "/exos/incus-access"}
   ]
 
   @enforce_keys [:socket, :owner_uid]

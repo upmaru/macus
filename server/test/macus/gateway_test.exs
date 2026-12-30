@@ -594,6 +594,23 @@ defmodule Macus.GatewayTest do
       assert control < Enum.find_index(ids, &(&1 == Macus.Gateway.Listener))
     end
 
+    test "with a configured seed, what goes to exOS starts after the store", context do
+      Application.put_env(:macus, Macus.ExOS.SeedDelivery, seed: {Function, :identity, [:error]})
+      on_exit(fn -> Application.delete_env(:macus, Macus.ExOS.SeedDelivery) end)
+      assert {:ok, gateway} = prepare(context)
+      assert {:ok, store} = Macus.Store.prepare(context.state, context.uid, account: "owner")
+
+      ids =
+        gateway
+        |> Macus.Application.children(store)
+        |> Enum.map(&Supervisor.child_spec(&1, []).id)
+
+      deliveries = [Macus.ExOS.SeedDelivery, Macus.ExOS.AccessDelivery]
+
+      assert [{Macus.Repo, _} | ^deliveries] =
+               Enum.filter(ids, &(match?({Macus.Repo, _}, &1) or &1 in deliveries))
+    end
+
     test "nothing of the store starts without a served state" do
       ids = Enum.map(Macus.Application.children(nil, nil), &Supervisor.child_spec(&1, []).id)
       refute Enum.any?(ids, &match?({Macus.Repo, _}, &1))

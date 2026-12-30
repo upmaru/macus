@@ -108,6 +108,11 @@ The owner SHALL be able to close agent projects at any time with `macus mcp clie
 - **WHEN** the owner confirms the replacement while the VM is off
 - **THEN** Macus says that it is outstanding, and it happens after the next start
 
+#### Scenario: Damaged files and a new store
+
+- **WHEN** the files in the VM are damaged, the store has no certificate, and the owner confirms the replacement
+- **THEN** the store has the request, the list asks for a generation above every earlier one, and exOS uses a new certificate
+
 #### Scenario: Near its end
 
 - **WHEN** the certificate ends in less than 90 days

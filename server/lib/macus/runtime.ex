@@ -56,6 +56,20 @@ defmodule Macus.Runtime do
   def deliver_exos_seed(client, seed, opts \\ []) when is_binary(seed),
     do: Client.request(client, "PUT", "/exos/seed", seed, opts)
 
+  @doc """
+  The full report of what exOS can use in Incus, asked for at this moment. It
+  names projects and a certificate, so no public route may pass it on.
+  """
+  def exos_incus_access(client, opts \\ []),
+    do: Client.request(client, "GET", "/exos/incus-access", "", opts)
+
+  @doc """
+  Gives the appliance the signed list of agent projects, as signed by
+  `Macus.ExOS.AccessList`. It answers with the full report.
+  """
+  def deliver_incus_access(client, list, opts \\ []) when is_binary(list),
+    do: Client.request(client, "PUT", "/exos/incus-access", list, opts)
+
   defp json(client, method, path, payload, opts) do
     case Jason.encode(payload) do
       {:ok, body} ->

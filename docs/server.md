@@ -35,8 +35,9 @@ token. Later starts keep a valid credential unchanged.
 ## Server store
 
 The server keeps its own records in `server/macus.db` (SQLite, owner-only):
-bearer tokens, agent clients, trust tokens, the Docker engine's state and
-finished setup runs, each with an append-only history of who changed it.
+bearer tokens, agent clients, trust tokens, the Docker engine's state,
+finished setup runs, and the lists of agent projects and the certificates of
+exOS in Incus (never a private key), each with an append-only history of who changed it.
 Policy, drafts, approvals and journals stay in exOS, and Incus objects stay
 in Incus. The `macus server token`, `macus server trust token` and
 `macus mcp client` commands change it through the owner-only

@@ -35,7 +35,7 @@ The owner names the agent projects with `macus mcp client projects`. The server 
 The server signs the list with the key with which it signs requests for exOS. The VM knows its public half from the seed. The format is that of the exOS plan: a number that rises (`revision`), the projects, the certificate that Macus wants (`generation`), the fingerprints of earlier certificates that must not work any more (`revoked`), and the value of the present start of the VM (`start`).
 
 - **`revision`** goes up when the projects, `generation` or `revoked` change, and only then. A new `start` is no change. If the server's store is new, it goes on above the number that the VM reports.
-- **`generation`** goes up only with the owner's command (decision 5). A new store goes on with the one that the VM reports, at the top of its report and not at the certificate, so nothing is replaced without need.
+- **`generation`** goes up only with the owner's command (decision 5). A new store goes on with the one that the VM reports, at the top of its report and not at the certificate, so nothing is replaced without need. A list always asks for a higher one than that of every certificate that the owner replaced. So a replacement that was recorded while the VM was off is not lost if a restored backup then brings an older certificate of the same generation.
 - **`revoked`** has every certificate that the VM has named before and that is not the present one, at most the newest 64. So a certificate whose files were lost in the VM cannot stay in Incus.
 - **`start`** comes from the same report. The program makes a new one at each start of the VM and takes only a list that names it. So the server signs again after each start, and a list from before a restored backup is never valid. The number stays the same.
 
@@ -54,7 +54,7 @@ server ── signed list ──► daemon ──► guest helper ──► cont
 - **Runtime health of the daemon has only the state and the reason**, as `exos_incus_access`. The gateway and `/mcp` pass this health on to every token with `runtime.read`. The daemon builds the field from its own fixed words and copies nothing from the guest: an unknown state becomes `unavailable`, and an unknown reason `other`. So a field that is added to the report later cannot come through.
 - **The server reads the full report** with `GET` on the same private route. The helper then asks the program at that moment, because the server decides from the answer. A report that is up to a minute old would not do. An appliance without the feature answers `absent`. While the runtime is not ready, an operation runs or the guest does not answer, there is an error and no report.
 - A list is in force when the report has its `revision` and the state is not `waiting`. The program reports the highest `revision` and `generation` that it accepted while it waits, too.
-- The server compares the report with its list at intervals, as it does for the seed, and sends again if they differ. So a lost answer needs nothing special.
+- The server compares the report with its list at intervals, as it does for the seed, and sends again if they differ. So a lost answer needs nothing special. The answer to a list is a full report too. If another list follows from it, for example one that revokes the certificate that was just replaced, the server sends that one at once.
 
 `incus.sock` is not used. It goes away in stage 3 of `route-workloads-through-exos`, and a list over it would need no signature.
 
@@ -93,6 +93,13 @@ Instances in a closed project keep running and belong to the owner. If the VM is
 `macus exos incus-certificate replace` is for a certificate near its end, a damaged, exchanged or removed one, and a key that somebody else may have read. It shows why it is needed, says that a create that is running can end as "not known", and asks for a confirmation. `--json` needs `--confirm` instead.
 
 It raises `generation` by one and sends the list. The program does the rest. The command waits until the full report names another fingerprint. If the VM is off, the replacement is recorded and happens at the next start. A second call while one is outstanding changes nothing.
+
+**If the VM has named no certificate,** there is none to mark as `replacing`. This is so with a new store and damaged files in the VM, which only a higher generation can end. The request then is a record of its own, `ExOSReplacement`.
+
+- **Its generation is the time in Unix seconds**, or one more than the highest number that Macus knows if that is higher. The damaged files can have any earlier generation, and the VM does not report which. The time is above all that were counted up. It is used once for each request of the owner. Later replacements go on from there by one.
+- **The present list goes first.** If nothing in the VM says a generation, the program takes the one of the first list after its start as the one to exceed. So Macus asks for the higher one only when the present list is in force.
+- If the VM restarts between the two lists, such a VM can stay damaged. While no certificate has been named, the owner can therefore ask again, and that raises the generation once more. Nothing works then that this could interrupt.
+- If the VM names an older certificate after all, for example because it was only off, that one becomes `replacing`, with the owner as the one who did it.
 
 ### 6. The listener of Incus
 
@@ -148,6 +155,7 @@ On the Mac, in the server's store. Every state changes only through Eventful, ea
 | Agent project (exists) | `active` → `removed` | The owner opens or closes a project |
 | Agent grant (exists) | as today | Its projects get fewer |
 | **Project list**: revision, generation, projects, revoked fingerprints | `sent` → `confirmed` or `superseded`; `confirmed` → `altered` → `confirmed`; `confirmed`, `altered` → `superseded` | Before it is sent, when the VM confirms it, and when the program had to correct Incus |
+| **Request for a certificate** while the VM names none: generation | `asked` → `sent` → `done`; `sent` → `asked`; `asked` → `done` | When the owner asks, when a list asks for it, and when the VM names a certificate |
 | **Certificate**: fingerprint, generation, end | `current` → `replacing` → `replaced`; `current` → `gone` → `current` | When the full report first names it, when the owner replaces it, and when a reset, lost files or a restored backup bring another one |
 
 A start of the VM sends the same number again, signed for that start, and makes no record. No record has a key. If the store is lost, the server no longer knows earlier certificates and revokes none, the same as for its other records. Task 2.5 says that in the guide.
