@@ -74,7 +74,7 @@ Today `route-workloads-through-exos` refuses every change of the projects while 
 | A create that Incus has accepted | It finishes, with its start if that was part of the plan. exOS can no longer follow it, so its execution ends as `indeterminate`, unless exOS learned the end before |
 | Anything later | Refused by exOS, by the provider and by Incus |
 
-**Why exOS does not learn the end.** Incus also refuses the question about an operation that it has accepted, once the project is off the certificate. The test of upmaru/exos with a real Incus 7.0.2 found that. Only a question that waits already can still bring the end. Closing has to hold at once, so it does not wait for running creates. `indeterminate` claims nothing false: the instance can be there. The command therefore says that exOS cannot report the end, and names `incus list` with the project as the place to look.
+**Why exOS does not learn the end.** Incus also refuses the question about an operation that it has accepted, once the project is off the certificate. The test of upmaru/exos with a real Incus 7.0.2 found that. Only a question that waits already can still bring the end. That the instance is also started was read in the source of Incus 7.0.2, where the start is the last step of the same operation. Task 4.2 tests it. Closing has to hold at once, so it does not wait for running creates. `indeterminate` claims nothing false: the instance can be there. The command therefore says that exOS cannot report the end, and names `incus list` with the project as the place to look.
 
 Instances in a closed project keep running and belong to the owner. If the VM is off, there is nothing to confirm: the certificate covers nothing after a start until the new list arrives.
 

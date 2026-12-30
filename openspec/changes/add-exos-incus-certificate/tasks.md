@@ -51,6 +51,6 @@ Evidence is recorded in three separate kinds: fixtures on any Mac (1 and 2), the
 **Needs the owner's explicit OK for each run.** On Apple Silicon, with isolated state, the draft image, and a seed and keys made for the test. Never against the owner's installation.
 
 - [ ] 4.1 First start, restart, upgrade, and rollback without a copy. Verification: the same fingerprint after each, no project before the first list of each start, and one read through exOS in an open project.
-- [ ] 4.2 Close a project while a create runs and another one waits for approval. Verification: exactly one new instance, `indeterminate` in exOS if the create ended after the closing, and a refused read there. An instance that was there before keeps running.
+- [ ] 4.2 Close a project while a create with a start runs and another one waits for approval. Verification: exactly one new instance, which is started, `indeterminate` in exOS if the create ended after the closing, and a refused read there. An instance that was there before keeps running.
 - [ ] 4.3 Restore a backup from before a project was closed, and one from before the certificate was replaced. Reset the runtime last. Verification: no access to the closed project at any time, the old certificate is replaced before it covers a project, and a new one after the reset.
 - [ ] 4.4 From the Mac, try the port of the listener through the port relay and on the address of the VM. Verification: Incus answers neither.
