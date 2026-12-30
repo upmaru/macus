@@ -16,7 +16,7 @@ The owner would also have to approve every single create. After the tenth of the
 
 ## Not in this change
 
-- How exOS compares, counts and records. That is `add-approved-normals` in upmaru/exos. **This change waits for it,** and for `record-journal-projects` there.
+- How exOS compares, counts and records. That is `add-approved-normals` in upmaru/exos. **This change waits for it,** and for `record-journal-namespaces` there.
 - The way of the baseline into the VM, the images and the limits of the VM. That is [`deliver-exos-baseline`](../deliver-exos-baseline/proposal.md). **This change builds on it.**
 - The screens of the app. They get a change of their own in upmaru/opsmaru-desktop.
 - Stopping or deleting containers by agents.

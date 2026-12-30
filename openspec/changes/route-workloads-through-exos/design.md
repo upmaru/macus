@@ -622,7 +622,7 @@ An exOS that does not answer is not a failed check. But an exOS that never gives
 **Accepting an older state.** `macus exos journal accept` is for an owner who restored one:
 
 - It shows the saved checkpoint, what exOS has now and the reason, and says that changes to the history before this moment can no longer be noticed. It needs a confirmation, and `--json` needs an explicit option instead.
-- It checks the chain that exOS has now from its first entry. Each entry has its project in a field that the hash covers, also when it is empty. A page for one project proves nothing and is refused. If that fails, it accepts nothing.
+- It checks the chain that exOS has now from its first entry. Each entry has a field `namespace` that the hash covers, also when it is empty. For Macus it is the name of the project. A page for one namespace proves nothing and is refused. If that fails, it accepts nothing.
 - Then it saves the new checkpoint. The replaced one stays in the store, with the time and the owner who accepted it, as state changes through Eventful.
 - Macus never accepts by itself, also not after its own `macus runtime upgrade --rollback`. That command says that the warning will come and names this one.
 - For `wrong_key` it also shows the ID of both keys, and pins the new one only with this confirmation. The same confirmation accepts the state of the journal, so restored data that is older than the key needs one step and not two.

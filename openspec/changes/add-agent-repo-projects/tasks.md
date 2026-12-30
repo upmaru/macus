@@ -12,7 +12,7 @@ Three kinds of evidence are kept apart: fixtures on any Mac (1 to 3), the real p
 ## 0. Decision
 
 - [ ] 0.1 **Owner decision:** the seven choices at the start of the design. Verification: strict validation after the answers are recorded.
-- [ ] 0.2 `record-journal-projects` and `add-approved-normals` in upmaru/exos are merged. Verification: links to them here. If a field changed, correct this change first.
+- [ ] 0.2 `record-journal-namespaces` and `add-approved-normals` in upmaru/exos are merged. Verification: links to them here. If a field changed, correct this change first.
 - [ ] 0.3 Tasks 2.3 and 2.4 of [`deliver-exos-baseline`](../deliver-exos-baseline/tasks.md) and 2.4 of [`add-exos-incus-certificate`](../add-exos-incus-certificate/tasks.md) are done. Verification: links to them.
 
 ## 1. Projects
@@ -26,7 +26,7 @@ Three kinds of evidence are kept apart: fixtures on any Mac (1 to 3), the real p
 ## 2. Decisions about creates
 
 - [ ] 2.1 Show the comparison and send the three choices. Requires task 2.11 of `route-workloads-through-exos`. Verification: a preview for each reason of exOS, each choice, `normal_changed`, `normal_not_possible`, a changed total, and an address and an image name with control characters. The new normal is shown in full before it is sent.
-- [ ] 2.2 `macus mcp project normal` and `automatic`, and the history of one project. Requires 2.1 and 1.5. Verification: a smaller, a larger and a withdrawn normal, and one that somebody else changed. `automatic on` changes nothing and says why as long as the baseline has `always`. The history names a normal and never a person for what it approved. Macus's check of the journal refuses a filtered page.
+- [ ] 2.2 `macus mcp project normal` and `automatic`, and the history of one project. Requires 2.1 and 1.5. Verification: a smaller, a larger and a withdrawn normal, and one that somebody else changed. `automatic on` changes nothing and says why as long as the baseline has `always`. The history names a normal and never a person for what it approved. The history asks for the target and the namespace together, and shows no entry of the same name on another target. Macus's check of the journal refuses a filtered page.
 
 ## 3. Texts
 
