@@ -6,7 +6,7 @@
 
 The agent projects in the server's store SHALL be the only source for the projects that the certificate of exOS covers in Incus. The server SHALL sign the whole list in the format of exOS with its key for exOS, and SHALL send it over the private runtime socket whenever the appliance reports another one, on every route of the agents. The daemon SHALL pass it on unchanged and SHALL refuse it while the runtime is not ready or an upgrade, a rollback or another operation runs. The gateway SHALL NOT publish this route.
 
-- The server SHALL sign the list for the start of the VM that health names, and again after each start.
+- The server SHALL sign the list for the start of the VM that the full report names, and again after each start.
 - The server SHALL store each list before it sends it, and SHALL raise its number when the projects, the generation or the revoked certificates change, and only then.
 - The list SHALL revoke every earlier certificate that the server knows, up to the newest 64, and never the present one.
 
@@ -28,7 +28,7 @@ The agent projects in the server's store SHALL be the only source for the projec
 #### Scenario: Lost answer
 
 - **WHEN** the answer to a list is lost
-- **THEN** the server reads health and sends again only if the list is not in force
+- **THEN** the server reads the full report and sends again only if the list is not in force
 
 #### Scenario: Replaced certificate comes back
 
@@ -37,7 +37,7 @@ The agent projects in the server's store SHALL be the only source for the projec
 
 #### Scenario: Certificate was lost
 
-- **WHEN** health names a new certificate that nobody asked for
+- **WHEN** the full report names a new certificate that nobody asked for
 - **THEN** the next list revokes the earlier one, and doctor says that there is a new one
 
 ### Requirement: Closing a project to agents
@@ -115,7 +115,7 @@ The owner SHALL be able to close agent projects at any time with `macus mcp clie
 
 ### Requirement: Access of exOS to Incus shown
 
-`macus runtime status` and `macus doctor` SHALL say if exOS cannot use Incus or one of the agent projects, why, and what the owner can do. They SHALL report a change that was made by hand in Incus and put back. The status that the gateway publishes SHALL have only the state and the reason of this access.
+`macus runtime status` and `macus doctor` SHALL say if exOS cannot use Incus or one of the agent projects, why, and what the owner can do. They SHALL report a change that was made by hand in Incus and put back. The health that the gateway publishes SHALL have only the state and the reason of this access, each one of a fixed set of words. The status that the gateway publishes SHALL say nothing about this access. Neither SHALL have a project, a fingerprint, the address of the listener or a text of the guest about it. The full report SHALL be only on a private route of the daemon. The gateway SHALL refuse that route for every token and method, and no MCP operation SHALL use it.
 
 - While agents use exOS, `look` and `create` in `project_access` SHALL be `working` only in a project that the certificate covers. A project that was left out SHALL be `refused`, one that the list has not reached yet `waiting`, and one that the appliance does not report `unknown`.
 - Macus SHALL refuse the switch of agents to exOS until the access is `ready` and covers every agent project.
@@ -128,8 +128,23 @@ The owner SHALL be able to close agent projects at any time with `macus mcp clie
 
 #### Scenario: Look-only agent reads the runtime status
 
-- **WHEN** an agent with `runtime.read` reads the status
-- **THEN** the answer has no name of a project, no fingerprint and no address of the listener
+- **WHEN** an agent with `runtime.read` reads the public status and the public health of the runtime
+- **THEN** the status says nothing about this access, the health has only its state and its reason, and neither has a name of a project, a fingerprint, the address of the listener or a text of the guest about it
+
+#### Scenario: Guest sends an unknown reason or field
+
+- **WHEN** the guest reports a reason that Macus does not know, or a new field
+- **THEN** public health says `other` for the reason, and does not have the field
+
+#### Scenario: Agent asks for the full report
+
+- **WHEN** a client with every scope asks the gateway for the private route, with `GET` or `PUT`
+- **THEN** it is refused, and the daemon gets no request
+
+#### Scenario: Guest stops answering
+
+- **WHEN** the server asks for the full report, and the guest or the program does not answer
+- **THEN** it gets an error or `unavailable`, and never an earlier report
 
 #### Scenario: Put back after a change by hand
 

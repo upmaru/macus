@@ -854,6 +854,41 @@ public actor RuntimeService {
     return try await ExosSeedDelivery.send(seed, on: stream)
   }
 
+  /// Gives exOS the signed list of agent projects. The program in the appliance decides whether
+  /// it is valid, so sending one again is harmless.
+  func deliverIncusAccess(_ list: Data) async throws -> GuestIncusAccess {
+    guard list.count <= IncusAccessDelivery.maximum else {
+      throw RuntimeError(
+        .invalidRequest,
+        "A list of agent projects has at most \(IncusAccessDelivery.maximum) bytes")
+    }
+    // Before an upgrade is committed the new root gets no list.
+    guard state == .ready, !mutationActive, let guestHealth else {
+      throw RuntimeError(.unavailable, "The runtime is not ready")
+    }
+    guard let access = guestHealth.exos?.incusAccess, access.state != GuestIncusAccess.absent else {
+      throw IncusAccessDelivery.unsupported
+    }
+    let stream = try await openClientStream(
+      port: ExosSeedDelivery.port, unavailable: "The runtime is not ready")
+    return try await IncusAccessDelivery.send(list, on: stream)
+  }
+
+  /// What exOS may do in Incus now, asked anew each time: an earlier report is never given out.
+  /// `absent` means that the appliance has no such feature. All else without a report is an error.
+  func exosIncusAccess() async throws -> GuestIncusAccess {
+    // A root that is being replaced says nothing about the next one.
+    guard state == .ready, !mutationActive, let guestHealth else {
+      throw RuntimeError(.unavailable, "The runtime is not ready")
+    }
+    guard guestHealth.exos?.incusAccess != nil else {
+      return GuestIncusAccess(state: GuestIncusAccess.absent)
+    }
+    let stream = try await openClientStream(
+      port: ExosSeedDelivery.port, unavailable: "The runtime is not ready")
+    return try await IncusAccessDelivery.read(on: stream)
+  }
+
   /// Compares the state versions of the running image with those of its catalog entry and raises
   /// the record of the data disk to them. An image without such state leaves the record as it is.
   private func recordStateVersions(_ health: GuestHealth) throws {

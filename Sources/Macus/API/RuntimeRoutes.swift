@@ -24,6 +24,11 @@ public struct RuntimeRoutes: Sendable {
       // Private, like the socket: the server delivers its own seed here and publishes no such route.
       case ("PUT", "/exos/seed"):
         return try HTTPResponse(value: await service.deliverExosSeed(request.body))
+      // Private too, and the only place with the projects and the certificate.
+      case ("PUT", "/exos/incus-access"):
+        return try HTTPResponse(value: await service.deliverIncusAccess(request.body))
+      case ("GET", "/exos/incus-access"):
+        return try HTTPResponse(value: await service.exosIncusAccess())
       case ("GET", "/runtime/config"): return try HTTPResponse(value: await service.config())
       case ("POST", "/runtime/create"):
         return try HTTPResponse(

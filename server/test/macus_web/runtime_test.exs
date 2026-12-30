@@ -39,7 +39,8 @@ defmodule MacusWeb.RuntimeTest do
             read: ["runtime.read"],
             write: ["runtime.read", "runtime.write"],
             admin: ["runtime.read", "runtime.write", "runtime.delete"],
-            incus: ["incus.read", "incus.write"]
+            incus: ["incus.read", "incus.write"],
+            all: Macus.Auth.Token.scopes()
           ],
           into: %{} do
         {token, record} = AuthFixtures.token!(scopes, principal: Atom.to_string(name))
@@ -242,8 +243,15 @@ defmodule MacusWeb.RuntimeTest do
     assert {404, _, _} = call(:get, "/runtime/status/extra", read)
     # The private events stream has no public route.
     assert {404, _, _} = call(:get, "/runtime/events", read)
-    # Neither has the exOS seed, under any name and for any token.
-    for path <- ["/exos/seed", "/runtime/exos/seed", "/runtime/exos_seed"],
+    # Neither have the exOS seed and the list of agent projects, under any name and for any token.
+    for path <- [
+          "/exos/seed",
+          "/runtime/exos/seed",
+          "/runtime/exos_seed",
+          "/exos/incus-access",
+          "/runtime/exos/incus-access",
+          "/runtime/exos_incus_access"
+        ],
         method <- [:put, :get],
         token <- Map.values(context.tokens) do
       assert {404, _, _} = call(method, path, token)

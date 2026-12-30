@@ -25,9 +25,16 @@ A pull request of its own (design decision 2). Order: 2.3, then 2.1 with 2.2 and
 
 ## 3. Formats with ExOS
 
-- [ ] 3.1 Qualify the existing Teals 0.3.0 ML-DSA-65 signer and verifier across the runtime upgrade. Check the shared assertion and end record vectors, altered inputs, Ed25519 refusal and header values at 20,480 bytes and one byte over.
+- [x] 3.1 Qualify the existing Teals 0.3.0 ML-DSA-65 signer and verifier across the runtime upgrade. Check the shared assertion and end record vectors, altered inputs, Ed25519 refusal and header values at 20,480 bytes and one byte over.
+  - Done with fixtures in `signer_test.exs` and `client_test.exs`. Teals and the runtime's OpenSSL agree on exOS's assertion and end record vectors and on fresh signatures, and refuse the same altered messages and signatures. An Ed25519 signature is refused, also with its own key in the seed. A value of 20,480 bytes is signed, admitted and carried whole over the socket. The verifier refuses 20,481 bytes. In base64url the next value that Macus could sign has 20,482, and it is not signed or sent.
+  - Checked once by hand (2026-12-29): a signing key file and a signature made on OTP 27.3.4.16 load and verify on OTP 28.5.0.10, and OTP 27 accepts what OTP 28 signed with it. The installed server is part of 2.5 and 4.2.
 - [ ] 3.2 Exercise #87’s X-Wing `exos-seal/1` against ExOS #13 vectors, with one that exOS makes for a provider key, wrong provider IDs, re-sealing and `recipient_not_post_quantum` without a provider update.
-- [ ] 3.3 X-Wing and the opening of `exos-seal/1` as in design decision 6. Verification: exOS's vector copied unchanged with its commit, content of 0 bytes to 4 MiB, another context, key, version, part count, padding, length and a changed byte in each part, one error for all of them, and no key, content or envelope in any error or log. `route-workloads-through-exos` 2.17 and 2.19 use it.
+  - Open: exOS has no vector for a provider key. Its [task 3.1 of `add-agent-gateway`](https://github.com/upmaru/exos/blob/46302a8/openspec/changes/add-agent-gateway/tasks.md) is to publish one. Macus does not make its own.
+  - Open: a refusal without a provider update can be shown only when `add-model-providers` 2.1 sends updates.
+  - Built with 3.3 and tested with Macus's own envelopes: `seal/3` with the provider ID as the context, five wrong provider IDs, sealing again for a new recipient key, and `recipient_not_post_quantum` for X25519, P-256, ML-KEM-768 alone and seven malformed keys.
+- [x] 3.3 X-Wing and the opening of `exos-seal/1` as in design decision 6. Verification: exOS's vector copied unchanged with its commit, content of 0 bytes to 4 MiB, another context, key, version, part count, padding, length and a changed byte in each part, one error for all of them, and no key, content or envelope in any error or log. `route-workloads-through-exos` 2.17 and 2.19 use it.
+  - Done: `Macus.ExOS.XWing` and `Macus.ExOS.Seal`, tested in `seal_test.exs`. The vector is the file of exOS commit `2907257`, held by its SHA-256. Nothing uses the modules yet.
+  - Checked once by hand (2026-12-29): Apple's CryptoKit, through exOS's [`seal_vectors.swift`](https://github.com/upmaru/exos/blob/46302a8/integration/seal_vectors.swift), opens an envelope that Macus sealed to the vector's key, and refuses it with another context.
 
 ## 4. Documentation and acceptance
 
