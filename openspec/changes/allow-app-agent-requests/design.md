@@ -102,9 +102,11 @@ Macus still gives sealed content to no agent, no token, `/mcp`, `/live` or the g
 
 **The app asks for it, and Macus does not know about it.** It protects against somebody at an unlocked Mac and against a press by mistake. It does not protect against a program that runs as the owner, which can run `macus` itself. The guides must not say more than that.
 
+**It does not stop an agent on this Mac either.** A coding agent in a terminal has a shell as the owner. It can run `macus mcp project approve` itself, also for its own request. Macus and exOS then see the owner and not the agent. So the rule that an agent never approves its own request is enforced only for an agent that has nothing but its token, for example on `/mcp` or in a container.
+
 The app asks before `approve`, `open`, `add` and `address`. `deny`, `remove` and `close` take away and ask nothing.
 
-- *Rejected for now: Macus asks for it itself.* Then a yes over SSH or in a script would no longer work, and a program that runs as the owner has other ways. It would be a change of its own.
+- *Rejected for now: Macus asks for it itself.* Then a yes over SSH or in a script would no longer work, and a program that runs as the owner has other ways, such as the private keys and tokens in the owner's files. It would be a change of its own.
 
 ### 7. Amounts of a refused request
 
@@ -145,6 +147,7 @@ New words are in bold here only.
 
 ## Risks
 
+- **An agent with a shell as the owner can approve its own request,** with the same command as the owner in a terminal. This is so without the app too, and Touch ID in the app does not change it. Against such an agent, approvals are a question that a well-behaved agent waits for, and no barrier. The journal shows its answer as the owner's. The guides say so (task 3.4).
 - **Whoever controls the app can answer as the owner.** That is true of every program that runs as the owner, today too. What this change adds is a reason to press yes quickly. The app shows the details first, starts on **Deny**, and checks the answer against what it showed.
 - **The topic tells which agents work on what.** A program that can read the owner-local credential can already read the access log and run `macus`.
 - **Other plans change the same requirement.** A modified requirement replaces the whole text. The one here holds start, stop, restart and the creation of an instance with all their limits.
