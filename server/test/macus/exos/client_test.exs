@@ -97,6 +97,30 @@ defmodule Macus.ExOS.ClientTest do
       end
     end
 
+    test "carries an assertion of 20,480 bytes whole, and a longer one is not sent", ctx do
+      router = router(ctx)
+      request = %{api: :core, method: "GET", path: "/catalog"}
+      send = &Client.request(ctx.client, %{@owner | scopes: [String.duplicate("x", &1)]}, request)
+
+      assert {:ok, %Response{status: 200}} = send.(1)
+
+      [_, payload] =
+        Regex.run(~r/exos-assertion: v1\.([^.]+)\./, hd(ExOSRouter.requests(router)).raw)
+
+      # A payload of 12,048 bytes fills the value.
+      longest = 12_049 - byte_size(Base.url_decode64!(payload, padding: false))
+
+      assert {:ok, %Response{status: 200}} = send.(longest)
+      sent = router |> ExOSRouter.requests() |> List.last()
+      assert {"exos-assertion", value} = List.keyfind(sent.headers, "exos-assertion", 0)
+      assert byte_size(value) == 20_480
+
+      assert send.(longest + 1) ==
+               {:error, %Error{code: :invalid_request, outcome: :not_sent}}
+
+      assert length(Enum.reject(ExOSRouter.requests(router), &(&1 == :no_request))) == 2
+    end
+
     test "for an API or domain that exOS does not route is refused", ctx do
       router = router(ctx)
       request = %{api: :preview, method: "GET", path: "/"}

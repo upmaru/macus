@@ -59,6 +59,73 @@ defmodule Macus.ExOS.SignerTest do
     end
   end
 
+  test "Teals and the runtime's OpenSSL accept the same signatures and refuse the same changes",
+       ctx do
+    {:ok, header, stream} = Signer.sign(ctx.key, ctx.claims, ctx.headers, :streamed)
+    body = decode(ctx.v["body"])
+    {:ok, record} = stream |> Signer.update(body) |> Signer.finish()
+    records = Map.new(ctx.v["end_records"], fn {name, record} -> {name, decode(record)} end)
+    id = ctx.claims["id"]
+
+    signed =
+      for(header <- [ctx.v["assertion"], header], do: assertion(header)) ++
+        [
+          end_record(record, id),
+          end_record(records["other_assertion"], ctx.v["other_assertion_id"])
+        ] ++
+        for(name <- ~w(valid wrong_length changed_digest), do: end_record(records[name], id))
+
+    for {message, <<first, rest::binary>> = signature} <- signed do
+      assert verified?(ctx.public, message, signature)
+      refute verified?(ctx.public, message <> " ", signature)
+      refute verified?(ctx.public, message, <<Bitwise.bxor(first, 1), rest::binary>>)
+    end
+
+    {message, signature} = assertion(ctx.v["invalid_assertion"])
+    refute verified?(ctx.public, message, signature)
+
+    {public, private} = :crypto.generate_key(:mldsa65, [])
+    signature = :crypto.sign(:mldsa65, :none, message, private)
+    assert verified?(public, message, signature)
+    refute verified?(ctx.public, message, signature)
+  end
+
+  test "an Ed25519 signature is refused, also with its own key in the seed", ctx do
+    {public, private} = :crypto.generate_key(:eddsa, :ed25519)
+    payload = ctx.v["canonical_payload"]
+    message = "exos-assertion/1\0" <> payload
+    signature = :crypto.sign(:eddsa, :none, message, [private, :ed25519])
+    header = "v1.#{encode(payload)}.#{encode(signature)}"
+    seed = ctx.v["seed"]
+
+    own =
+      put_in(seed, ["gateways", Access.at(0), "keys", Access.at(0), "public_key"], encode(public))
+
+    for seed <- [seed, own] do
+      assert {:error, "signature_invalid"} = ExOSVerifier.authenticate(seed, header)
+    end
+
+    for public <- [ctx.public, public] do
+      assert {:error, _} = MLDSA65.verify(public, message, signature)
+    end
+  end
+
+  test "signs a header value of 20,480 bytes and nothing longer", ctx do
+    seed = ctx.v["seed"]
+
+    for body <- ["", :streamed] do
+      # A payload of 12,048 bytes fills the value.
+      assert {:ok, header, _} = Signer.sign(ctx.key, padded(ctx, body, 12_048), [], body)
+      assert byte_size(header) == 20_480
+      assert {:ok, _claims} = ExOSVerifier.authenticate(seed, header)
+      assert {:error, "assertion_malformed"} = ExOSVerifier.authenticate(seed, header <> "A")
+
+      # In base64url one more byte makes the value two longer.
+      result = Signer.sign(ctx.key, padded(ctx, body, 12_049), [], body)
+      assert result == {:error, :assertion_too_large}
+    end
+  end
+
   test "inline binding uses exact bytes, repeated header order and sorted unique scopes", ctx do
     claims = Map.put(ctx.claims, "scopes", ["workloads.read", "incus.native", "incus.native"])
     headers = [{"If-Match", " b "}, {"if-match", "a"}, {"Cookie", "ignored"}]
@@ -199,6 +266,34 @@ defmodule Macus.ExOS.SignerTest do
     end
   end
 
+  # What an assertion signs, and its signature.
+  defp assertion(header) do
+    ["v1", payload, signature] = String.split(header, ".")
+    {"exos-assertion/1\0" <> decode(payload), decode(signature)}
+  end
+
+  defp end_record(record, id) do
+    <<"exos-body-end/1\0", length::unsigned-big-64, digest::binary-32, signature::binary-3_309>> =
+      record
+
+    {"exos-body/1\0#{id}\0#{length}\0#{Base.encode16(digest, case: :lower)}", signature}
+  end
+
+  # Both implementations must agree.
+  defp verified?(public, message, signature) do
+    valid = MLDSA65.verify(public, message, signature) == :ok
+    assert :crypto.verify(:mldsa65, :none, message, signature, public) == valid
+    valid
+  end
+
+  # Claims whose payload with this body has exactly this size.
+  defp padded(ctx, body, size) do
+    claims = %{ctx.claims | "scopes" => ["x"]}
+    {:ok, header, _} = Signer.sign(ctx.key, claims, [], body)
+    {"exos-assertion/1\0" <> payload, _} = assertion(header)
+    %{claims | "scopes" => [String.duplicate("x", 1 + size - byte_size(payload))]}
+  end
+
   defp request(ctx, header) do
     %{
       method: ctx.claims["method"],
@@ -208,6 +303,7 @@ defmodule Macus.ExOS.SignerTest do
     }
   end
 
+  defp encode(bytes), do: Base.url_encode64(bytes, padding: false)
   defp decode(encoded), do: Base.url_decode64!(encoded, padding: false)
   defp digest(bytes), do: Base.encode16(:crypto.hash(:sha256, bytes), case: :lower)
 end
