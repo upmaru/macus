@@ -641,7 +641,8 @@ defmodule Macus.MCP.ExOS do
 
   defp ended(%{stage: "indeterminate"}, @create),
     do:
-      "It is not known whether the instance was created. Look for it with incus_instance_list before you ask for it again."
+      "It is not known whether the instance was created. Look for it with incus_instance_list before you ask for it again. " <>
+        "If you cannot read that project any more, ask the owner."
 
   defp ended(%{stage: "denied"}, _read), do: "exOS did not allow this. Nothing was read."
   defp ended(%{stage: "not_submitted"}, _read), do: "exOS did not start this. Nothing was read."

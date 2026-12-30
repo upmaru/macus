@@ -202,6 +202,74 @@ defmodule Macus.Store.ExOSAccessTest do
     end
   end
 
+  describe "a closed project" do
+    test "may be covered until the VM confirms a list without it", ctx do
+      run(ctx, fn ->
+        # Nothing was ever sent, so exOS has no access to end.
+        assert ExOSAccess.closing() == []
+        {:ok, _} = AgentProjects.set(ctx.uid, ["agents", "builds", "tests"])
+        assert ExOSAccess.closing() == []
+
+        # Sent and not confirmed: the VM can have it.
+        next!(waiting())
+        {:ok, _} = AgentProjects.set(ctx.uid, ["agents", "builds"])
+        assert ExOSAccess.closing() == ["tests"]
+        next!(waiting())
+        assert ExOSAccess.closing() == ["tests"]
+
+        # Confirmed, and then the next one is closed. Both orders of the two
+        # lists count until the later one is in force.
+        next!(ready(2))
+        assert ExOSAccess.closing() == []
+        {:ok, _} = AgentProjects.set(ctx.uid, [])
+        assert ExOSAccess.closing() == ["agents", "builds"]
+        assert %{list: %{revision: 3, projects: []}} = next!(ready(2))
+        assert ExOSAccess.closing() == ["agents", "builds"]
+        next!(ready(3))
+        assert ExOSAccess.closing() == []
+
+        # A project that is open again is not closed.
+        {:ok, _} = AgentProjects.set(ctx.uid, ["builds"])
+        next!(ready(3))
+        next!(ready(4))
+        {:ok, _} = AgentProjects.set(ctx.uid, ["agents"])
+        assert ExOSAccess.closing() == ["builds"]
+        {:ok, _} = AgentProjects.set(ctx.uid, ["builds", "agents"])
+        assert ExOSAccess.closing() == []
+      end)
+    end
+
+    test "is not confirmed by the number of the list alone", ctx do
+      run(ctx, fn ->
+        {:ok, _} = AgentProjects.set(ctx.uid, ["agents", "builds"])
+        next!(waiting())
+        next!(%{ready(1) | "projects" => ["agents", "builds"]})
+        {:ok, _} = AgentProjects.set(ctx.uid, ["agents"])
+        assert %{list: %{revision: 2}} = next!(ready(1))
+        late = %{ready(2) | "state" => "refused", "projects" => ["agents", "builds"]}
+
+        for report <- [
+              # Incus has not answered the VM. After a start it names no project.
+              Map.put(late, "reason", "incus_unavailable"),
+              Map.merge(late, %{"reason" => "incus_unavailable", "projects" => []}),
+              # The reason of the list before, while the new one is under way.
+              Map.put(late, "reason", "listener_unavailable"),
+              Map.delete(ready(2), "projects"),
+              %{ready(2) | "projects" => "agents"}
+            ] do
+          # It has arrived, so it is not sent again.
+          assert %{list: %{revision: 2, current_state: "sent"}, in_force: true} = next!(report)
+          assert ExOSAccess.closing() == ["builds"]
+        end
+
+        # A refusal for another reason, without the project, is an answer.
+        next!(Map.merge(late, %{"reason" => "listener_unavailable", "projects" => ["agents"]}))
+        assert ExOSAccess.list().current_state == "confirmed"
+        assert ExOSAccess.closing() == []
+      end)
+    end
+  end
+
   describe "certificates" do
     test "the first one is recorded when the VM names it", ctx do
       run(ctx, fn ->
@@ -506,7 +574,10 @@ defmodule Macus.Store.ExOSAccessTest do
         })
 
       next!(waiting())
-      next!(put_in(report["certificate"]["key"], "MARK-key"))
+      # A project that the list does not have is no confirmation, and not kept.
+      next!(report)
+      assert ExOSAccess.list().current_state == "sent"
+      next!(put_in(%{report | "projects" => []}, ["certificate", "key"], "MARK-key"))
       assert length(events(ProjectList)) == 4
       refute inspect(everything(), limit: :infinity, printable_limit: :infinity) =~ "MARK"
 

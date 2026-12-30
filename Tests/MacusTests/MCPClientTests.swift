@@ -843,6 +843,101 @@ private func told(_ text: String, _ name: String) -> [String] {
   #expect(await fixture.cli("projects", "agents", "--allow-changes").status == 2)
 }
 
+@Test func theOwnerClosesProjectsOfAgents() async throws {
+  let fixture = try ClientFixture()
+  defer { fixture.remove() }
+  // Before agents use exOS, no project is called closed: they reach all of them directly.
+  _ = await fixture.cli("projects", "agents", "old")
+  #expect(
+    await fixture.cli("projects", "agents").output == "Projects for agents\n  agents\n")
+  _ = await fixture.cli("projects", "agents", "builds", "tests")
+  fixture.server.setRoute("exos")
+
+  let opened = await fixture.cli("projects", "agents", "new")
+  #expect(opened.status == 1 && opened.output.isEmpty)
+  #expect(opened.error.contains("you can only close projects"))
+
+  #expect(
+    await fixture.cli("projects", "agents").output == """
+      Projects for agents
+        agents
+
+        Closed: builds, tests. Nothing in there was stopped, changed or deleted.
+
+        If exOS was still creating an instance there, Incus finishes it, but exOS can't report how it ended.
+        Look for the instance yourself:
+          incus list macus: --project builds
+          incus list macus: --project tests
+
+      """)
+  let shown = await fixture.cli("projects", "--json").output
+  #expect(try jsonObject(Data(shown.utf8)).keys.sorted() == ["projects"])
+
+  // The last one needs its own flag, so that no names never mean all.
+  let last = await fixture.cli("projects", "--none", "--json").output
+  let object = try jsonObject(Data(last.utf8))
+  #expect(object["projects"] as? [String] == [] && object["closed"] as? [String] == ["agents"])
+  #expect(object["closing"] == nil)
+  let body = try #require(fixture.server.requests().last?.body)
+  #expect(try jsonObject(body)["projects"] as? [String] == [])
+  let before = fixture.server.requests().count
+  #expect(await fixture.cli("projects", "--none", "agents").status == 2)
+  #expect(await fixture.cli("list", "--none").status == 2)
+  #expect(await fixture.cli("projects", "--none", "--none").status == 2)
+  #expect(fixture.server.requests().count == before)
+}
+
+@Test(arguments: [
+  (["incus", "exos"], "Incus and exOS have"), (["incus"], "Incus has"), (["exos"], "exOS has"),
+])
+func aProjectIsNotCalledClosedBeforeEveryoneHasConfirmed(sides: [String], who: String)
+  async throws
+{
+  let fixture = try ClientFixture()
+  defer { fixture.remove() }
+  _ = try await fixture.add("claude")
+  _ = await fixture.cli("projects", "agents", "builds")
+  let unchanged = await fixture.cli("list").output
+  fixture.server.setWaiting(for: sides)
+  let outstanding = """
+
+      Not closed yet: builds. \(who) not confirmed it.
+      Macus keeps trying. macus mcp client list shows whether it is still outstanding.
+
+    """
+  let closed = await fixture.cli("projects", "agents")
+  #expect(closed.status == 0)
+  let running = """
+
+      If exOS was still creating an instance there, Incus finishes it, but exOS can't report how it ended.
+      Look for the instance yourself:
+        incus list macus: --project builds
+
+    """
+  #expect(closed.output == "Projects for agents\n  agents\n" + outstanding + running)
+  #expect(await fixture.cli("projects").output == closed.output)
+  #expect(await fixture.cli("list").output == unchanged + outstanding)
+
+  for command in ["projects", "list"] {
+    let answer = try jsonObject(Data(await fixture.cli(command, "--json").output.utf8))
+    let closing = try #require(answer["closing"] as? [[String: Any]])
+    #expect(closing.count == 1 && closing[0]["project"] as? String == "builds")
+    #expect(closing[0]["waiting_for"] as? [String] == sides)
+    #expect(answer["closed"] == nil)
+  }
+
+  fixture.server.setWaiting(for: [])
+  #expect(await fixture.cli("list").output == unchanged)
+  let listed = try jsonObject(Data(await fixture.cli("list", "--json").output.utf8))
+  #expect(listed.keys.sorted() == ["clients", "workload_route"])
+
+  // An answer that this version does not know is not shown as closed.
+  fixture.server.setWaiting(for: ["somebody"])
+  _ = await fixture.cli("projects", "agents", "builds")
+  let unknown = await fixture.cli("projects", "agents")
+  #expect(unknown.status == 1 && unknown.output.isEmpty)
+}
+
 @Test func theSwitchIsRefusedWithEveryReason() async throws {
   let fixture = try ClientFixture()
   defer { fixture.remove() }

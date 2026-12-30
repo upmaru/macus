@@ -433,6 +433,7 @@ private func parse(_ arguments: [String]) throws -> Invocation {
   var lines: Int?
   var follow = false
   var allowChanges = false
+  var none = false
   var positionals: [String] = []
   func value(for flag: String) throws -> String {
     guard index + 1 < arguments.count, !arguments[index + 1].hasPrefix("-") else {
@@ -645,6 +646,9 @@ private func parse(_ arguments: [String]) throws -> Invocation {
     case "--allow-changes":
       guard !allowChanges else { throw UsageError(message: "Duplicate --allow-changes") }
       allowChanges = true
+    case "--none":
+      guard !none else { throw UsageError(message: "Duplicate --none") }
+      none = true
     default:
       if token.hasPrefix("-") { throw UsageError(message: "Unknown flag \(token)") }
       positionals.append(token)
@@ -810,7 +814,11 @@ private func parse(_ arguments: [String]) throws -> Invocation {
         : .add(name: name, allowChanges: allowChanges, expiresIn: expiresIn))
   } else if positionals.prefix(3) == ["mcp", "client", "projects"] {
     // Not in the help yet: it has no effect before agents use exOS.
-    command = .mcpClient(.projects(Array(positionals.dropFirst(3))))
+    let names = Array(positionals.dropFirst(3))
+    guard names.isEmpty || !none else {
+      throw UsageError(message: "--none closes every project for agents, so name none with it")
+    }
+    command = .mcpClient(.projects(names.isEmpty && !none ? nil : names))
   } else if positionals.prefix(3) == ["mcp", "client", "route"], positionals.count <= 4 {
     // Not in the help yet either: agents cannot use exOS before all that it needs is built.
     let route = positionals.dropFirst(3).first.map(AgentRoute.init)
@@ -937,6 +945,11 @@ private func parse(_ arguments: [String]) throws -> Invocation {
   if allowChanges {
     guard case .mcpClient(.add) = command else {
       throw UsageError(message: "--allow-changes is only valid with mcp client add")
+    }
+  }
+  if none {
+    guard case .mcpClient(.projects) = command else {
+      throw UsageError(message: "--none is only valid with mcp client projects")
     }
   }
   if expiresIn != nil || output != nil {

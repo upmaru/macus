@@ -46,7 +46,8 @@ The owner SHALL be able to close agent projects at any time with `macus mcp clie
 
 - Closing SHALL take the project off the certificate and off the grants of all agents. Neither SHALL wait for the other. What agents may do in other projects SHALL stay without a new agreement.
 - Macus SHALL say that a project is closed only when Incus and exOS have confirmed it. Until then it SHALL say which one has not, and SHALL keep trying.
-- A create that Incus has accepted SHALL finish, and exOS SHALL learn its end. No later request SHALL change anything in the project.
+- A create that Incus has accepted SHALL finish. Closing SHALL NOT wait for it. If exOS did not learn its end before, its execution SHALL end as `indeterminate`. No later request SHALL change anything in the project.
+- When the owner closes a project, Macus SHALL say that exOS cannot report the end of a create that was running there, and where to look for the instance.
 - Closing SHALL NOT stop, change or delete an instance.
 
 #### Scenario: Closed while agents use exOS
@@ -57,7 +58,8 @@ The owner SHALL be able to close agent projects at any time with `macus mcp clie
 #### Scenario: Create under way
 
 - **WHEN** Incus has accepted a create in a project that the owner then closes
-- **THEN** the instance is made, and the execution ends with its real result
+- **THEN** the instance is made and belongs to the owner, and the execution ends as `indeterminate`, unless exOS learned the end before
+- **AND** the owner has read where to look for the instance, and the agent is not told that nothing was created
 
 #### Scenario: Approved and not submitted
 
@@ -73,6 +75,11 @@ The owner SHALL be able to close agent projects at any time with `macus mcp clie
 
 - **WHEN** the owner closes a project while exOS is down
 - **THEN** Incus refuses exOS there at once, and Macus says that exOS has not confirmed yet
+
+#### Scenario: Incus does not answer in the VM
+
+- **WHEN** the owner closes a project, and the report has the number of the new list but still names that project or gives `incus_unavailable`
+- **THEN** Macus says that Incus has not confirmed yet, also in `macus mcp client list`, and says that the project is closed only after a report without both
 
 #### Scenario: Runtime is off
 

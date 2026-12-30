@@ -275,10 +275,12 @@ defmodule Macus.ControlTest do
         Macus.Store.run(ctx.state, fn -> Macus.Store.WorkloadRoutes.change(ctx.uid, route) end)
     end
 
-    assert list.() == {200, %{"clients" => [], "workload_route" => "direct"}}
+    assert list.() ==
+             {200, %{"clients" => [], "closing" => [], "workload_route" => "direct"}}
+
     StoreFixtures.projects!(ctx.state, ctx.uid)
     change.("exos")
-    assert list.() == {200, %{"clients" => [], "workload_route" => "exos"}}
+    assert list.() == {200, %{"clients" => [], "closing" => [], "workload_route" => "exos"}}
 
     {:ok, _, _} =
       Macus.Store.run(ctx.state, fn ->
@@ -307,15 +309,27 @@ defmodule Macus.ControlTest do
     clients = "/control/agent-clients"
     assert {200, %{"projects" => []}} = request(ctx.path, "GET", projects)
     named = %{"projects" => ["agents"]}
-    assert {200, ^named} = request(ctx.path, "POST", projects, named)
-    assert {200, ^named} = request(ctx.path, "GET", projects)
+
+    # Agents reach every project directly, so none is called closed.
+    assert {200, %{"projects" => ["agents"], "closed" => [], "closing" => []}} ==
+             request(ctx.path, "POST", projects, named)
+
+    assert {200, %{"projects" => [], "closed" => [], "closing" => []}} ==
+             request(ctx.path, "POST", projects, %{"projects" => []})
+
+    assert {200, _} = request(ctx.path, "POST", projects, named)
+    assert {200, Map.put(named, "closing", [])} == request(ctx.path, "GET", projects)
     assert {200, %{"grants" => []}} = request(ctx.path, "GET", "/control/agent-grants")
 
     Macus.Store.run(ctx.state, fn ->
       {:ok, 1} = Macus.Store.WorkloadRoutes.change(ctx.uid, "exos")
     end)
 
-    assert {409, _} = request(ctx.path, "POST", projects, %{"projects" => ["builds"]})
+    assert {409, %{"error" => %{"message" => message}}} =
+             request(ctx.path, "POST", projects, %{"projects" => ["builds"]})
+
+    assert message ==
+             "Agents use exOS already, so you can close their projects but not open another one. Nothing was changed"
 
     # No exOS client is configured here.
     change = %{"name" => "claude", "allow_changes" => true}
