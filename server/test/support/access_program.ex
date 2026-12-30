@@ -10,6 +10,10 @@ defmodule Macus.TestSupport.AccessProgram do
 
   `mode` is `:ready`, or what the daemon answers instead: a status, a report, or
   `:failing`, which is a status 503 with the present report as its body.
+  `stalled` has the projects that Incus still covers while it does not answer the
+  VM. As in exOS, the report then has the number of the new list, these projects
+  and the reason `incus_unavailable`, or the one in `stale`.
+
   `answer` is what becomes of the next answers to a list: `:given`, `:lost`
   after the list was taken, `:dropped` before that, `:ignored` if the VM says
   yes without taking it, or a status.
@@ -29,6 +33,8 @@ defmodule Macus.TestSupport.AccessProgram do
           answer: :given,
           start: @start,
           list: nil,
+          stalled: nil,
+          stale: "incus_unavailable",
           seen: nil,
           certificate: nil,
           made: 0,
@@ -63,7 +69,11 @@ defmodule Macus.TestSupport.AccessProgram do
   @doc "The projects that the certificate covers now."
   def covered(vm) do
     Agent.get(vm, fn state ->
-      if state.list && !state.damaged, do: state.list["projects"], else: []
+      cond do
+        state.stalled -> state.stalled
+        state.list && !state.damaged -> state.list["projects"]
+        true -> []
+      end
     end)
   end
 
@@ -150,22 +160,30 @@ defmodule Macus.TestSupport.AccessProgram do
     word =
       cond do
         state.list == nil -> "waiting"
-        state.damaged -> "refused"
+        state.damaged || state.stalled -> "refused"
         true -> "ready"
       end
 
     %{
       state: word,
-      reason: if(word == "refused", do: "state_damaged"),
+      reason: reason(word, state),
       start: state.start,
       revision: state.seen["revision"],
       generation: state.seen["generation"],
-      projects: if(word == "ready", do: state.list["projects"], else: []),
+      projects: projects(word, state),
       skipped: [],
       certificate: if(state.certificate && !state.damaged, do: shown(state.certificate))
     }
     |> Map.reject(fn {_, value} -> value == nil end)
   end
+
+  defp reason("refused", %{damaged: nil, stale: reason}), do: reason
+  defp reason("refused", _state), do: "state_damaged"
+  defp reason(_word, _state), do: nil
+
+  defp projects("ready", state), do: state.list["projects"]
+  defp projects("refused", %{damaged: nil, stalled: names}), do: names
+  defp projects(_word, _state), do: []
 
   defp shown(%{name: name, generation: generation}),
     do: %{fingerprint: fingerprint(name), generation: generation, not_after: 2_113_862_400_000}

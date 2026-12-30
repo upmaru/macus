@@ -64,7 +64,7 @@ Today `route-workloads-through-exos` refuses every change of the projects while 
 
 1. The server records the closing and withdraws the grants there, in one transaction. What an agent may do in the other projects stays, without a new agreement.
 2. It sends the shorter list to the VM and the new grants to exOS, both at once. Neither waits for the other. From here on the rule for ended access holds: until exOS has confirmed, Macus signs no request for the agents concerned. They wait for that moment in their other projects too.
-3. The command waits up to 10 seconds. "Closed" means that Incus **and** exOS have confirmed. Otherwise it says which one has not. The server keeps trying, and `macus mcp client list` shows it as outstanding.
+3. The command waits up to 10 seconds. "Closed" means that Incus **and** exOS have confirmed. For Incus, the number of the list is not enough: exOS names it as soon as it has the list, and answers after a while even if Incus does not. So the report must have the present `revision`, no project that the list does not have, and another reason than `incus_unavailable`. Otherwise it says which one has not. The server keeps trying, and `macus mcp client list` shows it as outstanding.
 
 | A request in that project | What happens |
 | --- | --- |

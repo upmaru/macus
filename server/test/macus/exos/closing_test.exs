@@ -118,6 +118,33 @@ defmodule Macus.ExOS.ClosingTest do
       assert AccessProgram.covered(ctx.vm) == ["agents"]
     end
 
+    # The reply of exOS while Incus does not answer it: the number of the new
+    # list, and the projects of the one before.
+    test "is not closed as long as Incus still covers it", ctx do
+      AccessProgram.change(ctx.vm, stalled: ["agents", "builds"])
+      assert change(ctx, ["agents"], 1_000) == left(["agents"], [], "builds", ["incus"])
+      assert granted(ctx) == ["agents"]
+
+      {:ok, client} = Macus.Runtime.Client.new(ctx.state, ctx.uid)
+      {:ok, %{body: body}} = Macus.Runtime.exos_incus_access(client, [])
+
+      assert %{
+               "state" => "refused",
+               "reason" => "incus_unavailable",
+               "revision" => 2,
+               "projects" => ["agents", "builds"]
+             } = Jason.decode!(body)
+
+      # The VM keeps trying by itself, so the list is not sent again.
+      assert for(list <- AccessProgram.sent(ctx.vm), do: list["revision"]) == [1, 2]
+      assert waiting(ctx) == [{"builds", ["incus"]}]
+
+      AccessProgram.change(ctx.vm, stalled: nil)
+      eventually(fn -> waiting(ctx) == [] end)
+      assert AccessProgram.covered(ctx.vm) == ["agents"]
+      assert change(ctx, ["agents"]) == done(["agents"], [])
+    end
+
     test "names both while neither has confirmed it, and later that it is closed", ctx do
       AccessProgram.change(ctx.vm, mode: 503)
       :ok = stop_supervised(ExOSRouter)

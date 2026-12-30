@@ -74,6 +74,11 @@ The owner SHALL be able to close agent projects at any time with `macus mcp clie
 - **WHEN** the owner closes a project while exOS is down
 - **THEN** Incus refuses exOS there at once, and Macus says that exOS has not confirmed yet
 
+#### Scenario: Incus does not answer in the VM
+
+- **WHEN** the owner closes a project, and the report has the number of the new list but still names that project or gives `incus_unavailable`
+- **THEN** Macus says that Incus has not confirmed yet, also in `macus mcp client list`, and says that the project is closed only after a report without both
+
 #### Scenario: Runtime is off
 
 - **WHEN** the owner closes a project while the VM is off

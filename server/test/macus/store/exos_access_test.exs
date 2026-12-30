@@ -238,6 +238,36 @@ defmodule Macus.Store.ExOSAccessTest do
         assert ExOSAccess.closing() == []
       end)
     end
+
+    test "is not confirmed by the number of the list alone", ctx do
+      run(ctx, fn ->
+        {:ok, _} = AgentProjects.set(ctx.uid, ["agents", "builds"])
+        next!(waiting())
+        next!(%{ready(1) | "projects" => ["agents", "builds"]})
+        {:ok, _} = AgentProjects.set(ctx.uid, ["agents"])
+        assert %{list: %{revision: 2}} = next!(ready(1))
+        late = %{ready(2) | "state" => "refused", "projects" => ["agents", "builds"]}
+
+        for report <- [
+              # Incus has not answered the VM. After a start it names no project.
+              Map.put(late, "reason", "incus_unavailable"),
+              Map.merge(late, %{"reason" => "incus_unavailable", "projects" => []}),
+              # The reason of the list before, while the new one is under way.
+              Map.put(late, "reason", "listener_unavailable"),
+              Map.delete(ready(2), "projects"),
+              %{ready(2) | "projects" => "agents"}
+            ] do
+          # It has arrived, so it is not sent again.
+          assert %{list: %{revision: 2, current_state: "sent"}, in_force: true} = next!(report)
+          assert ExOSAccess.closing() == ["builds"]
+        end
+
+        # A refusal for another reason, without the project, is an answer.
+        next!(Map.merge(late, %{"reason" => "listener_unavailable", "projects" => ["agents"]}))
+        assert ExOSAccess.list().current_state == "confirmed"
+        assert ExOSAccess.closing() == []
+      end)
+    end
   end
 
   describe "certificates" do
@@ -544,7 +574,10 @@ defmodule Macus.Store.ExOSAccessTest do
         })
 
       next!(waiting())
-      next!(put_in(report["certificate"]["key"], "MARK-key"))
+      # A project that the list does not have is no confirmation, and not kept.
+      next!(report)
+      assert ExOSAccess.list().current_state == "sent"
+      next!(put_in(%{report | "projects" => []}, ["certificate", "key"], "MARK-key"))
       assert length(events(ProjectList)) == 4
       refute inspect(everything(), limit: :infinity, printable_limit: :infinity) =~ "MARK"
 

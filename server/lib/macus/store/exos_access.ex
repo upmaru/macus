@@ -207,7 +207,7 @@ defmodule Macus.Store.ExOSAccess do
   defp answer!(nil, _report, _system), do: :ok
 
   defp answer!(list, report, system) do
-    list = if in_force?(list, report), do: confirmed!(list, system), else: list
+    list = if applied?(list, report), do: confirmed!(list, system), else: list
     corrected!(list, report, system)
   end
 
@@ -304,8 +304,18 @@ defmodule Macus.Store.ExOSAccess do
     |> Enum.sort()
   end
 
+  # The VM has the list and keeps trying, so nothing has to be sent.
   defp in_force?(list, report),
     do: report.state != "waiting" and report.revision == list.revision
+
+  # Incus has it too. The VM names the number of a new list before it has asked
+  # Incus, and answers after a while even if Incus does not. The reason is then
+  # `incus_unavailable` or the one of the list before, and the projects are still
+  # those of the list before.
+  defp applied?(list, report) do
+    in_force?(list, report) and report.reason != "incus_unavailable" and
+      is_list(report.projects) and report.projects -- list.projects == []
+  end
 
   defp move!(record, actor, event, fields \\ %{}, opts \\ []) do
     {:ok, record} = Governed.transition(record, actor, event, fields, opts)
@@ -324,6 +334,9 @@ defmodule Macus.Store.ExOSAccess do
       {:ok,
        %{
          state: state,
+         reason: report["reason"],
+         # Only compared, and never kept.
+         projects: report["projects"],
          revision: revision,
          generation: generation,
          certificate: certificate,
