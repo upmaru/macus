@@ -58,7 +58,9 @@ defmodule Macus.ExOS.AgentAccessTest do
     policy = start_supervised!({ExOSPolicy, []})
     ctx = %{state: state, uid: uid, store: store, client: client, seed: seed, policy: policy}
     up!(ctx)
-    access!(ctx)
+    # It checks once by itself when it starts. A test begins after that, or the
+    # check could fall between any two of its steps.
+    ctx |> access!() |> :sys.get_state()
     ctx
   end
 
