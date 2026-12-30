@@ -183,6 +183,9 @@ the Swift gates, source installation and packaging checks, then
 compile and test checks above, with the tools pinned in `mise.toml`). The
 embedded release smoke is opt-in through `MACUS_RELEASE_SMOKE_CASSETTE`, and
 CI runs it with the verified locked cassette (task 10.1).
+`Integration/scripts/check-real-exos.sh EXOS_CHECKOUT` is opt-in too: it tests
+the activity topic against a real exOS core from a source checkout, with
+exOS's scripted Incus ([evidence](../openspec/changes/route-workloads-through-exos/evidence/real-exos-activity-gap.md)).
 
 The [Cowboy transport trial](cowboy-transport-trial.md) exercises native
 SFTP/NBD HTTP upgrades with TLS/Unix fixtures and the pinned official client.
