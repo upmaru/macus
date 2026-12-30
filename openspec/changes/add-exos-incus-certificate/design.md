@@ -13,7 +13,7 @@ What happens after a start, with a change by hand and with damaged files is a ch
 | # | Question | Recommendation | What it costs |
 | --- | --- | --- | --- |
 | 1 | Can you close a project while agents use exOS? | **Yes, at any time.** Opening one stays possible only before the switch, as today | To open a project again you have to go back to the direct path first |
-| 2 | What happens to a create that Incus has already started when you close its project? | **It finishes.** Everything later is refused. The instance stays, and it is yours | A create can still appear a moment after you closed the project |
+| 2 | What happens to a create that Incus has already started when you close its project? | **It finishes.** Everything later is refused. The instance stays, and it is yours | A create can still appear a moment after you closed the project, and exOS cannot report how it ended. You look for the instance in Incus |
 | 3 | The certificate nears its end after ten years | **Macus warns 90 days before, and you run one command** | Somebody has to act once in ten years |
 | 4 | You have given Incus a network address of its own | **Macus leaves it alone, and exOS stays out** until you remove it | You cannot use both |
 | 5 | May agents move to exOS before this works? | **No.** The switch waits until exOS can reach every project that you named | The switch can be later |
@@ -71,8 +71,10 @@ Today `route-workloads-through-exos` refuses every change of the projects while 
 | A read that Incus is answering | It finishes, and the agent can get this one answer |
 | A create that waits for approval | It cannot be approved any more, and nothing is made |
 | A create that was approved and has not reached Incus | The provider or Incus refuses it: `not_submitted` |
-| A create that Incus has accepted | It finishes, with its start if that was part of the plan. exOS still learns the end, because following an operation needs no project |
+| A create that Incus has accepted | It finishes, with its start if that was part of the plan. exOS can no longer follow it, so its execution ends as `indeterminate`, unless exOS learned the end before |
 | Anything later | Refused by exOS, by the provider and by Incus |
+
+**Why exOS does not learn the end.** Incus also refuses the question about an operation that it has accepted, once the project is off the certificate. The test of upmaru/exos with a real Incus 7.0.2 found that. Only a question that waits already can still bring the end. Closing has to hold at once, so it does not wait for running creates. `indeterminate` claims nothing false: the instance can be there. The command therefore says that exOS cannot report the end, and names `incus list` with the project as the place to look.
 
 Instances in a closed project keep running and belong to the owner. If the VM is off, there is nothing to confirm: the certificate covers nothing after a start until the new list arrives.
 

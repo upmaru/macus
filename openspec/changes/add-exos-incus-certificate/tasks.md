@@ -35,7 +35,8 @@ Evidence is recorded in three separate kinds: fixtures on any Mac (1 and 2), the
   - Incus counts as confirmed only as design decision 3 says, not by the number of the list alone. Both test files have the reply of exOS while Incus does not answer it.
   - A grant that loses a project stays in its state. The event `narrow` records it after exOS has confirmed, so the agreement to the other projects stays.
   - exOS and the VM are stand-ins, written after the code of upmaru/exos. They are no evidence for that code. What becomes of a create in the real exOS belongs to the hardware test.
-  - The command is not in the help and not in `docs/mcp.md` yet. Both are published with the switch.
+  - exOS does not learn the end of a create that runs at the closing. Its test with a real Incus found that, and design decision 3 is corrected. The command says where to look for the instance.
+  - The command is not in the help and not in `docs/mcp.md` yet. Both are published with the switch, with what becomes of a running create.
 - [ ] 2.5 Add `macus exos incus-certificate replace`, the texts of design decision 7, the state in `project_access`, and the condition of the switch. Verification: tests of each scenario in “Replacing the exOS certificate” and “Access of exOS to Incus shown”, human and JSON output for each row of the table, a refusal for every bearer token and on the gateway, and unchanged output on the direct route. Describe command, reasons, what a backup contains and a lost store in `docs/cli.md` and `docs/server.md`. What concerns the switch is published with the switch.
 - [ ] 2.6 Run `Integration/scripts/check.sh` and strict OpenSpec validation. For each guard in 1.1, 1.2, 2.3 and 2.4, break it once and confirm that a test fails.
 
@@ -50,6 +51,6 @@ Evidence is recorded in three separate kinds: fixtures on any Mac (1 and 2), the
 **Needs the owner's explicit OK for each run.** On Apple Silicon, with isolated state, the draft image, and a seed and keys made for the test. Never against the owner's installation.
 
 - [ ] 4.1 First start, restart, upgrade, and rollback without a copy. Verification: the same fingerprint after each, no project before the first list of each start, and one read through exOS in an open project.
-- [ ] 4.2 Close a project while a create runs and another one waits for approval. Verification: exactly one new instance, its real result in exOS, and a refused read there. An instance that was there before keeps running.
+- [ ] 4.2 Close a project while a create runs and another one waits for approval. Verification: exactly one new instance, `indeterminate` in exOS if the create ended after the closing, and a refused read there. An instance that was there before keeps running.
 - [ ] 4.3 Restore a backup from before a project was closed, and one from before the certificate was replaced. Reset the runtime last. Verification: no access to the closed project at any time, the old certificate is replaced before it covers a project, and a new one after the reset.
 - [ ] 4.4 From the Mac, try the port of the listener through the port relay and on the address of the VM. Verification: Incus answers neither.

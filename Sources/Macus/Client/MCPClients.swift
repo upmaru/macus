@@ -580,6 +580,20 @@ extension HumanPresentation {
       )
     }
     closing(projects.closing)
+    runningCreates(in: projects.closed + projects.closing.map(\.project))
+  }
+
+  /// Incus also refuses exOS's question about a create that it is still working on in a project
+  /// that is closed, so only the owner can see what became of it.
+  private func runningCreates(in projects: [String]) {
+    if projects.isEmpty { return }
+    text(
+      "\n  If an agent's create was still running there, Incus finishes it, but exOS can't report how it ended.\n"
+    )
+    text("  Look for the instance yourself:\n")
+    for project in projects {
+      text("    incus list macus: --project \(terminalSafe(project))\n")
+    }
   }
 
   /// Says for each project who has not confirmed that it is closed. It is never called closed.

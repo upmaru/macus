@@ -1173,7 +1173,7 @@ defmodule MacusWeb.MCPExOSTest do
       for {decision, kind, text} <- [
             {:deny, "not_submitted", "The owner refused this"},
             {:fail, "native", "whether it left an instance"},
-            {:lose, "outcome_unknown", "It is not known whether the instance was created."}
+            {:lose, "indeterminate", "It is not known whether the instance was created."}
           ] do
         input = Map.put(ctx.keyed, "idempotency_key", "#{decision}")
         {id, _} = stage(execute(ctx.token, @create, input))
@@ -1595,16 +1595,29 @@ defmodule MacusWeb.MCPExOSTest do
       refute_received :incus_reached
     end
 
-    test "a create that Incus has is made, and the agent gets its real result", ctx do
+    test "a create that Incus has is made, and exOS cannot say how it ended", ctx do
       {id, _} = stage(execute(ctx.token, @create, keyed("builds", "web")))
+      {open, _} = stage(execute(ctx.token, @create, keyed("agents", "web")))
       ExOSIntake.advance(ctx.intake, :approve)
       ExOSIntake.advance(ctx.intake, :submit)
-      assert [%{"project" => "builds"}] = ExOSIntake.created(ctx.intake)
+      created = ExOSIntake.created(ctx.intake)
+      assert ["agents", "builds"] = Enum.sort(for %{"project" => name} <- created, do: name)
       assert %{"closed" => ["builds"]} = close!(ctx, ["agents"])
       assert stage(execute(ctx.token, @create, keyed("builds", "web"))) == {id, "running"}
       ExOSIntake.advance(ctx.intake, :finish)
-      assert stage(execute(ctx.token, @create, keyed("builds", "web"))) == {id, "succeeded"}
-      assert [_] = ExOSIntake.created(ctx.intake)
+      assert stage(execute(ctx.token, @create, keyed("agents", "web"))) == {open, "succeeded"}
+
+      assert %{"operation_error" => %{"error" => error}, "dispatched" => true} =
+               execute(ctx.token, @create, keyed("builds", "web"))
+
+      assert %{"execution_id" => ^id, "stage" => "indeterminate"} = error["governance"]
+      assert error["message"] =~ "It is not known whether the instance was created."
+      refute error["message"] =~ "Nothing was created."
+
+      # The agent cannot look there any more, so it has to know whom to ask.
+      refute works?(ctx, "builds")
+      assert error["message"] =~ "If you cannot read that project any more, ask the owner."
+      assert ExOSIntake.created(ctx.intake) == created
 
       # Macus asked exOS for nothing but the policy and what the agent wanted.
       paths = for %{method: method, path: path} <- requests(ctx), do: {method, path}

@@ -112,11 +112,13 @@ defmodule Macus.TestSupport.ExOSIntake do
   defp decided({:withhold, reason}), do: %{waits: false, stage: "not_submitted", reason: reason}
 
   defp decided(:fail), do: %{waits: false, stage: "failed", code: "native"}
-  defp decided(:lose), do: %{waits: false, stage: "indeterminate", code: "outcome_unknown"}
+  defp decided(:lose), do: %{waits: false, stage: "indeterminate", code: "indeterminate"}
 
   @doc """
   The owner approves every create that waits (`:approve`), the provider sends
   each approved one to Incus (`:submit`), or each that Incus has ends (`:finish`).
+  Incus finishes that one in any case. It refuses the provider's question about it
+  if the certificate no longer covers the project, so exOS does not learn the end.
   """
   def advance(intake, step) do
     Agent.update(intake, fn state ->
@@ -147,8 +149,9 @@ defmodule Macus.TestSupport.ExOSIntake do
   defp advanced(:submit, %{at: :provider}, _),
     do: Map.put(decided({:withhold, "provider_refused"}), :at, nil)
 
-  # Following an operation needs no project.
-  defp advanced(:finish, %{at: :incus}, _), do: Map.put(decided(:approve), :at, nil)
+  defp advanced(:finish, %{at: :incus}, %{covered: covered}),
+    do: Map.put(decided(if(covered, do: :approve, else: :lose)), :at, nil)
+
   defp advanced(_step, _execution, _allowed), do: nil
 
   defp allowed?(state, gateway, execution) do

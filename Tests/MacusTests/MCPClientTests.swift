@@ -815,6 +815,11 @@ private func told(_ text: String, _ name: String) -> [String] {
 
         Closed: builds, tests. Nothing in there was stopped, changed or deleted.
 
+        If an agent's create was still running there, Incus finishes it, but exOS can't report how it ended.
+        Look for the instance yourself:
+          incus list macus: --project builds
+          incus list macus: --project tests
+
       """)
   let shown = await fixture.cli("projects", "--json").output
   #expect(try jsonObject(Data(shown.utf8)).keys.sorted() == ["projects"])
@@ -853,7 +858,14 @@ func aProjectIsNotCalledClosedBeforeEveryoneHasConfirmed(sides: [String], who: S
     """
   let closed = await fixture.cli("projects", "agents")
   #expect(closed.status == 0)
-  #expect(closed.output == "Projects for agents\n  agents\n" + outstanding)
+  let running = """
+
+      If an agent's create was still running there, Incus finishes it, but exOS can't report how it ended.
+      Look for the instance yourself:
+        incus list macus: --project builds
+
+    """
+  #expect(closed.output == "Projects for agents\n  agents\n" + outstanding + running)
   #expect(await fixture.cli("projects").output == closed.output)
   #expect(await fixture.cli("list").output == unchanged + outstanding)
 
