@@ -488,6 +488,15 @@ defmodule Macus.MCP.ExOS do
         failure.code
       )
 
+  # Repeating it finds nothing out until the owner has acted.
+  defp unsent(%{outcome: :not_sent, code: "reader_key_missing" = code}),
+    do:
+      error(
+        "not_ready",
+        "This call was not sent. #{@unreadable} Another call with this idempotency_key may have been. #{@repeat} after that to find out.",
+        %{"code" => "exos_unavailable", "reason" => code}
+      )
+
   defp unsent(%{code: code}),
     do: unsent("This call was not sent.", %{"reason" => code}, "exos_unavailable")
 

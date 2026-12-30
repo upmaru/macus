@@ -8,7 +8,7 @@ defmodule MacusWeb.MCPExOSTest do
   use ExUnit.Case, async: false
 
   alias Macus.{Configuration, Store}
-  alias Macus.ExOS.{Client, Executions, Identity, Key, ReaderKey}
+  alias Macus.ExOS.{Client, Executions, Identity, Key, ReaderKey, SeedDelivery}
   alias Macus.MCP.{CallLimit, IncusHost}
   alias Macus.Store.{AgentClients, BearerTokens, DispatchSecret, WorkloadRoutes}
 
@@ -1605,7 +1605,12 @@ defmodule MacusWeb.MCPExOSTest do
         end
 
         create = Map.put(create(), "idempotency_key", "k")
-        assert %{"error" => %{"dispatched" => false}} = execute(change, @create, create)
+        assert %{"error" => %{"dispatched" => false} = error} = execute(change, @create, create)
+        assert %{"reason" => "reader_key_missing"} = error["details"]
+        # Another call with this key may have been sent, and only the owner can help.
+        assert error["message"] =~ "the owner has to decide first"
+        assert error["message"] =~ "Another call with this idempotency_key may have been"
+        refute error["message"] =~ "shortly"
         assert "macus_runtime_status" in ids(search(both, %{"query" => "runtime status"}))
         assert not_ended?(host(both))
       end
@@ -1623,6 +1628,26 @@ defmodule MacusWeb.MCPExOSTest do
       assert :reader_key not in Macus.ExOS.Switch.missing(ctx.state)
       File.rm!(ctx.key_file)
       assert :reader_key in Macus.ExOS.Switch.missing(ctx.state)
+    end
+
+    test "the switch names another problem than the key as what it is", ctx do
+      switch!(ctx, "direct")
+      StoreFixtures.projects!(ctx.state, ctx.uid)
+      key = {SeedDelivery, Configuration.gateway_dir(ctx.state)}
+      {:ok, _} = Registry.register(Store.registry(), key, nil)
+
+      # The reader key is in order each time.
+      for {problem, code, text} <- [
+            {:other_host, :other_host, "belongs to another Macus installation"},
+            {:host_unknown, :host_unknown, "a host that Macus does not know"},
+            {{:signing_key, :missing}, :signing_key, "signs its requests to exOS"}
+          ] do
+        Registry.update_value(Store.registry(), key, fn _ -> {{:problem, problem}, :unknown} end)
+        missing = Macus.ExOS.Switch.missing(ctx.state)
+        assert code in missing
+        refute :reader_key in missing
+        assert Macus.ExOS.Switch.describe(code) =~ text
+      end
     end
   end
 

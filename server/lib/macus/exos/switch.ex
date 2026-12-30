@@ -45,6 +45,9 @@ defmodule Macus.ExOS.Switch do
           | :exos_answers
           | :agent_projects
           | :reader_key
+          | :signing_key
+          | :other_host
+          | :host_unknown
           | :instance_reads
           | :owner_approvals
           | :journal_checkpoint
@@ -80,6 +83,9 @@ defmodule Macus.ExOS.Switch do
          %{reader_key: id, problem: nil} when id != nil <- Identity.status(state, uid) do
       []
     else
+      # The key itself may be in order then.
+      %{problem: problem} when problem in [:other_host, :host_unknown] -> [problem]
+      %{problem: {:signing_key, _reason}} -> [:signing_key]
       _ -> [:reader_key]
     end
   end
@@ -92,6 +98,12 @@ defmodule Macus.ExOS.Switch do
 
   def describe(:reader_key),
     do: "Macus has no key to read what exOS records, and without one exOS runs nothing."
+
+  def describe(:signing_key),
+    do: "Macus cannot use the key with which it signs its requests to exOS."
+
+  def describe(problem) when problem in [:other_host, :host_unknown],
+    do: problem |> Identity.describe() |> elem(1)
 
   def describe(:instance_reads),
     do: "Macus cannot confirm yet that exOS lets agents look at instances."

@@ -23,10 +23,11 @@ Recorded on 30 December 2026. **Fixture evidence only.** No appliance, VM, exOS 
 | Two retired keys and the current one each open their own content | `keeps every earlier key, and each opens its own content` |
 | No byte of a private key in the log, the database, an answer, the seed or a forced crash | `is made, delivered, replaced and reported without a byte of a key` |
 | The switch to exOS waits for the key | `the switch waits for the key` |
+| It names a foreign or unknown disk, or a missing signing key, as what it is | `the switch names another problem than the key as what it is` |
 
 The tests are in `server/test/macus/exos/identity_test.exs`, `seed_test.exs` and `server/test/macus_web/mcp_exos_test.exs`. The checks of a key file are in `reader_key_test.exs`, and those of the list of agent projects in `access_delivery_test.exs`.
 
-Each of 43 guards was broken once, one at a time. Tests failed every time.
+Each of 46 guards was broken once, one at a time. Tests failed every time.
 
 ## Choices
 
