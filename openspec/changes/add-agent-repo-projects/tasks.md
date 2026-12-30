@@ -34,7 +34,7 @@ Three kinds of evidence are kept apart: fixtures on any Mac (1 to 3), the real p
 
 ## 3. The owner's commands and texts
 
-- [ ] 3.1 The commands of design decision 9, `docs/cli.md`, `docs/mcp.md` and `docs/server.md`, published with the switch. State that the address is a claim, that projects share a network, and that agents cannot delete. Run `Integration/scripts/check.sh` and strict OpenSpec validation. For each guard in 1 and 2, break it once and confirm that a test fails.
+- [ ] 3.1 The commands of design decision 9, `docs/cli.md`, `docs/mcp.md` and `docs/server.md`, published with the switch. State that the address is a claim, that projects share a network, and that agents cannot delete. The `--json` form for the app is section 3 of [`allow-app-agent-requests`](../allow-app-agent-requests/tasks.md). Run `Integration/scripts/check.sh` and strict OpenSpec validation. For each guard in 1 and 2, break it once and confirm that a test fails.
 - [ ] 3.2 Limit `macus mcp client projects` to projects that the owner made. Requires 1.1. Verification: with projects of both kinds open, the command with names, with `--none` and over the control socket directly closes none that Macus made, also one that was opened between two calls. With the name of one that Macus made, it changes nothing. `macus mcp project close` closes exactly the named one.
 
 ## 4. Hardware
