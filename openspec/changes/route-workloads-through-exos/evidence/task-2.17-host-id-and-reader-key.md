@@ -26,7 +26,7 @@ Recorded on 30 December 2026. **Fixture evidence only.** No appliance, VM, exOS 
 
 The tests are in `server/test/macus/exos/identity_test.exs`, `seed_test.exs` and `server/test/macus_web/mcp_exos_test.exs`. The checks of a key file are in `reader_key_test.exs`, and those of the list of agent projects in `access_delivery_test.exs`.
 
-Each of 35 guards was broken once, one at a time. Tests failed every time.
+Each of 43 guards was broken once, one at a time. Tests failed every time.
 
 ## Choices
 
