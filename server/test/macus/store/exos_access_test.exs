@@ -681,7 +681,7 @@ defmodule Macus.Store.ExOSAccessTest do
     store = %{store | migrations: Migrations.all()}
 
     run(ctx, fn ->
-      assert {:ok, %{applied: [20_261_230_000_001, 20_261_230_000_002], backup: backup}} =
+      assert {:ok, %{applied: [20_261_230_000_001, 20_261_230_000_002 | _later], backup: backup}} =
                Migrator.migrate(store, DateTime.utc_now())
 
       assert File.regular?(backup)
