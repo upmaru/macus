@@ -182,6 +182,32 @@ defmodule Macus.Dex.RuntimeTest do
     end
   end
 
+  test "no operation asks for the private report on exOS and Incus", ctx do
+    inputs = %{
+      "macus_runtime_create" => @config,
+      "macus_runtime_config_update" => @config,
+      "macus_runtime_force_stop" => %{"confirm" => "force-stop"},
+      "macus_runtime_delete" => %{"confirm" => "delete-runtime"}
+    }
+
+    script(ctx, %{
+      {"GET", "/runtime/progress"} => {200, %{"state" => "ready", "ready" => true}},
+      {"GET", "/runtime/health"} =>
+        {200, %{"protocol_version" => 1, "exos_incus_access" => %{"state" => "ready"}}},
+      {"GET", "/runtime/capabilities"} => {200, %{"supported" => true}},
+      {"GET", "/runtime/config"} => {200, @config}
+    })
+
+    for id <- RuntimeDocument.operation_ids() do
+      assert %{"result" => _} = run!(id, Map.get(inputs, id, %{}), Macus.Auth.Token.scopes())
+    end
+
+    targets = Enum.map(HTTPFixture.requests(ctx.fixture), & &1.target)
+    assert length(targets) >= length(RuntimeDocument.operation_ids())
+    assert Enum.all?(targets, &String.starts_with?(&1, "/runtime"))
+    refute Jason.encode!(RuntimeDocument.document()) =~ ~r/incus.access/
+  end
+
   describe "lifecycle requests match the Swift CLI" do
     test "each operation sends the private API request the Swift client sends", ctx do
       calls = [
