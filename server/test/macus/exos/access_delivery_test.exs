@@ -127,8 +127,7 @@ defmodule Macus.ExOS.AccessDeliveryTest do
     test "a replaced certificate from a backup is replaced again before it covers a project",
          ctx do
       start!(ctx)
-      eventually(fn -> in_force?(ctx) end)
-      [%{fingerprint: old}] = certificates(ctx)
+      old = first_certificate!(ctx)
       {:ok, %ExOSCertificate{}} = run(ctx, fn -> ExOSAccess.replace(ctx.uid) end)
       eventually(fn -> List.last(sent(ctx))["revoked"] == [old] end)
       settled(ctx)
@@ -157,8 +156,7 @@ defmodule Macus.ExOS.AccessDeliveryTest do
 
     test "a certificate that was lost is revoked, and can come back", ctx do
       start!(ctx)
-      eventually(fn -> in_force?(ctx) end)
-      [%{fingerprint: first}] = certificates(ctx)
+      first = first_certificate!(ctx)
 
       AccessProgram.change(ctx.vm, certificate: AccessProgram.certificate("other", 1))
       other = AccessProgram.fingerprint("other")
@@ -554,6 +552,15 @@ defmodule Macus.ExOS.AccessDeliveryTest do
   defp answer(vm, _disk, request), do: AccessProgram.answer(vm, request)
 
   defp sent(ctx), do: AccessProgram.sent(ctx.vm)
+
+  # The VM can have the list before Macus receives its answer. Macus records
+  # the certificate and confirms the list in the same transaction.
+  defp first_certificate!(ctx) do
+    eventually(fn -> in_force?(ctx) and lists(ctx) == [{1, "confirmed"}] end)
+    first = AccessProgram.fingerprint("made-1")
+    assert [%{fingerprint: ^first, generation: 1, current_state: "current"}] = certificates(ctx)
+    first
+  end
 
   # The VM has the newest list of the store in force.
   defp in_force?(ctx) do
