@@ -15,6 +15,7 @@ defmodule Macus.ExOS.BaselineOrderTest do
   @moduletag :capture_log
 
   import Ecto.Query
+  import ExUnit.CaptureLog
 
   alias Macus.{Configuration, Repo, Store}
 
@@ -36,6 +37,7 @@ defmodule Macus.ExOS.BaselineOrderTest do
     AgentImageVersion,
     AgentProject,
     AgentProjects,
+    BearerToken,
     ExOSBaseline,
     ExOSBaselines,
     ExOSIdentity,
@@ -112,6 +114,8 @@ defmodule Macus.ExOS.BaselineOrderTest do
   end
 
   def client(client), do: {:ok, client}
+
+  @pending {:error, {:not_sent, "policy_baseline_pending"}}
 
   # What each row changes, and what of it to look for in the two documents.
   @rows %{
@@ -549,6 +553,158 @@ defmodule Macus.ExOS.BaselineOrderTest do
     end
   end
 
+  describe "an owner who agrees while another baseline is on its way" do
+    setup ctx do
+      reader!(ctx, "third")
+      # Only the VM changes, and exOS has not read the file.
+      change!(ctx, {:resize, @larger})
+      assert deliver(ctx) == :delivered
+      %{tokens: tokens(ctx, "third")}
+    end
+
+    test "gets it once exOS has read it, and others lose theirs meanwhile", ctx do
+      access!(ctx)
+      command = Task.async(fn -> agree(ctx, "third") end)
+      assert eventually(fn -> agreements(ctx, "third") == ["requested"] end)
+      assert [_ | _] = ExOSPolicy.allowed(ctx.policy, "agent:codex")
+      run(ctx, fn -> {:ok, _} = AgentClients.remove(ctx.uid, "codex") end)
+      assert eventually(fn -> ExOSPolicy.allowed(ctx.policy, "agent:codex") == [] end)
+      assert agreements(ctx, "third") == ["requested"]
+      assert Task.yield(command, 0) == nil
+
+      look(ctx)
+      assert {:ok, token, _client} = Task.await(command, 15_000)
+      assert is_binary(token)
+      assert agreements(ctx, "third") == ["active"]
+      assert allowed(ctx, "third") == ["agents"]
+      safe!(ctx)
+      :ok = stop_supervised(AgentAccess)
+      finish!(ctx)
+      assert allowed(ctx, "third") == ["agents"]
+    end
+
+    test "is told to try again if exOS takes too long, and gets nothing later", ctx do
+      access!(ctx)
+      # Time for a second look and the request after it.
+      started = System.monotonic_time(:millisecond)
+      answer = agree_within(ctx, "third", 6_500)
+      assert (System.monotonic_time(:millisecond) - started) in 1_000..4_500
+      assert {:error, {:agreement, {:not_sent, "policy_baseline_pending"}} = reason} = answer
+      assert {409, "conflict", message} = Macus.Control.Router.describe(reason)
+      assert message =~ "No token was issued"
+      assert message =~ "Try again in a few seconds"
+      refute message =~ "refused"
+
+      assert {agreements(ctx, "third"), tokens(ctx, "third")} == {["refused"], ctx.tokens}
+      assert codes(ctx, "third") == ["policy_baseline_pending"]
+      :ok = stop_supervised(AgentAccess)
+      look(ctx)
+      finish!(ctx)
+      assert agreements(ctx, "third") == ["refused"]
+      assert allowed(ctx, "third") == []
+      assert tokens(ctx, "third") == ctx.tokens
+
+      # The same command works then.
+      with_access(ctx, fn -> assert {:ok, _, _} = agree(ctx, "third") end)
+      assert allowed(ctx, "third") == ["agents"]
+    end
+
+    test "is not stopped by the late read of another agent", ctx do
+      access!(ctx)
+      # exOS has nothing of `codex` any more, and no document is needed for its end.
+      run(ctx, fn -> {:ok, _} = AgentClients.remove(ctx.uid, "codex") end)
+      gone = &Enum.reject(&1, fn grant -> "agent:codex" in grant["principals"] end)
+      reader!(ctx, "fourth")
+      write!(ctx, &update_in(&1["grants"], gone))
+      assert {:ok, _, _} = agree(ctx, "codex")
+      assert reach(ctx, "fourth", "look") == %{"agents" => "waiting"}
+    end
+  end
+
+  test "an owner who agrees before a new project is in a baseline waits for both", ctx do
+    seed = [
+      client: ctx.runtime,
+      seed: {__MODULE__, :no_seed, []},
+      baseline: {__MODULE__, :deliver_and_look, [ctx]},
+      interval_ms: 3_600_000,
+      name: {:via, Registry, {Store.registry(), {SeedDelivery, gateway(ctx)}}}
+    ]
+
+    update = &BaselineAppliance.set!(ctx.vm, seed: Map.put(&1, "state", "installed"))
+    update.(BaselineAppliance.get(ctx.vm, :seed))
+    pid = start_supervised!({SeedDelivery, seed})
+    :sys.get_state(pid)
+    reader!(ctx, "third")
+    change!(ctx, :open)
+    admit!(ctx, "third", "later")
+    access!(ctx)
+    before = length(BaselineAppliance.baselines(ctx.vm))
+
+    # The command wakes the delivery, which wakes this process. Neither waits for the
+    # answer of the other.
+    assert {:ok, _token, _client} = agree(ctx, "third")
+    assert length(BaselineAppliance.baselines(ctx.vm)) == before + 1
+    assert Enum.sort(allowed(ctx, "third")) == ["agents", "later"]
+    safe!(ctx)
+  end
+
+  test "a project and a read that wait for a baseline are never called refused", ctx do
+    # Not even after exOS refused a document for another reason.
+    reader!(ctx, "third")
+    ExOSPolicy.set(ctx.policy, put: {:refused, 409, "policy_clock_unreliable"})
+    agents!(ctx)
+    ExOSPolicy.set(ctx.policy, put: :answered)
+    change!(ctx, :open)
+    admit!(ctx, "third", "later")
+
+    wait = fn ->
+      log =
+        capture_log(fn ->
+          assert %{outcome: @pending, failures: 0} = access!(ctx)
+          :ok = stop_supervised(AgentAccess)
+        end)
+
+      refute log =~ "not settled"
+
+      for access <- ["look", "changes"],
+          do:
+            assert(
+              reach(ctx, "claude", access) ==
+                %{"agents" => "working", "builds" => "working", "later" => "waiting"}
+            )
+
+      assert reach(ctx, "third", "look")["later"] == "waiting"
+      safe!(ctx)
+    end
+
+    # No baseline has the project yet, then one is on its way.
+    wait.()
+    assert deliver(ctx) == :delivered
+    wait.()
+    look(ctx)
+    finish!(ctx)
+
+    for access <- ["look", "changes"],
+        do: assert(reach(ctx, "claude", access)["later"] == "working")
+
+    assert reach(ctx, "third", "look") == %{"agents" => "working", "later" => "working"}
+  end
+
+  test "what waits for a baseline alone makes no first document", ctx do
+    reader!(ctx, "third")
+    change!(ctx, {:resize, @larger})
+    assert deliver(ctx) == :delivered
+
+    run(ctx, fn ->
+      for n <- ["claude", "codex"], do: {:ok, _} = AgentClients.remove(ctx.uid, n)
+    end)
+
+    ExOSPolicy.set(ctx.policy, current: nil)
+    sent = counts(ctx).documents
+    agents!(ctx)
+    assert {document(ctx), counts(ctx).documents} == {nil, sent}
+  end
+
   test "a running process reads what exOS has when something has to go", ctx do
     access!(ctx)
     change!(ctx, :remove)
@@ -570,6 +726,39 @@ defmodule Macus.ExOS.BaselineOrderTest do
       assert allowed(ctx, "codex") == ["agents"]
       assert has(ctx, {:project, "later"}) == {false, false}
       safe!(ctx)
+    end
+
+    test "is a refusal for an owner who agrees, also while another project waits", ctx do
+      reader!(ctx, "third")
+      change!(ctx, :open)
+      admit!(ctx, "third", "later")
+      assert deliver(ctx) == :delivered
+      refuse!(ctx)
+      assert deliver(ctx) == {:refused, "policy_malformed"}
+      # No baseline has this one yet, and it is not of that agent.
+      other = %RepoAddress{kind: :repository, address: "example.com/fixture/next"}
+
+      run(ctx, fn ->
+        {:ok, project} = AgentProjects.open(ctx.uid, other, "next", "agent:claude")
+        {:ok, _} = AgentProjects.opened(project.id)
+      end)
+
+      access!(ctx)
+      outside = {:refused, "policy_outside_baseline"}
+      assert agree(ctx, "third") == {:error, {:agreement, outside}}
+      assert agreements(ctx, "third") == ["refused"]
+      assert codes(ctx, "third") == ["policy_outside_baseline"]
+      assert reach(ctx, "third", "look") == %{"agents" => "working", "later" => "refused"}
+      assert reach(ctx, "claude", "look")["next"] == "waiting"
+
+      # An agreement that waits is told so and ends, whatever others are refused.
+      admit!(ctx, "codex", "later")
+      reader!(ctx, "fourth")
+      admit!(ctx, "fourth", "next")
+      assert agree_within(ctx, "fourth", 6_500) == {:error, {:agreement, elem(@pending, 1)}}
+      assert agreements(ctx, "fourth") == ["refused"]
+      assert codes(ctx, "fourth") == ["policy_baseline_pending"]
+      assert reach(ctx, "codex", "look") == %{"agents" => "working", "later" => "refused"}
     end
 
     test "keeps what the one before it had", ctx do
@@ -846,6 +1035,66 @@ defmodule Macus.ExOS.BaselineOrderTest do
     client = {__MODULE__, :client, [ctx.client]}
     opts = [state: ctx.state, uid: ctx.uid, client: client, interval_ms: 3_600_000]
     {AgentAccess, opts} |> start_supervised!() |> :sys.get_state()
+  end
+
+  # An agent with reads in `agents` alone.
+  defp reader!(ctx, name) do
+    run(ctx, fn -> {:ok, _, _} = AgentClients.add(ctx.uid, name, false, []) end)
+    admit!(ctx, name, "agents")
+  end
+
+  defp admit!(ctx, name, project) do
+    run(ctx, fn ->
+      project = Repo.get_by!(AgentProject, name: project, current_state: "active")
+      {:ok, _} = AgentProjects.admit(ctx.uid, {project.id, project.revision}, "agent:" <> name)
+    end)
+  end
+
+  defp agree(ctx, name),
+    do: run(ctx, fn -> AgentAccess.add(ctx.state, ctx.uid, name, true, []) end)
+
+  # As `agree/2` with less time.
+  defp agree_within(ctx, name, ms) do
+    [{pid, _}] = Registry.lookup(Store.registry(), {AgentAccess, gateway(ctx)})
+    GenServer.call(pid, {:agree, name, [], System.monotonic_time(:millisecond) + ms}, 15_000)
+  end
+
+  # The states of the agreements to changes, oldest first.
+  defp agreements(ctx, name) do
+    run(ctx, fn ->
+      Repo.all(
+        from g in AgentGrant,
+          where: g.principal == ^("agent:" <> name) and g.access == "changes",
+          order_by: g.id,
+          select: g.current_state
+      )
+    end)
+  end
+
+  # With which codes an agreement was refused.
+  defp codes(ctx, name) do
+    run(ctx, fn ->
+      for event <-
+            Repo.all(
+              from e in AgentGrant.Event,
+                join: g in assoc(e, :agent_grant),
+                where: g.principal == ^("agent:" <> name) and g.access == "changes",
+                where: e.name == "refuse"
+            ),
+          do: event.metadata.comment
+    end)
+  end
+
+  defp tokens(ctx, name),
+    do:
+      run(ctx, fn ->
+        Repo.all(from t in BearerToken, where: t.principal == ^("agent:" <> name))
+      end)
+
+  defp reach(ctx, name, access) do
+    run(ctx, fn ->
+      AgentAccess.view({__MODULE__, :client, [ctx.client]}).reach.("agent:" <> name, access)
+    end)
   end
 
   # Another baseline is delivered and in force.

@@ -12,6 +12,10 @@ defmodule Macus.ExOS.AgentAccess do
   keeps the access it had. An agent that already has the same agreement needs
   no answer from exOS.
 
+  If the only reason is that exOS does not use the new baseline yet, the command
+  waits for it (`confirmed/3`). An agreement whose command failed always ends, so
+  none comes into force after the owner was told that it did not.
+
   ## Withdrawal
 
   The store records what an agent lost together with the end of its token.
@@ -43,10 +47,12 @@ defmodule Macus.ExOS.AgentAccess do
     * It records what each document that exOS has names. What the owner no longer
       wants leaves the owner grants at once, and the baseline after that.
     * Nothing new gets into the owner grants while another baseline is on its way.
-      Once exOS uses that one, `compare/1` asks for the new things.
+      Once exOS uses that one, `compare/1` asks for the new things. Until then they
+      wait (`policy_baseline_pending`). `policy_outside_baseline` is only for what the
+      baseline in force does not allow.
 
-  Each one wakes the other. If a wake-up is lost, for example in a stop, the next
-  check finds the same in the store.
+  Each one wakes the other with a message and never waits for its answer. If a
+  wake-up is lost, for example in a stop, the next check finds the same in the store.
 
   ## Configuration
 
@@ -81,6 +87,9 @@ defmodule Macus.ExOS.AgentAccess do
   @request_ms 5_000
   @verify_ms 300_000
   @limits ~w(policy_too_large policy_selector_limit policy_grant_limit)
+  # exOS reads a new baseline within five seconds. Each look is a request to exOS.
+  @again_ms 1_000
+  @pending {:error, {:not_sent, "policy_baseline_pending"}}
   @shown_ms 2_000
   @settle_ms 5_000
 
@@ -163,7 +172,8 @@ defmodule Macus.ExOS.AgentAccess do
   What an agent can do in one project:
 
     * `working`: the policy that exOS has in force allows it.
-    * `waiting`: exOS does not allow it yet. Macus asks for it, and it would.
+    * `waiting`: exOS does not allow it yet. Macus asks for it, and it would. Or
+      exOS does not use the baseline yet that decides about it.
     * `refused`: exOS does not allow it, and with its policy as it is that stays
       so. Or it refused the last grants that Macus sent.
     * `unknown`: exOS did not say.
@@ -222,6 +232,8 @@ defmodule Macus.ExOS.AgentAccess do
     allowed = &Permitted.projects(&1, access, caller, wanted.operations)
     working = allowed.(policy)
 
+    %{coming: late} = ExOSBaselines.bounds(policy.baseline)
+
     coming =
       if wanted.projects -- working == [] or PolicyChanges.refused?(),
         do: [],
@@ -230,7 +242,7 @@ defmodule Macus.ExOS.AgentAccess do
     Map.new(wanted.projects, fn project ->
       cond do
         project in working -> {project, "working"}
-        project in coming -> {project, "waiting"}
+        project in coming or coming?(project, late) -> {project, "waiting"}
         true -> {project, "refused"}
       end
     end)
@@ -261,7 +273,12 @@ defmodule Macus.ExOS.AgentAccess do
     end
   end
 
-  # The next document for the `open` grants, and what is not in it (`unmet`).
+  # Whether a baseline on its way can still bring `project`.
+  defp coming?(_project, :all), do: true
+  defp coming?(project, projects), do: project in projects
+
+  # The next document for the `open` grants, and what is not in it: `late` for which a
+  # baseline is on its way, and `unmet`, which the one in force does not allow.
   # `base` is the same with the approvers that exOS has. `own` are the projects for
   # which Macus wrote the approver entry in the next one.
   defp next(client, policy, open, scope) do
@@ -274,9 +291,12 @@ defmodule Macus.ExOS.AgentAccess do
 
     # While another baseline is on its way, what exOS has stays or goes.
     entries =
-      if bounds.baseline["grants"] == [],
+      if bounds.coming == :all,
         do: OwnerGrants.withdrawals(policy, open, scope, gateway, target),
         else: entries
+
+    late? = fn grant -> Enum.any?(grant.projects ++ grant.asked, &coming?(&1, bounds.coming)) end
+    {late, unmet} = Enum.split_with(unmet, late?)
 
     revision = PolicyChanges.next_revision(policy.revision)
     base = OwnerGrants.document(policy, entries, revision, Policy.host(client))
@@ -285,7 +305,7 @@ defmodule Macus.ExOS.AgentAccess do
     {document, own} =
       OwnerGrants.with_owner(base, bounds.baseline, scope.open, target, own)
 
-    %{entries: entries, unmet: unmet, base: base, document: document, own: own}
+    %{entries: entries, unmet: unmet, late: late, base: base, document: document, own: own}
   end
 
   @impl true
@@ -361,11 +381,13 @@ defmodule Macus.ExOS.AgentAccess do
           else: agreed(state, principal, deadline, rounds - 1)
 
       {:ok, :requested} ->
-        with :ok <- exchange(state, deadline),
+        with :ok <- confirmed(state, deadline),
              do: transaction(state, fn -> AgentGrants.agreement(principal) end)
 
+      # What waits for a baseline then is of others, and no reason to stop.
       {:ok, :outstanding} when rounds > 0 ->
-        with :ok <- exchange(state, deadline), do: agreed(state, principal, deadline, rounds - 1)
+        with answer when answer in [:ok, @pending] <- exchange(state, deadline),
+             do: agreed(state, principal, deadline, rounds - 1)
 
       {:ok, :outstanding} ->
         {:error, {:unknown, "withdrawal_outstanding"}}
@@ -375,11 +397,36 @@ defmodule Macus.ExOS.AgentAccess do
     end
   end
 
+  # One exchange, and others while the agreement only waits for another baseline. Each
+  # is a whole one, so it also takes away what agents lost meanwhile. This holds the
+  # process no longer than the command waits for it anyway. The other process gets one
+  # message and is not waited for: what exOS uses comes from exOS itself. The last
+  # exchange still has the time of one request.
+  defp confirmed(state, deadline, nudge? \\ true) do
+    with @pending <- exchange(state, deadline),
+         # Otherwise only something of another agent waits.
+         true <- transaction(state, fn -> agreements() != [] end) do
+      if nudge?, do: SeedDelivery.kick(state.state)
+
+      if now() + @again_ms + @request_ms <= deadline do
+        Process.sleep(@again_ms)
+        confirmed(state, deadline, false)
+      else
+        {:error, failure} = @pending
+        not_made(state, failure)
+      end
+    else
+      false -> :ok
+      answer -> answer
+    end
+  end
+
   defp check(state) do
     verify? = is_nil(state.verified_at) or now() - state.verified_at >= state.verify
     outcome = guarded(fn -> bring_in_line(state, now() + 3 * @request_ms, 3, verify?) end)
     if outcome != state.outcome, do: log(outcome)
-    failures = if outcome == :ok, do: 0, else: state.failures + 1
+    # Waiting for a baseline is no failure.
+    failures = if outcome in [:ok, @pending], do: 0, else: state.failures + 1
     verified_at = if outcome == :ok and verify?, do: now(), else: state.verified_at
     state = recheck_limits(%{state | outcome: outcome, verified_at: verified_at}, outcome)
     schedule(state, failures)
@@ -459,9 +506,16 @@ defmodule Macus.ExOS.AgentAccess do
   end
 
   defp end_agreements!(event, code) do
-    for %{access: "changes", current_state: "requested"} = grant <- AgentGrants.open(),
-        do: AgentGrants.move!(grant, Actor.system(), event, code)
+    for grant <- agreements(), do: AgentGrants.move!(grant, Actor.system(), event, code)
   end
+
+  # Those that a command is still asking for.
+  defp agreements,
+    do:
+      Enum.filter(
+        AgentGrants.open(),
+        &(&1.access == "changes" and &1.current_state == "requested")
+      )
 
   # What to send, for the policy that exOS has.
   defp plan!(client, policy) do
@@ -484,25 +538,36 @@ defmodule Macus.ExOS.AgentAccess do
 
     open = AgentGrants.open()
     next = next(client, policy, open, scope)
-    %{entries: entries, unmet: unmet, document: document} = next
+    %{entries: entries, unmet: unmet, late: late, document: document} = next
 
     # The owner is told now. The reads of an agent wait for another baseline, and so
-    # does another project of an agreement that is in force.
+    # does another project of an agreement that is in force. An agreement that is
+    # `late` stays for its command, which waits or ends it (`confirmed/3`).
     for %{access: "changes", current_state: "requested"} = grant <- unmet,
         do: AgentGrants.move!(grant, Actor.system(), "refuse", "policy_outside_baseline")
 
     # A refused request alone must not create a first document. An existing
     # document still needs its owner roles. After repair the requested read
     # stays unsettled, so bring_in_line/4 returns its own refusal.
-    roles = document != next.base and (unmet == [] or not is_nil(policy.document))
+    roles = document != next.base and (unmet ++ late == [] or not is_nil(policy.document))
+    agreement? = Enum.any?(late, &(&1.access == "changes" and &1.current_state == "requested"))
 
     cond do
       entries != OwnerGrants.grants(policy.document) or PolicyChanges.open?() or roles ->
-        plan_put!(client, policy, scope, next)
+        plan_put!(client, policy, scope, next, if(agreement?, do: @pending, else: :ok))
+
+      # First, so that no other answer ends the command and leaves its agreement open.
+      agreement? ->
+        settle!(policy.document)
+        @pending
 
       Enum.any?(unmet, &(&1.access == "look" or &1.current_state == "active")) ->
         settle!(policy.document)
         {:error, {:refused, "policy_outside_baseline"}}
+
+      late != [] ->
+        settle!(policy.document)
+        @pending
 
       true ->
         settle!(policy.document)
@@ -513,10 +578,11 @@ defmodule Macus.ExOS.AgentAccess do
   # A new grant or a role repair must not prevent a withdrawal. Keep the
   # original error for the deferred work. Only record a revision and digest
   # for a document we can actually send and compare after a lost reply.
-  defp plan_put!(client, policy, scope, %{document: document, own: own}) do
+  # `result` is the answer once exOS has taken the document.
+  defp plan_put!(client, policy, scope, %{document: document, own: own}, result) do
     case Policy.checked(document) do
       {:ok, _} ->
-        stage!(document, own, :ok)
+        stage!(document, own, result)
 
       {:error, {:not_sent, code}} = failure ->
         end_agreements!("refuse", code)
@@ -660,6 +726,9 @@ defmodule Macus.ExOS.AgentAccess do
   end
 
   defp log(:ok), do: Logger.info("exOS has the grants of all agents as they should be")
+
+  defp log(@pending),
+    do: Logger.info("Grants of agents wait until exOS uses the new baseline")
 
   defp log({:error, {_outcome, code}}),
     do: Logger.warning("Grants of agents at exOS are not settled (#{code}), retrying")

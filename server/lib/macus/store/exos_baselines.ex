@@ -98,9 +98,15 @@ defmodule Macus.Store.ExOSBaselines do
   `images` that an entry may keep, by name the `versions` that it can get, and the
   `limits` of the VM. With `last` exOS uses the last baseline that Macus made, so an
   entry can get more.
+
+  `coming` says what a baseline on its way can still bring, so its absence is no
+  refusal: `:all` if exOS has not said anything about the last one, and otherwise the
+  open projects that the last one does not have yet. For a baseline in force that has
+  all of them, and for a refused one, it is empty.
   """
   @type bounds :: %{
           baseline: map(),
+          coming: :all | [String.t()],
           wanted:
             nil
             | %{
@@ -405,7 +411,7 @@ defmodule Macus.Store.ExOSBaselines do
   def bounds(baseline) do
     case latest() do
       nil ->
-        %{baseline: baseline, wanted: nil}
+        %{baseline: baseline, coming: [], wanted: nil}
 
       latest ->
         last? = OwnerGrants.digest(baseline) == latest.digest
@@ -418,13 +424,19 @@ defmodule Macus.Store.ExOSBaselines do
           last: last?
         }
 
-        # Another baseline is on its way. It may have less than this one.
-        baseline =
-          if last? or latest.current_state == "refused",
-            do: Map.update!(baseline, "grants", fn all -> Enum.map(all, &within(&1, wanted)) end),
-            else: Map.merge(baseline, %{"grants" => [], "approvers" => []})
+        if last? or latest.current_state == "refused" do
+          within = fn all -> Enum.map(all, &within(&1, wanted)) end
 
-        %{baseline: baseline, wanted: wanted}
+          %{
+            baseline: Map.update!(baseline, "grants", within),
+            coming: AgentProjects.list() -- latest.projects,
+            wanted: wanted
+          }
+        else
+          # Another baseline is on its way. It may have less than this one.
+          baseline = Map.merge(baseline, %{"grants" => [], "approvers" => []})
+          %{baseline: baseline, coming: :all, wanted: wanted}
+        end
     end
   end
 

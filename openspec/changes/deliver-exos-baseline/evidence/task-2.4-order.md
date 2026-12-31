@@ -36,6 +36,16 @@ Each row also runs with a lost answer: a baseline that arrived without an answer
 | 256 names | What is closing counts first, and a new project waits for its place. |
 | Both processes run | One change comes to its end without waiting for an interval. |
 
+## While a baseline is on its way
+
+| Case | Result |
+| --- | --- |
+| The owner agrees to an agent's changes, and exOS reads the baseline during the command | The same command issues the token. An agent that is removed meanwhile loses its access at once. |
+| exOS does not read it in time | The command ends with `policy_baseline_pending` and says to try again. No token, no open agreement, and nothing comes into force later. The same command works then. |
+| The project is in no baseline yet | The command wakes the delivery and waits. Both processes run in this test. |
+| Another project of an agent, and reads | `waiting` in the owner's status, no failure in the log, also after exOS refused an earlier document. Then `working`. |
+| The baseline in force, or a refused one, does not allow it | `policy_outside_baseline`, also while another project still waits. |
+
 ## The approver entries of Macus
 
 | Case | Result |
@@ -60,8 +70,8 @@ The script calls exOS's containment check. That its store answers a finding with
 
 ## Results
 
-- The whole server suite, in eight parts: 1822 tests, no failure, 1 skipped, and 9 excluded because they need the source of exOS.
-- 33 guards were broken one at a time, and a test failed each time. Six of them needed a further test first.
+- The whole server suite, in eight parts: 1830 tests, no failure, 1 skipped, and 9 excluded because they need the source of exOS.
+- 53 guards were broken one at a time, and a test failed each time. Eight of them needed a further or stricter test first.
 - Format, compilation with warnings as errors and strict OpenSpec validation pass. No Swift or Python code changed.
 
 ## Repeat with local dependencies

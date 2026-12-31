@@ -17,6 +17,7 @@ defmodule Macus.ExOS.AgentAccessTest do
     BearerTokens,
     Expiry,
     Governed,
+    ExOSBaseline,
     PolicyChange,
     PolicyChanges,
     WorkloadRoutes
@@ -541,18 +542,33 @@ defmodule Macus.ExOS.AgentAccessTest do
       %{token: token, tokens: token_count(ctx)}
     end
 
-    test "for the baseline is refused without a request to change", ctx do
-      narrow = update_in(ExOSPolicy.baseline()["grants"], &[hd(&1)])
-      ExOSPolicy.set(ctx.policy, baseline: narrow)
-      sent = methods(ctx)
+    for made <- [false, true] do
+      test "for the baseline is refused without a request to change, made here: #{made}", ctx do
+        narrow = update_in(ExOSPolicy.baseline()["grants"], &[hd(&1)])
+        ExOSPolicy.set(ctx.policy, baseline: narrow)
 
-      assert {:error, {:agreement, {:refused, "policy_outside_baseline"}} = reason} =
-               add(ctx, "claude", true)
+        # The one in force is the last that Macus made, and has all open projects.
+        if unquote(made) do
+          run(ctx, fn ->
+            Repo.insert!(%ExOSBaseline{
+              revision: narrow["revision"],
+              digest: ExOSPolicy.digest(narrow),
+              projects: ["agents", "builds"],
+              current_state: "active"
+            })
+          end)
+        end
 
-      assert {409, "conflict", message} = Router.describe(reason)
-      assert message =~ "policy_outside_baseline"
-      assert methods(ctx) == sent ++ ["GET"]
-      unchanged!(ctx, "refused")
+        sent = methods(ctx)
+
+        assert {:error, {:agreement, {:refused, "policy_outside_baseline"}} = reason} =
+                 add(ctx, "claude", true)
+
+        assert {409, "conflict", message} = Router.describe(reason)
+        assert message =~ "policy_outside_baseline"
+        assert methods(ctx) == sent ++ ["GET"]
+        unchanged!(ctx, "refused")
+      end
     end
 
     test "by its answer is refused", ctx do

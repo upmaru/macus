@@ -40,6 +40,8 @@ Something SHALL get into the baseline only because the owner chose it. A project
 
 When a project closes, Macus SHALL take out the approver entry that it wrote for the project. It SHALL do so only in a document that it sent itself. In every other document each approver entry SHALL count as the owner's.
 
+While exOS does not use the newest baseline yet, Macus SHALL NOT say that something is refused because of the baseline. If the owner agrees to an agent's changes then, Macus SHALL wait for the baseline for a limited time. If exOS does not use it by then, the agreement SHALL end, no token SHALL be issued, and the answer SHALL say to try again.
+
 #### Scenario: Project closed while another request waits
 
 - **WHEN** the owner closes `builds` while a create waits for approval in `agents`
@@ -65,6 +67,16 @@ When a project closes, Macus SHALL take out the approver entry that it wrote for
 
 - **WHEN** the owner closes `builds`, and an entry that Macus did not write, or the approvers in the owner's document, still name it
 - **THEN** `builds` stays in the baseline and closed to agents, exOS goes on taking the documents of Macus, and status names the entry
+
+#### Scenario: Agreement while a baseline is on its way
+
+- **WHEN** the owner agrees to an agent's changes, exOS has not read the newest baseline, and reads it a few seconds later
+- **THEN** the same command issues the token
+
+#### Scenario: Agreement and a baseline that takes too long
+
+- **WHEN** the owner agrees to an agent's changes, and exOS does not use the newest baseline within the time of the command
+- **THEN** no token is issued, the answer says to try again in a few seconds, and nothing comes into force when exOS uses the baseline later
 
 #### Scenario: Approver entry of Macus
 

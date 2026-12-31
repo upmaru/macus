@@ -769,6 +769,14 @@ defmodule Macus.ExOS.BaselineDeliveryTest do
       :ok = StoreFixtures.projects!(ctx.state, ctx.uid)
       check(ctx, pid)
       assert timer(pid) in 1..6_000
+      # A kick before exOS has read it does not put that off, but only once.
+      check(ctx, pid)
+      assert timer(pid) in 1..6_000
+      check(ctx, pid)
+      assert timer(pid) > 3_000_000
+      set!(ctx, file: nil)
+      check(ctx, pid)
+      assert timer(pid) in 1..6_000
       # Asked soon only once.
       set!(ctx, file: nil)
       check(ctx, pid)

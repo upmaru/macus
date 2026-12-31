@@ -635,6 +635,11 @@ defmodule Macus.Control.Router do
       {409, "conflict",
        "Macus could not add this agent's grants. exOS allows at most 256 approver entries and 256 operator reader entries. No token was issued"}
 
+  def describe({:agreement, {:not_sent, "policy_baseline_pending"}}),
+    do:
+      {409, "conflict",
+       "exOS does not use the newest list of what agents may do yet, so changes were not allowed for this agent. No token was issued, and the agent keeps the access it had. Try again in a few seconds"}
+
   def describe({:agreement, {:not_sent, _code}}),
     do:
       {503, "exos_unavailable",
