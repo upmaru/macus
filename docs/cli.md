@@ -571,7 +571,12 @@ If you add a name again, the new token replaces the old one and has only the acc
 
 On the exOS route, `add` and `list` say when Macus cannot use its [reader key](server.md#the-exos-host-id-and-the-reader-key). This route is still under test. Installed agents use the direct route.
 
-In the JSON, `access_blocked` is `reader_key_missing` if the key is missing or damaged, or `access_unavailable` if Macus cannot check local access for another reason. A `look` or `create` that would otherwise be `working` is then `blocked` in `project_access`. The projects, token scopes and your agreement to changes (`allow_changes`) stay in place. Even with `exos_answers` set to `true`, the agent cannot use instances until Macus can read the key again.
+Even when `exos_answers` is `true`, Macus can block instance requests locally. With `--json`, check `access_blocked` for the reason.
+
+- `reader_key_missing` means the reader key is missing or damaged. Restore the original file if possible. If you [replace the lost key](#macus-exos-reader-key-replace), anything sealed to it stays unreadable.
+- `access_unavailable` means Macus could not check local access for another reason. Check `macus doctor` and try again. This message alone is no reason to replace a key.
+
+In either case, a `look` or `create` that would otherwise be `working` is `blocked` in `project_access`. The projects, token scopes and your agreement to changes (`allow_changes`) stay in place.
 
 ### macus mcp
 

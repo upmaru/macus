@@ -250,10 +250,9 @@ defmodule Macus.Store.AgentClients do
     * `withdrawal_outstanding`: exOS still has to confirm the end of an earlier
       access, or of the access to a project that the owner closed.
     * `exos_answers`: whether exOS answers, which is no access either.
-    * `access_blocked`: a local prerequisite is missing. A grant that would
-      otherwise work is then `blocked`. This does not change the agreement.
 
   `view` asks exOS (`Macus.ExOS.AgentAccess.view/1`), and only then.
+  Apply `local_access/2` to the final rows before returning them to the owner.
   """
   @spec shown([AgentClient.t()], (-> Macus.ExOS.AgentAccess.view())) :: [map()]
   def shown(clients, view), do: listing(fn -> clients end, view, 1) |> elem(1)
@@ -321,7 +320,6 @@ defmodule Macus.Store.AgentClients do
           "withdrawal_outstanding" => outstanding?,
           "exos_answers" => exos.answers
         })
-        |> blocked(exos, access.valid)
         |> Map.update!(
           "token_state",
           &if(&1 == "active" and not access.valid, do: "expired", else: &1)
@@ -332,7 +330,24 @@ defmodule Macus.Store.AgentClients do
     end
   end
 
-  defp blocked(shown, %{blocked: reason}, true) do
+  @doc """
+  Checks the local prerequisite once for the final exOS rows, outside the
+  transactions. Even if a route change invalidated both policy answers, the
+  owner can still learn why Macus cannot read what exOS records. A local
+  failure turns only working grants into `blocked`, preserving the agreement.
+  """
+  @spec local_access([map()], (-> :ok | {:error, term()})) :: [map()]
+  def local_access([%{"workload_route" => "exos"} | _] = rows, readable) do
+    case readable.() do
+      :ok -> rows
+      {:error, {:reader_key, _}} -> Enum.map(rows, &blocked(&1, "reader_key_missing"))
+      {:error, _} -> Enum.map(rows, &blocked(&1, "access_unavailable"))
+    end
+  end
+
+  def local_access(rows, _readable), do: rows
+
+  defp blocked(%{"token_state" => "active"} = shown, reason) do
     state = fn
       "working" -> "blocked"
       other -> other
@@ -346,7 +361,7 @@ defmodule Macus.Store.AgentClients do
     Map.merge(shown, %{"access_blocked" => reason, "project_access" => access})
   end
 
-  defp blocked(shown, _, _), do: shown
+  defp blocked(shown, _), do: shown
 
   defp project_access(_token, %{valid: false}, _outstanding?, _reach), do: []
 

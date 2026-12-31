@@ -1460,6 +1460,7 @@ defmodule MacusWeb.MCPExOSTest do
     token = agent!(ctx, "claude", true)
     before = listed(ctx, "claude")
     assert before["workload_route"] == "direct"
+    assert [before] == AgentClients.local_access([before], fn -> flunk("read on direct") end)
     File.rename!(file, file <> ".saved")
     assert {:error, {:reader_key, _}} = Identity.readable(ctx.state, ctx.uid)
     assert listed(ctx, "claude") == before
@@ -1468,17 +1469,16 @@ defmodule MacusWeb.MCPExOSTest do
     assert ExOSRouter.requests(ctx.router) == []
   end
 
-  # Let the first read see direct, then switch before the per-token query.
-  def on_route_query(_, _, %{source: "workload_routes"}, {test, once}) do
+  # Pause after the first route snapshot has committed and released its
+  # connection. The change must finish before the generation is checked.
+  def on_route_query(_, _, %{query: "commit"}, {test, once}) do
     if :atomics.add_get(once, 1, 1) == 1 do
       send(test, {:route_read, self()})
 
-      unless Macus.Repo.in_transaction?() do
-        receive do
-          :switched -> :ok
-        after
-          5_000 -> :timeout
-        end
+      receive do
+        :switched -> :ok
+      after
+        5_000 -> :timeout
       end
     end
   end
@@ -1514,16 +1514,12 @@ defmodule MacusWeb.MCPExOSTest do
     send(caller, :switched)
     assert {200, %{"workload_route" => current, "clients" => [client]}} = Task.await(listing)
 
-    if current == "direct" do
-      assert client == before
-    else
-      assert current == "exos"
-      assert client["workload_route"] == "exos"
-      assert is_list(client["projects"])
-      assert is_list(client["project_access"])
-      assert is_boolean(client["withdrawal_outstanding"])
-      assert is_boolean(client["exos_answers"])
-    end
+    assert current == "exos"
+    assert client["workload_route"] == "exos"
+    assert is_list(client["projects"])
+    assert is_list(client["project_access"])
+    assert is_boolean(client["withdrawal_outstanding"])
+    assert is_boolean(client["exos_answers"])
   end
 
   # The owner's command as `macus` sends it, over the control socket.
@@ -1677,35 +1673,61 @@ defmodule MacusWeb.MCPExOSTest do
       end
     end
 
-    test "repeated route changes give a local answer after one retry", ctx do
+    test "a different local failure blocks working access without blaming the reader", ctx do
       {_, _, before} = connect!(ctx, "claude", true)
       assert looks(before) == both("working")
-      {:ok, agents} = agents_process(ctx)
-      :sys.get_state(agents)
-      reads = :atomics.new(1, [])
+      failure = fn -> {:error, :store_unavailable} end
+      [client] = AgentClients.local_access([before], failure)
+      assert client["access_blocked"] == "access_unavailable"
+      assert client["exos_answers"]
+      assert looks(client) == both("blocked")
+      assert Enum.all?(client["project_access"], &(&1["create"] == "blocked"))
+    end
 
-      replace_router!(ctx, fn req ->
-        reply = ctx.handler.(req)
+    for {reader, blocker} <- [
+          healthy: nil,
+          missing: "reader_key_missing",
+          damaged: "reader_key_missing"
+        ] do
+      test "repeated route changes give a local answer after one retry with a #{reader} reader",
+           ctx do
+        file = confirmed_reader!(ctx)
+        {_, _, before} = connect!(ctx, "claude", true)
+        assert looks(before) == both("working")
+        {:ok, agents} = agents_process(ctx)
+        :sys.get_state(agents)
+        reads = :atomics.new(1, [])
+        if unquote(reader == :missing), do: File.rename!(file, file <> ".saved")
 
-        if req.method == "GET" and req.path == "/policy" and :atomics.add_get(reads, 1, 1) <= 2 do
-          for route <- ["direct", "exos"] do
-            {:ok, _} = run(ctx, fn -> WorkloadRoutes.change(ctx.uid, route) end)
+        replace_router!(ctx, fn req ->
+          reply = ctx.handler.(req)
+
+          if req.method == "GET" and req.path == "/policy" and :atomics.add_get(reads, 1, 1) <= 2 do
+            for route <- ["direct", "exos"] do
+              {:ok, _} = run(ctx, fn -> WorkloadRoutes.change(ctx.uid, route) end)
+            end
+
+            # The key can become unreadable during the retry itself.
+            if unquote(reader == :damaged) and :atomics.get(reads, 1) == 2 do
+              File.write!(file, "{}")
+            end
           end
-        end
 
-        reply
-      end)
+          reply
+        end)
 
-      assert {200, %{"workload_route" => "exos", "clients" => [client]}} =
-               owner(ctx, "GET", %{}, "/control/agent-clients")
+        assert {200, %{"workload_route" => "exos", "clients" => [client]}} =
+                 owner(ctx, "GET", %{}, "/control/agent-clients")
 
-      assert :atomics.get(reads, 1) == 2
-      assert client["workload_route"] == "exos"
-      assert client["exos_answers"] == false
-      assert client["agreement_needed"] and client["allow_changes"] == false
-      assert client["token_id"] == before["token_id"]
-      assert looks(client) in [both("waiting"), both("unknown")]
-      assert Enum.all?(client["project_access"], &is_nil(&1["create"]))
+        assert :atomics.get(reads, 1) == 2
+        assert client["access_blocked"] == unquote(blocker)
+        assert client["workload_route"] == "exos"
+        assert client["exos_answers"] == false
+        assert client["agreement_needed"] and client["allow_changes"] == false
+        assert client["token_id"] == before["token_id"]
+        assert looks(client) in [both("waiting"), both("unknown")]
+        assert Enum.all?(client["project_access"], &is_nil(&1["create"]))
+      end
     end
 
     test "is no access where the certificate of exOS does not cover the project", ctx do

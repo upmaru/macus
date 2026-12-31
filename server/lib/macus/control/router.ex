@@ -172,7 +172,7 @@ defmodule Macus.Control.Router do
 
       {:ok, 200,
        %{
-         "clients" => clients,
+         "clients" => local_access(clients, store),
          "closing" => Closing.waiting(store.state, store.uid),
          "workload_route" => route
        }}
@@ -456,19 +456,13 @@ defmodule Macus.Control.Router do
   end
 
   defp shown(clients, store) do
-    AgentClients.shown(clients, fn -> view(store) end)
+    clients |> AgentClients.shown(fn -> view(store) end) |> local_access(store)
   end
 
-  # A valid grant cannot make an agent request readable. Check once for
-  # everyone, separately from whether exOS answered the policy request.
-  defp view(store) do
-    view = IncusAccess.limit(AgentAccess.view(), store.state)
+  defp view(store), do: IncusAccess.limit(AgentAccess.view(), store.state)
 
-    case Identity.readable(store.state, store.uid) do
-      :ok -> view
-      {:error, {:reader_key, _}} -> Map.put(view, :blocked, "reader_key_missing")
-      {:error, _} -> Map.put(view, :blocked, "access_unavailable")
-    end
+  defp local_access(clients, store) do
+    AgentClients.local_access(clients, fn -> Identity.readable(store.state, store.uid) end)
   end
 
   @doc false
