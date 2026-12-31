@@ -12,9 +12,13 @@ The owner’s control handler must supply a fresh, unambiguous pending item and 
 
 ## Offline checks
 
-The [fixtures](../../../../server/test/macus/exos/preview_test.exs) use disposable stores and keys. They seal sample data with the journal context and test a pending create with and without a comparison. They cover a different host, sequence, content ID or key, expired and ended items, missing and ambiguous fields, removed content, an absent key file, a rotated key, a changed disk and refusal of public or bearer requests. A marker in the preview is absent from the database files, captured logs, inspected result, error and exit reason of a deliberately crashed process.
+The [fixtures](../../../../server/test/macus/exos/preview_test.exs) use disposable stores and keys. They seal sample data with the journal context and test a pending create with and without a comparison. They cover a different host, sequence, content ID or key, expired and ended items, missing and ambiguous fields, removed content, an absent key file, a rotated key, a changed disk and refusal of public or bearer requests. The same sealed preview fails until the host is installed and its key is confirmed. Tests cover the content and reply size limits and reject floating-point and out-of-range numbers in the sealed comparison. [exOS usage amounts](https://github.com/upmaru/exos/blob/b6232326488481fff7797cbc230d5f2ab9eda9fb/lib/exos/providers/usage.ex#L121-L126) are integers.
 
-The server’s 35 preview, seal and reader key tests passed locally on Apple Silicon macOS. No appliance, control listener or live exOS was used.
+An in-process request to the existing `GET /control/exos` status route confirms the router keeps the `control` path prefix and attaches the store. The test calls the helper separately.
+
+The sample preview marker is absent from the database files, captured logs, inspected result, error, exit reason and OTP crash report. The test intercepts the two fixture processes’ raw `proc_lib` crash reports before log formatting. A harmless marker in the process dictionary appears in the control report and disappears after `Preview.open/3`. This checks dictionary protection only. Never put preview text in a log or an exception message.
+
+The server’s 40 preview, seal and reader key tests passed locally on Apple Silicon macOS. The 15 preview tests also passed four consecutive runs. No appliance, control listener or live exOS was used.
 
 ## Still to verify
 

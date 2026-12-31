@@ -5,6 +5,7 @@ defmodule Macus.ExOS.PreviewTest do
   require Logger
 
   alias Macus.{Configuration, Store}
+  alias Macus.Control.Router
   alias Macus.ExOS.Client.Response
   alias Macus.ExOS.{Preview, ReaderKey, Seal}
   alias Macus.Store.ExOSIdentity
@@ -17,7 +18,7 @@ defmodule Macus.ExOS.PreviewTest do
   @marker "sample-preview-only"
   @unreadable {:error, :content_unreadable}
 
-  setup do
+  setup tags do
     root = DexFixtures.private_root!()
     on_exit(fn -> File.rm_rf!(root) end)
     server = Path.join(root, "server")
@@ -31,8 +32,9 @@ defmodule Macus.ExOS.PreviewTest do
     host =
       Store.run(state, fn ->
         host = ExOSIdentity.make_host!()
-        ExOSIdentity.move_host!("install")
-        :ok = ExOSIdentity.reported_reader_key!(key.id)
+        unless tags[:uninstalled], do: ExOSIdentity.move_host!("install")
+        :ok = ExOSIdentity.first_reader_key!(key.id)
+        unless tags[:unreported], do: ExOSIdentity.reported_reader_key!(key.id)
         host.host_id
       end)
 
@@ -131,6 +133,22 @@ defmodule Macus.ExOS.PreviewTest do
     assert {:ok, opened} = open(%{ctx | item: item}, envelope(ctx, shown))
     assert opened.comparison == comparison
     assert opened.preview == shown["preview"]
+
+    max = 9_007_199_254_740_991
+    boundary = put_in(shown, ["comparison", "use", "disk_bytes"], max)
+    assert {:ok, _} = open(ctx, envelope(ctx, boundary))
+
+    for amount <- [1.5, 2.0, max + 1, -max - 1] do
+      invalid = put_in(shown, ["comparison", "use", "disk_bytes"], amount)
+      assert @unreadable == open(ctx, envelope(ctx, invalid))
+    end
+  end
+
+  test "the owner router keeps the control prefix and marks the connection", ctx do
+    conn = Plug.Test.conn(:get, "/control/exos") |> Router.call(%{store: ctx.store})
+    assert conn.status == 200
+    assert conn.path_info == ["control", "exos"]
+    assert {:ok, _} = Preview.open(conn, ctx.item, reply(envelope(ctx, shown(ctx))))
   end
 
   test "a public request or bearer never gets even a content error", ctx do
@@ -193,6 +211,19 @@ defmodule Macus.ExOS.PreviewTest do
     end
   end
 
+  test "the content and reply stay within the byte limits", ctx do
+    shown = Jason.encode!(shown(ctx))
+    content = shown <> :binary.copy(" ", 4_194_304 - byte_size(shown))
+    body = envelope(ctx, content)
+    assert {:ok, _} = open(ctx, body)
+    assert @unreadable == open(ctx, put_in(body, ["content", "length"], 4_194_305))
+
+    bytes = Jason.encode!(envelope(ctx, shown))
+    reply = bytes <> :binary.copy(" ", 16 * 1_048_576 - byte_size(bytes))
+    assert {:ok, _} = open(ctx, reply)
+    assert @unreadable == open(ctx, reply <> " ")
+  end
+
   test "checks all the sealed bindings and fails closed on a malformed preview", ctx do
     shown = shown(ctx)
 
@@ -244,6 +275,22 @@ defmodule Macus.ExOS.PreviewTest do
     assert {:ok, _} = open(ctx, envelope(%{ctx | key: next}, shown(ctx)))
   end
 
+  @tag :uninstalled
+  test "a chosen host cannot open a preview until installed", ctx do
+    body = envelope(ctx, shown(ctx))
+    assert @unreadable == open(ctx, body)
+    Store.run(ctx.store.state, fn -> ExOSIdentity.move_host!("install") end)
+    assert {:ok, _} = open(ctx, body)
+  end
+
+  @tag :unreported
+  test "a new reader key must first be confirmed by exOS", ctx do
+    body = envelope(ctx, shown(ctx))
+    assert @unreadable == open(ctx, body)
+    Store.run(ctx.store.state, fn -> ExOSIdentity.reported_reader_key!(ctx.key.id) end)
+    assert {:ok, _} = open(ctx, body)
+  end
+
   test "a new disk cannot use an earlier pending response", ctx do
     envelope = envelope(ctx, shown(ctx))
     assert {:ok, _} = open(ctx, envelope)
@@ -258,27 +305,15 @@ defmodule Macus.ExOS.PreviewTest do
     assert @unreadable == Preview.open(ctx.conn, ctx.item, reply(@marker, 410))
   end
 
-  test "neither the store, errors nor a process crash disclose preview text", ctx do
+  test "the store, errors and logs disclose no preview text", ctx do
     sealed = envelope(ctx, shown(ctx))
     invalid = envelope(ctx, Map.put(shown(ctx), "gateway", "another"))
 
     log =
       capture_log(fn ->
+        assert {:ok, _} = open(ctx, sealed)
         assert @unreadable == open(ctx, invalid)
-
-        {pid, ref} =
-          spawn_monitor(fn ->
-            {:ok, result} = open(ctx, sealed)
-            true = Process.flag(:sensitive, true)
-            Logger.warning("preview fixture opened")
-            Process.put(:preview_fixture, result.preview)
-            raise "forced preview fixture failure"
-          end)
-
-        assert_receive {:DOWN, ^ref, :process, ^pid, reason}, 5_000
-        assert {%RuntimeError{message: "forced preview fixture failure"}, _} = reason
-        refute inspect(reason, limit: :infinity) =~ @marker
-        Logger.flush()
+        Logger.warning("preview fixture opened")
       end)
 
     assert log =~ "preview fixture opened"
@@ -286,6 +321,59 @@ defmodule Macus.ExOS.PreviewTest do
 
     for file <- Path.wildcard(ctx.store.path <> "*") do
       refute File.read!(file) =~ @marker
+    end
+  end
+
+  test "opening a preview hides the process dictionary from OTP crash reports", ctx do
+    assert crash_shows_sentinel?(fn -> :ok end)
+    sealed = envelope(ctx, shown(ctx))
+    refute crash_shows_sentinel?(fn -> {:ok, _} = open(ctx, sealed) end)
+  end
+
+  # A plain spawn never reports its dictionary. Inspect proc_lib's report
+  # before Logger can discard it. Only the fixture process is intercepted.
+  defp crash_shows_sentinel?(prepare) do
+    pid =
+      :proc_lib.spawn(fn ->
+        receive do
+          :start -> prepare.()
+        after
+          5_000 -> exit(:normal)
+        end
+
+        Process.put(:preview_fixture, "harmless-sentinel")
+        raise "forced preview fixture failure"
+      end)
+
+    ref = Process.monitor(pid)
+
+    filter = fn
+      %{
+        meta: %{pid: ^pid},
+        msg: {:report, %{label: {:proc_lib, :crash}, report: [info, _] = report}}
+      },
+      parent ->
+        dictionary = Keyword.fetch!(info, :dictionary)
+        visible = dictionary[:preview_fixture] == "harmless-sentinel"
+        text = inspect(report, limit: :infinity, printable_limit: :infinity)
+        send(parent, {ref, :dictionary, visible, text =~ @marker})
+        :stop
+
+      _, _ ->
+        :ignore
+    end
+
+    :ok = :logger.add_primary_filter(:preview_fixture, {filter, self()})
+
+    try do
+      send(pid, :start)
+      assert_receive {^ref, :dictionary, visible, false}, 5_000
+      assert_receive {:DOWN, ^ref, :process, ^pid, reason}, 5_000
+      assert {%RuntimeError{message: "forced preview fixture failure"}, _} = reason
+      refute inspect(reason, limit: :infinity) =~ @marker
+      visible
+    after
+      :ok = :logger.remove_primary_filter(:preview_fixture)
     end
   end
 end
