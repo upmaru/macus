@@ -40,7 +40,9 @@ The store is stopped and started again: after a baseline was recorded and before
 
 - **Only `state` with the right hash counts.** Six other answers to a baseline with the code 200, 400 or 503 are no success, and six unclear states send nothing. An answer 404 of an earlier daemon is `unsupported`.
 - **A report** about another host, mode, format or hash, without `active`, or with a revision that is none, changes nothing. Neither does `policy_unavailable`.
-- **Another refusal** is recorded once and not tried again, until the content changes or the file is gone. A reason that exOS does not have is recorded as `unknown`. A report that contradicts itself does not raise the revision again and again.
+- **Another refusal** is recorded once and not tried again, until the content changes or the file is gone.
+- **A refusal stays when exOS stops,** because its report goes then. No report, `policy_unavailable`, and a report about other bytes or another host each send and record nothing, over several restarts of exOS and with a stop of the server. The same holds for a baseline that was in force before. The seed goes, and the refusal is not logged again. `policy_older` and `policy_revision_conflict` still lead to a higher revision once the report is back. If exOS then says `active`, the same content gets one new revision, because a refused record cannot become active, and no other after it.
+- A reason that exOS does not have is recorded as `unknown`. A report that contradicts itself does not raise the revision again and again.
 - **Logs and records** have no project, no image and no text of the VM.
 - **The size of the VM** comes from its configuration. Another size gives another baseline.
 - [`client_test.exs`](../../../../server/test/macus/runtime/client_test.exs) and [`runtime_test.exs`](../../../../server/test/macus_web/runtime_test.exs): the server's own client has the two requests now, and no other on that path. The gateway still answers 404 for every token.
@@ -51,8 +53,8 @@ This is the careful reading of a point that the plan leaves to task 2.4. A basel
 
 ## Results
 
-- The whole server suite, in four parts: 1661 tests, no failure, 1 skipped, and 9 excluded because they need the source of exOS.
-- 52 guards were broken one at a time, and a test failed each time. Four of them needed a further test first.
+- The whole server suite, in eight parts: 1666 tests, no failure, 1 skipped, and 9 excluded because they need the source of exOS.
+- 58 guards were broken one at a time, and a test failed each time. Four of them needed a further test first.
 - Format, compilation with warnings as errors and strict OpenSpec validation pass. No Swift or Python code changed.
 
 ## Repeat with local dependencies

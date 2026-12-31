@@ -27,7 +27,7 @@ defmodule Macus.Store.ExOSBaselines do
   | exOS says | |
   | --- | --- |
   | `active` | Nothing to do |
-  | nothing about these bytes, or `policy_unavailable` | Waits. exOS tries by itself |
+  | nothing about these bytes, or `policy_unavailable` | Waits. exOS tries by itself. A refused one stays refused, because the report goes whenever exOS stops |
   | `policy_older`, `policy_revision_conflict` | A revision above `highest_revision` |
   | the same, but its `highest_revision` is below this one | Stays refused |
   | another refusal | Stays refused until the content changes, the file is gone or exOS says something else |
@@ -129,6 +129,10 @@ defmodule Macus.Store.ExOSBaselines do
         same? and refused_for_good?(said, latest, report) ->
           said
 
+        # Without a word from exOS an earlier refusal still holds.
+        same? and there? and said == nil and latest.current_state == "refused" ->
+          {:refused, reason(latest)}
+
         true ->
           # Made anew if exOS now refuses what it once took.
           if refusal?(said) and latest.current_state == "active",
@@ -188,6 +192,17 @@ defmodule Macus.Store.ExOSBaselines do
     do: {:refused, if(reason in @reasons, do: reason, else: "unknown")}
 
   defp judged(_document, _report, _baseline), do: nil
+
+  # Why exOS refused `baseline`, as its event has it.
+  defp reason(baseline) do
+    event =
+      Repo.one!(
+        from e in ExOSBaseline.Event,
+          where: e.exos_baseline_id == ^baseline.id and e.name == "refuse"
+      )
+
+    event.metadata.comment
+  end
 
   defp refusal?(said), do: match?({:refused, _}, said)
 

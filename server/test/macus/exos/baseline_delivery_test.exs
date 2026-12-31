@@ -470,6 +470,87 @@ defmodule Macus.ExOS.BaselineDeliveryTest do
       end
     end
 
+    test "that goes, or says nothing about these bytes, leaves a refusal as it is", ctx do
+      # `true`: it was in force before, so it gets one more try first.
+      for once_active? <- [false, true] do
+        if once_active?, do: refuse!(ctx, active!(ctx), "policy_malformed", 0)
+        assert deliver(ctx) == :delivered
+        bytes = List.last(baselines(ctx))
+        # The report can go before exOS has said anything.
+        set!(ctx, report: nil)
+        assert deliver(ctx) == :stored
+        refuse!(ctx, bytes, "policy_malformed", 0)
+        assert deliver(ctx) == {:refused, "policy_malformed"}
+        before = {baselines(ctx), events(ctx)}
+
+        for report <- silent(bytes), restart? <- [false, true] do
+          set!(ctx, report: report)
+          if restart?, do: restart!(ctx)
+          assert deliver(ctx) == {:refused, "policy_malformed"}, inspect(report)
+          # exOS runs again and says the same.
+          refuse!(ctx, bytes, "policy_malformed", 0)
+          assert deliver(ctx) == {:refused, "policy_malformed"}
+        end
+
+        assert {baselines(ctx), events(ctx)} == before
+
+        # Other content does not wait for exOS.
+        set!(ctx, report: nil)
+        :ok = StoreFixtures.projects!(ctx.state, ctx.uid, ["agents-#{once_active?}"])
+      end
+
+      assert deliver(ctx) == :delivered
+    end
+
+    test "that says active after a refusal gives one new revision, and then no other", ctx do
+      assert deliver(ctx) == :delivered
+      [first] = baselines(ctx)
+      refuse!(ctx, first, "policy_malformed", 0)
+      assert {:refused, _} = deliver(ctx)
+      set!(ctx, report: nil)
+      assert {:refused, _} = deliver(ctx)
+
+      look(ctx)
+      assert deliver(ctx) == :delivered
+      assert deliver(ctx) == :stored
+      look(ctx)
+
+      for _ <- 1..3 do
+        assert deliver(ctx) == :active
+        set!(ctx, report: nil)
+        assert deliver(ctx) == :stored
+        look(ctx)
+      end
+
+      assert [^first, second] = baselines(ctx)
+      assert content(second) == content(first)
+      assert records(ctx) == [{revision(first), "refused"}, {revision(second), "active"}]
+    end
+
+    for reason <- @overtaken do
+      test "that was missing before #{reason} still leads to a higher revision", ctx do
+        assert deliver(ctx) == :delivered
+        [first] = baselines(ctx)
+        # Refused without a revision that would help, and then no report.
+        refuse!(ctx, first, unquote(reason), nil)
+        assert deliver(ctx) == {:refused, unquote(reason)}
+
+        for report <- silent(first) do
+          set!(ctx, report: report)
+          assert deliver(ctx) == {:refused, unquote(reason)}
+        end
+
+        highest = revision(first) + 500
+        refuse!(ctx, first, unquote(reason), highest)
+        assert deliver(ctx) == :delivered
+        assert [^first, second] = baselines(ctx)
+        assert revision(second) > highest
+        set!(ctx, report: nil)
+        assert deliver(ctx) == :stored
+        assert length(records(ctx)) == 2
+      end
+    end
+
     test "that refuses what was in force gives it one more try", ctx do
       first = active!(ctx)
       refuse!(ctx, first, "policy_malformed", 0)
@@ -615,6 +696,39 @@ defmodule Macus.ExOS.BaselineDeliveryTest do
       assert [_, _, {:seed, _}, _, {:seed, _}] = BaselineAppliance.sent(ctx.vm)
     end
 
+    test "the seed follows a refused baseline without a report, and nothing is logged again",
+         ctx do
+      set!(ctx, exos: @host)
+      assert deliver(ctx) == :delivered
+      [bytes] = baselines(ctx)
+      refuse!(ctx, bytes, "policy_malformed", 0)
+      assert {:refused, _} = deliver(ctx)
+
+      # exOS stopped for it and gets a seed.
+      set!(ctx, report: nil)
+      log = capture_log(fn -> send(self(), {:started, start!(ctx)}) end)
+      assert_received {:started, pid}
+      assert log =~ "exOS refused the baseline (policy_malformed)"
+      assert [{:baseline, ^bytes}, {:seed, _}, {:baseline, _}] = BaselineAppliance.sent(ctx.vm)
+
+      last = List.last(baselines(ctx))
+      refuse!(ctx, last, "policy_malformed", 0)
+      check(ctx, pid)
+
+      again =
+        capture_log(fn ->
+          for report <- silent(last) do
+            set!(ctx, report: report)
+            check(ctx, pid)
+            refuse!(ctx, last, "policy_malformed", 0)
+            check(ctx, pid)
+          end
+        end)
+
+      refute again =~ "refused"
+      assert length(BaselineAppliance.sent(ctx.vm)) == 3
+    end
+
     test "the data disk of another Macus gets neither, and is not asked", ctx do
       update!(ctx, :seed, &%{&1 | "state" => "installed", "host_id" => @other})
       set!(ctx, get: %{raw: "not asked"})
@@ -736,6 +850,26 @@ defmodule Macus.ExOS.BaselineDeliveryTest do
     look(ctx)
     :active = deliver(ctx)
     List.last(baselines(ctx))
+  end
+
+  # What says nothing about `bytes`: no report while exOS is stopped, a moment in
+  # which exOS could not read, and reports about other bytes or another host.
+  defp silent(bytes) do
+    ours = %{
+      ["target"] => @host,
+      ["document", "sha256"] => BaselineAppliance.sha256(bytes),
+      ["highest_revision"] => revision(bytes)
+    }
+
+    [
+      nil,
+      BaselineAppliance.fixture(
+        "refused",
+        Map.put(ours, ["document", "reason"], "policy_unavailable")
+      ),
+      BaselineAppliance.fixture("refused", Map.delete(ours, ["document", "sha256"])),
+      BaselineAppliance.fixture("refused", Map.delete(ours, ["target"]))
+    ]
   end
 
   defp refuse!(ctx, bytes, reason, highest) do
