@@ -1375,6 +1375,33 @@ defmodule Macus.ExOS.AgentAccessTest do
       assert shown(ctx)["claude"]["exos_answers"] == false
     end
 
+    test "an unreadable policy is an answer but confirms no access", ctx do
+      add!(ctx, "claude", true)
+      settled!(ctx)
+      unknown = {"unknown", "unknown"}
+
+      old =
+        update_in(ExOSPolicy.baseline(), ["grants", Access.at(0)], fn grant ->
+          grant |> Map.delete("namespaces") |> Map.put("projects", ["agents"])
+        end)
+
+      reply = %{"target" => "vz", "status" => "active", "baseline" => %{"document" => old}}
+
+      for body <- [Jason.encode!(reply), ~s({"target":"vz","baseline":{}}), "not JSON"] do
+        replace_router!(ctx, fn _ -> {200, [], body} end)
+        assert shown(ctx)["claude"]["exos_answers"] == true
+        assert reach(ctx, "claude") == %{"agents" => unknown, "builds" => unknown}
+        assert {:error, {:unknown, "invalid_response"}} = Policy.read(ctx.client, 5_000)
+        refute "PUT" in methods(ctx)
+      end
+
+      # The same error can come from the transport with no HTTP response at all.
+      replace_router!(ctx, fn _ -> {:raw, &:gen_tcp.send(&1, "nonsense\r\n\r\n")} end)
+      assert {:error, {:unknown, "invalid_response"}} = Policy.read(ctx.client, 5_000)
+      assert shown(ctx)["claude"]["exos_answers"] == false
+      assert reach(ctx, "claude") == %{"agents" => unknown, "builds" => unknown}
+    end
+
     test "for changes only while exOS has that grant", ctx do
       add!(ctx, "claude", true)
       settled!(ctx)

@@ -48,12 +48,23 @@ defmodule Macus.ExOS.Policy do
   @doc "The policy exOS has."
   @spec read(Client.t(), non_neg_integer()) :: {:ok, t()} | {:error, failure()}
   def read(client, timeout_ms) do
+    with :invalid_policy <- report(client, timeout_ms),
+         do: {:error, {:unknown, "invalid_response"}}
+  end
+
+  @doc """
+  Like `read/2`, but distinguishes a complete reply that Macus cannot read
+  from a transport error, which can also have the code `invalid_response`.
+  """
+  @spec report(Client.t(), non_neg_integer()) ::
+          {:ok, t()} | :invalid_policy | {:error, failure()}
+  def report(client, timeout_ms) do
     with {:ok, body} <- send_request(client, "GET", "/policy", "policy.read", "", timeout_ms),
          {:ok, policy} <- parse(body, host(client)) do
       if current_fields?(policy.baseline) and
            (is_nil(policy.document) or current_fields?(policy.document)),
          do: {:ok, policy},
-         else: {:error, {:unknown, "invalid_response"}}
+         else: :invalid_policy
     end
   end
 
@@ -115,7 +126,7 @@ defmodule Macus.ExOS.Policy do
     end
   end
 
-  defp answer(200, %{} = body), do: {:ok, body}
+  defp answer(200, body), do: {:ok, body}
   # Only a refusal says that nothing changed.
   defp answer(status, body) when status in 400..499, do: {:error, {:refused, code(body)}}
   defp answer(_status, body), do: {:error, {:unknown, code(body)}}
@@ -168,11 +179,14 @@ defmodule Macus.ExOS.Policy do
          }}
 
       _ ->
-        {:error, {:unknown, "invalid_response"}}
+        :invalid_policy
     end
   end
 
   defp parse(%{"baseline" => nil}, _target), do: {:error, {:refused, "policy_incomplete"}}
-  defp parse(%{"target" => _other}, _target), do: {:error, {:refused, "policy_wrong_target"}}
-  defp parse(_body, _target), do: {:error, {:unknown, "invalid_response"}}
+
+  defp parse(%{"target" => other}, target) when other != target,
+    do: {:error, {:refused, "policy_wrong_target"}}
+
+  defp parse(_body, _target), do: :invalid_policy
 end

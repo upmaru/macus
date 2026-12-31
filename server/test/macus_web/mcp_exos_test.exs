@@ -1949,6 +1949,15 @@ defmodule MacusWeb.MCPExOSTest do
       refused!(ctx, "Macus has not verified exOS's journal yet.")
       refused!(ctx, "The Macus app would still describe what agents could do before the switch.")
 
+      # An unreadable policy is a reply, but cannot satisfy the switch.
+      invalid = %{"grants" => [%{"projects" => ["private-name"]}]}
+      reply = %{"target" => "vz", "baseline" => %{"document" => invalid}}
+      replace_router!(ctx, fn _ -> {200, [], Jason.encode!(reply)} end)
+      assert missing(ctx) == ["exos_policy" | codes]
+      assert {200, status} = owner(ctx, "GET", %{})
+      refute Jason.encode!(status) =~ "private-name"
+      refused!(ctx, "Macus cannot read the policy that exOS returned.")
+
       # Each of the others is named too, before the first of these.
       replace_router!(ctx, fn _request -> :close end)
       assert missing(ctx) == ["exos_answers" | codes]
