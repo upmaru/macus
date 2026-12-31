@@ -85,7 +85,7 @@ enum AgentRoute: String, Sendable {
   private var consequence: String {
     switch self {
     case .exos:
-      "Every agent will use exOS and can then only look at instances in the projects for agents. Changes will need your agreement again for each agent."
+      "Every agent will use exOS and can then only look at instances in its own projects. Changes will need your agreement again for each agent."
     case .direct:
       "No agent will reach an instance until you connect it again."
     }
@@ -177,7 +177,7 @@ extension HumanPresentation {
     case .exos:
       heading("Agents now use exOS")
       text(
-        "  Every agent can only look at instances in the projects for agents. Changes need your\n  agreement again for each agent.\n"
+        "  Every agent can only look at instances in its own projects. Changes need your agreement\n  again for each agent.\n"
       )
     case .direct:
       heading("Agents no longer use exOS")
