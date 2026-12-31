@@ -10,7 +10,7 @@ defmodule MacusWeb.MCPExOSTest do
   alias Macus.{Configuration, Store}
   alias Macus.ExOS.{Client, Executions, Identity, Key, ReaderKey, SeedDelivery}
   alias Macus.MCP.{CallLimit, IncusHost}
-  alias Macus.Store.{AgentClients, BearerTokens, DispatchSecret, WorkloadRoutes}
+  alias Macus.Store.{AgentClients, BearerTokens, DispatchSecret, ExOSAccess, WorkloadRoutes}
 
   alias Macus.TestSupport.{
     AccessProgram,
@@ -1575,8 +1575,17 @@ defmodule MacusWeb.MCPExOSTest do
       options = [state: ctx.state, uid: ctx.uid, client: client, interval_ms: 3_600_000]
       start_supervised!({Macus.ExOS.AgentAccess, options})
       ctx = with_router(ctx, handler)
-      until(fn -> AccessProgram.covered(vm) == ["agents", "builds"] end)
+
+      until(fn ->
+        match?(
+          %{current_state: "confirmed", projects: ["agents", "builds"]},
+          run(ctx, &ExOSAccess.list/0)
+        )
+      end)
+
+      assert AccessProgram.covered(vm) == ["agents", "builds"]
       {token, _, _} = connect!(ctx, "claude", true)
+      assert {@create, "builds"} in ExOSPolicy.allowed(policy, "agent:claude")
       Map.merge(ctx, %{vm: vm, policy: policy, handler: handler, token: token})
     end
 
@@ -1632,22 +1641,14 @@ defmodule MacusWeb.MCPExOSTest do
     end
 
     test "an approved create that was not sent ends as not submitted", ctx do
-      {id, _} = stage(execute(ctx.token, @create, keyed("builds", "web")))
+      assert {id, "awaiting_approval"} =
+               stage(execute(ctx.token, @create, keyed("builds", "web")))
+
       ExOSIntake.advance(ctx.intake, :approve)
 
       # exOS does not get the new grants, so only Incus is there to refuse it.
       ExOSPolicy.set(ctx.policy, put: :held)
-      put_env(Macus.ExOS.Closing, wait_ms: 0)
-      assert %{"closed" => []} = close!(ctx, ["agents"])
-
-      closing = fn ->
-        {200, %{"projects" => ["agents"], "closing" => pending}} =
-          owner(ctx, "GET", %{}, "/control/agent-projects")
-
-        pending
-      end
-
-      until(fn -> closing.() == [%{"project" => "builds", "waiting_for" => ["exos"]}] end)
+      close_waiting_for!(ctx, "exos")
       assert AccessProgram.covered(ctx.vm) == ["agents"]
       assert {@create, "builds"} in ExOSPolicy.allowed(ctx.policy, "agent:claude")
       ExOSIntake.advance(ctx.intake, :submit)
@@ -1655,7 +1656,7 @@ defmodule MacusWeb.MCPExOSTest do
       # The background check can finish the close before another command arrives.
       ExOSPolicy.set(ctx.policy, put: :answered)
       run(ctx, fn -> Macus.ExOS.AgentAccess.settle(ctx.state) end)
-      until(fn -> closing.() == [] end)
+      until(fn -> closing(ctx) == [] end)
       refute {@create, "builds"} in ExOSPolicy.allowed(ctx.policy, "agent:claude")
       assert %{"closed" => [], "closing" => []} = close!(ctx, ["agents"])
       assert withheld(ctx) == {id, "provider_refused"}
@@ -1663,10 +1664,13 @@ defmodule MacusWeb.MCPExOSTest do
     end
 
     test "a create that waits can no longer be approved, also before Incus knows", ctx do
-      {id, _} = stage(execute(ctx.token, @create, keyed("builds", "web")))
-      AccessProgram.change(ctx.vm, mode: 503)
-      put_env(Macus.ExOS.Closing, wait_ms: 500)
-      assert %{"closing" => [%{"waiting_for" => ["incus"]}]} = close!(ctx, ["agents"])
+      assert {id, "awaiting_approval"} =
+               stage(execute(ctx.token, @create, keyed("builds", "web")))
+
+      AccessProgram.available(ctx.vm, false)
+      close_waiting_for!(ctx, "incus")
+      assert AccessProgram.covered(ctx.vm) == ["agents", "builds"]
+      refute {@create, "builds"} in ExOSPolicy.allowed(ctx.policy, "agent:claude")
       ExOSIntake.advance(ctx.intake, :approve)
       ExOSIntake.advance(ctx.intake, :submit)
       assert withheld(ctx) == {id, "not_permitted"}
@@ -1675,9 +1679,9 @@ defmodule MacusWeb.MCPExOSTest do
 
     test "nothing is signed for the agent until exOS has confirmed it", ctx do
       ExOSPolicy.set(ctx.policy, put: :held)
-      put_env(Macus.ExOS.Closing, wait_ms: 200)
-      waiting = [%{"project" => "builds", "waiting_for" => ["exos"]}]
-      assert %{"closed" => [], "closing" => ^waiting} = close!(ctx, ["agents"])
+      waiting = close_waiting_for!(ctx, "exos")
+      assert AccessProgram.covered(ctx.vm) == ["agents"]
+      assert {@create, "builds"} in ExOSPolicy.allowed(ctx.policy, "agent:claude")
 
       agents = fn ->
         for %{claims: %{"principal" => "agent:" <> _}} = r <- requests(ctx), do: r
@@ -1700,6 +1704,26 @@ defmodule MacusWeb.MCPExOSTest do
   end
 
   def seed(key), do: {:ok, %{host_id: "host-1", gateway: "macus", keys: [key]}}
+
+  # Either worker may still be busy when the first command returns. Keep
+  # one side blocked and require the exact reply once the other confirms.
+  defp close_waiting_for!(ctx, side) do
+    put_env(Macus.ExOS.Closing, wait_ms: 0)
+    expected = [%{"project" => "builds", "waiting_for" => [side]}]
+    both = [%{"project" => "builds", "waiting_for" => ["incus", "exos"]}]
+    assert %{"closed" => [], "closing" => pending} = close!(ctx, ["agents"])
+    assert pending in [expected, both]
+    until(fn -> closing(ctx) == expected end)
+    assert %{"closed" => [], "closing" => ^expected} = close!(ctx, ["agents"])
+    expected
+  end
+
+  defp closing(ctx) do
+    {200, %{"projects" => ["agents"], "closing" => pending}} =
+      owner(ctx, "GET", %{}, "/control/agent-projects")
+
+    pending
+  end
 
   defp close!(ctx, names) do
     {200, answer} = owner(ctx, "POST", %{"projects" => names}, "/control/agent-projects")

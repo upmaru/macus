@@ -50,6 +50,10 @@ defmodule Macus.TestSupport.AccessProgram do
   def change(vm, changes), do: Agent.update(vm, &Map.merge(&1, Map.new(changes)))
   def get(vm, field), do: Agent.get(vm, &Map.fetch!(&1, field))
 
+  @doc "Whether the daemon accepts reports and lists, including a PUT after an earlier GET."
+  def available(vm, false), do: change(vm, mode: 503, answer: 503)
+  def available(vm, true), do: change(vm, mode: :ready, answer: :given)
+
   @doc "The payloads of the lists that arrived, also of refused ones."
   def sent(vm), do: Agent.get(vm, &Enum.reverse(&1.sent))
 
