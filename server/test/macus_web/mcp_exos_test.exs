@@ -1471,8 +1471,12 @@ defmodule MacusWeb.MCPExOSTest do
 
   # Pause after the first route snapshot has committed and released its
   # connection. The change must finish before the generation is checked.
+  def on_route_query(_, _, %{source: "agent_clients"}, {_, once}) do
+    Process.put({__MODULE__, once}, :listing)
+  end
+
   def on_route_query(_, _, %{query: "commit"}, {test, once}) do
-    if :atomics.add_get(once, 1, 1) == 1 do
+    if Process.delete({__MODULE__, once}) == :listing and :atomics.add_get(once, 1, 1) == 1 do
       send(test, {:route_read, self()})
 
       receive do
@@ -1669,6 +1673,7 @@ defmodule MacusWeb.MCPExOSTest do
                  owner(ctx, "GET", %{}, "/control/agent-clients")
 
         assert current == List.last(unquote(routes))
+        refute Map.has_key?(client, "route_changed")
         assert {route, client} in [{"exos", before}, {current, afterwards}]
       end
     end
@@ -1721,6 +1726,7 @@ defmodule MacusWeb.MCPExOSTest do
 
         assert :atomics.get(reads, 1) == 2
         assert client["access_blocked"] == unquote(blocker)
+        assert client["route_changed"] == true
         assert client["workload_route"] == "exos"
         assert client["exos_answers"] == false
         assert client["agreement_needed"] and client["allow_changes"] == false

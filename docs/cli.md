@@ -571,6 +571,8 @@ If you add a name again, the new token replaces the old one and has only the acc
 
 On the exOS route, `add` and `list` say when Macus cannot use its [reader key](server.md#the-exos-host-id-and-the-reader-key). This route is still under test. Installed agents use the direct route.
 
+If the route changes during the check, Macus tries once more. If it changes again and agents now use exOS, run `macus mcp client list` again. Keep the token. In the JSON, `route_changed` is then `true` and `exos_answers` is `false` because Macus has no answer for the current route. exOS may have answered both earlier checks.
+
 Even when `exos_answers` is `true`, Macus can block instance requests locally. With `--json`, check `access_blocked` for the reason.
 
 - `reader_key_missing` means the reader key is missing or damaged. Restore the original file if possible. If you [replace the lost key](#macus-exos-reader-key-replace), anything sealed to it stays unreadable.

@@ -15,6 +15,10 @@ struct MCPClient: Sendable, Equatable {
   /// Changes were allowed for this token, but not on the route that agents use now.
   let agreementNeeded: Bool
 
+  var routeChanged: Bool {
+    if case .exos(let access) = route { access.routeChanged } else { false }
+  }
+
   /// How the agent reaches instances now.
   enum Route: Sendable, Equatable {
     /// Macus's own path, the only one before a switch to exOS.
@@ -39,6 +43,8 @@ struct MCPClient: Sendable, Equatable {
     /// exOS has not confirmed yet that an earlier access of this agent ended.
     let withdrawalOutstanding: Bool
     let answers: Bool
+    /// A second route change invalidated the retry. No answer applies to the final route.
+    let routeChanged: Bool
     /// A local prerequisite can stop requests even when exOS confirms the grants.
     let blocked: Block?
 
@@ -54,7 +60,8 @@ struct MCPClient: Sendable, Equatable {
       else { return nil }
       self.projects = projects
       withdrawalOutstanding = outstanding
-      self.answers = answers
+      routeChanged = jsonBool(record["route_changed"]) ?? false
+      self.answers = answers && !routeChanged
       if let value = record["access_blocked"] {
         guard let reason = jsonString(value) else { return nil }
         blocked = Block(rawValue: reason) ?? .unavailable
@@ -71,7 +78,11 @@ struct MCPClient: Sendable, Equatable {
       let access = (listed as? [[String: Any]])?.map(ProjectAccess.init)
       guard let access, !access.contains(nil) else { return nil }
       let rows = access.compactMap { $0 }
-      self.access = blocked == nil ? rows : rows.map(\.blocked)
+      if routeChanged {
+        self.access = rows.map { $0.replacingWorking(with: .unknown) }
+      } else {
+        self.access = blocked == nil ? rows : rows.map { $0.replacingWorking(with: .blocked) }
+      }
     }
   }
 
@@ -95,10 +106,10 @@ struct MCPClient: Sendable, Equatable {
     }
 
     /// A contradictory row must not turn into a promise in the JSON output either.
-    var blocked: Self {
+    func replacingWorking(with state: Reach) -> Self {
       Self(
-        project: project, look: look == .working ? .blocked : look,
-        create: create == .working ? .blocked : create)
+        project: project, look: look == .working ? state : look,
+        create: create == .working ? state : create)
     }
 
     var jsonObject: [String: Any] {
@@ -156,6 +167,7 @@ struct MCPClient: Sendable, Equatable {
       object["project_access"] = access.access.map(\.jsonObject)
       object["withdrawal_outstanding"] = access.withdrawalOutstanding
       object["exos_answers"] = access.answers
+      if access.routeChanged { object["route_changed"] = true }
       if let blocked = access.blocked { object["access_blocked"] = blocked.rawValue }
     }
     return object
@@ -578,10 +590,11 @@ extension HumanPresentation {
       field("Expires", client.expiresAt)
       field("Last used", client.lastUsedAt ?? "Never")
       if !inFile {
-        text("  Its token file does not hold this token. Add the client again or remove it.\n")
+        let advice = client.routeChanged ? "" : " Add the client again or remove it."
+        text("  Its token file does not hold this token.\(advice)\n")
       }
       if let explanation = exOSAccess(client) { text(explanation) }
-      if let command = reconnect(client) {
+      if !client.routeChanged, let command = reconnect(client) {
         text(
           client.agreementNeeded
             ? "  Changes need your agreement again:\n"
@@ -641,6 +654,11 @@ extension HumanPresentation {
 
   /// Said once, since it is about every agent.
   func unavailable(_ clients: [MCPClient]) {
+    if clients.contains(where: \.routeChanged) {
+      text(
+        "\n  The route changed while Macus was checking access. Run macus mcp client list again.\n")
+      return
+    }
     let silent = clients.contains {
       if case .exos(let access) = $0.route { !access.answers } else { false }
     }
@@ -653,6 +671,7 @@ extension HumanPresentation {
     case .exos(let access)
     where access.blocked != nil || access.withdrawalOutstanding || client.tokenState != "active":
       "No access to instances"
+    case .exos(let access) where access.routeChanged: "Not confirmed"
     case .exos(let access): self.access(access.access, allowed: client.allowChanges)
     case .ended: "No access to instances"
     }

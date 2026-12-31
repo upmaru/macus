@@ -249,7 +249,9 @@ defmodule Macus.Store.AgentClients do
       any more.
     * `withdrawal_outstanding`: exOS still has to confirm the end of an earlier
       access, or of the access to a project that the owner closed.
-    * `exos_answers`: whether exOS answers, which is no access either.
+    * `exos_answers`: whether exOS answered for this route generation.
+    * `route_changed`: true only when a second change invalidated the retry.
+      Then `exos_answers` is false even if exOS answered for an earlier route.
 
   `view` asks exOS (`Macus.ExOS.AgentAccess.view/1`), and only then.
   Apply `local_access/2` to the final rows before returning them to the owner.
@@ -276,8 +278,13 @@ defmodule Macus.Store.AgentClients do
             # Do not lose an already issued token on repeated changes. Show
             # only local facts. There was no answer for this generation.
             {_, current, clients, outstanding} = snapshot(load)
-            unknown = if current == "exos", do: AgentAccess.view(nil)
-            {current, rows(clients, outstanding, unknown)}
+
+            if current == "exos" do
+              local = rows(clients, outstanding, AgentAccess.view(nil))
+              {current, Enum.map(local, &Map.put(&1, "route_changed", true))}
+            else
+              {current, rows(clients, outstanding, nil)}
+            end
         end
       end)
 

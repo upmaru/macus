@@ -732,6 +732,44 @@ private func told(_ text: String, _ name: String) -> [String] {
   #expect(states(fresh["claude"]) == ["agents working working", "builds working working"])
 }
 
+@Test func changingRoutesInvalidateTheAnswerWithoutAnOutage() async throws {
+  let fixture = try ClientFixture()
+  defer { fixture.remove() }
+  var changed = reach([("unknown", nil), ("unknown", nil)])
+  changed["route_changed"] = true
+  changed["exos_answers"] = false
+  changed["allow_changes"] = false
+  changed["agreement_needed"] = true
+  fixture.server.setRoute("exos", ["claude": changed])
+  let added = await fixture.cli("add", "claude", "--allow-changes")
+  let listed = await fixture.cli("list")
+  for result in [added, listed] {
+    #expect(result.status == 0)
+    #expect(result.output.contains("Access: Not confirmed"))
+    #expect(result.output.contains("route changed"))
+    #expect(result.output.contains("macus mcp client list"))
+    #expect(!result.output.contains("exOS does not answer"))
+    #expect(!result.output.contains("This agent can"))
+    #expect(!result.output.contains("mcp client add"))
+  }
+
+  changed["access_blocked"] = "reader_key_missing"
+  fixture.server.setRoute("exos", ["claude": changed])
+  let blocked = await fixture.cli("list").output
+  #expect(blocked.contains("No access to instances") && blocked.contains("reader key"))
+  #expect(blocked.contains("macus mcp client list") && !blocked.contains("exOS does not answer"))
+  let addedJSON = try await fixture.add("claude", "--allow-changes")
+  let all = try await fixture.listed()
+  let listedJSON = try #require(all["claude"])
+  for row in [addedJSON, listedJSON] {
+    #expect(row["route_changed"] as? Bool == true)
+    #expect(row["exos_answers"] as? Bool == false)
+    #expect(row["agreement_needed"] as? Bool == true)
+    #expect(row["access_blocked"] as? String == "reader_key_missing")
+    #expect(states(row) == ["agents unknown -", "builds unknown -"])
+  }
+}
+
 @Test func aLocalBlockWinsOverContradictoryProjectAccess() async throws {
   let fixture = try ClientFixture()
   defer { fixture.remove() }
