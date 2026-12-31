@@ -7,7 +7,7 @@ defmodule Macus.ExOS.AgentAccessTest do
 
   alias Macus.{Configuration, Repo, Store}
   alias Macus.Control.Router
-  alias Macus.ExOS.{AgentAccess, Client, Key, OwnerGrants, Permitted, Policy}
+  alias Macus.ExOS.{AgentAccess, Client, Key, Owner, OwnerGrants, Permitted, Policy}
 
   alias Macus.Store.{
     AgentClients,
@@ -66,6 +66,79 @@ defmodule Macus.ExOS.AgentAccessTest do
 
   def client(client), do: {:ok, client}
 
+  test "each owner view signs only its own scopes for this target", ctx do
+    id = "019b4a5e-0000-7000-8000-000000000001"
+
+    item = %{
+      "sequence" => 42,
+      "status" => "pending",
+      "execution_id" => id,
+      "approval_id" => id,
+      "step_id" => "1",
+      "operation_id" => @create,
+      "contract_version" => "1",
+      "expires_at" => System.os_time(:millisecond) + 120_000,
+      "plan_sha256" => String.duplicate("a", 64)
+    }
+
+    conn = Plug.Test.conn(:get, "/control") |> Plug.Conn.put_private(:macus_store, ctx.store)
+    view = ["approvals.decide", "journal.read"]
+
+    routes = [
+      {:executions, "GET", "/executions", view},
+      {:activity, "GET", "/activity", view},
+      {:journal, "GET", "/journal", ["journal.read"]},
+      {{:preview, item}, "GET", "/journal/42/content", ["approvals.decide"]},
+      {{:decision, item}, "POST", "/executions/#{id}/approvals", ["approvals.decide"]}
+    ]
+
+    for bad <- [
+          Plug.Test.conn(:get, "/control"),
+          %{conn | path_info: ["mcp"]},
+          %{conn | path_info: ["live"]},
+          %{conn | req_headers: [{"Authorization", "Bearer example"}]},
+          Plug.Conn.put_private(conn, :macus_store, %{ctx.store | uid: ctx.uid + 1})
+        ] do
+      for {action, method, _, _} <- routes do
+        assert {:error, :not_permitted} ==
+                 Owner.prepare(%{bad | method: method}, ctx.client, action)
+      end
+
+      assert {:error, :not_permitted} == Owner.join(bad, ctx.client)
+    end
+
+    for action <- [
+          :policy,
+          :checkpoint,
+          "/executions",
+          {:preview, %{item | "status" => "approved"}},
+          {:decision, item}
+        ] do
+      assert {:error, :not_permitted} == Owner.prepare(conn, ctx.client, action)
+    end
+
+    other = %{ctx.client | socket: ctx.client.socket <> ".other"}
+    assert {:error, :not_permitted} == Owner.prepare(conn, other, :executions)
+    assert {:error, :not_permitted} == Owner.join(conn, other)
+
+    wrong = {:decision, %{item | "execution_id" => "../journal"}}
+    assert {:error, :not_permitted} == Owner.prepare(%{conn | method: "POST"}, ctx.client, wrong)
+    assert requests(ctx) == []
+
+    for {action, method, path, scopes} <- routes do
+      assert {:ok, caller, request} = Owner.prepare(%{conn | method: method}, ctx.client, action)
+      # Fixture checks the assertion, without submitting any decision.
+      assert {:ok, _} = Client.request(ctx.client, caller, request)
+      claims = List.last(requests(ctx)).claims
+      assert claims["principal"] == "macus:owner"
+      assert claims["target"] == "vz-1"
+      assert claims["api_version"] == "1"
+      assert {claims["method"], claims["path"], claims["scopes"]} == {method, path, scopes}
+    end
+
+    assert length(requests(ctx)) == length(routes)
+  end
+
   describe "after the switch" do
     test "each connected agent gets the reads in the agent projects, and no more", ctx do
       add!(ctx, "look", false)
@@ -109,6 +182,159 @@ defmodule Macus.ExOS.AgentAccessTest do
                  "namespaces" => ["agents"],
                  "approval" => "always"
                })
+    end
+
+    test "the owner keeps the view of this target after the last agent leaves", ctx do
+      switch!(ctx, "exos")
+      add!(ctx, "claude", true)
+      settled!(ctx)
+      initial = ExOSPolicy.document(ctx.policy)
+      owner = %{"principals" => ["macus:owner"], "targets" => ["vz-1"]}
+      approver = Map.merge(owner, %{"operations" => [@create], "namespaces" => ["agents"]})
+      assert initial["approvers"] == [approver]
+      assert initial["operator_readers"] == [owner]
+
+      remove!(ctx, "claude")
+      settled!(ctx)
+      final = ExOSPolicy.document(ctx.policy)
+      assert final["grants"] == []
+      assert final["approvers"] == [approver]
+      assert final["operator_readers"] == [owner]
+      assert final["revision"] > initial["revision"]
+    end
+
+    test "a verification restores only missing owner roles, even without agents", ctx do
+      switch!(ctx, "exos")
+      :ok = stop_supervised(AgentAccess)
+      access!(ctx, verify_ms: 0)
+      settled!(ctx)
+      assert methods(ctx) == ["GET", "PUT", "GET"]
+      initial = ExOSPolicy.document(ctx.policy)
+      assert initial["grants"] == []
+      assert [%{"namespaces" => ["agents"]}] = initial["approvers"]
+      assert [%{"targets" => ["vz-1"]}] = initial["operator_readers"]
+
+      lost = Map.delete(initial, "operator_readers")
+      ExOSPolicy.set(ctx.policy, current: lost, used: {lost["revision"], ExOSPolicy.digest(lost)})
+      settled!(ctx)
+      restored = ExOSPolicy.document(ctx.policy)
+      assert Map.delete(restored, "revision") == Map.delete(initial, "revision")
+      assert restored["revision"] > initial["revision"]
+      settled!(ctx)
+      assert ExOSPolicy.document(ctx.policy) == restored
+    end
+
+    test "an unmet read does not block repair of the owner's existing policy", ctx do
+      switch!(ctx, "exos")
+      add!(ctx, "claude", true)
+      settled!(ctx)
+      initial = ExOSPolicy.document(ctx.policy)
+
+      # Only the existing agent fits. Another one will wait for a different baseline.
+      baseline =
+        update_in(ExOSPolicy.baseline(), ["grants", Access.at(0)], fn reads ->
+          reads |> Map.delete("new_principals") |> Map.put("principals", ["agent:claude"])
+        end)
+
+      lost = Map.drop(initial, ["operator_readers", "approvers"])
+
+      ExOSPolicy.set(ctx.policy,
+        baseline: baseline,
+        current: lost,
+        used: {lost["revision"], ExOSPolicy.digest(lost)}
+      )
+
+      add!(ctx, "other", false)
+      assert reach(ctx, "claude") == %{"agents" => {"working", "waiting"}}
+      prior = Enum.count(methods(ctx), &(&1 == "PUT"))
+
+      assert {:error, {:refused, "policy_outside_baseline"}} = settle(ctx)
+      repaired = ExOSPolicy.document(ctx.policy)
+      assert Map.delete(repaired, "revision") == Map.delete(initial, "revision")
+      assert repaired["revision"] > initial["revision"]
+      assert reach(ctx, "claude") == %{"agents" => {"working", "working"}}
+      assert reach(ctx, "other") == %{"agents" => "refused"}
+      assert {"agent:other", "look", "requested"} in states(ctx)
+      assert {:error, {:refused, "policy_outside_baseline"}} = settle(ctx)
+      assert Enum.count(methods(ctx), &(&1 == "PUT")) == prior + 1
+    end
+
+    test "a baseline without the owner's roles gets none, and withdrawals still work", ctx do
+      baseline = Map.drop(ExOSPolicy.baseline(), ["approvers", "operator_readers"])
+      ExOSPolicy.set(ctx.policy, baseline: baseline)
+      switch!(ctx, "exos")
+      add!(ctx, "claude", true)
+      settled!(ctx)
+      assert reach(ctx, "claude") == %{"agents" => {"working", "refused"}}
+      assert ExOSPolicy.document(ctx.policy) |> Map.take(["approvers", "operator_readers"]) == %{}
+      remove!(ctx, "claude")
+      settled!(ctx)
+      assert document(ctx) == []
+    end
+
+    test "a target reader needs no open project or empty approver selector", ctx do
+      baseline = ExOSPolicy.baseline()
+      current = OwnerGrants.with_owner(%{}, baseline, [], ctx.client.target)
+      assert current == %{"operator_readers" => baseline["operator_readers"]}
+
+      for section <- ["approvers", "operator_readers"] do
+        [entry] = baseline[section]
+        full = for n <- 1..256, do: %{entry | "principals" => ["other-#{n}"]}
+        original = OwnerGrants.document(%{document: nil}, [], 1, "vz") |> Map.put(section, full)
+        proposed = OwnerGrants.with_owner(original, baseline, ["agents"], ctx.client.target)
+
+        assert {:error, {:not_sent, "policy_selector_limit"}} =
+                 Policy.replace(ctx.client, proposed, 5_000)
+      end
+
+      assert requests(ctx) == []
+    end
+
+    test "removing an agent comes before repairing a full list of readers", ctx do
+      switch!(ctx, "exos")
+      add!(ctx, "claude", true)
+      settled!(ctx)
+
+      names = for n <- 1..256, do: "reader-#{n}"
+      [owner] = ExOSPolicy.baseline()["operator_readers"]
+      other = %{owner | "principals" => names}
+      baseline = %{ExOSPolicy.baseline() | "operator_readers" => [owner, other]}
+      readers = for name <- names, do: %{other | "principals" => [name]}
+      full = %{ExOSPolicy.document(ctx.policy) | "operator_readers" => readers}
+
+      ExOSPolicy.set(ctx.policy,
+        baseline: baseline,
+        current: full,
+        put: :lost,
+        used: {full["revision"], ExOSPolicy.digest(full)}
+      )
+
+      before = length(requests(ctx))
+
+      add!(ctx, "other", false)
+      remove!(ctx, "claude")
+      tokens = token_count(ctx)
+
+      assert {:error, {:agreement, {:not_sent, "policy_selector_limit"}} = failure} =
+               add(ctx, "other", true)
+
+      assert Router.describe(failure) ==
+               {409, "conflict",
+                "Macus could not add this agent's grants. exOS allows at most 256 approver entries and 256 operator reader entries. No token was issued"}
+
+      assert token_count(ctx) == tokens
+      assert Enum.drop(methods(ctx), before) == ["GET", "PUT", "GET"]
+      reduced = ExOSPolicy.document(ctx.policy)
+      assert reduced["revision"] > full["revision"]
+      assert reduced == %{full | "revision" => reduced["revision"], "grants" => []}
+      assert states(ctx) == [{"agent:other", "look", "requested"}]
+      assert [%{current_state: "activated", digest: digest} | _] = changes(ctx)
+      assert digest == OwnerGrants.digest(reduced)
+      assert last_event(ctx, "agent:other", "changes") == {"refuse", "system:macus"}
+      records = changes(ctx)
+      assert {:error, {:not_sent, "policy_selector_limit"}} = settle(ctx)
+      assert changes(ctx) == records
+      assert Enum.count(Enum.drop(requests(ctx), before), &(&1.method == "PUT")) == 1
     end
 
     test "only the owner is signed, with one policy scope for each request", ctx do
@@ -172,7 +398,11 @@ defmodule Macus.ExOS.AgentAccessTest do
     test "an oversized replacement is distinct from an unavailable exOS" do
       assert Router.describe({:agreement, {:not_sent, "policy_too_large"}}) ==
                {409, "conflict",
-                "Macus did not send the owner grants because they exceed the exOS limit of 262,144 bytes. No token was issued"}
+                "Macus could not add the proposed grants because they exceed the exOS limit of 262,144 bytes. No token was issued"}
+
+      assert Router.describe({:agreement, {:not_sent, "policy_grant_limit"}}) ==
+               {409, "conflict",
+                "Macus could not add the proposed grants. exOS allows at most 256 grant entries. No token was issued"}
 
       assert {503, "exos_unavailable", _} = Router.describe({:agreement, {:not_sent, "timeout"}})
     end
@@ -202,7 +432,7 @@ defmodule Macus.ExOS.AgentAccessTest do
         %{"namespaces" => Enum.map(1..257, &to_string/1)}
       ]
 
-      for section <- ["grants", "approvers"],
+      for section <- ["grants", "approvers", "operator_readers"],
           fields <- if(section == "approvers", do: [%{} | invalid], else: invalid) do
         malformed = fn document ->
           update_in(document, [section, Access.at(0)], fn entry ->
@@ -695,6 +925,397 @@ defmodule Macus.ExOS.AgentAccessTest do
       StoreFixtures.projects!(ctx.state, ctx.uid, ["agents", "builds"])
       switch!(ctx, "exos")
       :ok
+    end
+
+    for {limit, code} <- [bytes: "policy_too_large", grants: "policy_grant_limit"] do
+      test "a new read at the #{limit} limit cannot block closing with both owner roles", ctx do
+        {token, _} = add!(ctx, "claude", true)
+        settled!(ctx)
+        full = at_limit(ExOSPolicy.document(ctx.policy), unquote(limit))
+        assert [_] = full["operator_readers"]
+        assert [_] = full["approvers"]
+
+        ExOSPolicy.set(ctx.policy,
+          current: full,
+          used: {full["revision"], ExOSPolicy.digest(full)}
+        )
+
+        add!(ctx, "other", false)
+        before = length(requests(ctx))
+        close!(ctx, ["agents"])
+        assert closing(ctx) == ["builds"]
+        assert {:error, {:not_sent, unquote(code)}} = settle(ctx)
+        assert closing(ctx) == []
+        assert access(ctx, token) == :changes
+        reduced = ExOSPolicy.document(ctx.policy)
+        expected = update_in(full, ["grants", Access.all(), "namespaces"], &(&1 -- ["builds"]))
+        assert reduced["revision"] > full["revision"]
+        assert reduced == %{expected | "revision" => reduced["revision"]}
+        assert {"agent:other", "look", "requested"} in states(ctx)
+        assert reach(ctx, "other") == %{"agents" => "refused"}
+
+        records = changes(ctx)
+        for _ <- 1..2, do: assert({:error, {:not_sent, unquote(code)}} == settle(ctx))
+        assert changes(ctx) == records
+        assert Enum.count(Enum.drop(requests(ctx), before), &(&1.method == "PUT")) == 1
+
+        # A requested read is still retried when space becomes available.
+        smaller = update_in(reduced["grants"], &Enum.drop(&1, -1))
+
+        ExOSPolicy.set(ctx.policy,
+          current: smaller,
+          used: {smaller["revision"], ExOSPolicy.digest(smaller)}
+        )
+
+        settled!(ctx)
+        assert reach(ctx, "other") == %{"agents" => "working"}
+        assert pairs(ctx, "other") == pairs(["agents"], @reads)
+      end
+    end
+
+    test "a closed project whose confirmation is lost is confirmed at the limit too", ctx do
+      {token, _} = add!(ctx, "claude", true)
+      settled!(ctx)
+      full!(ctx, 256)
+      add!(ctx, "other", false)
+      close!(ctx, ["agents"])
+      lost!(ctx)
+      assert pairs(ctx, "claude") == pairs(["agents"], [@create | @reads])
+      assert {access(ctx, token), closing(ctx)} == {:none, ["builds"]}
+
+      # exOS has it already. The read of the other agent still does not fit.
+      records = length(changes(ctx))
+      assert {:error, {:not_sent, "policy_grant_limit"}} = settle(ctx)
+      assert {access(ctx, token), closing(ctx)} == {:changes, []}
+      assert length(changes(ctx)) == records
+    end
+
+    test "an agent whose read never fitted can be removed at the limit", ctx do
+      add!(ctx, "claude", true)
+      settled!(ctx)
+      full!(ctx, 256)
+      for name <- ["one", "two"], do: add!(ctx, name, false)
+      assert {:error, {:not_sent, "policy_grant_limit"}} = settle(ctx)
+      records = changes(ctx)
+      remove!(ctx, "one")
+      assert {"agent:one", "look", "withdrawing"} in states(ctx)
+      assert {:error, {:not_sent, "policy_grant_limit"}} = settle(ctx)
+      refute Enum.any?(states(ctx), &(elem(&1, 0) == "agent:one"))
+      assert {"agent:two", "look", "requested"} in states(ctx)
+      assert changes(ctx) == records
+    end
+
+    test "a read that exOS took without an answer stays when another does not fit", ctx do
+      add!(ctx, "claude", true)
+      settled!(ctx)
+      full!(ctx, 255)
+      add!(ctx, "one", false)
+      lost!(ctx)
+      assert pairs(ctx, "one") == pairs(["agents", "builds"], @reads)
+      assert {"agent:one", "look", "requested"} in states(ctx)
+
+      records = length(changes(ctx))
+      add!(ctx, "two", false)
+      assert {:error, {:not_sent, "policy_grant_limit"}} = settle(ctx)
+      assert {"agent:one", "look", "active"} in states(ctx)
+      assert {"agent:two", "look", "requested"} in states(ctx)
+      assert pairs(ctx, "one") == pairs(["agents", "builds"], @reads)
+      assert length(changes(ctx)) == records
+    end
+
+    test "a read that exOS took stays while a later document is on its way", ctx do
+      add!(ctx, "claude", true)
+      settled!(ctx)
+      full!(ctx, 254)
+      add!(ctx, "one", false)
+      lost!(ctx)
+      taken = pairs(["agents", "builds"], @reads)
+      assert pairs(ctx, "one") == taken
+
+      # exOS shows the first read. The document with the second one does not arrive.
+      add!(ctx, "two", false)
+      ExOSPolicy.set(ctx.policy, put: :held)
+      assert {:error, {:unknown, _}} = settle(ctx)
+      assert {"agent:one", "look", "active"} in states(ctx)
+      assert {"agent:two", "look", "requested"} in states(ctx)
+
+      add!(ctx, "three", false)
+      ExOSPolicy.set(ctx.policy, put: :answered)
+      assert {:error, {:not_sent, "policy_grant_limit"}} = settle(ctx)
+      assert pairs(ctx, "one") == taken
+      assert [{409, _}] = ExOSPolicy.arrive(ctx.policy)
+      assert pairs(ctx, "two") == []
+    end
+
+    test "a read that exOS took loses only the closed project while a document is open", ctx do
+      add!(ctx, "claude", true)
+      settled!(ctx)
+      full!(ctx, 254)
+      add!(ctx, "one", false)
+      lost!(ctx)
+
+      # The record cannot follow yet, because exOS still has the closed project.
+      close!(ctx, ["agents"])
+      add!(ctx, "two", false)
+      ExOSPolicy.set(ctx.policy, put: :held)
+      assert {:error, {:unknown, _}} = settle(ctx)
+      assert {"agent:one", "look", "requested"} in states(ctx)
+
+      add!(ctx, "three", false)
+      ExOSPolicy.set(ctx.policy, put: :answered)
+      assert {:error, {:not_sent, "policy_grant_limit"}} = settle(ctx)
+      assert pairs(ctx, "one") == pairs(["agents"], @reads)
+      assert {"agent:one", "look", "active"} in states(ctx)
+      assert closing(ctx) == []
+    end
+
+    for {count, room} <- [{250, "with room"}, {256, "at the limit"}] do
+      test "entries from an earlier store are never taken over, #{room}", ctx do
+        # exOS has more for this name than Macus asks for: another project and more operations.
+        old = fn id, index, more ->
+          ExOSPolicy.baseline()["grants"]
+          |> Enum.at(index)
+          |> Map.delete("new_principals")
+          |> Map.merge(%{"id" => id, "principals" => ["agent:one"]})
+          |> Map.merge(more)
+        end
+
+        add!(ctx, "claude", true)
+        settled!(ctx)
+        full = ExOSPolicy.document(ctx.policy)
+        stale = [old.("macus:look:one:0", 0, %{}), old.("macus:changes:one:1", 1, %{})]
+        full = %{full | "grants" => full["grants"] ++ stale}
+        ExOSPolicy.set(ctx.policy, current: full)
+        full!(ctx, unquote(count))
+
+        add!(ctx, "one", false)
+        for name <- ["two", "three", "four"], do: add!(ctx, name, false)
+        settle(ctx)
+        look = pairs(ctx, "one")
+        assert look -- pairs(["agents", "builds"], @reads) == []
+
+        if unquote(count) == 256,
+          do: assert({"agent:one", "look", "requested"} in states(ctx)),
+          else: assert(look == pairs(["agents", "builds"], @reads))
+      end
+    end
+
+    test "an earlier entry that exOS cannot use for a read is written again", ctx do
+      add!(ctx, "claude", true)
+      settled!(ctx)
+      add!(ctx, "one", false)
+      settled!(ctx)
+      wanted = entries(ctx, "one")
+      other = %{ExOSPolicy.document(ctx.policy) | "grants" => document(ctx) -- wanted}
+
+      for change <- [%{"approval" => "always"}, %{"targets" => []}] do
+        remove!(ctx, "one")
+        settled!(ctx)
+        useless = Enum.map(wanted, &Map.merge(&1, change))
+        now = %{other | "grants" => other["grants"] ++ useless}
+        now = %{now | "revision" => ExOSPolicy.revision(ctx.policy)}
+        ExOSPolicy.set(ctx.policy, current: now)
+        add!(ctx, "one", false)
+        settled!(ctx)
+        assert entries(ctx, "one") == wanted
+      end
+    end
+
+    test "a leftover entry with too few reads goes when the baseline allows no more", ctx do
+      some = @reads -- ["incus_instance_state_get"]
+      both = ["agents", "builds"]
+      ExOSPolicy.set(ctx.policy, baseline: baseline([{some, both, "restricted"}]))
+      leftover!(ctx, [leftover("one", some, both)])
+      add!(ctx, "one", false)
+      assert {:error, {:refused, "policy_outside_baseline"}} = settle(ctx)
+      assert document(ctx) == []
+      assert states(ctx) == [{"agent:one", "look", "requested"}]
+      assert {:error, {:refused, "policy_outside_baseline"}} = settle(ctx)
+    end
+
+    test "a leftover entry with too few reads counts only once it is written in full", ctx do
+      both = ["agents", "builds"]
+      part = leftover("one", ["incus_instance_get"], both)
+      # Whole in one project is not enough for the other.
+      whole = %{leftover("one", @reads, ["agents"]) | "id" => "macus:look:one:7"}
+
+      for entries <- [[part], [part, whole], [Map.delete(whole, "namespaces")]] do
+        leftover!(ctx, entries)
+        add!(ctx, "one", false)
+        ExOSPolicy.set(ctx.policy, put: {:refused, 409, "policy_busy"})
+        assert {:error, {:refused, "policy_busy"}} = settle(ctx)
+        assert states(ctx) == [{"agent:one", "look", "requested"}]
+
+        ExOSPolicy.set(ctx.policy, put: :answered)
+        settled!(ctx)
+        assert states(ctx) == [{"agent:one", "look", "active"}]
+        assert [%{"id" => "macus:look:one:0"}] = document(ctx)
+        assert pairs(ctx, "one") == pairs(both, @reads)
+        remove!(ctx, "one")
+        settled!(ctx)
+      end
+    end
+
+    test "a leftover entry loses a project where the baseline now asks", ctx do
+      both = ["agents", "builds"]
+      asks = {["incus_instance_get"], ["builds"], "always"}
+      ExOSPolicy.set(ctx.policy, baseline: baseline([{@reads, both, "restricted"}, asks]))
+      leftover!(ctx, [leftover("one", @reads, both)])
+      add!(ctx, "one", false)
+      settled!(ctx)
+      assert states(ctx) == [{"agent:one", "look", "active"}]
+      assert pairs(ctx, "one") == pairs(["agents"], @reads)
+    end
+
+    test "a leftover entry across two entries of the baseline is written as two", ctx do
+      split = for project <- ["agents", "builds"], do: {@reads, [project], "restricted"}
+      ExOSPolicy.set(ctx.policy, baseline: baseline(split))
+      leftover!(ctx, [leftover("one", @reads, ["agents", "builds"])])
+      add!(ctx, "one", false)
+      settled!(ctx)
+      assert [%{"namespaces" => ["agents"]}, %{"namespaces" => ["builds"]}] = document(ctx)
+    end
+
+    test "all reads in only some projects count, and the others follow", ctx do
+      leftover!(ctx, [leftover("one", @reads, ["agents"])])
+      add!(ctx, "one", false)
+      ExOSPolicy.set(ctx.policy, put: {:refused, 409, "policy_busy"})
+      assert {:error, {:refused, "policy_busy"}} = settle(ctx)
+      assert states(ctx) == [{"agent:one", "look", "active"}]
+      assert pairs(ctx, "one") == pairs(["agents"], @reads)
+
+      # The next verification asks for the rest.
+      ExOSPolicy.set(ctx.policy, put: :answered)
+      :ok = stop_supervised(AgentAccess)
+      access!(ctx, verify_ms: 0)
+      settled!(ctx)
+      assert pairs(ctx, "one") == pairs(["agents", "builds"], @reads)
+    end
+
+    test "a reduced document keeps a complete read and drops one with too few", ctx do
+      add!(ctx, "claude", true)
+      settled!(ctx)
+      full!(ctx, 254)
+      ExOSPolicy.set(ctx.policy, put: :held)
+      add!(ctx, "two", false)
+      assert {:error, {:unknown, _}} = settle(ctx)
+
+      # That document can still arrive, so the records cannot follow yet.
+      both = ["agents", "builds"]
+      full = ExOSPolicy.document(ctx.policy)
+      whole = leftover("whole", @reads, both)
+      part = leftover("part", ["incus_instance_get"], both)
+      now = %{full | "grants" => full["grants"] ++ [whole, part]}
+      ExOSPolicy.set(ctx.policy, current: now, put: :answered)
+      for name <- ["whole", "part"], do: add!(ctx, name, false)
+
+      assert {:error, {:not_sent, "policy_grant_limit"}} = settle(ctx)
+      assert pairs(ctx, "whole") == pairs(both, @reads)
+      assert pairs(ctx, "part") == []
+      assert length(document(ctx)) == 255
+      assert {"agent:whole", "look", "active"} in states(ctx)
+      assert {"agent:part", "look", "requested"} in states(ctx)
+      assert [{409, _}] = ExOSPolicy.arrive(ctx.policy)
+    end
+
+    test "an agreement never takes over changes that exOS still has from earlier", ctx do
+      add!(ctx, "claude", true)
+      settled!(ctx)
+      add!(ctx, "one", true)
+      settled!(ctx)
+      wanted = entries(ctx, "one")
+      full = ExOSPolicy.document(ctx.policy)
+      remove!(ctx, "one")
+      settled!(ctx)
+
+      wider =
+        update_in(full, ["grants", Access.filter(&(&1 in wanted))], fn entry ->
+          Map.merge(entry, %{"namespaces" => ["agents", "builds", "default"]})
+        end)
+
+      wider = %{wider | "revision" => ExOSPolicy.revision(ctx.policy)}
+      ExOSPolicy.set(ctx.policy, current: wider)
+      assert {@create, "default"} in pairs(ctx, "one")
+      add!(ctx, "one", true)
+      settled!(ctx)
+      assert entries(ctx, "one") == wanted
+    end
+
+    test "a removal at the limit waits while an earlier document can still arrive", ctx do
+      add!(ctx, "claude", true)
+      settled!(ctx)
+      full!(ctx, 255)
+      ExOSPolicy.set(ctx.policy, put: :held)
+      add!(ctx, "one", false)
+      assert {:error, {:unknown, _}} = settle(ctx)
+
+      # exOS does not have the read of this agent, but still can get it.
+      remove!(ctx, "one")
+      for name <- ["two", "three"], do: add!(ctx, name, false)
+      ExOSPolicy.set(ctx.policy, put: {:refused, 409, "policy_busy"})
+      assert {:error, {:refused, "policy_busy"}} = settle(ctx)
+      assert {"agent:one", "look", "withdrawing"} in states(ctx)
+
+      ExOSPolicy.set(ctx.policy, put: :answered)
+      assert {:error, {:not_sent, "policy_grant_limit"}} = settle(ctx)
+      refute Enum.any?(states(ctx), &(elem(&1, 0) == "agent:one"))
+      assert [{409, _}] = ExOSPolicy.arrive(ctx.policy)
+      assert pairs(ctx, "one") == []
+    end
+
+    test "closing a project comes before adding the reader to a full document", ctx do
+      {token, _} = add!(ctx, "claude", true)
+      settled!(ctx)
+      full = ExOSPolicy.document(ctx.policy) |> Map.delete("operator_readers") |> full_document()
+      assert byte_size(OwnerGrants.encode(full)) == 262_144
+      ExOSPolicy.set(ctx.policy, current: full, used: {full["revision"], ExOSPolicy.digest(full)})
+
+      close!(ctx, ["agents"])
+      assert closing(ctx) == ["builds"]
+
+      # exOS still has to accept the reduction. A refusal cannot confirm it.
+      ExOSPolicy.set(ctx.policy, put: {:refused, 422, "policy_outside_baseline"})
+      assert {:error, {:refused, "policy_outside_baseline"}} = settle(ctx)
+      assert closing(ctx) == ["builds"]
+      assert access(ctx, token) == :none
+      assert ExOSPolicy.document(ctx.policy) == full
+
+      ExOSPolicy.set(ctx.policy, put: :answered)
+      before = length(requests(ctx))
+      assert {:error, {:not_sent, "policy_too_large"}} = settle(ctx)
+      assert closing(ctx) == []
+      assert access(ctx, token) == :changes
+      reduced = ExOSPolicy.document(ctx.policy)
+      expected = update_in(full, ["grants", Access.all(), "namespaces"], &(&1 -- ["builds"]))
+      assert reduced["revision"] > full["revision"]
+      assert reduced == %{expected | "revision" => reduced["revision"]}
+      assert [%{method: "GET"}, %{method: "PUT", body: sent}] = Enum.drop(requests(ctx), before)
+      assert sent == OwnerGrants.encode(reduced)
+      assert byte_size(sent) < 262_144
+
+      candidate =
+        OwnerGrants.with_owner(reduced, ExOSPolicy.baseline(), ["agents"], ctx.client.target)
+
+      assert byte_size(OwnerGrants.encode(candidate)) > 262_144
+
+      # The closure succeeded, but a check still cannot report the roles repaired.
+      records = changes(ctx)
+      assert {:error, {:not_sent, "policy_too_large"}} = settle(ctx)
+      assert changes(ctx) == records
+      assert ExOSPolicy.document(ctx.policy) == reduced
+
+      # With room for the reader again, one revision restores it.
+      smaller = update_in(reduced["grants"], &Enum.drop(&1, -1))
+
+      ExOSPolicy.set(ctx.policy,
+        current: smaller,
+        used: {smaller["revision"], ExOSPolicy.digest(smaller)}
+      )
+
+      settled!(ctx)
+      restored = ExOSPolicy.document(ctx.policy)
+      assert restored["operator_readers"] == ExOSPolicy.baseline()["operator_readers"]
+      assert restored["grants"] == smaller["grants"]
     end
 
     test "ends there alone, and the agreement to the others stays", ctx do
@@ -1433,6 +2054,42 @@ defmodule Macus.ExOS.AgentAccessTest do
       assert reach(ctx, "claude") == %{"agents" => unknown, "builds" => unknown}
     end
 
+    test "a create needs the owner for this operation and project in both documents", ctx do
+      add!(ctx, "claude", true)
+      settled!(ctx)
+      document = ExOSPolicy.document(ctx.policy)
+      baseline = ExOSPolicy.baseline()
+      [entry] = document["approvers"]
+      assert entry["namespaces"] == ["agents", "builds"]
+      working = {"working", "working"}
+      sent = Enum.count(methods(ctx), &(&1 == "PUT"))
+
+      for wrong <- [
+            %{"targets" => ["vz"]},
+            %{"principals" => ["other"]},
+            %{"operations" => ["incus_instance_delete"]}
+          ] do
+        selectors = [Map.put(entry, "namespaces", ["agents"]), Map.merge(entry, wrong)]
+
+        ExOSPolicy.set(ctx.policy,
+          baseline: %{baseline | "approvers" => selectors},
+          current: document
+        )
+
+        assert reach(ctx, "claude") == %{"agents" => working, "builds" => {"working", "refused"}}
+
+        ExOSPolicy.set(ctx.policy,
+          baseline: baseline,
+          current: %{document | "approvers" => selectors}
+        )
+
+        assert reach(ctx, "claude") == %{"agents" => working, "builds" => {"working", "waiting"}}
+      end
+
+      # Listing is read-only even when the next reconciliation would add a selector.
+      assert Enum.count(methods(ctx), &(&1 == "PUT")) == sent
+    end
+
     test "for changes only while exOS has that grant", ctx do
       add!(ctx, "claude", true)
       settled!(ctx)
@@ -1761,9 +2418,66 @@ defmodule Macus.ExOS.AgentAccessTest do
     start_supervised!({AgentAccess, Keyword.merge(defaults, opts)})
   end
 
+  # An entry for reads as an earlier store could have left it in exOS.
+  defp leftover(name, operations, projects) do
+    %{
+      "id" => "macus:look:#{name}:0",
+      "approval" => "restricted",
+      "principals" => ["agent:" <> name],
+      "targets" => ["vz-1"],
+      "operations" => operations,
+      "namespaces" => projects
+    }
+  end
+
+  defp leftover!(ctx, entries) do
+    current = ExOSPolicy.document(ctx.policy)
+    document = OwnerGrants.document(%{document: current}, entries, 9, "vz")
+    ExOSPolicy.set(ctx.policy, current: document, used: {9, ExOSPolicy.digest(document)})
+  end
+
+  # exOS has as many grants as this, most of them not from Macus.
+  defp full!(ctx, count) do
+    full = at_limit(ExOSPolicy.document(ctx.policy), :grants)
+    full = %{full | "grants" => Enum.take(full["grants"], count)}
+    ExOSPolicy.set(ctx.policy, current: full, used: {full["revision"], ExOSPolicy.digest(full)})
+  end
+
+  # exOS takes the next document, but neither its answer nor the read after it arrives.
+  defp lost!(ctx) do
+    replace_router!(ctx, fn request ->
+      answer = ExOSPolicy.handler(ctx.policy).(request)
+      if request.method == "PUT", do: ExOSPolicy.set(ctx.policy, get: :lost)
+      answer
+    end)
+
+    ExOSPolicy.set(ctx.policy, put: :lost)
+    assert {:error, {:unknown, _}} = settle(ctx)
+    replace_router!(ctx, nil)
+    ExOSPolicy.set(ctx.policy, put: :answered, get: :ok)
+  end
+
+  defp at_limit(base, :bytes), do: full_document(base)
+
+  defp at_limit(base, :grants) do
+    more =
+      for n <- 1..(256 - length(base["grants"])) do
+        %{
+          "id" => "reads:#{n}",
+          "approval" => "restricted",
+          "principals" => ["agent:fixture-#{n}"],
+          "targets" => ["vz-1"],
+          "operations" => ["incus_instance_get"],
+          "namespaces" => ["agents"]
+        }
+      end
+
+    %{base | "grants" => base["grants"] ++ more}
+  end
+
   # Fill the document with valid agent names. Each list and each name still
   # fits the field limits even when the whole document grows too large.
-  defp full_document do
+  defp full_document(base \\ OwnerGrants.document(%{document: nil}, [], 9, "vz")) do
     grants =
       for i <- 1..4 do
         %{
@@ -1776,14 +2490,16 @@ defmodule Macus.ExOS.AgentAccessTest do
         }
       end
 
-    document = OwnerGrants.document(%{document: nil}, grants, 9, "vz")
+    document = %{base | "grants" => base["grants"] ++ grants}
     remaining = 262_144 - byte_size(OwnerGrants.encode(document))
 
-    update_in(document, ["grants", Access.all(), "principals", Access.all()], fn "agent:" <> id =
-                                                                                   name ->
-      extra = if String.to_integer(id) <= rem(remaining, 1024), do: 1, else: 0
-      name <> String.duplicate("x", div(remaining, 1024) + extra)
-    end)
+    padded =
+      update_in(grants, [Access.all(), "principals", Access.all()], fn "agent:" <> id = name ->
+        extra = if String.to_integer(id) <= rem(remaining, 1024), do: 1, else: 0
+        name <> String.duplicate("x", div(remaining, 1024) + extra)
+      end)
+
+    %{base | "grants" => base["grants"] ++ padded}
   end
 
   defp up!(ctx, handler \\ nil) do

@@ -92,10 +92,19 @@ defmodule Macus.ExOS.AgentTest do
     test "never include journal.read or a route only the owner may use", ctx do
       switch!(ctx, "exos")
 
-      for token <- [agent!(ctx, "claude", true), token!(ctx, "owner", @every_scope)] do
+      for token <- [
+            agent!(ctx, "claude", true),
+            agent!(ctx, "look", false),
+            token!(ctx, "owner", @every_scope),
+            token!(ctx, "agent:other", @every_scope),
+            token!(ctx, "ci", @every_scope),
+            token!(ctx, "host", ["runtime.read"])
+          ] do
         for {method, path} <- [
               {"GET", "/journal"},
               {"GET", "/journal/1/content"},
+              {"GET", "/journal/checkpoint"},
+              {"POST", "/executions/019b4a5e-0000-7000-8000-000000000001/approvals"},
               {"GET", "/policy"},
               {"PUT", "/policy/owner-grants"},
               {"GET", "/admission"},

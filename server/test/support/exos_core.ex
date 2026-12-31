@@ -176,12 +176,11 @@ defmodule Macus.TestSupport.ExOSCore do
           "approval" => "always"
         })
       ],
-      "approvers" => [approver()]
+      "approvers" => [approver()],
+      "operator_readers" => [%{"principals" => [@owner], "targets" => [@target]}]
     }
   end
 
-  # Macus does not name the owner as approver yet (task 2.20), and exOS refuses
-  # a create that nobody can approve. Macus keeps this when it adds its grants.
   @doc "The initial owner grants of the recovery tests."
   def owner_grants do
     %{
@@ -191,7 +190,8 @@ defmodule Macus.TestSupport.ExOSCore do
       "target" => @host,
       "revision" => 1,
       "grants" => [],
-      "approvers" => [approver()]
+      "approvers" => [approver()],
+      "operator_readers" => [%{"principals" => [@owner], "targets" => [@target]}]
     }
   end
 

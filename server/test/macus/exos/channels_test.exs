@@ -5,7 +5,7 @@ defmodule Macus.ExOS.ChannelsTest do
   import ExUnit.CaptureLog
 
   alias Macus.Configuration
-  alias Macus.ExOS.{Channels, Client, Key}
+  alias Macus.ExOS.{Channels, Client, Key, Owner}
   alias Macus.TestSupport.{ExOSChannels, ExOSRouter}
   alias Macus.TestSupport.ExOSChannels.Hub
 
@@ -42,10 +42,30 @@ defmodule Macus.ExOS.ChannelsTest do
       )
 
     start_supervised!({Hub, seed})
-    %{client: client, path: Configuration.exos_socket(state), seed: seed}
+    %{client: client, path: Configuration.exos_socket(state), seed: seed, state: state, uid: uid}
   end
 
   describe "a join" do
+    test "the owner signs both view scopes on this target and none on upgrade", ctx do
+      endpoint(ctx)
+      store = %Macus.Store{state: ctx.state, uid: ctx.uid, path: ""}
+      conn = Plug.Test.conn(:get, "/control") |> Plug.Conn.put_private(:macus_store, store)
+      assert {:ok, @activity, caller} = Owner.join(conn, ctx.client)
+      {opts, identity} = Map.split(caller, [:scopes, :api_version])
+      channels = start_supervised!({Channels, client: ctx.client, caller: identity})
+      :ok = Channels.subscribe(channels, @activity, Map.to_list(opts))
+      assert_receive {:exos_channel, ^channels, @activity, {:joined, nil}}, 2_000
+      assert [upgrade] = logged(:upgrade)
+      assert [join] = logged(:join)
+      assert upgrade["principal"] == "macus:owner"
+      assert upgrade["scopes"] == []
+      assert join["principal"] == "macus:owner"
+      assert join["method"] == "JOIN"
+      assert join["path"] == "/" <> @activity
+      assert join["scopes"] == ["approvals.decide", "journal.read"]
+      assert join["api_version"] == "1"
+    end
+
     test "carries its own assertion for the caller, and delivers the topic's events", ctx do
       endpoint(ctx)
       channels = channels(ctx)

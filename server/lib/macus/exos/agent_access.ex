@@ -62,6 +62,7 @@ defmodule Macus.ExOS.AgentAccess do
   @agreement_ms 20_000
   @request_ms 5_000
   @verify_ms 300_000
+  @limits ~w(policy_too_large policy_selector_limit policy_grant_limit)
   @shown_ms 2_000
   @settle_ms 5_000
 
@@ -199,7 +200,9 @@ defmodule Macus.ExOS.AgentAccess do
     working = allowed.(policy)
 
     coming =
-      if PolicyChanges.refused?(), do: [], else: allowed.(expected(policy, wanted, client))
+      if wanted.projects -- working == [] or PolicyChanges.refused?(),
+        do: [],
+        else: allowed.(expected(policy, wanted, client))
 
     Map.new(wanted.projects, fn project ->
       cond do
@@ -226,7 +229,21 @@ defmodule Macus.ExOS.AgentAccess do
     {entries, _unmet} = OwnerGrants.next(policy, open, projects, client.gateway, client.target)
     first? = policy.status == "policy_incomplete" and is_nil(policy.document)
     status = if first?, do: "active", else: policy.status
-    %{policy | status: status, document: %{"grants" => entries}}
+
+    document =
+      policy
+      |> OwnerGrants.document(
+        entries,
+        PolicyChanges.next_revision(policy.revision),
+        Policy.host(client)
+      )
+      |> OwnerGrants.with_owner(policy.baseline, projects, client.target)
+
+    # A locally rejected addition cannot become active on the next comparison.
+    case Policy.checked(document) do
+      {:ok, _} -> %{policy | status: status, document: document}
+      {:error, _} -> policy
+    end
   end
 
   @impl true
@@ -267,6 +284,8 @@ defmodule Macus.ExOS.AgentAccess do
       if now() < deadline,
         do: guarded(fn -> agreement(state, name, opts, deadline) end),
         else: {:error, {:not_sent, "timeout"}}
+
+    state = recheck_limits(state, answer)
 
     answer =
       with {:error, {outcome, code}} when outcome in [:not_sent, :refused, :unknown] <- answer,
@@ -310,8 +329,16 @@ defmodule Macus.ExOS.AgentAccess do
     if outcome != state.outcome, do: log(outcome)
     failures = if outcome == :ok, do: 0, else: state.failures + 1
     verified_at = if outcome == :ok and verify?, do: now(), else: state.verified_at
-    schedule(%{state | outcome: outcome, verified_at: verified_at}, failures)
+    state = recheck_limits(%{state | outcome: outcome, verified_at: verified_at}, outcome)
+    schedule(state, failures)
   end
+
+  # A withdrawal may have settled the last agent grant while the owner's
+  # roles still don't fit. Verify again on the next scheduled comparison.
+  defp recheck_limits(state, {:error, {:not_sent, code}}) when code in @limits,
+    do: %{state | verified_at: nil}
+
+  defp recheck_limits(state, _outcome), do: state
 
   defp schedule(state, failures) do
     if state.timer, do: Process.cancel_timer(state.timer)
@@ -331,7 +358,7 @@ defmodule Macus.ExOS.AgentAccess do
         AgentGrants.prepare!(DateTime.utc_now())
 
         AgentGrants.unsettled?() or PolicyChanges.open?() or
-          (verify? and AgentGrants.open() != [])
+          (verify? and WorkloadRoutes.current() == "exos")
       end)
 
     cond do
@@ -351,8 +378,11 @@ defmodule Macus.ExOS.AgentAccess do
     with {:ok, %Client{} = client} <- client(state),
          {:ok, policy} <- Policy.read(client, left(deadline)) do
       case transaction(state, fn -> plan!(client, policy) end) do
-        {:put, change, document} -> put(state, client, change, document, deadline)
-        other -> other
+        {:put, change, document, result} ->
+          with :ok <- put(state, client, change, document, deadline), do: result
+
+        other ->
+          other
       end
     else
       # Nothing was sent that changes the policy, whatever became of the read.
@@ -383,24 +413,31 @@ defmodule Macus.ExOS.AgentAccess do
         not OwnerGrants.in_force?(policy, grant),
         do: AgentGrants.move!(grant, Actor.system(), "withdraw", "not_in_force")
 
-    {entries, unmet} =
-      OwnerGrants.next(
-        policy,
-        AgentGrants.open(),
-        AgentProjects.list(),
-        client.gateway,
-        client.target
-      )
+    # Record what this policy shows before anything new is sent. Later it can be
+    # too late: the next answer can be lost, or the next document may not fit.
+    unless PolicyChanges.open?(),
+      do: settle!(policy.document, &OwnerGrants.taken?(policy, &1, client.gateway, client.target))
+
+    projects = AgentProjects.list()
+    open = AgentGrants.open()
+    {entries, unmet} = OwnerGrants.next(policy, open, projects, client.gateway, client.target)
+
+    revision = PolicyChanges.next_revision(policy.revision)
+    base = OwnerGrants.document(policy, entries, revision, Policy.host(client))
+    document = OwnerGrants.with_owner(base, policy.baseline, projects, client.target)
 
     # The owner is told now. The reads of an agent wait for another baseline.
     for %{access: "changes"} = grant <- unmet,
         do: AgentGrants.move!(grant, Actor.system(), "refuse", "policy_outside_baseline")
 
+    # A refused request alone must not create a first document. An existing
+    # document still needs its owner roles. After repair the requested read
+    # stays unsettled, so bring_in_line/4 returns its own refusal.
+    roles = document != base and (unmet == [] or not is_nil(policy.document))
+
     cond do
-      entries != OwnerGrants.grants(policy.document) or PolicyChanges.open?() ->
-        revision = PolicyChanges.next_revision(policy.revision)
-        document = OwnerGrants.document(policy, entries, revision, Policy.host(client))
-        {:put, PolicyChanges.create!(revision, OwnerGrants.digest(document)), document}
+      entries != OwnerGrants.grants(policy.document) or PolicyChanges.open?() or roles ->
+        plan_put!(client, policy, projects, document)
 
       Enum.any?(unmet, &(&1.access == "look")) ->
         settle!(policy.document)
@@ -410,6 +447,36 @@ defmodule Macus.ExOS.AgentAccess do
         settle!(policy.document)
         :ok
     end
+  end
+
+  # A new grant or a role repair must not prevent a withdrawal. Keep the
+  # original error for the deferred work. Only record a revision and digest
+  # for a document we can actually send and compare after a lost reply.
+  defp plan_put!(client, policy, projects, document) do
+    case Policy.checked(document) do
+      {:ok, _} ->
+        stage!(document, :ok)
+
+      {:error, {:not_sent, code}} = failure ->
+        end_agreements!("refuse", code)
+
+        with true <- code in @limits and not is_nil(policy.document),
+             open = AgentGrants.open(),
+             kept = OwnerGrants.withdrawals(policy, open, projects, client.gateway, client.target),
+             true <- kept != OwnerGrants.grants(policy.document) or PolicyChanges.open?(),
+             reduced = %{policy.document | "revision" => document["revision"], "grants" => kept},
+             {:ok, _} <- Policy.checked(reduced) do
+          stage!(reduced, failure)
+        else
+          false -> failure
+          {:error, _} = error -> error
+        end
+    end
+  end
+
+  defp stage!(document, result) do
+    change = PolicyChanges.create!(document["revision"], OwnerGrants.digest(document))
+    {:put, change, document, result}
   end
 
   defp put(state, client, change, document, deadline) do
@@ -449,8 +516,11 @@ defmodule Macus.ExOS.AgentAccess do
 
   # Records what exOS has, once no other document can still arrive. A grant
   # that began to end meanwhile is still in the document, so it stays open. So
-  # does one with a project that the owner closed meanwhile.
-  defp settle!(document) do
+  # does one with a project that the owner closed meanwhile. `taken?` says
+  # whether a requested grant is there. In a document that Macus has just
+  # compared with what it wants, any entry of the grant shows that.
+  defp settle!(document, taken? \\ nil) do
+    taken? = taken? || (&OwnerGrants.has?(document, &1))
     projects = AgentProjects.list()
 
     for grant <- AgentGrants.open() do
@@ -464,7 +534,7 @@ defmodule Macus.ExOS.AgentAccess do
         beyond? ->
           grant
 
-        grant.current_state == "requested" and has? ->
+        grant.current_state == "requested" and taken?.(grant) ->
           grant |> AgentGrants.narrow!(projects) |> AgentGrants.move!(Actor.system(), "activate")
 
         true ->

@@ -8,7 +8,7 @@ defmodule Macus.ExOS.OwnerGrants do
   The policy calls Incus projects `namespaces` in both grants and approvers.
   The entries Macus writes for an agent have the ID `macus:ACCESS:NAME:N`.
   They exist exactly while the store has the grant (`Macus.Store.AgentGrant`).
-  Everything else in the document stays as it is, with two exceptions. An agent
+  Other grants stay as they are, with two exceptions. An agent
   whose access ends is taken out of every entry. And a project that the owner
   closes is taken out of every entry that names an agent with a grant there.
 
@@ -59,6 +59,39 @@ defmodule Macus.ExOS.OwnerGrants do
     end)
   end
 
+  @doc """
+  Whether `policy` already has the requested reads of `grant` in force, in one
+  project at least. Each project in its entries needs all of the reads there,
+  and the baseline has to give Macus each of them now. The other projects can
+  follow later (`next/5`).
+
+  An entry can also come from an earlier store, with more than that, with only
+  some of the reads or in a form that allows none. That one does not count, so
+  it is written again or goes. An agreement to changes is never taken from the
+  policy, because the owner has only just made it.
+  """
+  @spec taken?(map(), AgentGrant.t(), String.t(), String.t()) :: boolean()
+  def taken?(policy, %{access: "look", current_state: "requested"} = grant, gateway, target) do
+    entries =
+      for %{"id" => id} = entry <- grants(policy.document), entry_of?(id, grant), do: entry
+
+    has = pairs(entries)
+    projects = has |> Enum.map(&elem(&1, 1)) |> Enum.uniq()
+    whole = for project <- projects, operation <- grant.operations, do: {operation, project}
+
+    has != [] and in_force?(policy, grant) and Enum.all?(entries, &read_of?(&1, grant, target)) and
+      whole -- has == [] and
+      has -- pairs(build(grant, policy.baseline, gateway, target)) == []
+  end
+
+  def taken?(_policy, _grant, _gateway, _target), do: false
+
+  # Whether exOS uses the entry for a read of this agent alone.
+  defp read_of?(entry, grant, target) do
+    entry["principals"] == [grant.principal] and entry["targets"] == [target] and
+      Permitted.unlimited?(entry) and not Permitted.asks?("look", entry)
+  end
+
   defp ending?(grant), do: grant.current_state == "withdrawing"
 
   @doc """
@@ -96,19 +129,35 @@ defmodule Macus.ExOS.OwnerGrants do
           do: {grant, wider}
 
     active = active -- Enum.map(wider, &elem(&1, 0))
-    ending = for grant <- open, ending?(grant), do: grant.principal
-    closed = for grant <- open, name <- AgentGrants.closed(grant, projects), do: {grant, name}
-
-    kept =
-      for entry <- grants(policy.document),
-          entry = keep(entry, active, ending),
-          entry = narrowed(entry, closed),
-          do: entry
-
+    kept = kept(policy.document, open, projects, active)
     requested = Enum.filter(open, &(&1.current_state == "requested"))
     built = Enum.map(requested, &{&1, build(within.(&1), policy.baseline, gateway, target)})
     unmet = for {grant, []} <- built, do: grant
     {kept ++ Enum.flat_map(wider ++ built, &elem(&1, 1)), unmet}
+  end
+
+  @doc """
+  Only removes or narrows entries already in force. Never builds new or wider
+  grants. A requested read stays if exOS has it (`taken?/4`), although the
+  record cannot say so while another document can still arrive. Any other entry
+  of a requested read goes. The read is asked for again once there is room.
+  """
+  @spec withdrawals(map(), [AgentGrant.t()], [String.t()], String.t(), String.t()) :: [map()]
+  def withdrawals(policy, open, projects, gateway, target) do
+    stay =
+      Enum.filter(open, &(&1.current_state == "active" or taken?(policy, &1, gateway, target)))
+
+    kept(policy.document, open, projects, stay)
+  end
+
+  defp kept(document, open, projects, active) do
+    ending = for grant <- open, ending?(grant), do: grant.principal
+    closed = for grant <- open, name <- AgentGrants.closed(grant, projects), do: {grant, name}
+
+    for entry <- grants(document),
+        entry = keep(entry, active, ending),
+        entry = narrowed(entry, closed),
+        do: entry
   end
 
   # The entries of a grant for reads, if the baseline now gives it something that
@@ -187,7 +236,8 @@ defmodule Macus.ExOS.OwnerGrants do
   end
 
   defp pairs(entries),
-    do: for(e <- entries, o <- e["operations"], p <- e["namespaces"], uniq: true, do: {o, p})
+    do:
+      for(e <- entries, o <- e["operations"], p <- e["namespaces"] || [], uniq: true, do: {o, p})
 
   defp narrow(%{access: "look"} = grant, bound, target),
     do: Map.put(common(grant, bound, target), "approval", bound["approval"])
@@ -225,6 +275,47 @@ defmodule Macus.ExOS.OwnerGrants do
 
     Map.merge(base, %{"grants" => entries, "revision" => revision})
   end
+
+  @doc """
+  Names the owner for creates in the agent projects and for the target's activity.
+  Also applies after the last agent leaves. Never copy the baseline wholesale:
+  each addition must fit in one selector and must grant nothing to anyone else.
+  Existing selectors have no IDs and can belong to the owner. Keep them intact.
+  """
+  @spec with_owner(map(), map(), [String.t()], String.t()) :: map()
+  def with_owner(document, baseline, projects, target) do
+    owner = %{"principals" => [Agent.owner_principal()], "targets" => [target]}
+    approver = Map.put(owner, "operations", ["incus_instance_create"])
+    existing = Map.get(document, "approvers", [])
+    named = Enum.filter(existing, &covers?(&1, approver))
+    missing = projects -- Enum.flat_map(named, & &1["namespaces"])
+
+    {add, _} =
+      for bound <- Map.get(baseline, "approvers", []),
+          covers?(bound, approver),
+          reduce: {[], missing} do
+        {add, left} ->
+          names = Enum.filter(left, &(&1 in bound["namespaces"]))
+
+          if names != [],
+            do: {[Map.put(approver, "namespaces", names) | add], left -- names},
+            else: {add, left}
+      end
+
+    document = append(document, "approvers", Enum.reverse(add))
+    reader? = fn doc -> Enum.any?(Map.get(doc, "operator_readers", []), &covers?(&1, owner)) end
+
+    if reader?.(baseline) and not reader?.(document),
+      do: append(document, "operator_readers", [owner]),
+      else: document
+  end
+
+  defp covers?(bound, selector) do
+    Enum.all?(selector, fn {field, [value]} -> value in bound[field] end)
+  end
+
+  defp append(document, _, []), do: document
+  defp append(document, key, rows), do: Map.update(document, key, rows, &(&1 ++ rows))
 
   @doc "The grants of an owner grants document, or none."
   @spec grants(map() | nil) :: [map()]
