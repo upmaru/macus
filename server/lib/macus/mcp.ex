@@ -18,7 +18,7 @@ defmodule Macus.MCP do
   the route for each call (`Macus.MCP.Route`); `Macus.MCP.ExOS` is the other.
   """
 
-  alias Macus.MCP.CallLimit
+  alias Macus.MCP.{CallLimit, ProjectRequest}
 
   @doc """
   Executors by operation source: `opsmaru_incus` runs through
@@ -107,13 +107,16 @@ defmodule Macus.MCP do
 
   @doc """
   Whether a call names nothing but Macus's own operations. It needs no route
-  then, and runs in the same way on each.
+  then, and runs in the same way on each. `macus_project_request` exists on one
+  route alone, so it takes the route.
   """
   @spec host_only?(map()) :: boolean()
   def host_only?(%{"steps" => [_ | _] = steps} = arguments),
     do: not is_map_key(arguments, "cassette") and Enum.all?(steps, &host_only?/1)
 
-  def host_only?(%{"cassette" => @host} = arguments), do: not is_map_key(arguments, "steps")
+  def host_only?(%{"cassette" => @host} = arguments),
+    do: not is_map_key(arguments, "steps") and not ProjectRequest.named?(arguments)
+
   def host_only?(_arguments), do: false
 
   defp workload?(%{"steps" => steps}) when is_list(steps), do: Enum.any?(steps, &workload?/1)

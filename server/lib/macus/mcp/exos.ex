@@ -3,7 +3,8 @@ defmodule Macus.MCP.ExOS do
   `search` and `execute` while agents reach Incus through exOS
   (`Macus.MCP.Route`).
 
-  Macus's own operations, the `macus` cassette, stay local. The cassette
+  Macus's own operations, the `macus` cassette, stay local. One of them exists on
+  this route alone: `macus_project_request` (`Macus.MCP.ProjectRequest`). The cassette
   `opsmaru_incus` belongs to exOS: Macus neither searches its own copy nor
   runs it with its own executors, also when exOS does not answer.
 
@@ -39,14 +40,17 @@ defmodule Macus.MCP.ExOS do
   execution and its stage, and claims no success. Macus has no way yet for the
   owner to approve one.
 
+  A create without a project is not sent and binds no key. The answer names
+  `macus_project_request`.
+
   A create that exOS did not submit has a reason, and each reason its own text.
   If exOS refuses a create, Macus says that nothing was created only when no
   other delivery of it can still be accepted.
 
   ## Search
 
-  exOS is asked for every search and nothing is kept. Host results come
-  first, then those of exOS in its order. exOS needs a query of at most
+  exOS is asked for every search and nothing is kept. `macus_project_request` and
+  the host results come first, then those of exOS in its order. exOS needs a query of at most
   256 bytes and 16 words, has no tags and returns at most 10 results. A
   search that it cannot take, or does not answer, still returns the host
   results, with exOS under `"unavailable"`.
@@ -64,7 +68,7 @@ defmodule Macus.MCP.ExOS do
   """
 
   alias Macus.ExOS.{Agent, Client, Executions}
-  alias Macus.MCP.CallLimit
+  alias Macus.MCP.{CallLimit, ProjectRequest}
   alias Macus.Store
   alias Macus.Store.{DispatchSecret, WorkloadDispatches}
 
@@ -72,6 +76,7 @@ defmodule Macus.MCP.ExOS do
   @host "macus"
   @reads ["incus_instance_get", "incus_instance_list", "incus_instance_state_get"]
   @create "incus_instance_create"
+  @project_request ProjectRequest.operation()
   @forwarded [@create | @reads]
   # A write never ends as `denied`, so that says nothing about a create.
   @ended ["failed", "indeterminate", "not_submitted"]
@@ -100,6 +105,11 @@ defmodule Macus.MCP.ExOS do
         # Asked only to check the arguments when the caller wants exOS alone.
         host = if arguments["cassette"] == @cassette, do: [], else: found
         truncated = truncated and host != []
+
+        {host, rest} =
+          Enum.split(ProjectRequest.search(arguments, context) ++ host, wanted(arguments))
+
+        truncated = truncated or rest != []
 
         arguments
         |> ask(context)
@@ -307,10 +317,20 @@ defmodule Macus.MCP.ExOS do
   end
 
   def execute(%{"steps" => steps} = arguments, context, index) when is_list(steps) do
-    if Enum.any?(steps, &match?(%{"cassette" => @cassette}, &1)),
-      do: error("not_batchable", "Incus operations run one at a time. Nothing was run."),
-      else: local(arguments, context, index)
+    cond do
+      Enum.any?(steps, &match?(%{"cassette" => @cassette}, &1)) ->
+        error("not_batchable", "Incus operations run one at a time. Nothing was run.")
+
+      Enum.any?(steps, &ProjectRequest.named?/1) ->
+        ProjectRequest.alone()
+
+      true ->
+        local(arguments, context, index)
+    end
   end
+
+  def execute(%{"cassette" => @host, "operation_id" => @project_request} = call, context, _index),
+    do: ProjectRequest.execute(call, context)
 
   def execute(arguments, context, index), do: local(arguments, context, index)
 
@@ -348,6 +368,7 @@ defmodule Macus.MCP.ExOS do
          session = Map.put(session, :target_id, target),
          {:unread, {:ok, principal}} <- {:unread, may_change(session)},
          :ok <- with_key(key),
+         :ok <- with_project(input),
          {:unread, {:ok, secret}} <- {:unread, secret(session)},
          {:unread, {:ok, found}} <- {:unread, find(session, principal, key)},
          session = Map.put(session, :secret, secret),
@@ -357,12 +378,6 @@ defmodule Macus.MCP.ExOS do
         {:ok, receipt} ->
           accepted.(answer(receipt, @create, session))
           session |> Executions.await(receipt, deadline) |> answer(@create, session)
-
-        # exOS makes no execution of a write without a project, so none can
-        # exist for these bytes.
-        {:error, %{outcome: :refused, code: "project_required"} = failure}
-        when not is_map_key(input, "project") ->
-          needs_new_key(failure)
 
         # exOS has recorded nothing under this dispatch.
         {:error, %{outcome: :refused, code: "execution_forbidden"} = failure} ->
@@ -398,6 +413,17 @@ defmodule Macus.MCP.ExOS do
        error(
          "invalid_input",
          "#{@create} needs an idempotency_key of 1 to #{@max_key} bytes. Nothing was run."
+       )}
+
+  defp with_project(%{"project" => project}) when project not in [nil, ""], do: :ok
+
+  defp with_project(_input),
+    do:
+      {:refused,
+       error(
+         "invalid_input",
+         "#{@create} needs a project, so this call was not sent. Run #{@project_request} in the cassette #{@host} to ask for yours or to find its name.",
+         %{"code" => "project_required"}
        )}
 
   defp may_change(session) do

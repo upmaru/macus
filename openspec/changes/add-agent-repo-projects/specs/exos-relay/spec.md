@@ -9,7 +9,11 @@ On the exOS route, an agent with changes allowed SHALL be able to ask for the pr
 - Macus SHALL show the address as a claim of the agent that it cannot check.
 - If another agent has the project, the request SHALL ask whether this agent may join it, and SHALL say that it can then see what is in it. The answer to the agent SHALL NOT say that the project exists.
 - Macus SHALL refuse an address that is a link or could contain a password. It SHALL NOT repeat, store or log it.
-- At most three requests of one agent SHALL wait, each for at most a day.
+- At most three requests of one agent SHALL wait, each for at most a day. A further one SHALL be refused.
+- Macus SHALL name the project to the agent only when the agent can use it.
+- An agent that uses the direct path, has no changes allowed or has a token from before the last change of the path SHALL neither find the operation nor be able to run it.
+- A create without a project SHALL be refused before anything is sent, and the answer SHALL name the operation.
+- The switch of agents to exOS SHALL be refused as long as Macus cannot open a project that an agent asked for, or the owner cannot answer.
 - Only the owner SHALL be able to answer, over the control socket. No gateway route, operation or token SHALL. A yes SHALL need the confirmation of a person at the Mac (`owner-confirmation`).
 
 #### Scenario: First request for a repository
@@ -26,6 +30,16 @@ On the exOS route, an agent with changes allowed SHALL be able to ask for the pr
 
 - **WHEN** `codex` asks for the project of `upmaru/macus`, which `claude` has
 - **THEN** the owner is asked whether `codex` may join, `codex` is told only that it waits, and it sees nothing of the project until the owner agrees
+
+#### Scenario: Fourth request
+
+- **WHEN** three requests of `claude` wait and it asks for a fourth repository
+- **THEN** it is told that three wait already, and the owner gets no new request
+
+#### Scenario: Create without a project
+
+- **WHEN** an agent asks for a create and names no project
+- **THEN** exOS gets no request, and the agent is told to ask with `macus_project_request`
 
 #### Scenario: Link with a password
 
