@@ -16,6 +16,7 @@ defmodule Macus.ExOS.Policy do
   alias Macus.ExOS.{Agent, Client, Error, OwnerGrants}
   alias Macus.ExOS.Client.Response
 
+  @max_bytes 262_144
   @max_items 256
   @namespace ~r/\A[A-Za-z0-9_][A-Za-z0-9._-]{0,254}\z/
   @code ~r/\A[a-z][a-z0-9_]{0,63}\z/
@@ -72,7 +73,7 @@ defmodule Macus.ExOS.Policy do
   @spec replace(Client.t(), map(), non_neg_integer()) :: :ok | {:error, failure()}
   def replace(client, document, timeout_ms) do
     if current_fields?(document),
-      do: put(client, document, timeout_ms),
+      do: put(client, document, OwnerGrants.encode(document), timeout_ms),
       else: {:error, {:not_sent, "policy_malformed"}}
   end
 
@@ -97,8 +98,11 @@ defmodule Macus.ExOS.Policy do
 
   defp namespaces?(_, _), do: false
 
-  defp put(client, document, timeout_ms) do
-    body = OwnerGrants.encode(document)
+  # exOS limits the whole document. Check the exact bytes we sign and send.
+  defp put(_client, _document, body, _timeout_ms) when byte_size(body) > @max_bytes,
+    do: {:error, {:not_sent, "policy_too_large"}}
+
+  defp put(client, document, body, timeout_ms) do
     path = "/policy/owner-grants"
     expected = {document["revision"], OwnerGrants.digest(document)}
 

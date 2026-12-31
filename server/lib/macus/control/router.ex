@@ -600,6 +600,11 @@ defmodule Macus.Control.Router do
       {409, "conflict",
        "exOS refused to allow changes for this agent (#{code}). No token was issued, and the agent keeps the access it had"}
 
+  def describe({:agreement, {:not_sent, "policy_too_large"}}),
+    do:
+      {409, "conflict",
+       "Macus did not send the owner grants because they exceed the exOS limit of 262,144 bytes. No token was issued"}
+
   def describe({:agreement, {:not_sent, _code}}),
     do:
       {503, "exos_unavailable",
