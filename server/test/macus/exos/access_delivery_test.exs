@@ -89,14 +89,31 @@ defmodule Macus.ExOS.AccessDeliveryTest do
       assert run(ctx, &WorkloadRoutes.current/0) == "direct"
     end
 
+    @tag :capture_log
+    test "a successful report just before an outage cannot let the next list through", ctx do
+      start!(ctx)
+      first_certificate!(ctx)
+      stop_supervised!(:delivery)
+      {:ok, _} = run(ctx, fn -> AgentProjects.set(ctx.uid, []) end)
+
+      # The source of the seed runs between the successful GET and the PUT.
+      start!(ctx, {__MODULE__, :outage_after_report, [ctx.vm, ctx.seed]})
+      eventually(fn -> List.last(sent(ctx))["projects"] == [] end)
+      assert AccessProgram.covered(ctx.vm) == ["agents"]
+      assert run(ctx, &ExOSAccess.closing/0) == ["agents"]
+
+      assert %{status: 503} =
+               AccessProgram.answer(ctx.vm, %{method: "GET", target: "/exos/incus-access"})
+    end
+
     test "during an upgrade nothing is recorded or sent", ctx do
       # The daemon refuses the report as well while an operation runs.
-      AccessProgram.change(ctx.vm, mode: 503)
+      AccessProgram.available(ctx.vm, false)
       start!(ctx)
       settled(ctx)
       assert {sent(ctx), lists(ctx)} == {[], []}
 
-      AccessProgram.change(ctx.vm, mode: :ready)
+      AccessProgram.available(ctx.vm, true)
       eventually(fn -> in_force?(ctx) end)
     end
 
@@ -537,6 +554,11 @@ defmodule Macus.ExOS.AccessDeliveryTest do
 
     for name <- [:seed, :compare, :settle, :signer],
         do: assert(source[name] == {Identity, name, []})
+  end
+
+  def outage_after_report(vm, seed) do
+    AccessProgram.available(vm, false)
+    seed
   end
 
   defp start!(ctx, seed \\ nil, interval \\ @interval) do

@@ -183,11 +183,11 @@ defmodule Macus.ExOS.ClosingTest do
     end
 
     test "names both while neither has confirmed it, and later that it is closed", ctx do
-      AccessProgram.change(ctx.vm, mode: 503)
+      AccessProgram.available(ctx.vm, false)
       :ok = stop_supervised(ExOSRouter)
       assert change(ctx, ["agents"], 100) == left(["agents"], [], "builds", ["incus", "exos"])
       assert access(ctx) == :none
-      AccessProgram.change(ctx.vm, mode: :ready)
+      AccessProgram.available(ctx.vm, true)
       exos!(ctx)
 
       # The same command once more, or another one. Both say what is closed by now.
