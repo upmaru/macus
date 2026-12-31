@@ -58,7 +58,7 @@ Each guard in the new code and in the migration was broken once, 49 changes in a
 ## Still open
 
 - **Task 1.2:** a release of opsmaru_incus with the size of the disk, here and in the provider of exOS.
-- **Task 2.4:** a closed project leaves the document at once. Nothing may send that before exOS has confirmed owner grants without the project. The approver entries of Macus, which stay today, are part of that task.
+- **Task 2.4:** a closed project leaves the document at once. Nothing may send that before exOS has confirmed owner grants without the project. [Task 2.3](task-2.3-baseline-send.md) holds it back until then. The approver entries of Macus, which stay today, are part of that task.
 - **Tasks 2.4 and 3.1:** the owner grants still copy every image of the baseline into an agent's entry. They have to use the names in that agent's agreement. The column is there, and nothing fills it.
-- **Task 3.2:** the server does not read the size of the VM yet. The numbers are given to the function.
+- **Task 3.2:** the numbers in the status. Task 2.3 reads the size of the VM.
 - **Task 0.4:** the image with the renamed field.

@@ -89,9 +89,8 @@ defmodule Macus.Runtime.ClientTest do
           # The events stream is read only by the runtime observer, never by a request.
           {"GET", "/runtime/events", "", []},
           {"GET", "/runtime/status\r\nX: injected", "", []},
-          # Nothing in the server sends or reads the baseline of exOS yet.
-          {"PUT", "/exos/policy", "{}", []},
-          {"GET", "/exos/policy", "", []},
+          {"POST", "/exos/policy", "{}", []},
+          {"DELETE", "/exos/policy", "", []},
           {"POST", "/runtime/create", :binary.copy("x", 1_048_577), []},
           {"GET", "/runtime/status", "", [timeout_ms: 0]},
           {"GET", "/runtime/status", "", [timeout_ms: 3_600_001]}

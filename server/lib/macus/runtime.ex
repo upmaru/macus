@@ -70,6 +70,21 @@ defmodule Macus.Runtime do
   def deliver_incus_access(client, list, opts \\ []) when is_binary(list),
     do: Client.request(client, "PUT", "/exos/incus-access", list, opts)
 
+  @doc """
+  The baseline on the appliance and exOS's report about it, at this moment. The
+  `state` in the answer counts, not its status code.
+  """
+  def exos_policy(client, opts \\ []),
+    do: Client.request(client, "GET", "/exos/policy", "", opts)
+
+  @doc """
+  Gives the appliance the baseline of exOS's policy, as built by
+  `Macus.ExOS.Baseline`. Only `installed` with the hash of these bytes means that
+  it is there. It names projects, so no public route may pass it on.
+  """
+  def deliver_exos_policy(client, baseline, opts \\ []) when is_binary(baseline),
+    do: Client.request(client, "PUT", "/exos/policy", baseline, opts)
+
   defp json(client, method, path, payload, opts) do
     case Jason.encode(payload) do
       {:ok, body} ->

@@ -5,7 +5,7 @@ defmodule Macus.ExOS.Baseline do
 
   `build/2` is a pure function of its values. The same projects and images in any
   order give the same bytes. `Macus.Store.ExOSBaselines` takes them from the
-  store and chooses the revision. Nothing sends the document yet.
+  store and chooses the revision, and `Macus.ExOS.BaselineDelivery` sends it.
 
   ## Whom it names
 

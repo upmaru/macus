@@ -13,5 +13,6 @@ config :macus, Macus.Build,
 config :macus, Macus.ExOS.SeedDelivery,
   seed: {Macus.ExOS.Identity, :seed, []},
   compare: {Macus.ExOS.Identity, :compare, []},
+  baseline: {Macus.ExOS.BaselineDelivery, :bring_in_line, []},
   settle: {Macus.ExOS.Identity, :settle, []},
   signer: {Macus.ExOS.Identity, :signer, []}
