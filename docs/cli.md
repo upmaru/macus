@@ -276,7 +276,7 @@ You see `Macus is healthy`, or `Macus needs attention` with a diagnosis and the 
 
 If exOS or one of its providers can't use its state on your data disk, an *exOS* line says why and what you can do. `macus runtime status` shows the same line. Your containers and virtual machines keep running, so Macus can still be healthy.
 
-**Not available yet:** once Macus has exOS, *exOS* lines also say if the data disk belongs to another Macus installation, or if a key that Macus needs for exOS is missing. With `--json` the same report is in `exos_identity`.
+**Not available yet:** once Macus supports exOS, the *exOS* lines will also flag a data disk from another installation, a missing key or a problem using Incus in a project. With `--json`, `exos_identity` reports the host and reader key, and `exos_incus_access` reports certificate and project access. See [macus exos incus-certificate replace](#macus-exos-incus-certificate-replace).
 
 ### macus capabilities
 
@@ -378,6 +378,8 @@ Your *data disk* is one file on your Mac, `runtime/data.raw` in the [state direc
 A backup with a copy of your data contains the whole data disk, with all passwords and keys in your containers. Macus doesn't encrypt it. Only your user account can open the files, but any program that you run can read them. Protect your own copies of the state directory in the same way.
 
 **Not available yet:** a later appliance also keeps the state of exOS on the data disk: its journal, the key that signs the journal, and the records of its providers. From then on, each new copy of the data disk contains that signing key too. No appliance in a released Macus does this today.
+
+The same goes for the certificate with which exOS will use Incus. Its private key is on the data disk, so each copy of the data disk contains it. Somebody who can read a copy has that key. If that may have happened, [replace the certificate](#macus-exos-incus-certificate-replace).
 
 #### Delete everything
 
@@ -520,6 +522,30 @@ macus exos reader-key replace --confirm
 | `--lose-sealed-content` | Needed if the file of the key is missing or damaged. What was sealed to it can then never be opened again |
 
 exOS restarts with the new key. Requests that wait for your approval end, and agents have to ask again. Macus keeps the earlier key, so what is recorded already stays readable. If the file is lost and you have it in a backup of your Mac, [bring it back](server.md#the-exos-host-id-and-the-reader-key) instead.
+
+### macus exos incus-certificate replace
+
+**Not available yet:** no released Macus lets exOS use Incus. Until then this command changes nothing and says so.
+
+exOS will use Incus with a certificate of its own, which only covers the projects that you name for agents. Linux makes the certificate and keeps its private key on the data disk. Macus never renews it automatically. Replace the certificate in either of these cases.
+
+- `macus doctor` tells you to, because the certificate is damaged, was removed or exchanged in Incus, or ends within 90 days
+- somebody else may have read its key, for example in a copy of your data disk
+
+```bash
+macus exos incus-certificate replace
+macus exos incus-certificate replace --confirm
+```
+
+| Option | What it does |
+| --- | --- |
+| `--confirm` | Replace the certificate. Without it, you see why a new one is needed, and nothing is changed |
+
+The new certificate covers the same projects, and Incus stops accepting the old one. If exOS is creating an instance at that moment, the result can stay unknown. Look in Incus before you create it again.
+
+If Macus cannot verify the running system's data disk, it refuses the request. Check `macus doctor` and make sure the data disk belongs to this installation. If the server lost its records, review [earlier certificates in Incus](server.md#the-certificate-of-exos-for-incus) too.
+
+The command waits up to a minute. If Linux is stopped, the new certificate is made after its next start. Until then, `macus doctor` says that it is outstanding, and repeating the command changes nothing. With `--json`, `replaced` says whether exOS uses the new certificate and Incus does not have the old one any more, and `runtime_off` whether Linux is stopped.
 
 ### macus mcp client
 

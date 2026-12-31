@@ -113,6 +113,43 @@ happens with only a part of it:
 | `server/` with a new data disk | Keeps the host ID and the keys. The history of exOS was on the old disk |
 | `server/` and the data disk of different installations | Sends exOS nothing, changes nothing and reports `other_host`. exOS does not start either, because the appliance compares the disk with its seed. Bring back the part that belongs to the other |
 
+### The certificate of exOS for Incus
+
+*Not available yet:* no release gives exOS access to Incus.
+
+exOS uses Incus inside the VM with a restricted client certificate that covers
+only the projects named for agents. The appliance makes it and keeps its private
+key on the data disk. The server signs the list of projects and records each
+list and each certificate, with its fingerprint and end and never its key.
+
+| | Contains | Consequence |
+| --- | --- | --- |
+| A data copy in `<state-dir>/backups/` | The certificate and its private key, unencrypted | Whoever can read the copy has the key. Replace the certificate if that may have happened |
+| `server/macus.db` | Fingerprints, lists and who changed them | Nobody can use Incus with it |
+
+- **Reasons shown to the owner.** `macus runtime status` and `macus doctor` ask
+  the server over its control socket for what exOS can use, for each project,
+  and what to do. The gateway publishes only a state and a reason from a fixed
+  set of words, in runtime health. No token can read more or replace the
+  certificate.
+- **Replacing.** Only the owner replaces it, with
+  [`macus exos incus-certificate replace`](cli.md#macus-exos-incus-certificate-replace).
+  Macus warns from 90 days before its end and never replaces it by itself. A
+  replaced certificate stays recorded and is refused from then on, also when a
+  rollback brings it back. If a backup restores a certificate that was lost,
+  replacing it requires a fresh confirmation from Incus. A confirmation from
+  before the restore cannot complete the request.
+- **Which data disk.** Macus checks the host before using the appliance's report.
+  If it cannot verify the running system's disk, it refuses replacement. While
+  the runtime is stopped, Macus can record the request locally. Delivery waits
+  until the host check succeeds.
+- **A lost store.** Without its `macus.db` the server no longer knows earlier
+  certificates, so it cannot revoke them. If a key may have been read, look for
+  other certificates of exOS in the trust store of Incus and remove them. If the
+  files of the certificate are damaged too, replacing it still works.
+- **Not post-quantum.** Incus takes no such client certificate. The list of
+  projects has an ML-DSA-65 signature.
+
 ## LAN or remote HTTPS
 
 LAN access is never automatic. The gateway never binds `0.0.0.0` or `::`,

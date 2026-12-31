@@ -250,9 +250,14 @@ defmodule MacusWeb.RuntimeTest do
           "/runtime/exos_seed",
           "/exos/incus-access",
           "/runtime/exos/incus-access",
-          "/runtime/exos_incus_access"
+          "/runtime/exos_incus_access",
+          # Nor has what the owner alone sees and does about it.
+          "/control/exos-incus-access",
+          "/runtime/control/exos-incus-access",
+          "/control/exos-incus-certificate/replace",
+          "/runtime/exos-incus-certificate/replace"
         ],
-        method <- [:put, :get],
+        method <- [:put, :get, :post],
         token <- Map.values(context.tokens) do
       assert {404, _, _} = call(method, path, token)
     end

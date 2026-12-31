@@ -27,6 +27,9 @@ defmodule Macus.Control.Router do
       GET  /control/agent-projects           the projects agents may use through exOS
       POST /control/agent-projects           name them {projects} and close all others;
                                              after a switch it only closes
+      GET  /control/exos-incus-access        what exOS can use in Incus, for the owner
+      POST /control/exos-incus-certificate/replace
+                                             replace its certificate {confirm}
       GET  /control/agent-route              the path of agents to instances, and what a
                                              switch to exOS still needs
       POST /control/agent-route              change it {route: "exos" | "direct", confirm}
@@ -48,7 +51,7 @@ defmodule Macus.Control.Router do
 
   alias Macus.Auth.Token
   alias Macus.Docker.State
-  alias Macus.ExOS.{AgentAccess, Closing, Identity, Switch}
+  alias Macus.ExOS.{AgentAccess, Closing, Identity, IncusAccess, Switch}
   alias Macus.{Repo, Store}
 
   alias Macus.Store.{
@@ -168,7 +171,7 @@ defmodule Macus.Control.Router do
     run(conn, fn store ->
       {:ok, 200,
        %{
-         "clients" => shown(AgentClients.list()),
+         "clients" => shown(AgentClients.list(), store),
          "closing" => Closing.waiting(store.state, store.uid),
          "workload_route" => WorkloadRoutes.current()
        }}
@@ -184,7 +187,7 @@ defmodule Macus.Control.Router do
              AgentAccess.add(store.state, store.uid, params["name"], params["allow_changes"],
                expires_at: expires_at
              ) do
-        [shown] = shown([client])
+        [shown] = shown([client], store)
         {:ok, 201, %{"token" => token, "client" => shown}}
       end
     end)
@@ -196,7 +199,7 @@ defmodule Macus.Control.Router do
              AgentClients.complete(store.uid, name, conn.body_params["token_id"]) do
         # The end of the earlier token can end access that the new one lacks.
         :ok = AgentAccess.settle(store.state)
-        [shown] = shown([client])
+        [shown] = shown([client], store)
 
         {:ok, 200,
          %{
@@ -232,6 +235,22 @@ defmodule Macus.Control.Router do
            "closed" => change.closed,
            "closing" => change.closing
          }}
+      end
+    end)
+  end
+
+  get "/control/exos-incus-access" do
+    run(conn, fn store -> {:ok, 200, %{"access" => IncusAccess.show(store.state)}} end)
+  end
+
+  post "/control/exos-incus-certificate/replace" do
+    :ok = MacusWeb.IdleTimeout.cover(conn, IncusAccess.longest())
+
+    run(conn, fn store ->
+      confirmed = conn.body_params["confirm"] == true
+
+      with {:ok, done} <- IncusAccess.replace(store.state, store.uid, confirmed) do
+        {:ok, 200, %{"replaced" => done.replaced, "runtime_off" => done.off}}
       end
     end)
   end
@@ -435,7 +454,9 @@ defmodule Macus.Control.Router do
     reply(conn, status, error(code, message))
   end
 
-  defp shown(clients), do: AgentClients.shown(clients, &AgentAccess.view/0)
+  defp shown(clients, store) do
+    AgentClients.shown(clients, fn -> IncusAccess.limit(AgentAccess.view(), store.state) end)
+  end
 
   @doc false
   def describe(:store_unavailable),
@@ -508,6 +529,24 @@ defmodule Macus.Control.Router do
     do:
       {409, "conflict",
        "No project is open to agents, so there is nothing this agent could change. No token was issued, and the agent keeps the access it had"}
+
+  def describe(:no_incus_connection),
+    do:
+      {409, "conflict",
+       "This Macus does not let exOS use Incus yet, so there is no certificate to replace. Nothing was changed"}
+
+  def describe(:no_incus_program),
+    do:
+      {409, "conflict",
+       "This appliance does not let exOS use Incus, so there is no certificate to replace. Nothing was changed. Run macus runtime upgrade"}
+
+  def describe(problem) when problem in [:other_host, :host_unverified] do
+    %{"message" => message} = IncusAccess.host_problem(problem)
+    {409, "conflict", message <> " No certificate was requested"}
+  end
+
+  def describe(:certificate_not_confirmed),
+    do: {400, "invalid_request", "The replacement was not confirmed. Nothing was changed"}
 
   def describe(:invalid_route), do: {400, "invalid_request", "route is exos or direct"}
 

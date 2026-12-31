@@ -14,7 +14,7 @@ defmodule Macus.Store.ExOSAccess do
       same list is signed for that start and sent again, without a new record.
       If the VM knows a higher number, for example because this store is new,
       the next list goes on above it.
-    * `generation` rises only after `replace/1`. A higher one in the VM is
+    * `generation` rises only after `replace/2`. A higher one in the VM is
       taken over, so that a new store replaces no certificate without need.
     * `revoked` has each earlier certificate that the VM named, at most the
       newest 64, and never the present one.
@@ -30,6 +30,11 @@ defmodule Macus.Store.ExOSAccess do
   after its start as the one to exceed. So a request waits until the present
   list is in force, and only then a list with the higher generation follows.
   If the VM restarts between the two, the owner can ask once more.
+
+  The same way is open while the VM has not named the certificate that the owner
+  asked for. If its files were damaged before Macus saw it, the present list asks
+  for its generation and not for a higher one, so nothing would end that. A
+  further request of the owner does, if the report says so (`replace/2`).
 
   Nothing here is sent or signed, and no record or event has a key. Every
   function runs against the repo the caller selected with `Macus.Store.run/2`.
@@ -84,6 +89,14 @@ defmodule Macus.Store.ExOSAccess do
   @spec list() :: ProjectList.t() | nil
   def list, do: Repo.one(from l in ProjectList, where: l.current_state in @counts)
 
+  @doc "The projects Macus named in this revision, including a list since superseded."
+  @spec projects_at(term()) :: [String.t()]
+  def projects_at(revision) when revision in 1..(@highest - 1)//1 do
+    Repo.one(from l in ProjectList, where: l.revision == ^revision, select: l.projects) || []
+  end
+
+  def projects_at(_revision), do: []
+
   @doc "The certificate that the VM uses, or nil if it has not named one."
   @spec certificate() :: ExOSCertificate.t() | nil
   def certificate, do: Repo.one(from c in ExOSCertificate, where: c.current_state in @in_use)
@@ -112,28 +125,116 @@ defmodule Macus.Store.ExOSAccess do
   end
 
   @doc """
-  Records that the owner of `uid` wants another certificate. The next list asks
-  for it. While one is outstanding, this changes nothing.
-
-  Returns the certificate, now `replacing`. If the VM has named none, it is the
-  request (`Macus.Store.ExOSReplacement`). The owner can make that one again
-  after a list was made for it, because nothing works yet that a second
-  replacement could interrupt.
+  When the VM made the certificate that it uses without the owner asking for it,
+  or nil. It does so after it lost the earlier one.
   """
-  @spec replace(non_neg_integer()) ::
+  @spec made_alone() :: DateTime.t() | nil
+  def made_alone do
+    with %{current_state: "current", id: id} <- certificate(),
+         %{name: "name"} = named <-
+           Repo.one(
+             from e in ExOSCertificate.Event,
+               where: e.exos_certificate_id == ^id,
+               order_by: [desc: e.id],
+               limit: 1
+           ),
+         "lose" <-
+           Repo.one(
+             from e in ExOSCertificate.Event,
+               where: e.id < ^named.id,
+               order_by: [desc: e.id],
+               limit: 1,
+               select: e.name
+           ) do
+      named.inserted_at
+    else
+      _ -> nil
+    end
+  end
+
+  @doc """
+  Whether the owner asked for another certificate and that is not done: the VM
+  has not named it yet, or the old one is still to be removed (`removing?/0`).
+  """
+  @spec replacing?() :: boolean()
+  def replacing?,
+    do:
+      match?(%{current_state: "replacing"}, certificate()) or replacement() != nil or removing?()
+
+  @doc """
+  Whether Incus can still have a certificate that the owner replaced. The VM names
+  the new one as soon as it has made its files. The list after that revokes the
+  old one, and only once Incus has that list is the old one gone.
+  """
+  @spec removing?() :: boolean()
+  def removing? do
+    # A backup may have brought a previously revoked certificate back into use.
+    # Only a later list can prove removal. A missing revision compares as NULL,
+    # so it can never stand in for an explicit zero before the first list.
+    removed =
+      from e in ProjectList.Event,
+        join: l in assoc(e, :project_list),
+        where: e.name == "confirm",
+        where:
+          l.revision >
+            json_extract_path(parent_as(:ended).metadata, ["parameters", "after_revision"]),
+        where: parent_as(:certificate).fingerprint in l.revoked
+
+    Repo.exists?(
+      from e in ExOSCertificate.Event,
+        as: :ended,
+        join: c in assoc(e, :exos_certificate),
+        as: :certificate,
+        where: e.name in ["confirm", "restore"] and not exists(subquery(removed))
+    )
+  end
+
+  @doc """
+  Records that the owner of `uid` wants another certificate. The next list asks
+  for it. While one is outstanding, this changes nothing, with two exceptions
+  in which nothing works that a second replacement could interrupt:
+
+    * The VM has named no certificate, and a list was made for the request.
+    * `report`, the present full report of the VM, says that its files are
+      damaged although the list that asks for the new certificate is in force.
+
+  Returns the certificate, now `replacing`, or the request
+  (`Macus.Store.ExOSReplacement`) that raises the generation.
+  """
+  @spec replace(non_neg_integer(), term()) ::
           {:ok, ExOSCertificate.t() | ExOSReplacement.t()} | {:error, :no_owner_actor | term()}
-  def replace(uid) do
+  def replace(uid, report \\ nil) do
     Repo.transaction(fn ->
       owner = Actor.owner(uid) || Repo.rollback(:no_owner_actor)
 
-      case certificate() || replacement() do
-        %ExOSCertificate{current_state: "current"} = present -> move!(present, owner, "replace")
-        %ExOSReplacement{current_state: "sent"} = sent -> move!(sent, owner, "ask")
-        nil -> ask!(owner)
-        outstanding -> outstanding
+      case certificate() do
+        %{current_state: "current"} = present ->
+          if removing?(), do: present, else: move!(present, owner, "replace")
+
+        %{current_state: "replacing"} = present ->
+          if damaged_since?(present, report), do: again!(replacement(), owner), else: present
+
+        nil ->
+          again!(replacement(), owner)
       end
     end)
   end
+
+  # Whether the VM took the list for the certificate that follows `replaced`, and
+  # has only damaged files.
+  defp damaged_since?(replaced, report) do
+    with {:ok, %{state: "refused", reason: "state_damaged", certificate: nil} = report} <-
+           read(report),
+         %{} = list <- list() do
+      list.generation > replaced.generation and in_force?(list, report)
+    else
+      _ -> false
+    end
+  end
+
+  defp again!(nil, owner), do: ask!(owner)
+  defp again!(%{current_state: "sent"} = sent, owner), do: move!(sent, owner, "ask")
+  defp again!(asked, _owner), do: asked
 
   defp ask!(owner) do
     request = Repo.insert!(%ExOSReplacement{})
@@ -150,15 +251,23 @@ defmodule Macus.Store.ExOSAccess do
 
     unless present && present.fingerprint == named.fingerprint do
       known = Repo.get_by(ExOSCertificate, fingerprint: named.fingerprint)
-      if present, do: move!(present, system, ended(present))
+      if present, do: end_certificate!(present, system)
       named!(known, named, system)
     end
 
     :ok
   end
 
-  defp ended(%{current_state: "current"}), do: "lose"
-  defp ended(%{current_state: "replacing"}), do: "confirm"
+  defp end_certificate!(%{current_state: "current"} = present, system),
+    do: move!(present, system, "lose")
+
+  defp end_certificate!(%{current_state: "replacing"} = present, system),
+    do: revoke!(present, system, "confirm")
+
+  defp revoke!(certificate, system, event) do
+    after_revision = if last = list(), do: last.revision, else: 0
+    move!(certificate, system, event, %{}, parameters: %{after_revision: after_revision})
+  end
 
   defp named!(nil, named, system) do
     certificate = Repo.insert!(struct!(ExOSCertificate, named))
@@ -168,9 +277,25 @@ defmodule Macus.Store.ExOSAccess do
   defp named!(%{current_state: "gone"} = known, _named, system),
     do: move!(known, system, "return")
 
-  # A restored backup. The next list asks for the present generation, so the VM
-  # replaces it again.
-  defp named!(%{current_state: "replaced"}, _named, _system), do: :ok
+  # A backup can restore the Incus trust entry too. Keep the owner's decision
+  # and generation, but require a fresh removal and count this use among the
+  # newest 64. Repeated reports of the same return are one observation.
+  defp named!(%{current_state: "replaced"} = known, _named, system) do
+    last =
+      Repo.one(
+        from e in ExOSCertificate.Event,
+          order_by: [desc: e.id],
+          limit: 1,
+          select: {e.exos_certificate_id, e.name}
+      )
+
+    # A report without a certificate can have put it back on the revocation
+    # list without another certificate event.
+    latest = list()
+
+    if last != {known.id, "restore"} or (latest != nil and known.fingerprint in latest.revoked),
+      do: revoke!(known, system, "restore")
+  end
 
   # A request ends when the VM names a certificate. If that is not the one that
   # was asked for, for example because the VM was only off, it is the one that
@@ -207,7 +332,9 @@ defmodule Macus.Store.ExOSAccess do
   defp answer!(nil, _report, _system), do: :ok
 
   defp answer!(list, report, system) do
-    list = if applied?(list, report), do: confirmed!(list, system), else: list
+    list =
+      if applied?(list, report) and not kept?(report), do: confirmed!(list, system), else: list
+
     corrected!(list, report, system)
   end
 
@@ -294,10 +421,13 @@ defmodule Macus.Store.ExOSAccess do
   defp revoked(present, report) do
     fingerprint = (report.certificate || present || %{fingerprint: ""}).fingerprint
 
+    # A restored certificate may have the oldest row but the newest use.
     Repo.all(
-      from c in ExOSCertificate,
+      from e in ExOSCertificate.Event,
+        join: c in assoc(e, :exos_certificate),
         where: c.fingerprint != ^fingerprint,
-        order_by: [desc: c.id],
+        group_by: c.fingerprint,
+        order_by: [desc: max(e.id)],
         limit: @most_revoked,
         select: c.fingerprint
     )
@@ -316,6 +446,12 @@ defmodule Macus.Store.ExOSAccess do
     in_force?(list, report) and report.reason != "incus_unavailable" and
       is_list(report.projects) and report.projects -- list.projects == []
   end
+
+  # With a problem of the listener, the certificate that the owner replaced keeps
+  # its projects until Incus has removed it. The reason can be the one of the list
+  # before, so it does not say that this is done.
+  defp kept?(report),
+    do: report.reason in ["listener_unavailable", "listener_conflict"] and removing?()
 
   defp move!(record, actor, event, fields \\ %{}, opts \\ []) do
     {:ok, record} = Governed.transition(record, actor, event, fields, opts)

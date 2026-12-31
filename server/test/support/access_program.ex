@@ -10,6 +10,9 @@ defmodule Macus.TestSupport.AccessProgram do
 
   `mode` is `:ready`, or what the daemon answers instead: a status, a report, or
   `:failing`, which is a status 503 with the present report as its body.
+  `skip` has projects that are not fit for exOS, each with the reason. `corrected`
+  and `not_after` are what the report says about them.
+
   `stalled` has the projects that Incus still covers while it does not answer the
   VM. As in exOS, the report then has the number of the new list, these projects
   and the reason `incus_unavailable`, or the one in `stale`.
@@ -39,6 +42,9 @@ defmodule Macus.TestSupport.AccessProgram do
           seen: nil,
           certificate: nil,
           made: 0,
+          skip: %{},
+          corrected: nil,
+          not_after: 2_113_862_400_000,
           # The generations that a damaged disk names, or nil for a whole one.
           damaged: nil,
           base: nil,
@@ -76,15 +82,21 @@ defmodule Macus.TestSupport.AccessProgram do
     Agent.get(vm, fn state ->
       cond do
         state.stalled -> state.stalled
-        state.list && !state.damaged -> state.list["projects"]
+        state.list && !state.damaged -> fit(state)
         true -> []
       end
     end)
   end
 
+  defp fit(state), do: state.list["projects"] -- Map.keys(state.skip)
+
+  @doc "The certificate's name, for a report that names one."
+  def named(vm), do: Agent.get(vm, &(&1.certificate && !&1.damaged && &1.certificate.name))
+
   @doc "Answers a request on the daemon's socket."
   def answer(vm, %{method: "GET", target: "/runtime/status"}),
-    do: %{status: 200, body: %{state: get(vm, :runtime)}}
+    do:
+      if(state = get(vm, :runtime), do: %{status: 200, body: %{state: state}}, else: failure(503))
 
   def answer(vm, request),
     do: if(get(vm, :runtime) == "ready", do: access(vm, request), else: failure(503))
@@ -176,20 +188,27 @@ defmodule Macus.TestSupport.AccessProgram do
       revision: state.seen["revision"],
       generation: state.seen["generation"],
       projects: projects(word, state),
-      skipped: [],
-      certificate: if(state.certificate && !state.damaged, do: shown(state.certificate))
+      skipped: if(word == "ready", do: left_out(state), else: []),
+      corrected: state.corrected,
+      certificate: if(state.certificate && !state.damaged, do: shown(state))
     }
     |> Map.reject(fn {_, value} -> value == nil end)
+  end
+
+  defp left_out(state) do
+    for {project, reason} <- state.skip,
+        project in state.list["projects"],
+        do: %{project: project, reason: reason}
   end
 
   defp reason("refused", %{damaged: nil, stale: reason}), do: reason
   defp reason("refused", _state), do: "state_damaged"
   defp reason(_word, _state), do: nil
 
-  defp projects("ready", state), do: state.list["projects"]
+  defp projects("ready", state), do: fit(state)
   defp projects("refused", %{damaged: nil, stalled: names}), do: names
   defp projects(_word, _state), do: []
 
-  defp shown(%{name: name, generation: generation}),
-    do: %{fingerprint: fingerprint(name), generation: generation, not_after: 2_113_862_400_000}
+  defp shown(%{certificate: %{name: name, generation: generation}, not_after: not_after}),
+    do: %{fingerprint: fingerprint(name), generation: generation, not_after: not_after}
 end

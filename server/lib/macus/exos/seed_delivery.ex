@@ -101,10 +101,17 @@ defmodule Macus.ExOS.SeedDelivery do
   wait for one.
   """
   @spec host(Configuration.t()) :: :ok | :other_host | :unknown
-  def host(state) do
+  def host(state), do: elem(verification(state), 0)
+
+  @doc """
+  The host check and a reference that lasts only while the disk stays verified.
+  A caller can detect a gap even when it spans none of its own checks.
+  """
+  @spec verification(Configuration.t()) :: {:ok, reference()} | {:other_host | :unknown, nil}
+  def verification(state) do
     case Registry.lookup(Macus.Store.registry(), key(state)) do
-      [{_pid, {_outcome, host}}] -> host
-      _ -> :unknown
+      [{_pid, {_outcome, verification}}] -> verification
+      _ -> {:unknown, nil}
     end
   end
 
@@ -155,8 +162,13 @@ defmodule Macus.ExOS.SeedDelivery do
   defp failure?(outcome), do: outcome in [:no_seed, :refused, :failed]
 
   # For `problem/1` and `host/1`, which must not wait for a delivery.
-  defp publish({:via, Registry, {registry, key}}, value),
-    do: Registry.update_value(registry, key, fn _ -> value end)
+  defp publish({:via, Registry, {registry, key}}, {outcome, host}) do
+    Registry.update_value(registry, key, fn
+      {_, {:ok, ref}} when host == :ok -> {outcome, {:ok, ref}}
+      _ when host == :ok -> {outcome, {:ok, make_ref()}}
+      _ -> {outcome, {host, nil}}
+    end)
+  end
 
   defp publish(nil, _value), do: :ok
 

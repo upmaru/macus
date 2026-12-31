@@ -238,8 +238,10 @@ defmodule Macus.Store.AgentClients do
     * `projects`: the projects that the owner named, which is no access yet.
     * `project_access`: for each of them the state of `look`, and of `create` if
       changes are allowed (`t:Macus.ExOS.AgentAccess.reach/0`). Only `working`
-      is access. While a withdrawal is outstanding all are `waiting`. It is
-      empty for a token that is not valid any more.
+      is access, and only where the certificate of exOS covers the project in
+      Incus too (`Macus.ExOS.IncusAccess.limit/2`). While a withdrawal is
+      outstanding all are `waiting`. It is empty for a token that is not valid
+      any more.
     * `withdrawal_outstanding`: exOS still has to confirm the end of an earlier
       access, or of the access to a project that the owner closed.
     * `exos_answers`: whether exOS answers, which is no access either.

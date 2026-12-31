@@ -638,6 +638,13 @@ Before the daemon sends a seed, it compares `image_versions` in health with `exo
 - The request waits up to 10 seconds. If the daemon says that the runtime is off, Incus has nothing to confirm. After the next start the VM gets only the new list.
 - Before the first switch exOS has access to nothing, so closing waits for nobody. On the direct route no project is reported as closed, because agents reach all of them there without exOS.
 
+**What the owner sees, and another certificate.** `Macus.ExOS.IncusAccess` asks the daemon for the full report at that moment and turns it into fixed texts for the private route `GET /control/exos-incus-access`. A project, a reason or a field that Macus does not know never gets through. `macus runtime status` prints the problems, and `macus doctor` the rest too. Both print nothing on a Macus that gives exOS no access.
+- The owner report, replacement, agent access and switch use the same host comparison as delivery. If the host is unknown or different, the server uses no guest report. A stopped runtime allows the owner to record a request locally.
+- The certificate's `confirm` event records `after_revision`. Incus must confirm a later list revoking its fingerprint. A previous revocation cannot count again after a restore.
+- `waiting` and `unavailable` are problems only after a minute. `Macus.ExOS.AccessDelivery` remembers since when each of its checks has found the same.
+- `project_access` of an agent is `working` only where the policy of exOS and its certificate both allow it. The switch to exOS needs the certificate to cover every project (`incus_access`), and names `incus_connection` where no source of the seed is set.
+- `POST /control/exos-incus-certificate/replace` with `confirm` records the request, starts the delivery and waits up to a minute. Only the owner's request raises the generation. While a replacement is outstanding, a second one changes nothing, except if the present list is in force and the VM only has damaged files. The new certificate was then lost before Macus saw it. `Macus.Store.ExOSReplacement` records that request.
+
 `sh Integration/scripts/check-exos-access-list.sh EXOS_CHECKOUT` is opt-in. It hands lists and a seed made by Macus to exOS's own check, from a source checkout whose dependencies are already fetched. It downloads nothing and uses no VM and no Incus.
 
 Like the Incus relay, a failed listener on 8446, 8448 or 8449 ends the helper so that it is restarted.
