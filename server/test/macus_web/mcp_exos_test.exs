@@ -1732,6 +1732,12 @@ defmodule MacusWeb.MCPExOSTest do
 
   def seed(key), do: {:ok, %{host_id: "host-1", gateway: "macus", keys: [key]}}
 
+  defp close!(ctx, names) do
+    {200, answer} = owner(ctx, "POST", %{"projects" => names}, "/control/agent-projects")
+    assert answer["projects"] == names
+    answer
+  end
+
   # The VM behind the daemon's socket, and the process that sends it the list.
   defp vm!(ctx, interval) do
     {:ok, key} = Key.load(ctx.state, ctx.uid)
@@ -1744,12 +1750,6 @@ defmodule MacusWeb.MCPExOSTest do
     opts = [state: ctx.state, client: client, seed: seed, interval_ms: interval]
     start_supervised!({Macus.ExOS.AccessDelivery, opts})
     vm
-  end
-
-  defp close!(ctx, names) do
-    {200, answer} = owner(ctx, "POST", %{"projects" => names}, "/control/agent-projects")
-    assert answer["projects"] == names
-    answer
   end
 
   # The agent's create in `builds`, which ended without being sent.
