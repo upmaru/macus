@@ -37,11 +37,10 @@ defmodule Macus.ControlTest do
       ["host: localhost", "connection: close", "content-length: #{byte_size(payload)}"] ++
         if(body, do: ["content-type: application/json"], else: [])
 
-    :ok =
-      :gen_tcp.send(
-        socket,
-        "#{method} #{target} HTTP/1.1\r\n" <> Enum.join(headers, "\r\n") <> "\r\n\r\n" <> payload
-      )
+    send_all(
+      socket,
+      "#{method} #{target} HTTP/1.1\r\n" <> Enum.join(headers, "\r\n") <> "\r\n\r\n" <> payload
+    )
 
     response = receive_all(socket, "")
     :gen_tcp.close(socket)
@@ -59,10 +58,19 @@ defmodule Macus.ControlTest do
 
   defp raw(path, bytes) do
     {:ok, socket} = :gen_tcp.connect({:local, path}, 0, [:binary, active: false])
-    :ok = :gen_tcp.send(socket, bytes)
+    send_all(socket, bytes)
     response = receive_all(socket, "")
     :gen_tcp.close(socket)
     response
+  end
+
+  # The listener can close another user's connection before the request is sent.
+  # Nothing is received then, as after a request that is sent and not answered.
+  defp send_all(socket, bytes) do
+    case :gen_tcp.send(socket, bytes) do
+      :ok -> :ok
+      {:error, :closed} -> :ok
+    end
   end
 
   defp receive_all(socket, acc) do
