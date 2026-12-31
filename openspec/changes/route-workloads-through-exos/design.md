@@ -366,7 +366,8 @@ The look-only text says that passwords are not shown because [exOS returns the v
 
 - **For creates** the same four states and texts say where an agent with changes allowed can ask: "ask to create instances in these projects". Here the project has to be in a grant of both documents. Whether exOS takes the plan and the owner approves it comes later. Task 2.20 adds that `macus:owner` is an approver there, without which exOS refuses each create.
 - **The access in one line** is what works in at least one project. If nothing does, it is "Look only, not confirmed by exOS" or "Changes with approval, not confirmed by exOS", and "No access to instances" if exOS refuses everything.
-- **`working` is about the policy.** It does not say that exOS's Incus provider runs or that Incus answers. The switch waits for the reads themselves (2.5).
+- **Local prerequisites also limit access.** Macus checks exOS's Incus certificate coverage and whether it can read what exOS records. If the reader key is missing or damaged, `access_blocked` is `reader_key_missing`. A different failure of the local check gives `access_unavailable`. Either turns a would-be `working` into `blocked` and the one line says "No access to instances". The agreement, grants and whether exOS answered stay separate. A working grant does not guarantee that Incus answers. The switch waits for the reads themselves (2.5).
+- **One route per answer.** Macus reads the route change count with the agents and checks it again when it assembles their access. The policy and certificate reads run outside both store transactions. A rollback and switch back also change the count. Macus retries once after a change, then shows only local facts for the current route if it changed again.
 - **`add` shows the access after it is done.** The earlier token ends in its last step, and with it can go a grant that exOS then has to confirm as gone. So the answer to that step has the access, and the server first waits up to 5 seconds for exOS. `list` right after it says the same.
 
 **Follow-up in `upmaru/opsmaru-desktop`**, under its own change. These texts become wrong at the switch:
@@ -551,7 +552,7 @@ The server opens `exos-seal/1` with X-Wing as [`adopt-post-quantum-crypto`](../a
 2. Check the envelope against `content_sha256`, and choose the private key by the key ID in the entry. A retired key counts too.
 3. Open it with the context `journal/<host ID>/<content ID>`, from Macus's own host ID.
 4. Compare the preview with the waiting item: gateway, target, execution, operation, contract version and expiry. If one differs, show nothing and offer no approval. The owner can still deny.
-5. Show it. An approval then carries the `plan_sha256` of that same item. Macus cannot recompute that digest, because it is keyed in exOS.
+5. Show it. An approval then needs a [person at the Mac](../allow-app-agent-requests/design.md#9-the-owners-confirmation) and carries the `plan_sha256` of that same item. Macus cannot recompute that digest, because it is keyed in exOS.
 
 **Opened content exists only in memory, for that one answer.** It is not written to the store, a cache, a log, the access log, an error, telemetry or a crash report. The process that holds it is marked as sensitive, and the answer has `Cache-Control: no-store`. Content that does not open gives one error, `content_unreadable`, whatever the cause. A private key that is gone gives `reader_key_missing`, and content that exOS has removed gives `content_removed`.
 
@@ -580,7 +581,7 @@ Macus signs these scopes as `macus:owner`, only for a request on the control soc
 | `GET /executions`, `GET /activity`, a join of `activity:{target}` | `approvals.decide`, `journal.read` | What waits, what runs, and how each execution ended, with its `reason` |
 | `GET /journal` | `journal.read` | The cause that an agent is not told, such as `no_approver` |
 | `GET /journal/{sequence}/content` of a waiting request | `approvals.decide` | The sealed preview (decision 15) |
-| `POST /executions/{id}/approvals` | `approvals.decide` | Whether the decision was recorded |
+| `POST /executions/{id}/approvals`. To approve only after [the owner's confirmation](../allow-app-agent-requests/design.md#9-the-owners-confirmation) | `approvals.decide` | Whether the decision was recorded |
 | `GET /policy` | `policy.read` | The active policy |
 | `PUT /policy/owner-grants` | `policy.write` | |
 | `GET /journal`, `GET /journal/checkpoint` for the host ID, by the server itself | `journal.read` | Nothing. It only checks the history (decision 18) |

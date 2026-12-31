@@ -10,7 +10,7 @@ On the exOS route, an agent with changes allowed SHALL be able to ask for the pr
 - If another agent has the project, the request SHALL ask whether this agent may join it, and SHALL say that it can then see what is in it. The answer to the agent SHALL NOT say that the project exists.
 - Macus SHALL refuse an address that is a link or could contain a password. It SHALL NOT repeat, store or log it.
 - At most three requests of one agent SHALL wait, each for at most a day.
-- Only the owner SHALL be able to answer, over the control socket. No gateway route, operation or token SHALL.
+- Only the owner SHALL be able to answer, over the control socket. No gateway route, operation or token SHALL. A yes SHALL need the confirmation of a person at the Mac (`owner-confirmation`).
 
 #### Scenario: First request for a repository
 
@@ -59,7 +59,7 @@ After the owner's yes, Macus SHALL make a restricted project in Incus with a dis
 
 ### Requirement: Projects of each agent
 
-An agent SHALL be able to look and ask for creates only in the projects that the owner gave to this agent. The owner SHALL be able to add an agent to a project and to take it out, without a new token. An agent without a project SHALL see no instance.
+An agent SHALL be able to look and ask for creates only in the projects that the owner gave to this agent. The owner SHALL be able to add an agent to a project and to take it out, without a new token. Such a change SHALL name the number and revision of the project that the owner saw, and SHALL change nothing if the project has others now. An agent without a project SHALL see no instance.
 
 Whatever makes Macus write an agent's grants again, such as a new token, a new connection, a lost policy or a new switch, SHALL give the agent only its own projects. An agent with active access SHALL be able to get another project while the earlier ones keep working. An agent that was removed SHALL have no project when it is added again. `macus mcp client list` SHALL show each agent's own projects. The switch of agents to exOS SHALL be refused as long as this does not hold.
 
@@ -77,6 +77,11 @@ Whatever makes Macus write an agent's grants again, such as a new token, a new c
 
 - **WHEN** `claude` has active access to `macus`, and the owner approves `exos` for it
 - **THEN** it can use both with its present token, and `macus` worked all the time
+
+#### Scenario: Project replaced meanwhile
+
+- **WHEN** the owner is about to add `codex` to `builds`, and `builds` is closed and named again before the change arrives
+- **THEN** `codex` is not added, and the owner sees the present `builds`
 
 #### Scenario: Agent added by the owner
 

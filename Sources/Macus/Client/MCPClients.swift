@@ -15,6 +15,10 @@ struct MCPClient: Sendable, Equatable {
   /// Changes were allowed for this token, but not on the route that agents use now.
   let agreementNeeded: Bool
 
+  var routeChanged: Bool {
+    if case .exos(let access) = route { access.routeChanged } else { false }
+  }
+
   /// How the agent reaches instances now.
   enum Route: Sendable, Equatable {
     /// Macus's own path, the only one before a switch to exOS.
@@ -39,6 +43,15 @@ struct MCPClient: Sendable, Equatable {
     /// exOS has not confirmed yet that an earlier access of this agent ended.
     let withdrawalOutstanding: Bool
     let answers: Bool
+    /// A second route change invalidated the retry. No answer applies to the final route.
+    let routeChanged: Bool
+    /// A local prerequisite can stop requests even when exOS confirms the grants.
+    let blocked: Block?
+
+    enum Block: String, Sendable {
+      case readerKey = "reader_key_missing"
+      case unavailable = "access_unavailable"
+    }
 
     init?(_ record: [String: Any], allowChanges: Bool, active: Bool) {
       guard let projects = record["projects"] as? [String],
@@ -47,7 +60,14 @@ struct MCPClient: Sendable, Equatable {
       else { return nil }
       self.projects = projects
       withdrawalOutstanding = outstanding
-      self.answers = answers
+      routeChanged = jsonBool(record["route_changed"]) ?? false
+      self.answers = answers && !routeChanged
+      if let value = record["access_blocked"] {
+        guard let reason = jsonString(value) else { return nil }
+        blocked = Block(rawValue: reason) ?? .unavailable
+      } else {
+        blocked = nil
+      }
       // A server without the field does not say what works. A token that is over has no access.
       guard let listed = record["project_access"] else {
         access = (active ? projects : []).map {
@@ -57,7 +77,12 @@ struct MCPClient: Sendable, Equatable {
       }
       let access = (listed as? [[String: Any]])?.map(ProjectAccess.init)
       guard let access, !access.contains(nil) else { return nil }
-      self.access = access.compactMap { $0 }
+      let rows = access.compactMap { $0 }
+      if routeChanged {
+        self.access = rows.map { $0.replacingWorking(with: .unknown) }
+      } else {
+        self.access = blocked == nil ? rows : rows.map { $0.replacingWorking(with: .blocked) }
+      }
     }
   }
 
@@ -80,6 +105,13 @@ struct MCPClient: Sendable, Equatable {
       self.init(project: project, look: Reach(look), create: create.map(Reach.init))
     }
 
+    /// A contradictory row must not turn into a promise in the JSON output either.
+    func replacingWorking(with state: Reach) -> Self {
+      Self(
+        project: project, look: look == .working ? state : look,
+        create: create == .working ? state : create)
+    }
+
     var jsonObject: [String: Any] {
       ["project": project, "look": look.rawValue, "create": create?.rawValue ?? NSNull()]
     }
@@ -87,7 +119,7 @@ struct MCPClient: Sendable, Equatable {
 
   /// What exOS lets an agent do in one project, as the server found out.
   enum Reach: String, Sendable {
-    case working, waiting, refused, unknown
+    case working, waiting, refused, unknown, blocked
 
     /// A state that this version does not know is no promise.
     init(_ name: String) { self = Reach(rawValue: name) ?? .unknown }
@@ -135,6 +167,8 @@ struct MCPClient: Sendable, Equatable {
       object["project_access"] = access.access.map(\.jsonObject)
       object["withdrawal_outstanding"] = access.withdrawalOutstanding
       object["exos_answers"] = access.answers
+      if access.routeChanged { object["route_changed"] = true }
+      if let blocked = access.blocked { object["access_blocked"] = blocked.rawValue }
     }
     return object
   }
@@ -556,10 +590,14 @@ extension HumanPresentation {
       field("Expires", client.expiresAt)
       field("Last used", client.lastUsedAt ?? "Never")
       if !inFile {
-        text("  Its token file does not hold this token. Add the client again or remove it.\n")
+        let advice = client.routeChanged ? "" : " Add the client again or remove it."
+        text("  Its token file does not hold this token.\(advice)\n")
       }
       if let explanation = exOSAccess(client) { text(explanation) }
-      if let command = reconnect(client) {
+      if !client.routeChanged, let command = reconnect(client) {
+        if case .exos(let access) = client.route, access.blocked != nil {
+          text("  Resolve the local access problem first.\n")
+        }
         text(
           client.agreementNeeded
             ? "  Changes need your agreement again:\n"
@@ -619,6 +657,11 @@ extension HumanPresentation {
 
   /// Said once, since it is about every agent.
   func unavailable(_ clients: [MCPClient]) {
+    if clients.contains(where: \.routeChanged) {
+      text(
+        "\n  The route changed while Macus was checking access. Run macus mcp client list again.\n")
+      return
+    }
     let silent = clients.contains {
       if case .exos(let access) = $0.route { !access.answers } else { false }
     }
@@ -628,8 +671,10 @@ extension HumanPresentation {
   private func access(_ client: MCPClient) -> String {
     switch client.route {
     case .direct: client.allowChanges ? "Changes allowed" : "Look only"
-    case .exos(let access) where access.withdrawalOutstanding || client.tokenState != "active":
+    case .exos(let access)
+    where access.blocked != nil || access.withdrawalOutstanding || client.tokenState != "active":
       "No access to instances"
+    case .exos(let access) where access.routeChanged: "Not confirmed"
     case .exos(let access): self.access(access.access, allowed: client.allowChanges)
     case .ended: "No access to instances"
     }
@@ -645,19 +690,27 @@ extension HumanPresentation {
     return (changes ? "Changes with approval" : "Look only") + ", not confirmed by exOS"
   }
 
-  /// What the agent can do through exOS, or nil on another route and for a token that is not
-  /// active. An outstanding withdrawal is always said, since a new token would not help before it.
+  /// What the agent can do through exOS. A local failure or outstanding withdrawal still
+  /// matters after expiry because a new token alone would not restore access.
   private func exOSAccess(_ client: MCPClient) -> String? {
     guard case .exos(let access) = client.route else { return nil }
+    var text = ""
+    switch access.blocked {
+    case .readerKey:
+      text = "  Macus cannot use its reader key. Restore the key before agents can use instances.\n"
+    case .unavailable:
+      text = "  Macus cannot verify local access to instances.\n"
+    case nil: break
+    }
     if access.withdrawalOutstanding {
-      return """
+      text += """
           exOS has not confirmed yet that this agent's earlier access ended. The agent cannot use
           instances until it does.
 
         """
+      if access.blocked == nil { return text }
     }
-    guard client.tokenState == "active" else { return nil }
-    var text = ""
+    guard client.tokenState == "active" else { return text.isEmpty ? nil : text }
     if client.allowChanges {
       text += reach(
         access.access, { $0.create }, "ask to create instances",
@@ -697,5 +750,6 @@ extension HumanPresentation {
       + sentence(.waiting, "exOS has not confirmed yet that this agent can")
       + sentence(.refused, "exOS does not let this agent")
       + sentence(.unknown, "Macus cannot find out now whether this agent can")
+      + sentence(.blocked, "Macus blocks this agent locally when it tries to")
   }
 }
