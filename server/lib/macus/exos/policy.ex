@@ -91,6 +91,9 @@ defmodule Macus.ExOS.Policy do
   def checked(%{"operator_readers" => entries}) when length(entries) > @max_items,
     do: {:error, {:not_sent, "policy_selector_limit"}}
 
+  def checked(%{"grants" => entries}) when length(entries) > @max_items,
+    do: {:error, {:not_sent, "policy_grant_limit"}}
+
   def checked(document) do
     if current_fields?(document) do
       body = OwnerGrants.encode(document)

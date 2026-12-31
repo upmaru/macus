@@ -317,7 +317,10 @@ defmodule Macus.ExOS.AgentAccessTest do
       assert states(ctx) == [{"agent:other", "look", "requested"}]
       assert [%{current_state: "activated", digest: digest} | _] = changes(ctx)
       assert digest == OwnerGrants.digest(reduced)
+      assert last_event(ctx, "agent:other", "changes") == {"refuse", "system:macus"}
+      records = changes(ctx)
       assert {:error, {:not_sent, "policy_selector_limit"}} = settle(ctx)
+      assert changes(ctx) == records
       assert Enum.count(Enum.drop(requests(ctx), before), &(&1.method == "PUT")) == 1
     end
 
@@ -382,7 +385,11 @@ defmodule Macus.ExOS.AgentAccessTest do
     test "an oversized replacement is distinct from an unavailable exOS" do
       assert Router.describe({:agreement, {:not_sent, "policy_too_large"}}) ==
                {409, "conflict",
-                "Macus did not send the owner grants because they exceed the exOS limit of 262,144 bytes. No token was issued"}
+                "Macus could not add the proposed grants because they exceed the exOS limit of 262,144 bytes. No token was issued"}
+
+      assert Router.describe({:agreement, {:not_sent, "policy_grant_limit"}}) ==
+               {409, "conflict",
+                "Macus could not add the proposed grants. exOS allows at most 256 grant entries. No token was issued"}
 
       assert {503, "exos_unavailable", _} = Router.describe({:agreement, {:not_sent, "timeout"}})
     end
@@ -907,6 +914,52 @@ defmodule Macus.ExOS.AgentAccessTest do
       :ok
     end
 
+    for {limit, code} <- [bytes: "policy_too_large", grants: "policy_grant_limit"] do
+      test "a new read at the #{limit} limit cannot block closing with both owner roles", ctx do
+        {token, _} = add!(ctx, "claude", true)
+        settled!(ctx)
+        full = at_limit(ExOSPolicy.document(ctx.policy), unquote(limit))
+        assert [_] = full["operator_readers"]
+        assert [_] = full["approvers"]
+
+        ExOSPolicy.set(ctx.policy,
+          current: full,
+          used: {full["revision"], ExOSPolicy.digest(full)}
+        )
+
+        add!(ctx, "other", false)
+        before = length(requests(ctx))
+        close!(ctx, ["agents"])
+        assert closing(ctx) == ["builds"]
+        assert {:error, {:not_sent, unquote(code)}} = settle(ctx)
+        assert closing(ctx) == []
+        assert access(ctx, token) == :changes
+        reduced = ExOSPolicy.document(ctx.policy)
+        expected = update_in(full, ["grants", Access.all(), "namespaces"], &(&1 -- ["builds"]))
+        assert reduced["revision"] > full["revision"]
+        assert reduced == %{expected | "revision" => reduced["revision"]}
+        assert {"agent:other", "look", "requested"} in states(ctx)
+        assert reach(ctx, "other") == %{"agents" => "refused"}
+
+        records = changes(ctx)
+        for _ <- 1..2, do: assert({:error, {:not_sent, unquote(code)}} == settle(ctx))
+        assert changes(ctx) == records
+        assert Enum.count(Enum.drop(requests(ctx), before), &(&1.method == "PUT")) == 1
+
+        # A requested read is still retried when space becomes available.
+        smaller = update_in(reduced["grants"], &Enum.drop(&1, -1))
+
+        ExOSPolicy.set(ctx.policy,
+          current: smaller,
+          used: {smaller["revision"], ExOSPolicy.digest(smaller)}
+        )
+
+        settled!(ctx)
+        assert reach(ctx, "other") == %{"agents" => "working"}
+        assert pairs(ctx, "other") == pairs(["agents"], @reads)
+      end
+    end
+
     test "closing a project comes before adding the reader to a full document", ctx do
       {token, _} = add!(ctx, "claude", true)
       settled!(ctx)
@@ -943,7 +996,9 @@ defmodule Macus.ExOS.AgentAccessTest do
       assert byte_size(OwnerGrants.encode(candidate)) > 262_144
 
       # The closure succeeded, but a check still cannot report the roles repaired.
+      records = changes(ctx)
       assert {:error, {:not_sent, "policy_too_large"}} = settle(ctx)
+      assert changes(ctx) == records
       assert ExOSPolicy.document(ctx.policy) == reduced
 
       # With room for the reader again, one revision restores it.
@@ -2058,6 +2113,24 @@ defmodule Macus.ExOS.AgentAccessTest do
     ]
 
     start_supervised!({AgentAccess, Keyword.merge(defaults, opts)})
+  end
+
+  defp at_limit(base, :bytes), do: full_document(base)
+
+  defp at_limit(base, :grants) do
+    more =
+      for n <- 1..(256 - length(base["grants"])) do
+        %{
+          "id" => "reads:#{n}",
+          "approval" => "restricted",
+          "principals" => ["agent:fixture-#{n}"],
+          "targets" => ["vz-1"],
+          "operations" => ["incus_instance_get"],
+          "namespaces" => ["agents"]
+        }
+      end
+
+    %{base | "grants" => base["grants"] ++ more}
   end
 
   # Fill the document with valid agent names. Each list and each name still

@@ -62,7 +62,7 @@ defmodule Macus.ExOS.AgentAccess do
   @agreement_ms 20_000
   @request_ms 5_000
   @verify_ms 300_000
-  @limits ~w(policy_too_large policy_selector_limit)
+  @limits ~w(policy_too_large policy_selector_limit policy_grant_limit)
   @shown_ms 2_000
   @settle_ms 5_000
 
@@ -200,7 +200,9 @@ defmodule Macus.ExOS.AgentAccess do
     working = allowed.(policy)
 
     coming =
-      if PolicyChanges.refused?(), do: [], else: allowed.(expected(policy, wanted, client))
+      if wanted.projects -- working == [] or PolicyChanges.refused?(),
+        do: [],
+        else: allowed.(expected(policy, wanted, client))
 
     Map.new(wanted.projects, fn project ->
       cond do
@@ -230,10 +232,18 @@ defmodule Macus.ExOS.AgentAccess do
 
     document =
       policy
-      |> OwnerGrants.document(entries, policy.revision + 1, Policy.host(client))
+      |> OwnerGrants.document(
+        entries,
+        PolicyChanges.next_revision(policy.revision),
+        Policy.host(client)
+      )
       |> OwnerGrants.with_owner(policy.baseline, projects, client.target)
 
-    %{policy | status: status, document: document}
+    # A locally rejected addition cannot become active on the next comparison.
+    case Policy.checked(document) do
+      {:ok, _} -> %{policy | status: status, document: document}
+      {:error, _} -> policy
+    end
   end
 
   @impl true
@@ -422,8 +432,7 @@ defmodule Macus.ExOS.AgentAccess do
 
     cond do
       entries != OwnerGrants.grants(policy.document) or PolicyChanges.open?() or roles ->
-        {next, result} = prioritize_withdrawal(policy, open, projects, document, roles)
-        {:put, PolicyChanges.create!(revision, OwnerGrants.digest(next)), next, result}
+        plan_put!(policy, open, projects, document)
 
       Enum.any?(unmet, &(&1.access == "look")) ->
         settle!(policy.document)
@@ -435,20 +444,33 @@ defmodule Macus.ExOS.AgentAccess do
     end
   end
 
-  # If role repair would prevent a withdrawal, send only the reductions.
-  # Keep the original error for the deferred work. The revision and digest
-  # used to settle a lost reply must belong to the document actually sent.
-  defp prioritize_withdrawal(policy, open, projects, document, roles) do
-    with true <- roles and not is_nil(policy.document),
-         {:error, {:not_sent, code}} = failure when code in @limits <- Policy.checked(document),
-         kept <- OwnerGrants.withdrawals(policy.document, open, projects),
-         true <- kept != OwnerGrants.grants(policy.document) or PolicyChanges.open?() do
-      end_agreements!("refuse", code)
-      reduced = %{policy.document | "revision" => document["revision"], "grants" => kept}
-      {reduced, failure}
-    else
-      _ -> {document, :ok}
+  # A new grant or a role repair must not prevent a withdrawal. Keep the
+  # original error for the deferred work. Only record a revision and digest
+  # for a document we can actually send and compare after a lost reply.
+  defp plan_put!(policy, open, projects, document) do
+    case Policy.checked(document) do
+      {:ok, _} ->
+        stage!(document, :ok)
+
+      {:error, {:not_sent, code}} = failure ->
+        end_agreements!("refuse", code)
+
+        with true <- code in @limits and not is_nil(policy.document),
+             kept <- OwnerGrants.withdrawals(policy.document, open, projects),
+             true <- kept != OwnerGrants.grants(policy.document) or PolicyChanges.open?(),
+             reduced = %{policy.document | "revision" => document["revision"], "grants" => kept},
+             {:ok, _} <- Policy.checked(reduced) do
+          stage!(reduced, failure)
+        else
+          false -> failure
+          {:error, _} = error -> error
+        end
     end
+  end
+
+  defp stage!(document, result) do
+    change = PolicyChanges.create!(document["revision"], OwnerGrants.digest(document))
+    {:put, change, document, result}
   end
 
   defp put(state, client, change, document, deadline) do
