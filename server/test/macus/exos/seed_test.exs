@@ -86,6 +86,9 @@ defmodule Macus.ExOS.SeedTest do
   test "lists the host beside another target", %{values: values} do
     {:ok, seed} = Seed.build(%{values | target: "local"})
     assert Jason.decode!(seed.bytes)["targets"] == ["host-1", "local"]
+    # The baseline is for the host, and agents use the other one.
+    {:ok, seed} = Seed.build(%{values | target: "host-1"})
+    assert Jason.decode!(seed.bytes)["targets"] == ["host-1"]
   end
 
   test "a seed without a reader key says so", %{values: values} do
@@ -119,7 +122,13 @@ defmodule Macus.ExOS.SeedTest do
     print(json.dumps(bridge.describe_exos_seed(open(sys.argv[2], "rb").read())))
     """
 
-    for values <- [values, %{values | keys: keys}, %{values | reader: nil}] do
+    for values <- [
+          values,
+          %{values | keys: keys},
+          %{values | reader: nil},
+          # Another name for agents than the one of the host, as in a release.
+          %{values | target: "local"}
+        ] do
       {:ok, seed} = Seed.build(values)
       File.write!(path, seed.bytes)
       assert {answer, 0} = System.cmd("python3", ["-c", script, @bridge, path])

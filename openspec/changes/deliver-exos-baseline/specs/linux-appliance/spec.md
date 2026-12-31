@@ -32,3 +32,27 @@ The baseline SHALL NOT be needed for exOS, Incus or the workloads to run.
 
 - **WHEN** the appliance is from before this change
 - **THEN** the answer is `unsupported`, and nothing is written
+
+#### Scenario: Before the seed
+
+- **WHEN** a new root has no seed yet and the Mac sends a baseline
+- **THEN** the helper stores it, does not start exOS for it, and answers without a report
+
+#### Scenario: Answer lost
+
+- **WHEN** the Mac gets no valid answer to a baseline that it has sent
+- **THEN** it does not count as stored, and nothing sends it again before the state was read
+
+### Requirement: Host among the targets of the seed
+
+The exOS seed SHALL list the host ID as a target, beside the target that agents use if that has another name. The guest helper SHALL refuse a seed whose targets lack the host ID.
+
+#### Scenario: Two names
+
+- **WHEN** agents use the target `local` and the host has another ID
+- **THEN** the seed lists both, and the helper takes it
+
+#### Scenario: Host missing
+
+- **WHEN** a seed lists only the target `local`
+- **THEN** the helper refuses it, and the installed seed stays

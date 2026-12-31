@@ -243,7 +243,8 @@ defmodule MacusWeb.RuntimeTest do
     assert {404, _, _} = call(:get, "/runtime/status/extra", read)
     # The private events stream has no public route.
     assert {404, _, _} = call(:get, "/runtime/events", read)
-    # Neither have the exOS seed and the list of agent projects, under any name and for any token.
+    # Neither have the exOS seed, the list of agent projects and the baseline, under any name and
+    # for any token.
     for path <- [
           "/exos/seed",
           "/runtime/exos/seed",
@@ -251,6 +252,12 @@ defmodule MacusWeb.RuntimeTest do
           "/exos/incus-access",
           "/runtime/exos/incus-access",
           "/runtime/exos_incus_access",
+          "/exos/policy",
+          "/runtime/exos/policy",
+          "/runtime/exos_policy",
+          "/policy",
+          "/runtime/policy",
+          "/control/exos-policy",
           # Nor has what the owner alone sees and does about it.
           "/control/exos-incus-access",
           "/runtime/control/exos-incus-access",

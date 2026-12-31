@@ -1,0 +1,15 @@
+{
+  "format": "exos-policy-report/1",
+  "mode": "baseline",
+  "target": "mac-1",
+  "document": {
+    "state": "active",
+    "reason": null,
+    "sha256": "bcf76345c8f070e514ae187c42538b904b1e2f0fcc5d1a78f206ee2581d7a939"
+  },
+  "active": {
+    "revision": 1798588800,
+    "digest": "sha256:d00e1ea65e77f5fa934e04d61a64e6c5290f9df44686fe5ed1f80003e94b041b"
+  },
+  "highest_revision": 1798588800
+}

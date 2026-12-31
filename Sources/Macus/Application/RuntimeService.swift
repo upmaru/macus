@@ -889,6 +889,39 @@ public actor RuntimeService {
     return try await IncusAccessDelivery.read(on: stream)
   }
 
+  /// Gives the appliance the baseline for exOS. The helper changes nothing if it has these bytes,
+  /// and never restarts exOS for them. It needs no seed: on a new root the baseline comes first.
+  func deliverExosPolicy(_ baseline: Data) async throws -> GuestExosPolicy {
+    guard baseline.count <= ExosPolicyDelivery.maximum else {
+      throw RuntimeError(
+        .invalidRequest, "A baseline for exOS has at most \(ExosPolicyDelivery.maximum) bytes")
+    }
+    // An earlier helper would answer before it has read a long body, and closing the connection
+    // then can lose its answer. So it is asked without one first.
+    let present = try await exosPolicy()
+    guard present.state != .unsupported else { return present }
+    guard let stream = try await openPolicyStream() else { return .unsupported }
+    return try await ExosPolicyDelivery.send(baseline, on: stream)
+  }
+
+  /// The baseline on the appliance and exOS's report about it, asked anew each time.
+  func exosPolicy() async throws -> GuestExosPolicy {
+    guard let stream = try await openPolicyStream() else { return .unsupported }
+    return try await ExosPolicyDelivery.read(on: stream)
+  }
+
+  /// Nil for an appliance without the port. It is asked again for every request, because an
+  /// operation can start between two of them. Before an upgrade is committed the new root gets no
+  /// baseline, and a root that is being replaced says nothing about the next one.
+  private func openPolicyStream() async throws -> GuestStream? {
+    guard state == .ready, !mutationActive, let guestHealth else {
+      throw RuntimeError(.unavailable, "The runtime is not ready")
+    }
+    guard guestHealth.exos?.seed != nil else { return nil }
+    return try await openClientStream(
+      port: ExosSeedDelivery.port, unavailable: "The runtime is not ready")
+  }
+
   /// Compares the state versions of the running image with those of its catalog entry and raises
   /// the record of the data disk to them. An image without such state leaves the record as it is.
   private func recordStateVersions(_ health: GuestHealth) throws {

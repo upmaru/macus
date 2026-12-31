@@ -19,12 +19,15 @@ Evidence is recorded in three separate kinds: fixtures on any Mac (1 to 3), the 
   - [Evidence](evidence/task-1.1-baseline-document.md). Only the code part of 0.4 was needed. Nothing sends the document yet.
 - [ ] 1.2 Check decision 2 with the real planner. Verification: opsmaru_incus plans a create with the profile of the appliance against a scripted Incus, and its effects are allowed by the baseline of 1.1. Further cases: an empty profile, a profile with another key, without limits, with a larger size, a virtual machine, a host path and another network. Each is refused for the reason that the design names. The size of the disk is in the effects, from the profile and from the request. This part needs the release of opsmaru_incus with it.
   - [Evidence so far](evidence/task-1.1-baseline-document.md#task-12-not-complete). With the installed 0.2.13 every create is refused, because it does not state the disk. So the create that is allowed, the empty profile and the size of the disk wait for that release too. All cases pass with the [unreleased planner](https://github.com/upmaru/opsmaru-incus/pull/127) and the policy code of exOS.
-- [ ] 1.3 List the host ID and the target in the seed. Verification: seed tests with equal and different IDs, and the guest helper's check of the seed.
+- [x] 1.3 List the host ID and the target in the seed. Verification: seed tests with equal and different IDs, and the guest helper's check of the seed.
+  - [Evidence](evidence/task-2.1-baseline-delivery.md#task-13). The server already listed both. New is the check in the helper.
 
 ## 2. Deliver it
 
-- [ ] 2.1 Let the helper store the baseline and answer with the report. Embed the payload again. Verification: bridge fixtures for each `state`, the same bytes twice, owner and mode of the file, a stop before each step of the write, a body over the limit, another peer than the Mac, no seed yet, an image without the directory. exOS keeps its process through every write.
-- [ ] 2.2 Add the private route to the daemon. Verification: Swift tests for a runtime that is not ready, an upgrade, a rollback and a reset under way, and the size limit. The gateway refuses the route for every token, no MCP operation reaches it, and public health is unchanged byte for byte.
+- [x] 2.1 Let the helper store the baseline and answer with the report. Embed the payload again. Verification: bridge fixtures for each `state`, the same bytes twice, owner and mode of the file, a stop before each step of the write, a body over the limit, another peer than the Mac, no seed yet, an image without the directory. exOS keeps its process through every write.
+  - [Evidence](evidence/task-2.1-baseline-delivery.md#task-21), on fixtures. No exOS ran. No image has the directory before B1.
+- [x] 2.2 Add the private route to the daemon. Verification: Swift tests for a runtime that is not ready, an upgrade, a rollback and a reset under way, and the size limit. The gateway refuses the route for every token, no MCP operation reaches it, and public health is unchanged byte for byte.
+  - [Evidence](evidence/task-2.1-baseline-delivery.md#task-22). The server has no way to call the route until 2.3.
 - [ ] 2.3 Send the baseline and compare it with the report. Requires 1.1. Verification: a test for each row of design decision 4, with the report fixtures of upmaru/exos, and the baseline before the seed on a new root.
 - [ ] 2.4 Order of more and less. Requires 2.3 and task 2.4 of `add-exos-incus-certificate`. Verification: a test for each row of design decision 5, and a stop of the server between any two steps. Further cases:
   - A project is closed while a request waits in another one. That request can still be approved.

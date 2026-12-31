@@ -101,7 +101,7 @@ The server's store is the only source. From the agent projects it makes three th
 - **The limits follow the VM.** Macus writes them again when the owner has changed its CPUs, memory or data disk and it has started. The data disk is limited here because the profile gives 2 GiB, but an agent can ask for more.
 - **With no agent project** the lists `namespaces` are empty. Nothing is allowed then, and the owner still sees how earlier requests ended.
 - **Owner grants follow at once,** also without any agent, because exOS counts an approver or reader only if both documents name them. That is task 2.20 of `route-workloads-through-exos`.
-- **The seed lists the target and the host ID** as targets if they differ. Today it lists only the target.
+- **The seed lists the target and the host ID** as targets if they differ. The server has done this since it makes the host ID. The guest helper refuses a seed whose list lacks the host, because exOS would then refuse every request about the policy and the journal. exOS itself takes such a seed.
 
 ### 2. What a profile adds to a create
 
@@ -150,12 +150,15 @@ The answer to each is the same object:
 | --- | --- |
 | `installed` | The file has these bytes. `report` says whether exOS has read them |
 | `missing` | There is no file |
-| `unsupported` | This appliance has no directory for it |
+| `unsupported` | This appliance has no directory for it, or its helper is from before this change. Nothing was sent or written |
 
-- **`report`** is the object of exOS, unchanged and complete, or `null` if exOS has written none. The example shortens it.
-- **The helper** checks the size (256 KiB) and that the body is one JSON object. exOS checks the rest. It writes a temporary file on the same disk, gives it to `root` and the group `exos` with the mode `0640`, syncs it and renames it. If the file already has these bytes, it changes nothing.
+- **The state counts and not the status code.** An `unsupported` answer has the code 200 too, also for a `PUT`. Only `installed` with the hash of the sent bytes means that they are there.
+- **`report`** is the object of exOS, unchanged and complete, or `null` if exOS has written none. The example shortens it. What is no JSON object, or longer than 64 KiB, counts as none.
+- **The helper** checks the size (256 KiB) and that the body is one JSON object. exOS checks the rest. It writes a temporary file on the same disk, gives it to `root` and the group `exos` with the mode `0640`, syncs it and renames it. If the file already has these bytes, it changes nothing. The same bytes in a file with another owner or mode are written again, because exOS refuses such a file as `document_unreadable`. The helper never makes the directory.
 - **It never restarts exOS.** If exOS does not run yet, it finds the file at its start.
-- **The daemon refuses** the `PUT` while the runtime is not ready, or an upgrade, a rollback or a reset runs. The gateway publishes neither route.
+- **The daemon refuses** both requests while the runtime is not ready, or an upgrade, a rollback or a reset runs. A root that is being replaced says nothing about the next one. The gateway publishes neither route.
+- **Before a `PUT` the daemon asks the helper with `GET`.** An earlier helper answers 404 and closes the connection without reading the body, so its answer to a large `PUT` can be lost. The daemon says `unsupported` then and sends no baseline.
+- **The daemon sends a baseline once.** Without a valid answer it gives an error, and it is not known whether the baseline is there. The server reads the state then.
 - **Public health does not change.** The report is only on the private route.
 - **On a new root** the server sends the baseline before the seed, because exOS starts with the seed.
 
