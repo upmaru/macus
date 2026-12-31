@@ -131,7 +131,7 @@ defmodule Macus.TestSupport.ExOSCore do
 
   defp settings(_exos) do
     [
-      {ExOS.Policy.Store, [mode: :baseline, issuer: "macus", target: @target]},
+      {ExOS.Policy.Store, [mode: :baseline, issuer: "macus", target: @host]},
       {ExOS.Capability.Governance, %{{"macus", @target, @create, "1"} => ["agents"]}},
       {ExOS.Admission, [skew_ms: @skew_ms]},
       # The free space of this machine is not the subject.
@@ -139,20 +139,20 @@ defmodule Macus.TestSupport.ExOSCore do
     ]
   end
 
-  # The owner may name agents within it.
-  defp baseline do
+  @doc "The baseline of the recovery tests. The owner may name agents within it."
+  def baseline do
     grant = %{
       "principals" => [],
       "new_principals" => [%{"gateway" => "macus", "prefix" => "agent:"}],
       "targets" => [@target],
-      "projects" => ["agents"]
+      "namespaces" => ["agents"]
     }
 
     %{
       "format" => "exos-policy/1",
       "kind" => "baseline",
       "issuer" => "macus",
-      "target" => @target,
+      "target" => @host,
       "revision" => 1,
       "owners" => [@owner],
       "grants" => [
@@ -182,12 +182,13 @@ defmodule Macus.TestSupport.ExOSCore do
 
   # Macus does not name the owner as approver yet (task 2.20), and exOS refuses
   # a create that nobody can approve. Macus keeps this when it adds its grants.
-  defp owner_grants do
+  @doc "The initial owner grants of the recovery tests."
+  def owner_grants do
     %{
       "format" => "exos-policy/1",
       "kind" => "owner_grants",
       "issuer" => @owner,
-      "target" => @target,
+      "target" => @host,
       "revision" => 1,
       "grants" => [],
       "approvers" => [approver()]
@@ -199,7 +200,7 @@ defmodule Macus.TestSupport.ExOSCore do
       "principals" => [@owner],
       "targets" => [@target],
       "operations" => [@create],
-      "projects" => ["agents"]
+      "namespaces" => ["agents"]
     }
   end
 

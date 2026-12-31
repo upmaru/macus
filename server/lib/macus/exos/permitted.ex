@@ -6,11 +6,11 @@ defmodule Macus.ExOS.Permitted do
 
   The rules are those of exOS (`lib/exos/policy.ex` there):
 
-    * `look`, for a read: `ExOS.Policy.projects/3`. A project counts if the
+    * `look`, for a read: `ExOS.Policy.namespaces/3`. A project counts if the
       baseline and the owner grants both name it in a grant without limits, and
       no such grant asks for an approval. One that does counts whatever the others
       say, because nobody can approve a read.
-    * `changes`, for a write: `ExOS.Policy.granted_projects/3`. Both documents
+    * `changes`, for a write: `ExOS.Policy.granted_namespaces/3`. Both documents
       name the project. exOS then decides about the plan.
 
   A project counts only for all of the operations. An agent finds an operation
@@ -65,9 +65,11 @@ defmodule Macus.ExOS.Permitted do
   @spec unlimited?(map()) :: boolean()
   def unlimited?(grant), do: (grant["limits"] || %{}) == %{}
 
-  defp asks?("look", grant), do: grant["approval"] == "always"
-  defp asks?("changes", _grant), do: false
+  @doc "Only restricted grants allow a read without approval. A change can be submitted either way."
+  @spec asks?(String.t(), map()) :: boolean()
+  def asks?("look", grant), do: grant["approval"] != "restricted"
+  def asks?("changes", _grant), do: false
 
-  defp named(grants), do: MapSet.new(Enum.flat_map(grants, &(&1["projects"] || [])))
+  defp named(grants), do: MapSet.new(Enum.flat_map(grants, &(&1["namespaces"] || [])))
   defp common(sets), do: Enum.reduce(sets, &MapSet.intersection/2)
 end

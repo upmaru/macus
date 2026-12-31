@@ -3,19 +3,21 @@ defmodule Macus.ExOS.Policy do
   Reads exOS's deployment policy and replaces its owner grants, signed as the
   owner (`GET /policy` and `PUT /policy/owner-grants`).
 
-  exOS replaces the whole owner grants document at once. `replace/4` sends one
+  exOS replaces the whole owner grants document at once. `replace/3` sends one
   once and says whether exOS has it, has not taken it, or whether that is not
   known. It never sends it again.
 
   The policy belongs to the host. So these requests name the host as their
-  target, and both documents name it too (`host/1`). The target that agents use
-  stands only in the grants. exOS refuses the one in place of the other with
+  target, and both documents name it too (`host/1`). Grants and approvers name
+  the target agents use. exOS refuses a policy request for that target with
   `policy_wrong_target`.
   """
 
   alias Macus.ExOS.{Agent, Client, Error, OwnerGrants}
   alias Macus.ExOS.Client.Response
 
+  @max_items 256
+  @namespace ~r/\A[A-Za-z0-9_][A-Za-z0-9._-]{0,254}\z/
   @code ~r/\A[a-z][a-z0-9_]{0,63}\z/
 
   @typedoc """
@@ -46,14 +48,56 @@ defmodule Macus.ExOS.Policy do
   @doc "The policy exOS has."
   @spec read(Client.t(), non_neg_integer()) :: {:ok, t()} | {:error, failure()}
   def read(client, timeout_ms) do
-    with {:ok, body} <- send_request(client, "GET", "/policy", "policy.read", "", timeout_ms) do
-      parse(body, host(client))
+    with :invalid_policy <- report(client, timeout_ms),
+         do: {:error, {:unknown, "invalid_response"}}
+  end
+
+  @doc """
+  Like `read/2`, but distinguishes a complete reply that Macus cannot read
+  from a transport error, which can also have the code `invalid_response`.
+  """
+  @spec report(Client.t(), non_neg_integer()) ::
+          {:ok, t()} | :invalid_policy | {:error, failure()}
+  def report(client, timeout_ms) do
+    with {:ok, body} <- send_request(client, "GET", "/policy", "policy.read", "", timeout_ms),
+         {:ok, policy} <- parse(body, host(client)) do
+      if current_fields?(policy.baseline) and
+           (is_nil(policy.document) or current_fields?(policy.document)),
+         do: {:ok, policy},
+         else: :invalid_policy
     end
   end
 
   @doc "Sends `document` as the new owner grants, once."
   @spec replace(Client.t(), map(), non_neg_integer()) :: :ok | {:error, failure()}
   def replace(client, document, timeout_ms) do
+    if current_fields?(document),
+      do: put(client, document, timeout_ms),
+      else: {:error, {:not_sent, "policy_malformed"}}
+  end
+
+  # We keep other entries across replacements. Never carry an old field forward
+  # or mistake it for an empty grant. Only grants may omit namespaces.
+  defp current_fields?(%{"grants" => grants} = document) when is_list(grants) do
+    approvers = Map.get(document, "approvers", [])
+
+    is_list(approvers) and length(grants) <= @max_items and length(approvers) <= @max_items and
+      Enum.all?(grants, &namespaces?(&1, [])) and Enum.all?(approvers, &namespaces?(&1, nil))
+  end
+
+  defp current_fields?(_), do: false
+
+  defp namespaces?(entry, default) when is_map(entry) do
+    names = Map.get(entry, "namespaces", default)
+
+    not Map.has_key?(entry, "projects") and is_list(names) and length(names) <= @max_items and
+      Enum.all?(names, &(is_binary(&1) and Regex.match?(@namespace, &1))) and
+      Enum.uniq(names) == names
+  end
+
+  defp namespaces?(_, _), do: false
+
+  defp put(client, document, timeout_ms) do
     body = OwnerGrants.encode(document)
     path = "/policy/owner-grants"
     expected = {document["revision"], OwnerGrants.digest(document)}
@@ -82,7 +126,7 @@ defmodule Macus.ExOS.Policy do
     end
   end
 
-  defp answer(200, %{} = body), do: {:ok, body}
+  defp answer(200, body), do: {:ok, body}
   # Only a refusal says that nothing changed.
   defp answer(status, body) when status in 400..499, do: {:error, {:refused, code(body)}}
   defp answer(_status, body), do: {:error, {:unknown, code(body)}}
@@ -135,11 +179,14 @@ defmodule Macus.ExOS.Policy do
          }}
 
       _ ->
-        {:error, {:unknown, "invalid_response"}}
+        :invalid_policy
     end
   end
 
   defp parse(%{"baseline" => nil}, _target), do: {:error, {:refused, "policy_incomplete"}}
-  defp parse(%{"target" => _other}, _target), do: {:error, {:refused, "policy_wrong_target"}}
-  defp parse(_body, _target), do: {:error, {:unknown, "invalid_response"}}
+
+  defp parse(%{"target" => other}, target) when other != target,
+    do: {:error, {:refused, "policy_wrong_target"}}
+
+  defp parse(_body, _target), do: :invalid_policy
 end

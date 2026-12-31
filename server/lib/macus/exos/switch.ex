@@ -43,6 +43,7 @@ defmodule Macus.ExOS.Switch do
   @type requirement ::
           :exos_connection
           | :exos_answers
+          | :exos_policy
           | :agent_projects
           | :incus_connection
           | :incus_access
@@ -71,8 +72,15 @@ defmodule Macus.ExOS.Switch do
 
   defp connection do
     case Macus.MCP.ExOS.client() do
-      {:ok, %Client{}} -> if AgentAccess.exos_answers?(), do: [], else: [:exos_answers]
-      _ -> [:exos_connection]
+      {:ok, %Client{}} ->
+        case AgentAccess.view() do
+          %{problem: :invalid_policy} -> [:exos_policy]
+          %{answers: true} -> []
+          _ -> [:exos_answers]
+        end
+
+      _ ->
+        [:exos_connection]
     end
   end
 
@@ -100,6 +108,7 @@ defmodule Macus.ExOS.Switch do
   @spec describe(requirement()) :: String.t()
   def describe(:exos_connection), do: "This Macus is not connected to exOS."
   def describe(:exos_answers), do: "exOS does not answer."
+  def describe(:exos_policy), do: "Macus cannot read the policy that exOS returned."
   def describe(:agent_projects), do: "You have not named the projects that agents may use."
 
   def describe(:incus_connection), do: "This Macus does not let exOS use Incus yet."

@@ -152,19 +152,22 @@ defmodule Macus.ExOS.AgentAccess do
   principal and `look` or `changes`, and gives the state of each agent project.
   """
   @type view :: %{
+          optional(:problem) => :invalid_policy,
           answers: boolean(),
           reach: (String.t(), String.t() -> %{String.t() => reach()})
         }
 
   @doc """
-  Asks exOS for its policy, once for all agents. A refusal is an answer too, but
-  says nothing about an agent. `reach` runs in the caller's `Macus.Store.run/2`.
+  Asks exOS for its policy, once for all agents. A refusal or an unreadable
+  policy is an answer too, but says nothing about an agent. `reach` runs in
+  the caller's `Macus.Store.run/2`.
   """
   @spec view({module(), atom(), list()} | nil) :: view()
   def view(client \\ Application.get_env(:macus, Macus.MCP.ExOS, [])[:client]) do
     with {module, function, args} <- client,
          {:ok, %Client{} = client} <- apply(module, function, args) do
-      case Policy.read(client, @shown_ms) do
+      case Policy.report(client, @shown_ms) do
+        :invalid_policy -> %{answers: true, reach: &unknown/2, problem: :invalid_policy}
         {:ok, policy} -> %{answers: true, reach: &reach(client, policy, &1, &2)}
         {:error, {outcome, _code}} -> %{answers: outcome == :refused, reach: &unknown/2}
       end

@@ -5,6 +5,7 @@ defmodule Macus.ExOS.OwnerGrants do
 
   ## Whose entries they are
 
+  The policy calls Incus projects `namespaces` in both grants and approvers.
   The entries Macus writes for an agent have the ID `macus:ACCESS:NAME:N`.
   They exist exactly while the store has the grant (`Macus.Store.AgentGrant`).
   Everything else in the document stays as it is, with two exceptions. An agent
@@ -69,7 +70,7 @@ defmodule Macus.ExOS.OwnerGrants do
     closed = AgentGrants.closed(grant, projects)
 
     Enum.any?(grants(document), fn entry ->
-      Enum.any?(closed, &(&1 in (entry["projects"] || []))) and
+      Enum.any?(closed, &(&1 in (entry["namespaces"] || []))) and
         case entry do
           %{"id" => @prefix <> _ = id} -> entry_of?(id, grant)
           %{"principals" => names} -> grant.principal in names
@@ -136,10 +137,10 @@ defmodule Macus.ExOS.OwnerGrants do
   defp narrowed(entry, closed) do
     names = for {grant, name} <- closed, grant.principal in entry["principals"], do: name
 
-    case {entry["projects"] || [], Enum.reject(entry["projects"] || [], &(&1 in names))} do
+    case {entry["namespaces"] || [], Enum.reject(entry["namespaces"] || [], &(&1 in names))} do
       {same, same} -> entry
       {_before, []} -> nil
-      {_before, rest} -> %{entry | "projects" => rest}
+      {_before, rest} -> %{entry | "namespaces" => rest}
     end
   end
 
@@ -152,7 +153,7 @@ defmodule Macus.ExOS.OwnerGrants do
   # project where the baseline allows all of them.
   defp build(%{access: "look"} = grant, baseline, gateway, target) do
     bounds = bounds(grant, baseline, gateway, target)
-    {asking, free} = Enum.split_with(bounds, fn {bound, _} -> bound["approval"] == "always" end)
+    {asking, free} = Enum.split_with(bounds, fn {bound, _} -> Permitted.asks?("look", bound) end)
     usable = pairs(entries(grant, free, target)) -- pairs(entries(grant, asking, target))
 
     projects =
@@ -181,12 +182,12 @@ defmodule Macus.ExOS.OwnerGrants do
   defp entries(grant, bounds, target) do
     for {bound, index} <- bounds,
         entry = narrow(grant, bound, target),
-        entry["operations"] != [] and entry["projects"] != [],
+        entry["operations"] != [] and entry["namespaces"] != [],
         do: Map.put(entry, "id", id(grant) <> Integer.to_string(index))
   end
 
   defp pairs(entries),
-    do: for(e <- entries, o <- e["operations"], p <- e["projects"], uniq: true, do: {o, p})
+    do: for(e <- entries, o <- e["operations"], p <- e["namespaces"], uniq: true, do: {o, p})
 
   defp narrow(%{access: "look"} = grant, bound, target),
     do: Map.put(common(grant, bound, target), "approval", bound["approval"])
@@ -203,7 +204,7 @@ defmodule Macus.ExOS.OwnerGrants do
       "principals" => [grant.principal],
       "targets" => [target],
       "operations" => Enum.filter(grant.operations, &(&1 in bound["operations"])),
-      "projects" => Enum.filter(grant.projects, &(&1 in (bound["projects"] || [])))
+      "namespaces" => Enum.filter(grant.projects, &(&1 in (bound["namespaces"] || [])))
     }
   end
 
