@@ -86,6 +86,12 @@ The pool remembers which datasets were created and which state version each of t
 | A higher version in the record than in the image | Refuses with `state_newer` |
 | A lower version in the record than in the image | Raises the version in the record, then goes on |
 | A dataset with another mount point or owner than expected | Refuses with `state_unsafe` |
+| A pool without a host and without a record | Records the host of the seed, then creates the datasets |
+| A pool with another host than the seed | Refuses with `other_host` |
+| A seed that is missing, damaged or names no valid host | Refuses with `mount_failed`, because it does not say whose disk this is |
+| A record without a host, although there is a seed | Refuses with `state_unsafe` |
+
+**The host** is a second property, `tama:exos-host`: the host ID of the seed with which the state was made. It is written before anything else, so a stop never leaves state without it, and it never changes. exOS ends its policy for good when its seed names another host. So exOS must not start on the data disk of another installation, also when that disk was exchanged under a root that has a seed already.
 
 The record is written before a dataset is mounted for use, and so before exOS or a provider can change anything in it.
 
@@ -126,7 +132,7 @@ As decision 18 says, a missing key is made also when the journal has entries. Th
 
 The helper adds to the `exos` part of its health:
 
-- `state`: `ready`, `absent` (this image has no such step, or no seed has arrived) or `refused` with a reason: `unsupported_storage`, `no_space`, `state_missing`, `state_unsafe`, `state_newer`, `root_state_present`, `mount_failed`;
+- `state`: `ready`, `absent` (this image has no such step, or no seed has arrived) or `refused` with a reason: `unsupported_storage`, `no_space`, `state_missing`, `state_unsafe`, `state_newer`, `root_state_present`, `mount_failed`, `other_host`;
 - `image_versions`: the names and versions from `/etc/macus-exos-state`, from the start and also without a seed;
 - `state_versions`: the names and versions in the record of the pool, once the step has read it. Providers that the image no longer has are in it too;
 - `refused_providers`: the name of each provider of this image whose own state was refused, with one of the reasons above. The field is missing if there is none;

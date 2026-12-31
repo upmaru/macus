@@ -97,8 +97,9 @@ host its data disk belongs to, and no released appliance can.
 sealed to it can never be opened again, not by Macus, exOS or its authors.
 Who asked for what, when and how it ended stays readable, and instances,
 volumes, networks and images are not affected. Macus then sends no request of
-an agent to exOS until you have brought the file back or replaced the key. It
-never makes another key by itself.
+an agent to exOS until you have brought the file back or
+[replaced the key](cli.md#macus-exos-reader-key-replace). It never makes another
+key by itself. `macus runtime status` and `macus doctor` say what is wrong.
 
 The runtime's backups hold the appliance's disks and none of these files. A
 backup of this Mac should include the whole `<state-dir>/server/`.
@@ -110,7 +111,7 @@ happens with only a part of it:
 | --- | --- |
 | The data disk with a new `server/` | Takes the host ID from the disk, so exOS keeps its history. The reader key is reported as missing |
 | `server/` with a new data disk | Keeps the host ID and the keys. The history of exOS was on the old disk |
-| `server/` and the data disk of different installations | Sends exOS nothing, changes nothing and reports `other_host`. Bring back the part that belongs to the other |
+| `server/` and the data disk of different installations | Sends exOS nothing, changes nothing and reports `other_host`. exOS does not start either, because the appliance compares the disk with its seed. Bring back the part that belongs to the other |
 
 ### The certificate of exOS for Incus
 

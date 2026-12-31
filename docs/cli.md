@@ -276,7 +276,7 @@ You see `Macus is healthy`, or `Macus needs attention` with a diagnosis and the 
 
 If exOS or one of its providers can't use its state on your data disk, an *exOS* line says why and what you can do. `macus runtime status` shows the same line. Your containers and virtual machines keep running, so Macus can still be healthy.
 
-**Not available yet:** once Macus lets exOS use Incus, *exOS* lines also say if it can't use Incus or one of your projects for agents, and what you can do. With `--json` the same report is in `exos_incus_access`. See [macus exos incus-certificate replace](#macus-exos-incus-certificate-replace).
+**Not available yet:** once Macus supports exOS, the *exOS* lines will also flag a data disk from another installation, a missing key or a problem using Incus in a project. With `--json`, `exos_identity` reports the host and reader key, and `exos_incus_access` reports certificate and project access. See [macus exos incus-certificate replace](#macus-exos-incus-certificate-replace).
 
 ### macus capabilities
 
@@ -504,6 +504,24 @@ macus docker compose enroll myapp
 Use the exact name it prints with `docker compose -p NAME`. The prefix is optional. It can have 1 to 32 lowercase letters, digits, underscores or hyphens, and starts with a letter or digit. With `--json`, the name is in `project`.
 
 ## Connect an agent
+
+### macus exos reader-key replace
+
+**Not available yet:** no released Macus has exOS. Until then this command changes nothing and says so.
+
+exOS will seal what agents send, its plans and its results with a key that only Macus can open. This command makes another one, for example because somebody else may have read the file, or because it is lost.
+
+```sh
+macus exos reader-key replace
+macus exos reader-key replace --confirm
+```
+
+| Option | What it does |
+| --- | --- |
+| `--confirm` | Replace the key. Without it, you see what happens, and nothing is changed |
+| `--lose-sealed-content` | Needed if the file of the key is missing or damaged. What was sealed to it can then never be opened again |
+
+exOS restarts with the new key. Requests that wait for your approval end, and agents have to ask again. Macus keeps the earlier key, so what is recorded already stays readable. If the file is lost and you have it in a backup of your Mac, [bring it back](server.md#the-exos-host-id-and-the-reader-key) instead.
 
 ### macus exos incus-certificate replace
 

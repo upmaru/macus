@@ -85,10 +85,46 @@ public struct GuestExosSeed: Codable, Sendable, Equatable {
   public let sha256: String?
   /// exOS's ID of the reader key in that seed.
   public let readerKeyId: String?
-  public init(state: String, sha256: String? = nil, readerKeyId: String? = nil) {
+  /// The host that the data disk belongs to. Nil if the appliance does not say, which is not the
+  /// same as a disk without one: the server makes a host ID only for that.
+  public let host: Host?
+  public enum Host: Sendable, Equatable {
+    case unowned
+    case id(String)
+  }
+  public init(
+    state: String, sha256: String? = nil, readerKeyId: String? = nil, host: Host? = nil
+  ) {
     self.state = state
     self.sha256 = sha256
     self.readerKeyId = readerKeyId
+    self.host = host
+  }
+  private enum CodingKeys: String, CodingKey { case state, sha256, readerKeyId, hostId }
+  public init(from decoder: any Decoder) throws {
+    let values = try decoder.container(keyedBy: CodingKeys.self)
+    let host: Host? =
+      !values.contains(.hostId)
+      ? nil
+      : try values.decodeNil(forKey: .hostId)
+        // Anything else is not known.
+        ? .unowned : (try? values.decode(String.self, forKey: .hostId)).map(Host.id)
+    self.init(
+      state: try values.decode(String.self, forKey: .state),
+      sha256: try values.decodeIfPresent(String.self, forKey: .sha256),
+      readerKeyId: try values.decodeIfPresent(String.self, forKey: .readerKeyId), host: host)
+  }
+  /// A disk without a host is `null`, and an appliance that does not say has no field.
+  public func encode(to encoder: any Encoder) throws {
+    var values = encoder.container(keyedBy: CodingKeys.self)
+    try values.encode(state, forKey: .state)
+    try values.encodeIfPresent(sha256, forKey: .sha256)
+    try values.encodeIfPresent(readerKeyId, forKey: .readerKeyId)
+    switch host {
+    case nil: break
+    case .unowned: try values.encodeNil(forKey: .hostId)
+    case .id(let id): try values.encode(id, forKey: .hostId)
+    }
   }
 }
 
@@ -140,6 +176,8 @@ enum ExosSeedDelivery {
     switch status {
     case 200: return try JSON.decoder().decode(GuestExosSeed.self, from: body)
     case 400, 413: throw RuntimeError(.invalidRequest, "The appliance refused the exOS seed")
+    case 409:
+      throw RuntimeError(.conflict, "The data disk belongs to another exOS host than the seed")
     default:
       struct Refusal: Decodable { let error: String }
       let refusal = try? JSON.decoder().decode(Refusal.self, from: body)

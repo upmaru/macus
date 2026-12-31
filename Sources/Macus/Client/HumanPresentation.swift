@@ -104,13 +104,17 @@ struct HumanPresentation {
     next(commands)
   }
 
-  func runtime(_ object: [String: Any], directory: URL, exosAccess: [String] = []) {
+  func runtime(
+    _ object: [String: Any], directory: URL, exosIdentity: [String] = [], exosAccess: [String] = []
+  ) {
     let state = jsonString(object["state"]) ?? "unavailable"
     heading("Macus runtime: \(terminalSafe(state.capitalized))")
-    runtimeFields(object, directory: directory, exosAccess: exosAccess)
+    runtimeFields(object, directory: directory, exosIdentity: exosIdentity, exosAccess: exosAccess)
     next(runtimeCommands(state: state, directory: directory))
   }
-  func runtimeFields(_ object: [String: Any], directory: URL, exosAccess: [String] = []) {
+  func runtimeFields(
+    _ object: [String: Any], directory: URL, exosIdentity: [String] = [], exosAccess: [String] = []
+  ) {
     heading("\nRuntime")
     field("Status", jsonString(object["state"])?.capitalized)
     field("Uptime", jsonInt(object["uptime_seconds"]).map(humanDuration))
@@ -126,7 +130,8 @@ struct HumanPresentation {
     for problem in exos?["problems"] as? [[String: Any]] ?? [] {
       if let detail = jsonString(problem["detail"]) { field("exOS", detail) }
     }
-    self.exosAccess(exosAccess)
+    self.exosIdentity(exosIdentity)
+    self.exosAccess(exosAccess.filter { !exosIdentity.contains($0) })
     if let error = jsonString(object["last_error"]), !error.isEmpty { field("Last error", error) }
   }
   func host(_ object: [String: Any], title: String = "Host support") {
@@ -168,7 +173,7 @@ struct HumanPresentation {
   }
   func doctor(
     status: [String: Any], capabilities: [String: Any]?, health: [String: Any]?,
-    directory: URL, exosAccess: [String] = [], error: RuntimeError?,
+    directory: URL, exosIdentity: [String] = [], exosAccess: [String] = [], error: RuntimeError?,
     observations: [String: String] = [:]
   ) {
     if error == nil {
@@ -178,7 +183,7 @@ struct HumanPresentation {
     } else {
       noora.warning(.alert("Macus needs attention"))
     }
-    runtimeFields(status, directory: directory, exosAccess: exosAccess)
+    runtimeFields(status, directory: directory, exosIdentity: exosIdentity, exosAccess: exosAccess)
     if let capabilities {
       host(capabilities)
     } else {

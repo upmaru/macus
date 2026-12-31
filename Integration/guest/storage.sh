@@ -32,6 +32,9 @@ inspect=$root/mnt/tama-inspect
 exos_list=$root/etc/macus-exos-state
 exos_base=${TAMA_EXOS_BASE:-/var/lib}
 exos_property=tama:exos-state
+# The host ID of the seed with which exOS made this state. It never changes.
+exos_host_property=tama:exos-host
+exos_seed=$exos_base/exos-seed/seed.json
 exos_result=$run_dir/tama-exos-state
 # Room that workloads cannot take, the limit for all of exOS, and the room of each provider.
 exos_reservation=2147483648
@@ -777,6 +780,19 @@ exos_create() {
     fi
 }
 
+exos_seed_host() {
+    # The host ID in the seed, or a failure. The helper has checked the rest.
+    python3 - "$exos_seed" <<'PY'
+import json, re, sys
+with open(sys.argv[1], encoding="ascii") as stream:
+    host = json.load(stream)["host_id"]
+# ZFS shows a missing property as "-".
+if not re.fullmatch(r"[A-Za-z0-9._:-]{1,128}", host) or host == "-":
+    sys.exit(1)
+print(host)
+PY
+}
+
 exos_room() {
     # Set at each start, so a later version can change them. Unchanged values are not written.
     if ! printf '%s\n' "$datasets" | grep -qxF "$pool/exos"; then
@@ -824,6 +840,17 @@ exos_storage() {
     if [ -n "$record" ] && ! printf '%s\n' "$datasets" | grep -qxF "$pool/exos"; then
         exos_refuse state_missing "the pool has a record and no exOS datasets"
     fi
+    # exOS ends its policy for good when its seed names another host, so it must not start then.
+    host=$(zfs get -H -o value "$exos_host_property" "$pool") || exos_refuse state_unsafe "cannot read the host of the pool"
+    seed_host=
+    # Units start this step only with a seed.
+    if [ "$host" != - ] || [ -e "$exos_seed" ]; then
+        [ "$host" != - ] || [ -z "$record" ] || exos_refuse state_unsafe "the pool has a record and no host"
+        # A missing or damaged seed says nothing about whose disk this is.
+        seed_host=$(exos_seed_host) || exos_refuse mount_failed "the seed names no valid host"
+        [ "$host" = - ] || [ "$seed_host" = "$host" ] ||
+            exos_refuse other_host "the seed is not for the host of the pool"
+    fi
     # exOS and the key come first: with a problem there, nothing is done for a provider.
     names="exos keys $(printf '%s\n' "$wanted" | awk '$1 != "exos" && $1 != "keys" { print $1 }' | tr '\n' ' ')"
     for item in $names; do
@@ -831,6 +858,10 @@ exos_storage() {
         if [ -n "$reason" ]; then exos_drop "$item" "$reason"; else usable="$usable $item"; fi
     done
 
+    # Before any state is made, so that no state is without its host.
+    if [ "$host" = - ] && [ -n "$seed_host" ]; then
+        zfs set "$exos_host_property=$seed_host" "$pool" || exos_refuse mount_failed "cannot write the host of the pool"
+    fi
     exos_room
     # Before anything is mounted: from here on each record says what may have changed the state.
     exos_remember "$(exos_raised)"

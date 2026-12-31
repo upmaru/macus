@@ -76,6 +76,7 @@ private let remedies: [(ExosRefusal, String)] = [
   (.stateMissing, "macus runtime backups"), (.stateUnsafe, "macus runtime backups"),
   (.stateNewer, "Update Macus, then run macus runtime upgrade"),
   (.rootStatePresent, "macus runtime upgrade"), (.mountFailed, "macus runtime restart"),
+  (.otherHost, "Bring back the data disk of this Mac"),
 ]
 
 @Test func everyRefusalOfTheGuestHasItsOwnTextWithARemedy() async throws {

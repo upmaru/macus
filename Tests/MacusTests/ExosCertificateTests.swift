@@ -106,6 +106,38 @@ func statusAndDoctorSayWhatExosCannotUse(command: [String]) async throws {
   }
 }
 
+@Test(arguments: [["runtime", "status"], ["doctor"]])
+func identityAndCertificateReportsCoexist(command: [String]) async throws {
+  let disk = "The data disk belongs to another Macus installation."
+  let identity = mustJSON(
+    200,
+    [
+      "host_id": "macus-test", "reader_key": NSNull(), "next_reader_key": NSNull(),
+      "problem": ["code": "other_host", "message": disk],
+    ] as [String: Any])
+  let certificate = mustJSON(
+    200, ["access": access("unavailable", problems: [("other_host", disk)])])
+  let macus = try ServingMacus { _, path in
+    switch path {
+    case "/control/exos": identity
+    case reportPath: certificate
+    default: nil
+    }
+  }
+  defer { macus.stop() }
+
+  let text = await macus.run(command)
+  #expect(text.status == 0 && text.error.isEmpty)
+  #expect(text.output.components(separatedBy: disk).count == 2)
+  let json = await macus.run(["--json"] + command)
+  #expect(json.status == 0 && json.error.isEmpty)
+  let object = try jsonObject(Data(json.output.utf8))
+  let host = try #require(object["exos_identity"] as? [String: Any])
+  let report = try #require(object["exos_incus_access"] as? [String: Any])
+  #expect(host["host_id"] as? String == "macus-test")
+  #expect(report["state"] as? String == "unavailable")
+}
+
 @Test func onlyDoctorSaysThatAllIsWell() async throws {
   let notes = [
     ("ready", "exOS can use Incus in: agents."),
@@ -273,6 +305,7 @@ func noConfirmationOfferedBeforeTheHostMatches(code: String) async throws {
 
 @Test func theCommandTakesNothingElse() async throws {
   for arguments in [
+    replace + ["--confirm", "--lose-sealed-content"],
     replace + ["--timeout", "5"], replace + ["now"], ["exos", "incus-certificate"], ["exos"],
     ["runtime", "status", "--confirm"],
   ] {
