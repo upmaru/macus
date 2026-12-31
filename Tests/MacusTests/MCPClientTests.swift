@@ -711,6 +711,8 @@ private func told(_ text: String, _ name: String) -> [String] {
     #expect(!result.output.contains("exOS does not answer"))
     #expect(!result.output.contains("exOS does not let"))
     #expect(!result.output.contains("exOS has not confirmed"))
+    #expect(result.output.contains("ask to create instances in these projects: agents, builds."))
+    #expect(result.output.contains("look at the instances in these projects: agents, builds."))
   }
   let addedJSON = try await fixture.add("claude", "--allow-changes")
   let all = try await fixture.listed()
@@ -788,6 +790,9 @@ private func told(_ text: String, _ name: String) -> [String] {
   let blocked = await fixture.cli("list").output
   #expect(blocked.contains("No access to instances") && blocked.contains("reader key"))
   #expect(blocked.contains("macus mcp client list") && !blocked.contains("exOS does not answer"))
+  #expect(!blocked.contains("mcp client add"))
+  #expect(!blocked.contains("Changes need your agreement again"))
+  #expect(blocked.contains("look at the instances in these projects: agents, builds."))
   let addedJSON = try await fixture.add("claude", "--allow-changes")
   let all = try await fixture.listed()
   let listedJSON = try #require(all["claude"])
@@ -797,6 +802,50 @@ private func told(_ text: String, _ name: String) -> [String] {
     #expect(row["agreement_needed"] as? Bool == true)
     #expect(row["access_blocked"] as? String == "reader_key_missing")
     #expect(states(row) == ["agents unknown -", "builds unknown -"])
+  }
+}
+
+@Test func aLocalBlockStillNamesTheProjectsInEachState() async throws {
+  let fixture = try ClientFixture()
+  defer { fixture.remove() }
+  for reason in ["reader_key_missing", "access_unavailable"] {
+    var mixed = reach([("working", "waiting"), ("refused", "unknown")])
+    mixed["access_blocked"] = reason
+    fixture.server.setRoute("exos", ["claude": mixed])
+    let added = await fixture.cli("add", "claude", "--allow-changes")
+    let listed = await fixture.cli("list")
+    for result in [added, listed] {
+      #expect(result.status == 0)
+      let text = result.output
+      #expect(text.contains("Access: No access to instances"))
+      #expect(
+        text.contains(
+          "Macus blocks this agent locally when it tries to look at the instances in these projects: agents."
+        ))
+      #expect(
+        text.contains(
+          "exOS does not let this agent look at the instances in these projects: builds."))
+      #expect(
+        text.contains(
+          "not confirmed yet that this agent can ask to create instances in these projects: agents."
+        ))
+      #expect(
+        text.contains(
+          "cannot find out now whether this agent can ask to create instances in these projects: builds."
+        ))
+      #expect(!text.contains("This agent can") && !text.contains("You approve each one"))
+      #expect(!text.contains("exOS does not answer"))
+    }
+
+    // A new agreement is still required after resolving the local block.
+    mixed["allow_changes"] = false
+    mixed["agreement_needed"] = true
+    fixture.server.setRoute("exos", ["claude": mixed])
+    let advice = await fixture.cli("list").output
+    #expect(advice.contains("mcp client add claude --allow-changes"))
+    #expect(advice.contains("Resolve the local access problem first."))
+    #expect(advice.contains("Changes need your agreement again"))
+    #expect(!advice.contains("ask to create instances"))
   }
 }
 
@@ -822,6 +871,7 @@ private func told(_ text: String, _ name: String) -> [String] {
   let unavailable = await fixture.cli("list").output
   #expect(unavailable.contains("No access to instances"))
   #expect(unavailable.contains("earlier access ended"))
+  #expect(unavailable.contains("look at the instances in these projects: agents, builds."))
   #expect(!unavailable.contains("reader key") && !unavailable.contains("This agent can"))
 }
 

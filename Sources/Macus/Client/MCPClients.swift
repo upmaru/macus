@@ -595,6 +595,9 @@ extension HumanPresentation {
       }
       if let explanation = exOSAccess(client) { text(explanation) }
       if !client.routeChanged, let command = reconnect(client) {
+        if case .exos(let access) = client.route, access.blocked != nil {
+          text("  Resolve the local access problem first.\n")
+        }
         text(
           client.agreementNeeded
             ? "  Changes need your agreement again:\n"
@@ -700,14 +703,14 @@ extension HumanPresentation {
     case nil: break
     }
     if access.withdrawalOutstanding {
-      return text + """
+      text += """
           exOS has not confirmed yet that this agent's earlier access ended. The agent cannot use
           instances until it does.
 
         """
+      if access.blocked == nil { return text }
     }
-    if access.blocked != nil { return text }
-    guard client.tokenState == "active" else { return nil }
+    guard client.tokenState == "active" else { return text.isEmpty ? nil : text }
     if client.allowChanges {
       text += reach(
         access.access, { $0.create }, "ask to create instances",
@@ -747,5 +750,6 @@ extension HumanPresentation {
       + sentence(.waiting, "exOS has not confirmed yet that this agent can")
       + sentence(.refused, "exOS does not let this agent")
       + sentence(.unknown, "Macus cannot find out now whether this agent can")
+      + sentence(.blocked, "Macus blocks this agent locally when it tries to")
   }
 }

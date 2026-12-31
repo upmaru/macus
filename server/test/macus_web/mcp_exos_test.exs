@@ -1633,8 +1633,9 @@ defmodule MacusWeb.MCPExOSTest do
            ctx do
         {_, _, before} = connect!(ctx, "claude", true)
         assert looks(before) == both("working")
-        {:ok, agents} = agents_process(ctx)
-        :sys.get_state(agents)
+        # The only remaining policy reader is the owner's listing, not
+        # reconciliation kicked by the preceding add or complete.
+        :ok = stop_supervised(Macus.ExOS.AgentAccess)
         test = self()
         once = :atomics.new(1, [])
 
@@ -1674,7 +1675,7 @@ defmodule MacusWeb.MCPExOSTest do
 
         assert current == List.last(unquote(routes))
         refute Map.has_key?(client, "route_changed")
-        assert {route, client} in [{"exos", before}, {current, afterwards}]
+        assert {route, client} == {current, afterwards}
       end
     end
 
@@ -1737,27 +1738,9 @@ defmodule MacusWeb.MCPExOSTest do
         file = confirmed_reader!(ctx)
         {_, _, before} = connect!(ctx, "claude", true)
         assert looks(before) == both("working")
-        {:ok, agents} = agents_process(ctx)
-        :sys.get_state(agents)
-        reads = :atomics.new(1, [])
         if unquote(reader == :missing), do: File.rename!(file, file <> ".saved")
-
-        replace_router!(ctx, fn req ->
-          reply = ctx.handler.(req)
-
-          if req.method == "GET" and req.path == "/policy" and :atomics.add_get(reads, 1, 1) <= 2 do
-            for route <- ["direct", "exos"] do
-              {:ok, _} = run(ctx, fn -> WorkloadRoutes.change(ctx.uid, route) end)
-            end
-
-            # The key can become unreadable during the retry itself.
-            if unquote(reader == :damaged) and :atomics.get(reads, 1) == 2 do
-              File.write!(file, "{}")
-            end
-          end
-
-          reply
-        end)
+        damage = if unquote(reader == :damaged), do: file
+        reads = change_during_reads!(ctx, "exos", damage)
 
         assert {200, %{"workload_route" => "exos", "clients" => [client]}} =
                  owner(ctx, "GET", %{}, "/control/agent-clients")
@@ -1772,6 +1755,40 @@ defmodule MacusWeb.MCPExOSTest do
         assert looks(client) in [both("waiting"), both("unknown")]
         assert Enum.all?(client["project_access"], &is_nil(&1["create"]))
       end
+    end
+
+    test "a second invalidated policy read ending on direct shows only the current route", ctx do
+      {_, _, before} = connect!(ctx, "claude", true)
+      reads = change_during_reads!(ctx, "direct")
+
+      assert {200, %{"workload_route" => "direct", "clients" => [client]}} =
+               owner(ctx, "GET", %{}, "/control/agent-clients")
+
+      assert :atomics.get(reads, 1) == 2
+      assert client == listed(ctx, "claude")
+      assert client["token_id"] == before["token_id"]
+      assert client["workload_route"] == "none"
+      refute client["allow_changes"]
+
+      for key <- ~w(route_changed exos_answers project_access access_blocked) do
+        refute Map.has_key?(client, key)
+      end
+    end
+
+    test "an add still returns its issued token after both policy reads are invalidated", ctx do
+      reads = change_during_reads!(ctx, "exos")
+      body = %{"name" => "claude", "allow_changes" => false}
+
+      assert {201, %{"token" => token, "client" => client}} =
+               owner(ctx, "POST", body, "/control/agent-clients")
+
+      assert :atomics.get(reads, 1) == 2
+      assert client["route_changed"] == true
+      assert client["exos_answers"] == false
+      assert client["workload_route"] == "exos"
+      assert looks(client) in [both("waiting"), both("unknown")]
+      assert listed(ctx, "claude")["token_id"] == client["token_id"]
+      assert "macus_runtime_status" in ids(search(token, %{"query" => "runtime status"}))
     end
 
     test "is no access where the certificate of exOS does not cover the project", ctx do
@@ -2141,6 +2158,35 @@ defmodule MacusWeb.MCPExOSTest do
 
   defp looks(client), do: Map.new(client["project_access"], &{&1["project"], &1["look"]})
   defp both(state), do: %{"agents" => state, "builds" => state}
+
+  # Keep the two GETs specific to the owner request. A look-only add can
+  # issue its token without running the background grant reconciler.
+  defp change_during_reads!(ctx, final, damage \\ nil) do
+    :ok = stop_supervised(Macus.ExOS.AgentAccess)
+    reads = :atomics.new(1, [])
+
+    replace_router!(ctx, fn req ->
+      reply = ctx.handler.(req)
+
+      if req.method == "GET" and req.path == "/policy" do
+        count = :atomics.add_get(reads, 1, 1)
+
+        if count <= 2 do
+          routes = if count == 2 and final == "direct", do: ["direct"], else: ["direct", "exos"]
+
+          for route <- routes do
+            {:ok, _} = run(ctx, fn -> WorkloadRoutes.change(ctx.uid, route) end)
+          end
+
+          if count == 2 and damage != nil, do: File.write!(damage, "{}")
+        end
+      end
+
+      reply
+    end)
+
+    reads
+  end
 
   defp agents_process(ctx) do
     key = {Macus.ExOS.AgentAccess, Configuration.gateway_dir(ctx.state)}
