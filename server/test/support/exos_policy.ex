@@ -4,13 +4,14 @@ defmodule Macus.TestSupport.ExOSPolicy do
   `Macus.TestSupport.ExOSRouter`. It is a fixture and no evidence about a real
   exOS.
 
-  The rules are those of upmaru/exos at commit `91e7f0c`: `docs/deployment-policy.md`, `lib/exos/policy/document.ex`,
+  The policy fields follow upmaru/exos at commit `94af842`:
+  `docs/deployment-policy.md`, `lib/exos/policy/document.ex`,
   `containment.ex`, `owner_grants.ex`, `store.ex` and
   `lib/exos/web/policy_controller.ex`. It checks the fields that Macus writes
   and knows no clock or validity window.
 
   `lists?/3` and `reads?/4` are what exOS makes of the policy when an agent
-  searches and when it reads (`lib/exos/policy.ex` at commit `9140a3a`,
+  searches and when it reads (`lib/exos/policy.ex` at commit `94af842`,
   `listed?/3` and `evaluate/4`). With `stopped: status` it has none in force.
 
   `:put` says what happens to the next `PUT`s:
@@ -25,8 +26,8 @@ defmodule Macus.TestSupport.ExOSPolicy do
 
   The host is `"vz"` and agents use the target `"vz-1"`. As in exOS (`served/2` in
   `owner_grants.ex` and `designated/3` in `store.ex` at commit `3d76c74`), both
-  documents and each request about them name the host, and the grants in them the
-  target. The seed of a test has to list both.
+  documents and each request about them name the host. Grants and approvers name
+  the target. The seed of a test has to list both.
   """
 
   use Agent
@@ -36,7 +37,7 @@ defmodule Macus.TestSupport.ExOSPolicy do
   @target "vz-1"
   @id ~r/\A[A-Za-z0-9._:-]{1,128}\z/
   @principal ~r/\A[A-Za-z0-9._:@\/+-]{1,256}\z/
-  @lists ~w(principals targets operations projects images image_remotes profiles networks
+  @lists ~w(principals targets operations namespaces images image_remotes profiles networks
             instance_types config_keys device_types host_paths)
   @required ~w(format kind issuer target revision grants)
   @optional ~w(not_before expires_at approvers operator_readers)
@@ -76,7 +77,7 @@ defmodule Macus.TestSupport.ExOSPolicy do
     for grant <- (document(policy) || %{"grants" => []})["grants"],
         principal in grant["principals"],
         operation <- grant["operations"],
-        project <- grant["projects"],
+        project <- grant["namespaces"] || [],
         uniq: true,
         do: {operation, project}
   end
@@ -91,11 +92,11 @@ defmodule Macus.TestSupport.ExOSPolicy do
       covering =
         for grant <- layer,
             names?(grant, claims, operation),
-            project in (grant["projects"] || []),
+            project in (grant["namespaces"] || []),
             Map.get(grant, "limits", %{}) == %{},
             do: grant["approval"]
 
-      covering != [] and "always" not in covering
+      Enum.uniq(covering) == ["restricted"]
     end)
   end
 
@@ -105,14 +106,14 @@ defmodule Macus.TestSupport.ExOSPolicy do
   """
   def writes?(policy, claims, operation, project) do
     judge(policy, fn layer ->
-      Enum.any?(layer, &(names?(&1, claims, operation) and project in (&1["projects"] || [])))
+      Enum.any?(layer, &(names?(&1, claims, operation) and project in (&1["namespaces"] || [])))
     end)
   end
 
   @doc "The projects of all grants in which exOS runs the read."
   def readable(policy, claims, operation) do
     for grant <- Agent.get(policy, & &1.baseline)["grants"],
-        project <- grant["projects"] || [],
+        project <- grant["namespaces"] || [],
         reads?(policy, claims, operation, project),
         uniq: true,
         do: project
@@ -158,13 +159,13 @@ defmodule Macus.TestSupport.ExOSPolicy do
           "id" => "reads",
           "operations" =>
             ~w(incus_instance_get incus_instance_list incus_instance_state_get incus_instance_logs),
-          "projects" => projects,
+          "namespaces" => projects,
           "approval" => "restricted"
         }),
         Map.merge(base, %{
           "id" => "containers",
           "operations" => ["incus_instance_create", "incus_instance_delete"],
-          "projects" => projects,
+          "namespaces" => projects,
           "images" => [String.duplicate("a1", 32)],
           "image_remotes" => ["local"],
           "profiles" => ["default"],
@@ -179,7 +180,7 @@ defmodule Macus.TestSupport.ExOSPolicy do
           "principals" => [@owner],
           "targets" => [@target],
           "operations" => ["incus_instance_create"],
-          "projects" => projects
+          "namespaces" => projects
         }
       ],
       "operator_readers" => [%{"principals" => [@owner], "targets" => [@target]}]
@@ -291,7 +292,13 @@ defmodule Macus.TestSupport.ExOSPolicy do
     closed?(document, @required, @optional) and document["format"] == "exos-policy/1" and
       is_integer(document["revision"]) and document["revision"] > 0 and
       length(document["grants"]) <= 256 and Enum.all?(document["grants"], &grant?/1) and
-      unique?(Enum.map(document["grants"], & &1["id"]))
+      unique?(Enum.map(document["grants"], & &1["id"])) and
+      Enum.all?(Map.get(document, "approvers", []), &approver?/1)
+  end
+
+  defp approver?(entry) do
+    fields = ~w(principals targets operations namespaces)
+    closed?(entry, fields, []) and Enum.all?(fields, &is_list(entry[&1]))
   end
 
   defp grant?(grant) do

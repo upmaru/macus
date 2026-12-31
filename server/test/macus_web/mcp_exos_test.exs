@@ -1501,7 +1501,7 @@ defmodule MacusWeb.MCPExOSTest do
 
     test "is refused where exOS's policy refuses it, whatever the certificate covers", ctx do
       [reads | rest] = ExOSPolicy.baseline()["grants"]
-      grants = [%{reads | "projects" => ["agents"]} | rest]
+      grants = [%{reads | "namespaces" => ["agents"]} | rest]
       baseline = %{ExOSPolicy.baseline() | "grants" => grants}
       ExOSPolicy.set(ctx.policy, baseline: baseline, current: nil)
       connect!(ctx, "claude", false)
@@ -1512,11 +1512,11 @@ defmodule MacusWeb.MCPExOSTest do
 
     test "is what each of the three reads finds, in every project", ctx do
       [reads | rest] = ExOSPolicy.baseline()["grants"]
-      asks = %{reads | "id" => "asks", "projects" => ["builds"], "approval" => "always"}
+      asks = %{reads | "id" => "asks", "namespaces" => ["builds"], "approval" => "always"}
 
       for {grants, expected} <- [
             {[reads | rest], %{"agents" => "working", "builds" => "working"}},
-            {[%{reads | "projects" => ["agents"]} | rest],
+            {[%{reads | "namespaces" => ["agents"]} | rest],
              %{"agents" => "working", "builds" => "refused"}},
             {[reads, asks | rest], %{"agents" => "working", "builds" => "refused"}},
             {[%{reads | "approval" => "always"} | rest],

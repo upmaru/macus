@@ -106,7 +106,7 @@ defmodule Macus.ExOS.AgentAccessTest do
                  "id" => "macus:changes:claude:1",
                  "principals" => ["agent:claude"],
                  "operations" => [@create],
-                 "projects" => ["agents"],
+                 "namespaces" => ["agents"],
                  "approval" => "always"
                })
     end
@@ -144,6 +144,65 @@ defmodule Macus.ExOS.AgentAccessTest do
       refused = {:error, {:refused, "policy_wrong_target"}}
       assert Policy.replace(ctx.client, other, 5_000) == refused
       assert ExOSPolicy.document(ctx.policy) == document
+    end
+
+    test "old or malformed policy fields cannot be read or sent back", ctx do
+      baseline = ExOSPolicy.baseline()
+      [reads | _] = baseline["grants"]
+      grant = reads |> Map.delete("new_principals") |> Map.put("principals", ["agent:look"])
+
+      owner =
+        baseline
+        |> Map.drop(["owners"])
+        |> Map.merge(%{"kind" => "owner_grants", "issuer" => "macus:owner", "grants" => [grant]})
+
+      # Send invalid replies directly, without asking the fixture to evaluate them.
+      reply = start_supervised!({Agent, fn -> nil end})
+      replace_router!(ctx, fn _ -> {200, [], Agent.get(reply, &Jason.encode!/1)} end)
+
+      invalid = [
+        %{"projects" => ["agents"]},
+        %{"projects" => [], "namespaces" => ["agents"]},
+        %{"namespaces" => "agents"},
+        %{"namespaces" => [nil]},
+        %{"namespaces" => ["agents", "agents"]},
+        %{"namespaces" => ["a/b"]},
+        %{"namespaces" => [String.duplicate("a", 256)]},
+        %{"namespaces" => Enum.map(1..257, &to_string/1)}
+      ]
+
+      for section <- ["grants", "approvers"],
+          fields <- if(section == "approvers", do: [%{} | invalid], else: invalid) do
+        malformed = fn document ->
+          update_in(document, [section, Access.at(0)], fn entry ->
+            entry |> Map.delete("namespaces") |> Map.merge(fields)
+          end)
+        end
+
+        for {base, current} <- [{malformed.(baseline), owner}, {baseline, malformed.(owner)}] do
+          Agent.update(reply, fn _ ->
+            %{
+              "target" => "vz",
+              "baseline" => %{"document" => base},
+              "owner_grants" => %{"revision" => 1, "digest" => "test", "document" => current}
+            }
+          end)
+
+          assert {:error, {:unknown, "invalid_response"}} = Policy.read(ctx.client, 5_000)
+        end
+
+        assert {:error, {:not_sent, "policy_malformed"}} =
+                 Policy.replace(ctx.client, malformed.(owner), 5_000)
+      end
+
+      refute "PUT" in methods(ctx)
+
+      # Unlike an approver, a grant may omit namespaces and names no project then.
+      no_projects = update_in(owner, ["grants", Access.at(0)], &Map.delete(&1, "namespaces"))
+      replace_router!(ctx, ExOSPolicy.handler(ctx.policy))
+      assert :ok = Policy.replace(ctx.client, no_projects, 5_000)
+      assert {:ok, %{document: ^no_projects}} = Policy.read(ctx.client, 5_000)
+      assert ExOSPolicy.allowed(ctx.policy, "agent:look") == []
     end
 
     test "a new token with the same access needs nothing from exOS", ctx do
@@ -289,7 +348,7 @@ defmodule Macus.ExOS.AgentAccessTest do
 
       narrow =
         update_in(ExOSPolicy.baseline()["grants"], fn [reads, containers] ->
-          [reads, %{containers | "projects" => ["agents"]}]
+          [reads, %{containers | "namespaces" => ["agents"]}]
         end)
 
       ExOSPolicy.set(ctx.policy, baseline: narrow)
@@ -640,7 +699,7 @@ defmodule Macus.ExOS.AgentAccessTest do
       assert reach(ctx, "claude") == %{"agents" => {"working", "working"}}
 
       # The entries are the same but for the project, and so are the records.
-      assert entries(ctx, "claude") == Enum.map(before, &%{&1 | "projects" => ["agents"]})
+      assert entries(ctx, "claude") == Enum.map(before, &%{&1 | "namespaces" => ["agents"]})
       assert grant_ids(ctx) == ids
       assert Enum.all?(run(ctx, &AgentGrants.open/0), &(&1.projects == ["agents"]))
       assert last_event(ctx, "agent:claude", "changes") == {"narrow", "system:macus"}
@@ -805,7 +864,7 @@ defmodule Macus.ExOS.AgentAccessTest do
       own = fn id, names, projects ->
         reads
         |> Map.delete("new_principals")
-        |> Map.merge(%{"id" => id, "principals" => names, "projects" => projects})
+        |> Map.merge(%{"id" => id, "principals" => names, "namespaces" => projects})
       end
 
       names = ["agent:claude", "agent:codex"]
@@ -850,7 +909,7 @@ defmodule Macus.ExOS.AgentAccessTest do
           "approval" => "always",
           "operations" => @reads,
           "principals" => ["agent:claude", "agent:codex"],
-          "projects" => ["agents", "builds"]
+          "namespaces" => ["agents", "builds"]
         })
 
       document = %{
@@ -897,7 +956,7 @@ defmodule Macus.ExOS.AgentAccessTest do
       assert closing(ctx) == []
 
       assert document(ctx) == [
-               %{own | "principals" => ["agent:claude"], "projects" => ["agents"]}
+               %{own | "principals" => ["agent:claude"], "namespaces" => ["agents"]}
              ]
     end
 
@@ -1126,7 +1185,7 @@ defmodule Macus.ExOS.AgentAccessTest do
         "new_principals" => [%{"gateway" => "macus", "prefix" => "agent:"}],
         "targets" => ["vz-1"],
         "operations" => @reads,
-        "projects" => ["agents"],
+        "namespaces" => ["agents"],
         "approval" => "restricted"
       }
 
@@ -1137,6 +1196,8 @@ defmodule Macus.ExOS.AgentAccessTest do
       end
 
       assert allowed.(grant) == ["agents"]
+      assert allowed.(%{grant | "approval" => "normal"}) == []
+      assert allowed.(Map.delete(grant, "namespaces")) == []
       named = grant |> Map.delete("new_principals") |> Map.put("principals", ["agent:look"])
       assert allowed.(named) == ["agents"]
       assert allowed.(%{named | "principals" => ["agent:other"]}) == []
@@ -1161,6 +1222,14 @@ defmodule Macus.ExOS.AgentAccessTest do
       assert ExOSPolicy.document(ctx.policy) == nil
     end
 
+    test "a normal grant cannot provide unattended reads", ctx do
+      ExOSPolicy.set(ctx.policy, baseline: baseline([{@reads, ["agents", "builds"], "normal"}]))
+      add!(ctx, "look", false)
+      assert reach(ctx, "look") == %{"agents" => "refused", "builds" => "refused"}
+      assert {:error, {:refused, "policy_outside_baseline"}} = settle(ctx)
+      refute "PUT" in methods(ctx)
+    end
+
     test "not where another entry asks for one, which leaves the other projects", ctx do
       ExOSPolicy.set(ctx.policy,
         baseline:
@@ -1176,7 +1245,7 @@ defmodule Macus.ExOS.AgentAccessTest do
       assert reach(ctx, "look") == %{"agents" => "working", "builds" => "refused"}
       assert reads?(ctx, "look", "agents") == [true, true, true]
       assert reads?(ctx, "look", "builds") == [false, false, false]
-      assert [%{"projects" => ["agents"]}] = entries(ctx, "look")
+      assert [%{"namespaces" => ["agents"]}] = entries(ctx, "look")
     end
 
     test "not where the owner's own entry asks for one, although a search finds the reads", ctx do
@@ -1188,7 +1257,7 @@ defmodule Macus.ExOS.AgentAccessTest do
         |> Map.merge(%{
           "id" => "own",
           "principals" => ["agent:look"],
-          "projects" => ["builds"],
+          "namespaces" => ["builds"],
           "approval" => "always"
         })
 
@@ -1248,7 +1317,7 @@ defmodule Macus.ExOS.AgentAccessTest do
       settled!(ctx)
       assert reach(ctx, "look") == %{"agents" => "refused", "builds" => "working"}
       assert reads?(ctx, "look", "builds") == [true, true, true]
-      assert [%{"projects" => ["builds"]}] = entries(ctx, "look")
+      assert [%{"namespaces" => ["builds"]}] = entries(ctx, "look")
     end
 
     test "only with all three reads", ctx do
@@ -1390,7 +1459,7 @@ defmodule Macus.ExOS.AgentAccessTest do
               "principals" => ["agent:look"],
               "targets" => ["vz-1"],
               "operations" => @reads,
-              "projects" => projects,
+              "namespaces" => projects,
               "approval" => approval
             }
           end
@@ -1476,7 +1545,7 @@ defmodule Macus.ExOS.AgentAccessTest do
   defp pairs(projects, operations),
     do: Enum.sort(for operation <- operations, project <- projects, do: {operation, project})
 
-  defp projects(ctx, name), do: ctx |> entries(name) |> Enum.flat_map(& &1["projects"])
+  defp projects(ctx, name), do: ctx |> entries(name) |> Enum.flat_map(& &1["namespaces"])
   defp grant_ids(ctx), do: Enum.map(run(ctx, &AgentGrants.open/0), & &1.id)
 
   # The last event of the last grant of this kind, and who caused it.
@@ -1527,7 +1596,7 @@ defmodule Macus.ExOS.AgentAccessTest do
           Map.merge(grant, %{
             "id" => "reads-#{index}",
             "operations" => operations,
-            "projects" => projects,
+            "namespaces" => projects,
             "approval" => approval
           })
         end

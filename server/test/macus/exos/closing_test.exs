@@ -394,7 +394,7 @@ defmodule Macus.ExOS.ClosingTest do
   # The projects that exOS has in a grant for an agent.
   defp granted(ctx) do
     (ExOSPolicy.document(ctx.policy) || %{"grants" => []})["grants"]
-    |> Enum.flat_map(& &1["projects"])
+    |> Enum.flat_map(& &1["namespaces"])
     |> Enum.uniq()
     |> Enum.sort()
   end
