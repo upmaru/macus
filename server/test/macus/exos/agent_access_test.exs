@@ -1023,6 +1023,127 @@ defmodule Macus.ExOS.AgentAccessTest do
       assert length(changes(ctx)) == records
     end
 
+    test "a read that exOS took stays while a later document is on its way", ctx do
+      add!(ctx, "claude", true)
+      settled!(ctx)
+      full!(ctx, 254)
+      add!(ctx, "one", false)
+      lost!(ctx)
+      taken = pairs(["agents", "builds"], @reads)
+      assert pairs(ctx, "one") == taken
+
+      # exOS shows the first read. The document with the second one does not arrive.
+      add!(ctx, "two", false)
+      ExOSPolicy.set(ctx.policy, put: :held)
+      assert {:error, {:unknown, _}} = settle(ctx)
+      assert {"agent:one", "look", "active"} in states(ctx)
+      assert {"agent:two", "look", "requested"} in states(ctx)
+
+      add!(ctx, "three", false)
+      ExOSPolicy.set(ctx.policy, put: :answered)
+      assert {:error, {:not_sent, "policy_grant_limit"}} = settle(ctx)
+      assert pairs(ctx, "one") == taken
+      assert [{409, _}] = ExOSPolicy.arrive(ctx.policy)
+      assert pairs(ctx, "two") == []
+    end
+
+    test "a read that exOS took loses only the closed project while a document is open", ctx do
+      add!(ctx, "claude", true)
+      settled!(ctx)
+      full!(ctx, 254)
+      add!(ctx, "one", false)
+      lost!(ctx)
+
+      # The record cannot follow yet, because exOS still has the closed project.
+      close!(ctx, ["agents"])
+      add!(ctx, "two", false)
+      ExOSPolicy.set(ctx.policy, put: :held)
+      assert {:error, {:unknown, _}} = settle(ctx)
+      assert {"agent:one", "look", "requested"} in states(ctx)
+
+      add!(ctx, "three", false)
+      ExOSPolicy.set(ctx.policy, put: :answered)
+      assert {:error, {:not_sent, "policy_grant_limit"}} = settle(ctx)
+      assert pairs(ctx, "one") == pairs(["agents"], @reads)
+      assert {"agent:one", "look", "active"} in states(ctx)
+      assert closing(ctx) == []
+    end
+
+    for {count, room} <- [{250, "with room"}, {256, "at the limit"}] do
+      test "entries from an earlier store are never taken over, #{room}", ctx do
+        # exOS has more for this name than Macus asks for: another project and more operations.
+        old = fn id, index, more ->
+          ExOSPolicy.baseline()["grants"]
+          |> Enum.at(index)
+          |> Map.delete("new_principals")
+          |> Map.merge(%{"id" => id, "principals" => ["agent:one"]})
+          |> Map.merge(more)
+        end
+
+        add!(ctx, "claude", true)
+        settled!(ctx)
+        full = ExOSPolicy.document(ctx.policy)
+        stale = [old.("macus:look:one:0", 0, %{}), old.("macus:changes:one:1", 1, %{})]
+        full = %{full | "grants" => full["grants"] ++ stale}
+        ExOSPolicy.set(ctx.policy, current: full)
+        full!(ctx, unquote(count))
+
+        add!(ctx, "one", false)
+        for name <- ["two", "three", "four"], do: add!(ctx, name, false)
+        settle(ctx)
+        look = pairs(ctx, "one")
+        assert look -- pairs(["agents", "builds"], @reads) == []
+
+        if unquote(count) == 256,
+          do: assert({"agent:one", "look", "requested"} in states(ctx)),
+          else: assert(look == pairs(["agents", "builds"], @reads))
+      end
+    end
+
+    test "an earlier entry that exOS cannot use for a read is written again", ctx do
+      add!(ctx, "claude", true)
+      settled!(ctx)
+      add!(ctx, "one", false)
+      settled!(ctx)
+      wanted = entries(ctx, "one")
+      other = %{ExOSPolicy.document(ctx.policy) | "grants" => document(ctx) -- wanted}
+
+      for change <- [%{"approval" => "always"}, %{"targets" => []}] do
+        remove!(ctx, "one")
+        settled!(ctx)
+        useless = Enum.map(wanted, &Map.merge(&1, change))
+        now = %{other | "grants" => other["grants"] ++ useless}
+        now = %{now | "revision" => ExOSPolicy.revision(ctx.policy)}
+        ExOSPolicy.set(ctx.policy, current: now)
+        add!(ctx, "one", false)
+        settled!(ctx)
+        assert entries(ctx, "one") == wanted
+      end
+    end
+
+    test "an agreement never takes over changes that exOS still has from earlier", ctx do
+      add!(ctx, "claude", true)
+      settled!(ctx)
+      add!(ctx, "one", true)
+      settled!(ctx)
+      wanted = entries(ctx, "one")
+      full = ExOSPolicy.document(ctx.policy)
+      remove!(ctx, "one")
+      settled!(ctx)
+
+      wider =
+        update_in(full, ["grants", Access.filter(&(&1 in wanted))], fn entry ->
+          Map.merge(entry, %{"namespaces" => ["agents", "builds", "default"]})
+        end)
+
+      wider = %{wider | "revision" => ExOSPolicy.revision(ctx.policy)}
+      ExOSPolicy.set(ctx.policy, current: wider)
+      assert {@create, "default"} in pairs(ctx, "one")
+      add!(ctx, "one", true)
+      settled!(ctx)
+      assert entries(ctx, "one") == wanted
+    end
+
     test "a removal at the limit waits while an earlier document can still arrive", ctx do
       add!(ctx, "claude", true)
       settled!(ctx)

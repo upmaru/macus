@@ -59,6 +59,27 @@ defmodule Macus.ExOS.OwnerGrants do
     end)
   end
 
+  @doc """
+  Whether `policy` already has the requested reads of `grant` in force, and
+  nothing beyond them. An entry can also come from an earlier store, with more
+  than Macus asks for now or in a form that allows no read. That one is written
+  again. An agreement to changes
+  is never taken from the policy, because the owner has only just made it.
+  """
+  @spec taken?(map(), AgentGrant.t(), String.t()) :: boolean()
+  def taken?(policy, %{access: "look", current_state: "requested"} = grant, target) do
+    in_force?(policy, grant) and
+      Enum.all?(grants(policy.document), fn %{"id" => id} = entry ->
+        not entry_of?(id, grant) or
+          (entry["principals"] == [grant.principal] and entry["targets"] == [target] and
+             Permitted.unlimited?(entry) and not Permitted.asks?("look", entry) and
+             entry["operations"] -- grant.operations == [] and
+             (entry["namespaces"] || []) -- grant.projects == [])
+      end)
+  end
+
+  def taken?(_policy, _grant, _target), do: false
+
   defp ending?(grant), do: grant.current_state == "withdrawing"
 
   @doc """
@@ -103,10 +124,15 @@ defmodule Macus.ExOS.OwnerGrants do
     {kept ++ Enum.flat_map(wider ++ built, &elem(&1, 1)), unmet}
   end
 
-  @doc "Only remove or narrow entries already in force. Never build new or wider grants."
-  @spec withdrawals(map(), [AgentGrant.t()], [String.t()]) :: [map()]
-  def withdrawals(document, open, projects) do
-    kept(document, open, projects, Enum.filter(open, &(&1.current_state == "active")))
+  @doc """
+  Only removes or narrows entries already in force. Never builds new or wider
+  grants. A requested read stays if exOS has it (`taken?/3`), although the
+  record cannot say so while another document can still arrive.
+  """
+  @spec withdrawals(map(), [AgentGrant.t()], [String.t()], String.t()) :: [map()]
+  def withdrawals(policy, open, projects, target) do
+    stay = Enum.filter(open, &(&1.current_state == "active" or taken?(policy, &1, target)))
+    kept(policy.document, open, projects, stay)
   end
 
   defp kept(document, open, projects, active) do

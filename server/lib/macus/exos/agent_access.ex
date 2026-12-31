@@ -413,6 +413,11 @@ defmodule Macus.ExOS.AgentAccess do
         not OwnerGrants.in_force?(policy, grant),
         do: AgentGrants.move!(grant, Actor.system(), "withdraw", "not_in_force")
 
+    # Record what this policy shows before anything new is sent. Later it can be
+    # too late: the next answer can be lost, or the next document may not fit.
+    unless PolicyChanges.open?(),
+      do: settle!(policy.document, &OwnerGrants.taken?(policy, &1, client.target))
+
     projects = AgentProjects.list()
     open = AgentGrants.open()
     {entries, unmet} = OwnerGrants.next(policy, open, projects, client.gateway, client.target)
@@ -432,7 +437,7 @@ defmodule Macus.ExOS.AgentAccess do
 
     cond do
       entries != OwnerGrants.grants(policy.document) or PolicyChanges.open?() or roles ->
-        plan_put!(policy, projects, document)
+        plan_put!(policy, projects, client.target, document)
 
       Enum.any?(unmet, &(&1.access == "look")) ->
         settle!(policy.document)
@@ -447,20 +452,17 @@ defmodule Macus.ExOS.AgentAccess do
   # A new grant or a role repair must not prevent a withdrawal. Keep the
   # original error for the deferred work. Only record a revision and digest
   # for a document we can actually send and compare after a lost reply.
-  # What exOS has already, or has no more, is recorded first. Otherwise a
-  # withdrawal whose reply was lost would stay outstanding, and a read that
-  # exOS took would be withdrawn again.
-  defp plan_put!(policy, projects, document) do
+  defp plan_put!(policy, projects, target, document) do
     case Policy.checked(document) do
       {:ok, _} ->
         stage!(document, :ok)
 
       {:error, {:not_sent, code}} = failure ->
         end_agreements!("refuse", code)
-        unless PolicyChanges.open?(), do: settle!(policy.document)
 
         with true <- code in @limits and not is_nil(policy.document),
-             kept <- OwnerGrants.withdrawals(policy.document, AgentGrants.open(), projects),
+             open = AgentGrants.open(),
+             kept = OwnerGrants.withdrawals(policy, open, projects, target),
              true <- kept != OwnerGrants.grants(policy.document) or PolicyChanges.open?(),
              reduced = %{policy.document | "revision" => document["revision"], "grants" => kept},
              {:ok, _} <- Policy.checked(reduced) do
@@ -514,8 +516,11 @@ defmodule Macus.ExOS.AgentAccess do
 
   # Records what exOS has, once no other document can still arrive. A grant
   # that began to end meanwhile is still in the document, so it stays open. So
-  # does one with a project that the owner closed meanwhile.
-  defp settle!(document) do
+  # does one with a project that the owner closed meanwhile. `taken?` says
+  # whether a requested grant is there. In a document that Macus has just
+  # compared with what it wants, any entry of the grant shows that.
+  defp settle!(document, taken? \\ nil) do
+    taken? = taken? || (&OwnerGrants.has?(document, &1))
     projects = AgentProjects.list()
 
     for grant <- AgentGrants.open() do
@@ -529,7 +534,7 @@ defmodule Macus.ExOS.AgentAccess do
         beyond? ->
           grant
 
-        grant.current_state == "requested" and has? ->
+        grant.current_state == "requested" and taken?.(grant) ->
           grant |> AgentGrants.narrow!(projects) |> AgentGrants.move!(Actor.system(), "activate")
 
         true ->
