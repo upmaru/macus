@@ -569,6 +569,10 @@ If you add a name again, the new token replaces the old one and has only the acc
 
 `list` shows each agent's access, scopes and expiry. `remove` revokes the token and deletes its file. No command shows a token, also not with `--json`. With `--json`, `add` also gives the bridge's command as a list of arguments in `bridge`, and `list` says in `workload_route` how agents reach your instances: `direct`, `exos`, or `null` if the server is from an earlier version and doesn't say.
 
+On the exOS route, `add` and `list` say when Macus cannot use its [reader key](server.md#the-exos-host-id-and-the-reader-key). This route is still under test. Installed agents use the direct route.
+
+In the JSON, `access_blocked` is `reader_key_missing` if the key is missing or damaged, or `access_unavailable` if Macus cannot check local access for another reason. A `look` or `create` that would otherwise be `working` is then `blocked` in `project_access`. The projects, token scopes and your agreement to changes (`allow_changes`) stay in place. Even with `exos_answers` set to `true`, the agent cannot use instances until Macus can read the key again.
+
 ### macus mcp
 
 Connects an agent that starts its MCP servers as commands. The agent runs this command, not you. See [Connect an agent over MCP](mcp.md#with-the-bridge).

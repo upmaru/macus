@@ -27,6 +27,7 @@ defmodule Macus.Store.AgentClients do
 
   import Ecto.Query
 
+  alias Macus.ExOS.AgentAccess
   alias Macus.Repo
 
   alias Macus.Store.{
@@ -228,6 +229,10 @@ defmodule Macus.Store.AgentClients do
     }
   end
 
+  @doc "The route and its agent rows from one generation, also for an empty list."
+  @spec listing((-> Macus.ExOS.AgentAccess.view())) :: {String.t(), [map()]}
+  def listing(view), do: listing(&list/0, view, 1)
+
   @doc """
   `to_map/1` with the access that the client has on the current route, for
   `macus mcp client add` and `list`. `allow_changes` is then whether the owner's
@@ -245,23 +250,59 @@ defmodule Macus.Store.AgentClients do
     * `withdrawal_outstanding`: exOS still has to confirm the end of an earlier
       access, or of the access to a project that the owner closed.
     * `exos_answers`: whether exOS answers, which is no access either.
+    * `access_blocked`: a local prerequisite is missing. A grant that would
+      otherwise work is then `blocked`. This does not change the agreement.
 
   `view` asks exOS (`Macus.ExOS.AgentAccess.view/1`), and only then.
   """
   @spec shown([AgentClient.t()], (-> Macus.ExOS.AgentAccess.view())) :: [map()]
-  def shown(clients, view) do
-    exos? = clients != [] and WorkloadRoutes.current() == "exos"
+  def shown(clients, view), do: listing(fn -> clients end, view, 1) |> elem(1)
+
+  # The generation changes even for a rollback followed by a switch back.
+  # Never keep the store transaction open across either remote read.
+  defp listing(load, view, retries) do
+    {:ok, {generation, route, clients, outstanding}} = Repo.transaction(fn -> snapshot(load) end)
+    exos = if route == "exos" and clients != [], do: view.()
+
+    {:ok, answer} =
+      Repo.transaction(fn ->
+        cond do
+          WorkloadRoutes.count() == generation ->
+            {route, rows(clients, outstanding, exos)}
+
+          retries > 0 ->
+            :retry
+
+          true ->
+            # Do not lose an already issued token on repeated changes. Show
+            # only local facts. There was no answer for this generation.
+            {_, current, clients, outstanding} = snapshot(load)
+            unknown = if current == "exos", do: AgentAccess.view(nil)
+            {current, rows(clients, outstanding, unknown)}
+        end
+      end)
+
+    if answer == :retry, do: listing(load, view, retries - 1), else: answer
+  end
+
+  defp snapshot(load) do
+    route = WorkloadRoutes.current()
+    clients = load.()
 
     # Before exOS is asked. What it confirms later can be missing in its answer.
     outstanding =
       for %{bearer_token: %{principal: principal}} <- clients,
-          exos? and AgentGrants.outstanding?(principal),
+          route == "exos" and AgentGrants.outstanding?(principal),
           do: principal
 
-    exos = if exos?, do: view.()
+    {WorkloadRoutes.count(), route, clients, outstanding}
+  end
+
+  defp rows(clients, outstanding, exos) do
+    now = DateTime.utc_now()
 
     for %{bearer_token: token} = client <- clients do
-      access = WorkloadRoutes.shown(token, DateTime.utc_now())
+      access = WorkloadRoutes.shown(token, now)
 
       shown =
         Map.merge(to_map(client), %{
@@ -280,6 +321,7 @@ defmodule Macus.Store.AgentClients do
           "withdrawal_outstanding" => outstanding?,
           "exos_answers" => exos.answers
         })
+        |> blocked(exos, access.valid)
         |> Map.update!(
           "token_state",
           &if(&1 == "active" and not access.valid, do: "expired", else: &1)
@@ -289,6 +331,22 @@ defmodule Macus.Store.AgentClients do
       end
     end
   end
+
+  defp blocked(shown, %{blocked: reason}, true) do
+    state = fn
+      "working" -> "blocked"
+      other -> other
+    end
+
+    access =
+      for project <- shown["project_access"] do
+        project |> Map.update!("look", state) |> Map.update!("create", state)
+      end
+
+    Map.merge(shown, %{"access_blocked" => reason, "project_access" => access})
+  end
+
+  defp blocked(shown, _, _), do: shown
 
   defp project_access(_token, %{valid: false}, _outstanding?, _reach), do: []
 

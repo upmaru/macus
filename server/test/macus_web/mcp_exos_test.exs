@@ -1442,6 +1442,90 @@ defmodule MacusWeb.MCPExOSTest do
     end)
   end
 
+  defp confirmed_reader!(ctx) do
+    none = %{"state" => "absent", "reader_key_id" => nil, "host_id" => nil}
+    :ok = Identity.settle(ctx.state, ctx.uid, none)
+    %{next_reader_key: id, host_id: host} = Identity.status(ctx.state, ctx.uid)
+
+    :ok =
+      Identity.settle(ctx.state, ctx.uid, %{none | "reader_key_id" => id, "host_id" => host})
+
+    ReaderKey.path(ctx.state, id)
+  end
+
+  test "a missing reader does not change direct access", ctx do
+    [spec] = Macus.Control.child_specs(%Store{state: ctx.state, uid: ctx.uid, path: ""})
+    start_supervised!(spec)
+    file = confirmed_reader!(ctx)
+    token = agent!(ctx, "claude", true)
+    before = listed(ctx, "claude")
+    assert before["workload_route"] == "direct"
+    File.rename!(file, file <> ".saved")
+    assert {:error, {:reader_key, _}} = Identity.readable(ctx.state, ctx.uid)
+    assert listed(ctx, "claude") == before
+    assert not_ended?(execute(token, "incus_instance_list", %{}))
+    assert_received :incus_reached
+    assert ExOSRouter.requests(ctx.router) == []
+  end
+
+  # Let the first read see direct, then switch before the per-token query.
+  def on_route_query(_, _, %{source: "workload_routes"}, {test, once}) do
+    if :atomics.add_get(once, 1, 1) == 1 do
+      send(test, {:route_read, self()})
+
+      unless Macus.Repo.in_transaction?() do
+        receive do
+          :switched -> :ok
+        after
+          5_000 -> :timeout
+        end
+      end
+    end
+  end
+
+  def on_route_query(_, _, _, _), do: :ok
+
+  test "a switch during listing cannot produce an exOS row without its access fields", ctx do
+    StoreFixtures.projects!(ctx.state, ctx.uid)
+    [spec] = Macus.Control.child_specs(%Store{state: ctx.state, uid: ctx.uid, path: ""})
+    start_supervised!(spec)
+    agent!(ctx, "claude", true)
+    route = "/control/agent-clients"
+
+    assert {200, %{"workload_route" => "direct", "clients" => [before]}} =
+             owner(ctx, "GET", %{}, route)
+
+    refute Map.has_key?(before, "project_access")
+    assert ExOSRouter.requests(ctx.router) == []
+    id = make_ref()
+
+    :ok =
+      :telemetry.attach(
+        id,
+        [:macus, :repo, :query],
+        &__MODULE__.on_route_query/4,
+        {self(), :atomics.new(1, [])}
+      )
+
+    on_exit(fn -> :telemetry.detach(id) end)
+    listing = Task.async(fn -> owner(ctx, "GET", %{}, route) end)
+    assert_receive {:route_read, caller}, 2_000
+    {:ok, _} = run(ctx, fn -> WorkloadRoutes.change(ctx.uid, "exos") end)
+    send(caller, :switched)
+    assert {200, %{"workload_route" => current, "clients" => [client]}} = Task.await(listing)
+
+    if current == "direct" do
+      assert client == before
+    else
+      assert current == "exos"
+      assert client["workload_route"] == "exos"
+      assert is_list(client["projects"])
+      assert is_list(client["project_access"])
+      assert is_boolean(client["withdrawal_outstanding"])
+      assert is_boolean(client["exos_answers"])
+    end
+  end
+
   # The owner's command as `macus` sends it, over the control socket.
   describe "what the owner is told about access" do
     setup ctx do
@@ -1467,6 +1551,161 @@ defmodule MacusWeb.MCPExOSTest do
       vm = vm!(ctx, 50)
       until(fn -> AccessProgram.covered(vm) == ["agents", "builds"] end)
       Map.merge(ctx, %{policy: policy, handler: handler, vm: vm})
+    end
+
+    for {damage, reason} <- [absent: :missing, damaged: :invalid] do
+      test "retains grants but reports blocked access when the reader file is #{damage}", ctx do
+        file = confirmed_reader!(ctx)
+        {working_token, _, healthy} = connect!(ctx, "claude", true)
+        host_reply = host(working_token)
+        assert looks(healthy) == both("working")
+        grants = ExOSPolicy.allowed(ctx.policy, "agent:claude")
+        assert {@create, "agents"} in grants
+
+        File.rename!(file, file <> ".saved")
+
+        if unquote(damage == :damaged) do
+          File.write!(file, "{}")
+          File.chmod!(file, 0o600)
+        end
+
+        assert {:error, {:reader_key, unquote(reason)}} = Identity.readable(ctx.state, ctx.uid)
+        {token, added, completed} = connect!(ctx, "claude", true)
+        listed = listed(ctx, "claude")
+        assert completed == listed
+        assert ExOSPolicy.allowed(ctx.policy, "agent:claude") == grants
+        assert AccessProgram.covered(ctx.vm) == ["agents", "builds"]
+
+        assert %{"unavailable" => [%{"reason" => "reader_key_missing"}]} =
+                 search(token, %{"query" => "instance"})
+
+        for {op, input} <- [
+              {"incus_instance_list", %{"project" => "agents"}},
+              {@create, keyed("agents", "web")}
+            ] do
+          assert %{
+                   "error" => %{
+                     "dispatched" => false,
+                     "details" => %{"reason" => "reader_key_missing"}
+                   }
+                 } =
+                   execute(token, op, input)
+        end
+
+        assert not_ended?(host_reply)
+        assert host(token) == host_reply
+        assert "macus_runtime_status" in ids(search(token, %{"query" => "runtime status"}))
+        {:ok, client} = Macus.MCP.ExOS.client()
+        receipt = %{method: "GET", path: "/executions/no-such-id", body: ""}
+
+        assert {:ok, %{status: 404, body: body}} =
+                 Macus.ExOS.Agent.request(client, ctx.state, listed["token_id"], receipt)
+
+        assert body =~ "execution_not_found"
+
+        # Restoring this exact key recovers the same token, without a new agreement.
+        File.rename!(file <> ".saved", file)
+        assert :ok = Identity.readable(ctx.state, ctx.uid)
+        restored = listed(ctx, "claude")
+        refute Map.has_key?(restored, "access_blocked")
+        assert restored["token_id"] == listed["token_id"]
+        assert restored["project_access"] == healthy["project_access"]
+        assert %{"result" => _} = execute(token, "incus_instance_list", %{"project" => "agents"})
+
+        for row <- [added, completed, listed] do
+          assert row["exos_answers"]
+          assert row["access_blocked"] == "reader_key_missing"
+          assert row["projects"] == ["agents", "builds"]
+          assert row["allow_changes"] and row["agreement_needed"] == false
+          assert row["token_state"] == "active"
+          assert row["scopes"] == healthy["scopes"]
+          refute Enum.any?(row["project_access"], &("working" in [&1["look"], &1["create"]]))
+        end
+
+        refute listed["withdrawal_outstanding"]
+        assert looks(listed) == both("blocked")
+        assert Enum.all?(listed["project_access"], &(&1["create"] == "blocked"))
+      end
+    end
+
+    for routes <- [["direct"], ["direct", "exos"]] do
+      test "one listing generation when the route changes to #{inspect(routes)} during policy GET",
+           ctx do
+        {_, _, before} = connect!(ctx, "claude", true)
+        assert looks(before) == both("working")
+        {:ok, agents} = agents_process(ctx)
+        :sys.get_state(agents)
+        test = self()
+        once = :atomics.new(1, [])
+
+        replace_router!(ctx, fn req ->
+          reply = ctx.handler.(req)
+
+          if req.method == "GET" and req.path == "/policy" and :atomics.add_get(once, 1, 1) == 1 do
+            send(test, {:waiting_for_policy, self()})
+
+            receive do
+              :reply -> :ok
+            after
+              5_000 -> :timeout
+            end
+          end
+
+          reply
+        end)
+
+        task = Task.async(fn -> owner(ctx, "GET", %{}, "/control/agent-clients") end)
+        assert_receive {:waiting_for_policy, responder}, 2_000
+        # A concurrent writer must commit before the remote reply is released.
+        change =
+          Task.async(fn ->
+            for route <- unquote(routes) do
+              {:ok, _} = run(ctx, fn -> WorkloadRoutes.change(ctx.uid, route) end)
+            end
+          end)
+
+        committed = Task.yield(change, 1_000)
+        send(responder, :reply)
+        assert {:ok, _} = committed
+        assert {200, %{"workload_route" => route, "clients" => [client]}} = Task.await(task)
+
+        assert {200, %{"workload_route" => current, "clients" => [afterwards]}} =
+                 owner(ctx, "GET", %{}, "/control/agent-clients")
+
+        assert current == List.last(unquote(routes))
+        assert {route, client} in [{"exos", before}, {current, afterwards}]
+      end
+    end
+
+    test "repeated route changes give a local answer after one retry", ctx do
+      {_, _, before} = connect!(ctx, "claude", true)
+      assert looks(before) == both("working")
+      {:ok, agents} = agents_process(ctx)
+      :sys.get_state(agents)
+      reads = :atomics.new(1, [])
+
+      replace_router!(ctx, fn req ->
+        reply = ctx.handler.(req)
+
+        if req.method == "GET" and req.path == "/policy" and :atomics.add_get(reads, 1, 1) <= 2 do
+          for route <- ["direct", "exos"] do
+            {:ok, _} = run(ctx, fn -> WorkloadRoutes.change(ctx.uid, route) end)
+          end
+        end
+
+        reply
+      end)
+
+      assert {200, %{"workload_route" => "exos", "clients" => [client]}} =
+               owner(ctx, "GET", %{}, "/control/agent-clients")
+
+      assert :atomics.get(reads, 1) == 2
+      assert client["workload_route"] == "exos"
+      assert client["exos_answers"] == false
+      assert client["agreement_needed"] and client["allow_changes"] == false
+      assert client["token_id"] == before["token_id"]
+      assert looks(client) in [both("waiting"), both("unknown")]
+      assert Enum.all?(client["project_access"], &is_nil(&1["create"]))
     end
 
     test "is no access where the certificate of exOS does not cover the project", ctx do

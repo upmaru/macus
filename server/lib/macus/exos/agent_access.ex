@@ -153,6 +153,7 @@ defmodule Macus.ExOS.AgentAccess do
   """
   @type view :: %{
           optional(:problem) => :invalid_policy,
+          optional(:blocked) => String.t(),
           answers: boolean(),
           reach: (String.t(), String.t() -> %{String.t() => reach()})
         }

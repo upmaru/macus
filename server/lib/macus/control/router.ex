@@ -65,8 +65,7 @@ defmodule Macus.Control.Router do
     RouteGate,
     SetupRun,
     TrustToken,
-    TrustTokens,
-    WorkloadRoutes
+    TrustTokens
   }
 
   plug :match
@@ -169,11 +168,13 @@ defmodule Macus.Control.Router do
 
   get "/control/agent-clients" do
     run(conn, fn store ->
+      {route, clients} = AgentClients.listing(fn -> view(store) end)
+
       {:ok, 200,
        %{
-         "clients" => shown(AgentClients.list(), store),
+         "clients" => clients,
          "closing" => Closing.waiting(store.state, store.uid),
-         "workload_route" => WorkloadRoutes.current()
+         "workload_route" => route
        }}
     end)
   end
@@ -455,7 +456,19 @@ defmodule Macus.Control.Router do
   end
 
   defp shown(clients, store) do
-    AgentClients.shown(clients, fn -> IncusAccess.limit(AgentAccess.view(), store.state) end)
+    AgentClients.shown(clients, fn -> view(store) end)
+  end
+
+  # A valid grant cannot make an agent request readable. Check once for
+  # everyone, separately from whether exOS answered the policy request.
+  defp view(store) do
+    view = IncusAccess.limit(AgentAccess.view(), store.state)
+
+    case Identity.readable(store.state, store.uid) do
+      :ok -> view
+      {:error, {:reader_key, _}} -> Map.put(view, :blocked, "reader_key_missing")
+      {:error, _} -> Map.put(view, :blocked, "access_unavailable")
+    end
   end
 
   @doc false

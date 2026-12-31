@@ -694,6 +694,69 @@ private func told(_ text: String, _ name: String) -> [String] {
   #expect(malformed.status == 1 && malformed.output.isEmpty)
 }
 
+@Test func aMissingReaderIsLocalEvenWhenExOSAnswers() async throws {
+  let fixture = try ClientFixture()
+  defer { fixture.remove() }
+  let blocked = reach([("blocked", "blocked"), ("blocked", "blocked")])
+    .merging(["access_blocked": "reader_key_missing"]) { $1 }
+  fixture.server.setRoute("exos", ["claude": blocked])
+  let added = await fixture.cli("add", "claude", "--allow-changes")
+  let listed = await fixture.cli("list")
+  for result in [added, listed] {
+    #expect(result.status == 0)
+    #expect(result.output.contains("Access: No access to instances"))
+    #expect(result.output.lowercased().contains("reader key"))
+    #expect(!result.output.contains("This agent can"))
+    #expect(!result.output.contains("You approve each one"))
+    #expect(!result.output.contains("exOS does not answer"))
+    #expect(!result.output.contains("exOS does not let"))
+    #expect(!result.output.contains("exOS has not confirmed"))
+  }
+  let addedJSON = try await fixture.add("claude", "--allow-changes")
+  let all = try await fixture.listed()
+  let listedJSON = try #require(all["claude"])
+  for row in [addedJSON, listedJSON] {
+    #expect(row["access_blocked"] as? String == "reader_key_missing")
+    #expect(row["exos_answers"] as? Bool == true)
+    #expect(row["projects"] as? [String] == ["agents", "builds"])
+    #expect(states(row) == ["agents blocked blocked", "builds blocked blocked"])
+  }
+
+  fixture.server.setRoute("exos")
+  let recovered = await fixture.cli("list")
+  #expect(recovered.status == 0)
+  #expect(recovered.output.contains("This agent can ask to create instances"))
+  #expect(!recovered.output.lowercased().contains("reader key"))
+  let fresh = try await fixture.listed()
+  #expect(fresh["claude"]?["token_id"] as? String == addedJSON["token_id"] as? String)
+  #expect(states(fresh["claude"]) == ["agents working working", "builds working working"])
+}
+
+@Test func aLocalBlockWinsOverContradictoryProjectAccess() async throws {
+  let fixture = try ClientFixture()
+  defer { fixture.remove() }
+  // Without a project override the fixture returns a working grant for each project.
+  fixture.server.setRoute("exos", ["claude": ["access_blocked": "reader_key_missing"]])
+  let look = try await fixture.add("claude")
+  #expect(states(look) == ["agents blocked -", "builds blocked -"])
+  #expect(look["allow_changes"] as? Bool == false)
+  #expect(look["token_state"] as? String == "active")
+  #expect(look["agreement_needed"] as? Bool == false)
+  let changes = try await fixture.add("claude", "--allow-changes")
+  #expect(states(changes) == ["agents blocked blocked", "builds blocked blocked"])
+  #expect(changes["allow_changes"] as? Bool == true)
+  #expect(changes["agreement_needed"] as? Bool == false)
+  let text = await fixture.cli("list").output
+  #expect(text.contains("reader key") && !text.contains("This agent can"))
+
+  fixture.server.setRoute(
+    "exos", ["claude": ["access_blocked": "access_unavailable", "withdrawal_outstanding": true]])
+  let unavailable = await fixture.cli("list").output
+  #expect(unavailable.contains("No access to instances"))
+  #expect(unavailable.contains("earlier access ended"))
+  #expect(!unavailable.contains("reader key") && !unavailable.contains("This agent can"))
+}
+
 @Test func addShowsTheAccessOnceTheEarlierTokenIsRevoked() async throws {
   let fixture = try ClientFixture()
   defer { fixture.remove() }
