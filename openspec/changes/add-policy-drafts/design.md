@@ -8,7 +8,7 @@ Claude Code ── macus mcp ── /mcp ──▶ exOS policy.get, policy.draft
                                      exOS: validate, diff, widening marks, store
 Macus server ◀── activity channel ── policy.draft_proposed
 Macus.app Policy page ◀── /live topic "policy" (draft, diff, marks, refusals)
-Owner clicks Apply ─ Touch ID (if widening) ─▶ bundled macus policy drafts apply ID --revision N --digest D
+Owner clicks Apply ─▶ bundled macus policy drafts apply ID --revision N --digest D ─ Touch ID (if widening)
 macus ── control.sock ──▶ Macus server ── owner assertion ──▶ exOS POST /policy/drafts/{id}/apply
 Claude Code: policy.drafts.get ──▶ applied
 ```
@@ -49,7 +49,8 @@ The server subscribes to ExOS draft events and serves a `policy` topic on `/live
 - The diff view shows the current grants with added entries in green, removed in red, changed side by side, a widening mark from ExOS on each widening entry, and the agent's explanation beneath it, in quotes and labelled as the agent's words.
 - A refused draft shows the baseline's reasons and no Apply button.
 - A revised draft replaces the view and says "Updated by claude just now"; capture the displayed ID, revision and digest at the click for either decision, before any authentication prompt.
-- **Apply** and **Reject…** run the bundled `macus`. If the draft has any widening entry, the app asks for the owner's authentication with LocalAuthentication (Touch ID or the login password) first. A failed or cancelled authentication runs nothing.
+- **Apply** and **Reject…** run the bundled `macus`. If the draft has any widening entry, `macus` has macOS ask for Touch ID or the login password, and the server checks the answer for the draft's ID, revision and digest ([`allow-app-agent-requests`](../allow-app-agent-requests/design.md#9-the-owners-confirmation)). The app does not ask too. Without the owner's yes nothing is applied.
+- **This follows the recommendation for [choice 1](../allow-app-agent-requests/design.md#what-the-owner-still-has-to-choose), which is open.** If the owner chooses that only the app asks, it does so with LocalAuthentication before it runs `macus`, and `macus` does not. In both cases the owner is asked once.
 
 ### 5. The skill
 
@@ -57,7 +58,7 @@ The delegation skill gains a short section: when the owner asks for a policy cha
 
 ## Risks
 
-- **A misleading draft.** Mitigation: ExOS computes widening marks; the app shows them above the agent's words and asks for authentication before applying a widening draft.
+- **A misleading draft.** Mitigation: ExOS computes widening marks; the app shows them above the agent's words, and a widening draft needs Touch ID or the password.
 - **Clickjacking the app.** A notification or other window steering the owner to Apply. Mitigation: Apply is only on the Policy page with the diff visible, never in a notification.
 
 ## Migration

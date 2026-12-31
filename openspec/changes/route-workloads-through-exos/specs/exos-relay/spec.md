@@ -329,7 +329,7 @@ The server SHALL count route changes, a switch to exOS or a rollback, and SHALL 
 
 - On the exOS route, changes SHALL be allowed only for a token of an active agent client that holds `incus.write` and has the current count. An older token SHALL be look only.
 - A route change SHALL NOT add a scope, an operation or a project to any token.
-- The owner agrees by issuing a new token with changes allowed after the switch, with `macus mcp client add NAME --allow-changes` or the app. Macus SHALL then write owner grants that name that agent, the operations it may ask for and the projects of that agent. It SHALL NOT report that changes are allowed before exOS has activated them.
+- The owner agrees by issuing a new token with changes allowed after the switch, with `macus mcp client add NAME --allow-changes` or the app, and confirms it as `owner-confirmation` says. Macus SHALL then write owner grants that name that agent, the operations it may ask for and the projects of that agent. It SHALL NOT report that changes are allowed before exOS has activated them.
 - An operation that exOS offers later SHALL need a new agreement, also when it uses a scope the agent already has.
 - Tokens issued by `macus mcp client` on the exOS route SHALL NOT carry `incus.exec`.
 - Every agent grant SHALL cover only the projects that the owner gave to that agent. Opening another one SHALL be possible while agents use exOS, as `add-agent-repo-projects` requires, and SHALL need no new token. The switch SHALL NOT need a project. Closing one is possible at any time, as “Closing a project to agents” in `add-exos-incus-certificate` requires.
@@ -535,6 +535,8 @@ The owner SHALL be able to replace the reader key with a command on the control 
 Macus SHALL open sealed content only while it answers a request of the owner on the control socket, and in this change only the preview of a request that waits for the owner's decision.
 - It SHALL open nothing for an agent, a bearer credential, `/mcp`, `/live` or the gateway port, and SHALL NOT sign `journal.content.read`. The application SHALL get a preview only through the `macus` in its bundle, for the one waiting request that the owner has open.
 - Before it shows a preview, it SHALL check the envelope's digest, open it for its own host ID and the entry's content ID, and compare gateway, target, execution, operation, contract version and expiry with the waiting item. If a check fails, it SHALL show nothing of the preview and SHALL relay no approval for it. A denial SHALL stay possible.
+- An approval SHALL need the confirmation of a person at the Mac (`owner-confirmation`), and Macus SHALL sign `approvals.decide` for an approval only with one that it has just used. A denial SHALL need none.
+- If the access of the agent to a project of this name has ended before, Macus SHALL approve only a request whose journal entry names at least the revision of the owner grants with which exOS confirmed that end. It SHALL NOT approve one whose entry names no revision. A denial SHALL stay possible.
 - An approval SHALL carry the `plan_sha256` of the item whose preview was shown. A denial SHALL carry that of the waiting item, also if its preview was not shown or cannot be opened.
 - Opened content SHALL exist only in memory for that one answer. It SHALL NOT be stored, cached or written to a log, access log, error, event, telemetry or crash report.
 - The CLI SHALL escape control characters in a preview and SHALL name the values that exOS left out.
@@ -544,6 +546,21 @@ Macus SHALL open sealed content only while it answers a request of the owner on 
 - **WHEN** the owner shows a create that waits for approval
 - **THEN** the CLI prints its preview, its remaining time and the names of left-out values
 - **AND** the database, every log and every error of Macus contain no value of the preview
+
+#### Scenario: Approval without a person
+
+- **WHEN** a process of the owner's account sends an approval to the control socket, and nobody confirmed it
+- **THEN** Macus signs no decision and sends nothing to exOS
+
+#### Scenario: Request from before a project was opened again
+
+- **WHEN** a project is closed and opened again while a create of the time before still waits, and the owner approves that create
+- **THEN** Macus sends no approval and says that the request is from before, and the owner can deny it
+
+#### Scenario: Request right after a project was opened again
+
+- **WHEN** an agent asks for a create after exOS activated its new grants and before Macus has noted that the access is active
+- **THEN** the owner can approve that create
 
 #### Scenario: Preview of another request
 
