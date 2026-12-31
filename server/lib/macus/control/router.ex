@@ -65,8 +65,7 @@ defmodule Macus.Control.Router do
     RouteGate,
     SetupRun,
     TrustToken,
-    TrustTokens,
-    WorkloadRoutes
+    TrustTokens
   }
 
   plug :match
@@ -169,11 +168,13 @@ defmodule Macus.Control.Router do
 
   get "/control/agent-clients" do
     run(conn, fn store ->
+      {route, clients} = AgentClients.listing(fn -> view(store) end)
+
       {:ok, 200,
        %{
-         "clients" => shown(AgentClients.list(), store),
+         "clients" => local_access(clients, store),
          "closing" => Closing.waiting(store.state, store.uid),
-         "workload_route" => WorkloadRoutes.current()
+         "workload_route" => route
        }}
     end)
   end
@@ -455,7 +456,13 @@ defmodule Macus.Control.Router do
   end
 
   defp shown(clients, store) do
-    AgentClients.shown(clients, fn -> IncusAccess.limit(AgentAccess.view(), store.state) end)
+    clients |> AgentClients.shown(fn -> view(store) end) |> local_access(store)
+  end
+
+  defp view(store), do: IncusAccess.limit(AgentAccess.view(), store.state)
+
+  defp local_access(clients, store) do
+    AgentClients.local_access(clients, fn -> Identity.readable(store.state, store.uid) end)
   end
 
   @doc false

@@ -569,6 +569,17 @@ If you add a name again, the new token replaces the old one and has only the acc
 
 `list` shows each agent's access, scopes and expiry. `remove` revokes the token and deletes its file. No command shows a token, also not with `--json`. With `--json`, `add` also gives the bridge's command as a list of arguments in `bridge`, and `list` says in `workload_route` how agents reach your instances: `direct`, `exos`, or `null` if the server is from an earlier version and doesn't say.
 
+On the exOS route, `add` and `list` say when Macus cannot use its [reader key](server.md#the-exos-host-id-and-the-reader-key). This route is still under test. Installed agents use the direct route.
+
+If the route changes during the check, Macus tries once more. If it changes again and agents now use exOS, run `macus mcp client list` again. Keep the token. In the JSON, `route_changed` is then `true` and `exos_answers` is `false` because Macus has no answer for the current route. exOS may have answered both earlier checks.
+
+Even when `exos_answers` is `true`, Macus can block instance requests locally. With `--json`, check `access_blocked` for the reason.
+
+- `reader_key_missing` means the reader key is missing or damaged. Restore the original file if possible. If you [replace the lost key](#macus-exos-reader-key-replace), anything sealed to it stays unreadable.
+- `access_unavailable` means Macus could not check local access for another reason. Check `macus doctor` and try again. This message alone is no reason to replace a key.
+
+In either case, a `look` or `create` that would otherwise be `working` is `blocked` in `project_access`. The projects, token scopes and your agreement to changes (`allow_changes`) stay in place. An expired token still shows the local warning. Its `project_access` stays empty and `allow_changes` stays false.
+
 ### macus mcp
 
 Connects an agent that starts its MCP servers as commands. The agent runs this command, not you. See [Connect an agent over MCP](mcp.md#with-the-bridge).

@@ -27,6 +27,7 @@ defmodule Macus.Store.AgentClients do
 
   import Ecto.Query
 
+  alias Macus.ExOS.AgentAccess
   alias Macus.Repo
 
   alias Macus.Store.{
@@ -228,6 +229,10 @@ defmodule Macus.Store.AgentClients do
     }
   end
 
+  @doc "The route and its agent rows from one generation, also for an empty list."
+  @spec listing((-> Macus.ExOS.AgentAccess.view())) :: {String.t(), [map()]}
+  def listing(view), do: listing(&list/0, view, 1)
+
   @doc """
   `to_map/1` with the access that the client has on the current route, for
   `macus mcp client add` and `list`. `allow_changes` is then whether the owner's
@@ -244,24 +249,66 @@ defmodule Macus.Store.AgentClients do
       any more.
     * `withdrawal_outstanding`: exOS still has to confirm the end of an earlier
       access, or of the access to a project that the owner closed.
-    * `exos_answers`: whether exOS answers, which is no access either.
+    * `exos_answers`: whether exOS answered for this route generation.
+    * `route_changed`: true only when a second change invalidated the retry.
+      Then `exos_answers` is false even if exOS answered for an earlier route.
 
   `view` asks exOS (`Macus.ExOS.AgentAccess.view/1`), and only then.
+  Apply `local_access/2` to the final rows before returning them to the owner.
   """
   @spec shown([AgentClient.t()], (-> Macus.ExOS.AgentAccess.view())) :: [map()]
-  def shown(clients, view) do
-    exos? = clients != [] and WorkloadRoutes.current() == "exos"
+  def shown(clients, view), do: listing(fn -> clients end, view, 1) |> elem(1)
+
+  # The generation changes even for a rollback followed by a switch back.
+  # Never keep the store transaction open across either remote read.
+  defp listing(load, view, retries) do
+    {:ok, {generation, route, clients, outstanding}} = Repo.transaction(fn -> snapshot(load) end)
+    exos = if route == "exos" and clients != [], do: view.()
+
+    {:ok, answer} =
+      Repo.transaction(fn ->
+        cond do
+          WorkloadRoutes.count() == generation ->
+            {route, rows(clients, outstanding, exos)}
+
+          retries > 0 ->
+            :retry
+
+          true ->
+            # Do not lose an already issued token on repeated changes. Show
+            # only local facts. There was no answer for this generation.
+            {_, current, clients, outstanding} = snapshot(load)
+
+            if current == "exos" do
+              local = rows(clients, outstanding, AgentAccess.view(nil))
+              {current, Enum.map(local, &Map.put(&1, "route_changed", true))}
+            else
+              {current, rows(clients, outstanding, nil)}
+            end
+        end
+      end)
+
+    if answer == :retry, do: listing(load, view, retries - 1), else: answer
+  end
+
+  defp snapshot(load) do
+    route = WorkloadRoutes.current()
+    clients = load.()
 
     # Before exOS is asked. What it confirms later can be missing in its answer.
     outstanding =
       for %{bearer_token: %{principal: principal}} <- clients,
-          exos? and AgentGrants.outstanding?(principal),
+          route == "exos" and AgentGrants.outstanding?(principal),
           do: principal
 
-    exos = if exos?, do: view.()
+    {WorkloadRoutes.count(), route, clients, outstanding}
+  end
+
+  defp rows(clients, outstanding, exos) do
+    now = DateTime.utc_now()
 
     for %{bearer_token: token} = client <- clients do
-      access = WorkloadRoutes.shown(token, DateTime.utc_now())
+      access = WorkloadRoutes.shown(token, now)
 
       shown =
         Map.merge(to_map(client), %{
@@ -288,6 +335,38 @@ defmodule Macus.Store.AgentClients do
         shown
       end
     end
+  end
+
+  @doc """
+  Checks the local prerequisite once for the final exOS rows, outside the
+  transactions. Even if a route change invalidated both policy answers, the
+  owner can still learn why Macus cannot read what exOS records. A local
+  failure turns only working grants into `blocked`, preserving the agreement.
+  A token that is no longer valid still shows the failure with no project access.
+  """
+  @spec local_access([map()], (-> :ok | {:error, term()})) :: [map()]
+  def local_access([%{"workload_route" => "exos"} | _] = rows, readable) do
+    case readable.() do
+      :ok -> rows
+      {:error, {:reader_key, _}} -> Enum.map(rows, &blocked(&1, "reader_key_missing"))
+      {:error, _} -> Enum.map(rows, &blocked(&1, "access_unavailable"))
+    end
+  end
+
+  def local_access(rows, _readable), do: rows
+
+  defp blocked(shown, reason) do
+    state = fn
+      "working" -> "blocked"
+      other -> other
+    end
+
+    access =
+      for project <- shown["project_access"] do
+        project |> Map.update!("look", state) |> Map.update!("create", state)
+      end
+
+    Map.merge(shown, %{"access_blocked" => reason, "project_access" => access})
   end
 
   defp project_access(_token, %{valid: false}, _outstanding?, _reach), do: []
