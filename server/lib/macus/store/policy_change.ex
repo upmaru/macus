@@ -2,6 +2,8 @@ defmodule Macus.Store.PolicyChange do
   @moduledoc """
   One owner grants document that Macus sent to exOS, by its revision and
   digest (`Macus.Store.PolicyChanges`). It is stored before it is sent.
+  `approvers` are the projects for which an approver entry in exactly this
+  document is from Macus (`Macus.ExOS.OwnerGrants.with_owner/5`).
 
   Graph (`Transitions`): `sent` → `activated` (activate), `refused` (refuse,
   also when it never left this Mac) or `unanswered` (lose). `unanswered` →
@@ -22,6 +24,7 @@ defmodule Macus.Store.PolicyChange do
   schema "policy_changes" do
     field :revision, :integer
     field :digest, :string
+    field :approvers, {:array, :string}, default: []
     field :current_state, :string, default: "sent"
     field :lock_version, :integer, default: 0
     timestamps(type: :utc_datetime_usec)

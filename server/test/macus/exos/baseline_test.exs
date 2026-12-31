@@ -96,7 +96,7 @@ defmodule Macus.ExOS.BaselineTest do
     assert [%{"namespaces" => []}] = document["approvers"]
     assert grant(document, "creates")["images"] == []
 
-    owner = OwnerGrants.with_owner(%{"grants" => []}, document, ["agents"], "vz-1")
+    {owner, []} = OwnerGrants.with_owner(%{"grants" => []}, document, ["agents"], "vz-1")
     refute Map.has_key?(owner, "approvers")
 
     assert owner["operator_readers"] == [
@@ -179,12 +179,12 @@ defmodule Macus.ExOS.BaselineTest do
     assert {look["approval"], changes["approval"]} == {"restricted", "always"}
     assert changes["limits"] == grant(baseline, "creates")["limits"]
 
-    owner =
+    {owner, ^projects} =
       policy
       |> OwnerGrants.document(entries, 1, "vz")
       |> OwnerGrants.with_owner(baseline, projects, "vz-1")
 
-    assert owner["approvers"] == baseline["approvers"]
+    assert Enum.flat_map(owner["approvers"], & &1["namespaces"]) == projects
     policy = %{policy | document: owner}
 
     for {name, expected} <- [{"agent:claude", ["agents"]}, {"agent:other", []}],

@@ -38,6 +38,8 @@ A change that allows less SHALL take effect in the owner grants first, and in th
 
 Something SHALL get into the baseline only because the owner chose it. A project or an image version SHALL stay in the baseline until exOS has confirmed owner grants in which nothing needs it any more. That includes entries that Macus did not write, and the approvers and operator readers of that document. Macus SHALL NOT change those to make the baseline shorter. It SHALL tell the owner which entry is in the way and what to do.
 
+When a project closes, Macus SHALL take out the approver entry that it wrote for the project. It SHALL do so only in a document that it sent itself. In every other document each approver entry SHALL count as the owner's.
+
 #### Scenario: Project closed while another request waits
 
 - **WHEN** the owner closes `builds` while a create waits for approval in `agents`
@@ -63,6 +65,16 @@ Something SHALL get into the baseline only because the owner chose it. A project
 
 - **WHEN** the owner closes `builds`, and an entry that Macus did not write, or the approvers in the owner's document, still name it
 - **THEN** `builds` stays in the baseline and closed to agents, exOS goes on taking the documents of Macus, and status names the entry
+
+#### Scenario: Approver entry of Macus
+
+- **WHEN** the owner closes `builds`, exOS has a document that Macus sent, and only Macus wrote an approver entry for `builds`
+- **THEN** that entry goes, the others stay, and the baseline gets shorter
+
+#### Scenario: Same approver entry in a document of the owner
+
+- **WHEN** the owner closes `builds`, and exOS has a document that Macus did not send
+- **THEN** Macus takes no approver entry out of it, and status names the one that still has `builds`
 
 #### Scenario: Restart after closing
 

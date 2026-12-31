@@ -17,6 +17,10 @@ defmodule Macus.Store.ExOSBaselinesTest do
     Governed,
     Migrations,
     Migrator,
+    OwnerDocument,
+    OwnerDocuments,
+    PolicyChange,
+    PolicyChanges,
     WorkloadRoutes
   }
 
@@ -208,7 +212,7 @@ defmodule Macus.Store.ExOSBaselinesTest do
   @graphs %{
     ExOSBaseline => {
       ~w(sent stored active refused superseded),
-      ~w(send store activate refuse supersede),
+      ~w(send store activate refuse supersede resize),
       %{
         {"sent", "store"} => "stored",
         {"sent", "refuse"} => "refused",
@@ -216,7 +220,11 @@ defmodule Macus.Store.ExOSBaselinesTest do
         {"stored", "activate"} => "active",
         {"stored", "refuse"} => "refused",
         {"stored", "supersede"} => "superseded",
-        {"active", "supersede"} => "superseded"
+        {"active", "supersede"} => "superseded",
+        {"sent", "resize"} => "sent",
+        {"stored", "resize"} => "stored",
+        {"active", "resize"} => "active",
+        {"refused", "resize"} => "refused"
       }
     },
     AgentImage => {~w(active removed), ~w(add remove), %{{"active", "remove"} => "removed"}},
@@ -229,7 +237,9 @@ defmodule Macus.Store.ExOSBaselinesTest do
         {"current", "replace"} => "previous",
         {"previous", "drop"} => "dropped"
       }
-    }
+    },
+    OwnerDocument =>
+      {~w(present replaced), ~w(see replace), %{{"present", "replace"} => "replaced"}}
   }
 
   describe "the records" do
@@ -257,10 +267,17 @@ defmodule Macus.Store.ExOSBaselinesTest do
 
           if to do
             assert {:ok, changed} = Governed.transition(record, owner, event)
-            assert {changed.current_state, changed.lock_version} == {to, 1}
+            # The lock counts only the changes of the state.
+            stays? = to == record.current_state
+
+            assert {changed.current_state, changed.lock_version} ==
+                     {to, if(stays?, do: 0, else: 1)}
+
             assert Repo.get!(schema, record.id).current_state == to
             assert steps(schema) == [{event, owner.key}]
-            assert {:error, :state_changed} = Governed.transition(record, owner, event)
+
+            unless stays?,
+              do: assert({:error, :state_changed} = Governed.transition(record, owner, event))
           else
             assert Governed.transition(record, owner, event) == {:error, :invalid_transition}
             assert Repo.get!(schema, record.id) == record
@@ -301,10 +318,21 @@ defmodule Macus.Store.ExOSBaselinesTest do
         image = image!("debian/13")
         image |> version!("a") |> move!("take")
         other = image!("debian/12")
+        PolicyChanges.create!(1, "sha256:x", ["agents"])
+        OwnerDocuments.seen!(1, "sha256:x", %{})
 
         for sql <- [
               "UPDATE exos_baselines SET revision = 9",
               "UPDATE exos_baselines SET digest = 'x'",
+              "UPDATE exos_baselines SET projects = '[]'",
+              "UPDATE exos_baselines SET limits = '{}'",
+              "UPDATE policy_changes SET approvers = '[]'",
+              "UPDATE owner_documents SET names = '{}'",
+              "UPDATE owner_documents SET revision = 9",
+              "UPDATE owner_documents SET digest = 'x'",
+              "UPDATE owner_document_events SET name = 'x'",
+              "DELETE FROM owner_document_events",
+              "DELETE FROM owner_documents",
               "UPDATE agent_images SET name = 'x'",
               "UPDATE agent_image_versions SET fingerprint = 'x'",
               "UPDATE agent_image_versions SET agent_image_id = #{other.id}",
@@ -322,7 +350,7 @@ defmodule Macus.Store.ExOSBaselinesTest do
             do: assert({:error, %Exqlite.Error{}} = Repo.query(sql), sql)
 
         # Not even a record that no event refers to can go.
-        for schema <- [ExOSBaseline, AgentImageVersion] do
+        for schema <- [ExOSBaseline, AgentImageVersion, OwnerDocument] do
           bare = record!(schema, List.last(elem(@graphs[schema], 0)))
 
           assert_raise Exqlite.Error, ~r/refuses DELETE/, fn -> Repo.delete(bare) end
@@ -336,6 +364,7 @@ defmodule Macus.Store.ExOSBaselinesTest do
                  digest: "x",
                  current_state: "refused"
                }, "revision"},
+              {%OwnerDocument{revision: 2, names: %{}}, "current_state"},
               {%AgentImage{name: "debian/13"}, "name"},
               {version(image, "a"), "fingerprint"},
               {%{version(image, "b") | current_state: "current"}, "agent_image_id"}
@@ -352,12 +381,15 @@ defmodule Macus.Store.ExOSBaselinesTest do
       end)
     end
 
-    test "have no name of a project or a host", ctx do
+    test "have no name of a host, and their events none of a project", ctx do
       run(ctx, fn ->
         {:ok, _} = AgentProjects.set(ctx.uid, ["MARK-project"])
         {:ok, _} = ExOSBaselines.next(%{@host | host: "MARK-host"}, @vm)
-        rows = for table <- ~w(exos_baselines exos_baseline_events), do: rows(table)
-        refute inspect(rows, limit: :infinity, printable_limit: :infinity) =~ "MARK"
+        text = &inspect(rows(&1), limit: :infinity, printable_limit: :infinity)
+        # A closed project may have to stay in the baseline, so the record knows it.
+        assert text.("exos_baselines") =~ "MARK-project"
+        refute text.("exos_baselines") =~ "MARK-host"
+        refute text.("exos_baseline_events") =~ "MARK"
       end)
     end
   end
@@ -386,6 +418,91 @@ defmodule Macus.Store.ExOSBaselinesTest do
       assert %{baseline: %{current_state: "sent"}} = next!()
     end)
   end
+
+  test "a store from before keeps the document that exOS has, with no entry of Macus", ctx do
+    added = 20_261_231_000_020
+    before = Enum.reject(Migrations.all(), fn {version, _} -> version >= added end)
+    store = StoreFixtures.start!(ctx.state, ctx.uid, migrations: before)
+
+    run(ctx, fn ->
+      Repo.query!(
+        "INSERT INTO policy_changes (revision, digest, current_state, inserted_at, updated_at) " <>
+          "VALUES (7, 'sha256:x', 'activated', " <>
+          "'2026-12-30T00:00:00.000000Z', '2026-12-30T00:00:00.000000Z')"
+      )
+
+      assert {:ok, %{applied: applied}} =
+               Migrator.migrate(%{store | migrations: nil}, DateTime.utc_now())
+
+      assert added in applied
+      assert [%{revision: 7, digest: "sha256:x", approvers: []}] = Repo.all(PolicyChange)
+      assert PolicyChanges.approvers(7, "sha256:x") == []
+      # Macus has to look before a baseline can get shorter.
+      assert OwnerDocuments.present() == nil
+      refute ExOSBaselines.shorter?()
+    end)
+  end
+
+  describe "what the owner no longer wants" do
+    setup :store
+
+    test "counts first at the 256 namespaces that a baseline can have", ctx do
+      names = for n <- 100..355, do: "p#{n}"
+
+      run(ctx, fn ->
+        # More than a store can have at once, over time.
+        baseline = &%ExOSBaseline{revision: &1, digest: "x#{&1}", projects: &2}
+        Repo.insert!(%{baseline.(1, names) | current_state: "active"})
+        used = Map.new(names, &{&1, []})
+        PolicyChanges.create!(7, "sha256:x") |> PolicyChanges.answer!("refuse", "x")
+        OwnerDocuments.seen!(7, "sha256:x", %{"projects" => used})
+        {:ok, _} = AgentProjects.set(ctx.uid, ["new", "p100"])
+        assert projects(next!()) == names
+
+        # One entry less gives the new one its place.
+        OwnerDocuments.seen!(8, "sha256:y", %{"projects" => Map.delete(used, "p200")})
+        assert projects(next!()) == Enum.sort(["new" | names -- ["p200"]])
+      end)
+    end
+
+    test "stays from before a refused baseline, and not from before that", ctx do
+      run(ctx, fn ->
+        for {revision, name, state} <- [
+              {1, "older", "superseded"},
+              {2, "before", "superseded"},
+              {3, "refused", "refused"}
+            ],
+            do:
+              Repo.insert!(%ExOSBaseline{
+                revision: revision,
+                digest: "x#{revision}",
+                projects: [name],
+                current_state: state
+              })
+
+        PolicyChanges.create!(7, "sha256:x")
+        assert projects(next!()) == ["before", "refused"]
+      end)
+    end
+
+    test "stays with the highest limit that is named, and never above the earlier one", ctx do
+      small = %{@vm | cpus: 2}
+
+      run(ctx, fn ->
+        next!()
+        PolicyChanges.create!(7, "sha256:x") |> PolicyChanges.answer!("refuse", "x")
+
+        for {named, cpu} <- [{3, 3}, {64, 3}, {1, 2}, {nil, 2}] do
+          names = if named, do: %{"limits" => %{"cpu" => %{"most" => named}}}, else: %{}
+          OwnerDocuments.seen!(7, "sha256:#{named}", names)
+          assert {named, cpu(next!(nil, small))} == {named, cpu}
+        end
+      end)
+    end
+  end
+
+  defp projects(next), do: hd(document(next)["grants"])["namespaces"]
+  defp cpu(next), do: Enum.at(document(next)["grants"], 1)["limits"]["cpu"]
 
   defp store(ctx) do
     StoreFixtures.start!(ctx.state, ctx.uid)
@@ -439,6 +556,9 @@ defmodule Macus.Store.ExOSBaselinesTest do
 
   defp record!(ExOSBaseline, state),
     do: stored!(%ExOSBaseline{revision: 7, digest: "sha256:x", current_state: state})
+
+  defp record!(OwnerDocument, state),
+    do: stored!(%OwnerDocument{revision: 7, names: %{}, current_state: state})
 
   defp record!(AgentImage, state),
     do: stored!(%AgentImage{name: "debian/13", current_state: state})

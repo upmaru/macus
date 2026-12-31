@@ -17,6 +17,9 @@ defmodule Macus.ExOS.BaselineDelivery do
   comes with 200 too. Then nothing is recorded or sent, and the seed goes to the
   appliance as before.
 
+  Once exOS uses a new baseline, `Macus.ExOS.AgentAccess` is told, because the
+  owner grants for new things wait for it.
+
   The size of the VM comes from its configuration. That can only change while the
   VM is off, and the daemon answers here only while it runs.
 
@@ -27,7 +30,7 @@ defmodule Macus.ExOS.BaselineDelivery do
   require Logger
 
   alias Macus.{Configuration, Runtime, Store}
-  alias Macus.ExOS.{Baseline, Identity}
+  alias Macus.ExOS.{AgentAccess, Baseline, Identity}
   alias Macus.Runtime.{Client, Response}
   alias Macus.Store.ExOSBaselines
 
@@ -42,8 +45,6 @@ defmodule Macus.ExOS.BaselineDelivery do
     * `:active`: exOS uses the present baseline.
     * `:stored`: the appliance has it, but exOS has not said that it uses it.
     * `:delivered`: it was sent now and is stored.
-    * `:held`: it has changed, and nothing sends the new one yet
-      (`Macus.Store.ExOSBaselines`).
     * `{:refused, reason}`: exOS did not take it, and a higher revision is no help.
     * `:unsupported`: this appliance takes none.
     * `:not_ready`: there was no answer about the state, and nothing was sent.
@@ -53,7 +54,6 @@ defmodule Macus.ExOS.BaselineDelivery do
           :active
           | :stored
           | :delivered
-          | :held
           | {:refused, String.t()}
           | :unsupported
           | :not_ready
@@ -77,8 +77,15 @@ defmodule Macus.ExOS.BaselineDelivery do
          {:ok, step} <-
            Store.run(state, fn -> ExOSBaselines.reconcile(host, vm, found) end) do
       case step do
-        {:send, bytes} -> deliver(client, bytes)
-        outcome -> outcome
+        {:send, bytes} ->
+          deliver(client, bytes)
+
+        :activated ->
+          AgentAccess.compare(state)
+          :active
+
+        outcome ->
+          outcome
       end
     else
       outcome when outcome in [:unsupported, :not_ready] -> outcome
@@ -89,7 +96,7 @@ defmodule Macus.ExOS.BaselineDelivery do
   @doc """
   Whether a seed may follow. exOS starts with the seed, so the seed waits while
   another try can still bring the baseline there first. It does not wait for a
-  baseline that this appliance or exOS does not take, or that is held back.
+  baseline that this appliance or exOS does not take.
   """
   @spec seed_may_follow?(outcome() | nil) :: boolean()
   def seed_may_follow?(outcome), do: outcome not in [:not_ready, :failed]
@@ -149,10 +156,6 @@ defmodule Macus.ExOS.BaselineDelivery do
   @spec log(outcome() | nil) :: :ok
   def log(:delivered), do: Logger.info("Baseline for exOS delivered to the appliance")
   def log(:active), do: Logger.info("exOS uses the present baseline")
-
-  def log(:held),
-    do:
-      Logger.warning("Baseline for exOS not delivered: a changed one waits while agents use exOS")
 
   def log({:refused, reason}), do: Logger.warning("exOS refused the baseline (#{reason})")
 

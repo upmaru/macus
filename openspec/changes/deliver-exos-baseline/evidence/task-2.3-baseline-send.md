@@ -28,7 +28,7 @@ All in [`baseline_delivery_test.exs`](../../../../server/test/macus/exos/baselin
 | --- | --- |
 | A new root | First the baseline, then the seed. exOS finds the baseline when it starts. The same again after the next new root. |
 | It is not known whether the baseline is there | The seed waits, also after a stop of the server. |
-| `unsupported`, refused, or held back | The seed goes. |
+| `unsupported` or refused | The seed goes. |
 | The disk of another Macus | Neither is sent, and the baseline is not even asked for. |
 | A lost reader key | It stops the seed and not the baseline. |
 
@@ -43,13 +43,15 @@ The store is stopped and started again: after a baseline was recorded and before
 - **Another refusal** is recorded once and not tried again, until the content changes or the file is gone.
 - **A refusal stays when exOS stops,** because its report goes then. No report, `policy_unavailable`, and a report about other bytes or another host each send and record nothing, over several restarts of exOS and with a stop of the server. The same holds for a baseline that was in force before. The seed goes, and the refusal is not logged again. `policy_older` and `policy_revision_conflict` still lead to a higher revision once the report is back. If exOS then says `active`, the same content gets one new revision, because a refused record cannot become active, and no other after it.
 - A reason that exOS does not have is recorded as `unknown`. A report that contradicts itself does not raise the revision again and again.
-- **Logs and records** have no project, no image and no text of the VM.
+- **Logs and records** have no project, no image and no text of the VM. Since [task 2.4](task-2.4-order.md) the record of a baseline has its projects. Its events and the logs still have none.
 - **The size of the VM** comes from its configuration. Another size gives another baseline.
 - [`client_test.exs`](../../../../server/test/macus/runtime/client_test.exs) and [`runtime_test.exs`](../../../../server/test/macus_web/runtime_test.exs): the server's own client has the two requests now, and no other on that path. The gateway still answers 404 for every token.
 
 ## A changed baseline is held back
 
-This is the careful reading of a point that the plan leaves to task 2.4. A baseline whose content has changed is sent only while agents are on the direct route and Macus has never sent owner grants to exOS. Otherwise nothing is sent or recorded for it. The present content still goes to a new root, and still gets a higher revision. Tests: a closed project on the route to exOS, and a new project on the direct route after owner grants.
+**Replaced by [task 2.4](task-2.4-order.md).** This section and the results below say what was there before it.
+
+A baseline whose content has changed is sent only while agents are on the direct route and Macus has never sent owner grants to exOS. Otherwise nothing is sent or recorded for it. The present content still goes to a new root, and still gets a higher revision. Tests: a closed project on the route to exOS, and a new project on the direct route after owner grants.
 
 ## Results
 
@@ -69,5 +71,4 @@ MIX_ENV=test HEX_OFFLINE=1 mix test --warnings-as-errors test/macus/exos/baselin
 ## Still open
 
 - **Task B1:** an image with the directory and exOS's settings for it. Until then nothing of this was seen with a real exOS.
-- **Task 2.4:** the order of more and less. It replaces the hold.
-- **Task 3.4:** what the owner sees. Until then a refused or held baseline is only in the log and the store.
+- **Task 3.4:** what the owner sees. Until then a refused baseline is only in the log and the store.

@@ -62,11 +62,11 @@ defmodule Macus.PolicyCheck do
     owner =
       ExOSCore.owner_grants()
       |> Map.drop(["approvers", "operator_readers"])
-      |> OwnerGrants.with_owner(baseline, ["agents", "builds", "other"], target)
+      |> with_owner(baseline, ["agents", "builds", "other"], target)
 
     assert owner["approvers"] == selectors
     assert owner["grants"] == []
-    assert owner == OwnerGrants.with_owner(owner, baseline, ["agents", "builds"], target)
+    assert owner == with_owner(owner, baseline, ["agents", "builds"], target)
 
     for {document, waiting, ended} <- [
           {owner, true, true},
@@ -93,7 +93,7 @@ defmodule Macus.PolicyCheck do
     owner =
       ExOSCore.owner_grants()
       |> Map.drop(["approvers", "operator_readers"])
-      |> OwnerGrants.with_owner(baseline, [], target)
+      |> with_owner(baseline, [], target)
 
     {:ok, bounds} = Document.parse(JSON.encode!(baseline))
     {:ok, parsed} = Document.parse(OwnerGrants.encode(owner))
@@ -108,7 +108,7 @@ defmodule Macus.PolicyCheck do
     [selector] = baseline["approvers"]
     kept = %{selector | "namespaces" => ["agents", "builds"]}
     original = %{ExOSCore.owner_grants() | "approvers" => [kept]}
-    owner = OwnerGrants.with_owner(original, baseline, ["agents"], ExOSCore.target())
+    owner = with_owner(original, baseline, ["agents"], ExOSCore.target())
     assert owner == original
     {:ok, parsed} = Document.parse(OwnerGrants.encode(owner))
     {:ok, bounds} = Document.parse(JSON.encode!(baseline))
@@ -130,6 +130,96 @@ defmodule Macus.PolicyCheck do
     end
   end
 
+  # exOS answers with `policy_outside_baseline` for whatever its containment finds.
+  test "exOS takes entries for the owner that fit, and none beyond the baseline" do
+    target = ExOSCore.target()
+    baseline = written(["agents"], [PlannedCreates.listed()])
+    {:ok, bounds} = Document.parse(baseline.bytes)
+    [approver] = JSON.decode!(baseline.bytes)["approvers"]
+    [reader] = JSON.decode!(baseline.bytes)["operator_readers"]
+    empty = %{ExOSCore.owner_grants() | "grants" => []}
+    empty = Map.drop(empty, ["approvers", "operator_readers"])
+
+    for {section, entry, fields} <- [
+          {"approvers", approver, []},
+          {"approvers", %{approver | "namespaces" => ["agents", "builds"]}, [:namespaces]},
+          {"approvers", %{approver | "targets" => [target, "x"]}, [:targets]},
+          {"approvers", %{approver | "principals" => ["agent:look"]}, [:principals]},
+          {"approvers", %{approver | "operations" => ["incus_instance_delete"]}, [:operations]},
+          {"operator_readers", reader, []},
+          {"operator_readers", %{reader | "targets" => [target, "x"]}, [:targets]},
+          {"operator_readers", %{reader | "principals" => ["agent:look"]}, [:principals]}
+        ] do
+      {:ok, owner} = Document.parse(OwnerGrants.encode(Map.put(empty, section, [entry])))
+      excess = if fields == [], do: [], else: [%{entry: section <> "/0", fields: fields}]
+      assert {entry, Containment.excess(owner, bounds)} == {entry, excess}
+    end
+  end
+
+  test "each step after a project is closed is a document that exOS takes" do
+    target = ExOSCore.target()
+    images = [PlannedCreates.listed()]
+    [wide, narrow] = for names <- [["agents", "builds"], ["agents"]], do: written(names, images)
+    [wide, narrow] = for %{bytes: bytes} <- [wide, narrow], do: elem(Document.parse(bytes), 1)
+    baseline = JSON.decode!(written(["agents", "builds"], images).bytes)
+    empty = %{ExOSCore.owner_grants() | "grants" => []}
+    empty = Map.drop(empty, ["approvers", "operator_readers"])
+
+    grants =
+      for {access, operations} <- [{"look", @reads}, {"changes", [@create]}] do
+        %AgentGrant{
+          principal: "agent:claude",
+          access: access,
+          operations: operations,
+          projects: ["agents", "builds"],
+          current_state: "requested"
+        }
+      end
+
+    policy = %{status: "active", baseline: baseline, document: empty}
+    both = ["agents", "builds"]
+    scope = %{open: both, own: %{"agent:claude" => both}}
+    first = applied(policy, grants, scope, 2)
+    {first, own} = OwnerGrants.with_owner(first.document, baseline, both, target, [])
+    assert own == both
+
+    # Closed. The owner grants get narrower first, with the earlier baseline.
+    held = Enum.map(grants, &%{&1 | current_state: "active"})
+    scope = %{open: ["agents"], own: %{"agent:claude" => ["agents"]}}
+    second = applied(%{policy | document: first}, held, scope, 3)
+    {second, own} = OwnerGrants.with_owner(second.document, baseline, ["agents"], target, own)
+    assert own == ["agents"]
+
+    parsed =
+      for document <- [first, second], do: elem(Document.parse(OwnerGrants.encode(document)), 1)
+
+    [before, later] = parsed
+    assert Containment.excess(before, wide) == []
+    assert Containment.excess(later, wide) == []
+    assert Containment.excess(later, narrow) == []
+    # The other order is what exOS refuses, for each entry with the project.
+    refused = Enum.map(Containment.excess(before, narrow), & &1.entry)
+    assert "approvers/1" in refused
+    assert length(refused) == 3
+
+    # The project and nothing else is what keeps the baseline.
+    assert Map.keys(OwnerGrants.names(first, both, target)["projects"]) == both
+    assert Map.keys(OwnerGrants.names(second, own, target)["projects"]) == ["agents"]
+
+    # A create that waited in the other project can be approved after every step.
+    for {bounds, owner} <- [{wide, before}, {wide, later}, {narrow, later}] do
+      {:ok, effective} = Policy.compose(:baseline, "fixture", [bounds, owner])
+      agent = %{gateway: "macus", target: target, principal: "agent:claude"}
+
+      for {project, there?} <- [{"agents", true}, {"builds", owner == before}] do
+        request = %{read(agent, @create) | namespace: project}
+        assert Policy.approver?(effective, "macus:owner", request) == there?
+        granted = Policy.granted_namespaces(effective, agent, @create)
+        assert project in granted == there?
+      end
+    end
+  end
+
   test "exOS accepts the baseline that Macus writes, for no project, one and several" do
     for projects <- [[], ["agents"], ["agents", "builds"], for(n <- 1..64, do: "p#{n}")],
         images <- [[], [PlannedCreates.listed()]] do
@@ -145,7 +235,7 @@ defmodule Macus.PolicyCheck do
       owner =
         %{ExOSCore.owner_grants() | "grants" => []}
         |> Map.drop(["approvers", "operator_readers"])
-        |> OwnerGrants.with_owner(document, projects, "vz-1")
+        |> with_owner(document, projects, "vz-1")
 
       {:ok, owner} = Document.parse(OwnerGrants.encode(owner))
       assert Containment.excess(owner, parsed) == []
@@ -213,7 +303,7 @@ defmodule Macus.PolicyCheck do
     owner =
       policy
       |> OwnerGrants.document(entries, 1, "vz")
-      |> OwnerGrants.with_owner(document, ["agents"], "vz-1")
+      |> with_owner(document, ["agents"], "vz-1")
 
     {:ok, owner} = Document.parse(OwnerGrants.encode(owner))
     assert Containment.excess(owner, bounds) == []
@@ -302,6 +392,10 @@ defmodule Macus.PolicyCheck do
     third = applied(second, held, less, 4)
     assert allowed(third, bounds, target) == less.own
   end
+
+  # Without entries of its own in it yet.
+  defp with_owner(document, baseline, projects, target),
+    do: document |> OwnerGrants.with_owner(baseline, projects, target) |> elem(0)
 
   defp applied(policy, grants, scope, revision) do
     assert {entries, []} = OwnerGrants.next(policy, grants, scope, "macus", ExOSCore.target())
@@ -408,7 +502,7 @@ defmodule Macus.PolicyCheck do
     next =
       policy
       |> OwnerGrants.document(entries, 2, host)
-      |> OwnerGrants.with_owner(baseline, ["agents"], target)
+      |> with_owner(baseline, ["agents"], target)
 
     assert next["approvers"] == owner["approvers"]
     assert next["operator_readers"] == owner["operator_readers"]

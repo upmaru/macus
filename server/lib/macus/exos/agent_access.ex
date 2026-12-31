@@ -34,6 +34,20 @@ defmodule Macus.ExOS.AgentAccess do
      by then, it is not known. It is not sent again. A later exchange sends a
      newer one, after which exOS can no longer accept the lost one.
 
+  ## With the baseline
+
+  exOS takes no document of which an entry goes beyond the baseline. So this
+  process and `Macus.ExOS.BaselineDelivery` take turns, each on its own record in
+  the store (`Macus.Store.ExOSBaselines`):
+
+    * It records what each document that exOS has names. What the owner no longer
+      wants leaves the owner grants at once, and the baseline after that.
+    * Nothing new gets into the owner grants while another baseline is on its way.
+      Once exOS uses that one, `compare/1` asks for the new things.
+
+  Each one wakes the other. If a wake-up is lost, for example in a stop, the next
+  check finds the same in the store.
+
   ## Configuration
 
   It uses the client of `Macus.MCP.ExOS`, which no release sets yet. Without
@@ -46,13 +60,15 @@ defmodule Macus.ExOS.AgentAccess do
   require Logger
 
   alias Macus.{Configuration, Repo, Store}
-  alias Macus.ExOS.{Client, OwnerGrants, Permitted, Policy}
+  alias Macus.ExOS.{Client, OwnerGrants, Permitted, Policy, SeedDelivery}
 
   alias Macus.Store.{
     Actor,
     AgentClient,
     AgentClients,
     AgentGrants,
+    ExOSBaselines,
+    OwnerDocuments,
     PolicyChanges,
     ProjectAccesses,
     WorkloadRoutes
@@ -125,6 +141,10 @@ defmodule Macus.ExOS.AgentAccess do
   @doc "Compares with exOS soon, after something changed. Does nothing without the process."
   @spec kick(Configuration.t()) :: :ok
   def kick(state), do: GenServer.cast(name(state), :check)
+
+  @doc "Compares everything with exOS soon, because exOS uses another baseline now."
+  @spec compare(Configuration.t()) :: :ok
+  def compare(state), do: GenServer.cast(name(state), :compare)
 
   @doc """
   Compares with exOS now and waits for it, for a few seconds at most. So the
@@ -229,25 +249,43 @@ defmodule Macus.ExOS.AgentAccess do
         do: open ++ [wanted],
         else: open
 
-    scope = AgentGrants.scope()
-    {entries, _unmet} = OwnerGrants.next(policy, open, scope, client.gateway, client.target)
+    next = next(client, policy, open, AgentGrants.scope())
     first? = policy.status == "policy_incomplete" and is_nil(policy.document)
     status = if first?, do: "active", else: policy.status
-
-    document =
-      policy
-      |> OwnerGrants.document(
-        entries,
-        PolicyChanges.next_revision(policy.revision),
-        Policy.host(client)
-      )
-      |> OwnerGrants.with_owner(policy.baseline, scope.open, client.target)
+    document = next.document
 
     # A locally rejected addition cannot become active on the next comparison.
     case Policy.checked(document) do
       {:ok, _} -> %{policy | status: status, document: document}
       {:error, _} -> policy
     end
+  end
+
+  # The next document for the `open` grants, and what is not in it (`unmet`).
+  # `base` is the same with the approvers that exOS has. `own` are the projects for
+  # which Macus wrote the approver entry in the next one.
+  defp next(client, policy, open, scope) do
+    %{gateway: gateway, target: target} = client
+    bounds = ExOSBaselines.bounds(policy.baseline)
+    policy = Map.put(policy, :wanted, bounds.wanted)
+
+    {entries, unmet} =
+      OwnerGrants.next(%{policy | baseline: bounds.baseline}, open, scope, gateway, target)
+
+    # While another baseline is on its way, what exOS has stays or goes.
+    entries =
+      if bounds.baseline["grants"] == [],
+        do: OwnerGrants.withdrawals(policy, open, scope, gateway, target),
+        else: entries
+
+    revision = PolicyChanges.next_revision(policy.revision)
+    base = OwnerGrants.document(policy, entries, revision, Policy.host(client))
+    own = PolicyChanges.approvers(policy.revision, policy.digest)
+
+    {document, own} =
+      OwnerGrants.with_owner(base, bounds.baseline, scope.open, target, own)
+
+    %{entries: entries, unmet: unmet, base: base, document: document, own: own}
   end
 
   @impl true
@@ -274,6 +312,7 @@ defmodule Macus.ExOS.AgentAccess do
 
   @impl true
   def handle_cast(:check, state), do: {:noreply, check(state)}
+  def handle_cast(:compare, state), do: {:noreply, check(%{state | verified_at: nil})}
 
   @impl true
   def handle_info(:check, state), do: {:noreply, check(state)}
@@ -365,13 +404,14 @@ defmodule Macus.ExOS.AgentAccess do
 
   # An agent that was removed and added again needs two exchanges: exOS has to
   # confirm the end of the first access before the next one is asked for.
-  defp bring_in_line(state, deadline, rounds, verify?) do
+  defp bring_in_line(state, deadline, rounds, verify?, first? \\ true) do
     unsettled? =
       transaction(state, fn ->
         AgentGrants.prepare!(DateTime.utc_now())
 
         AgentGrants.unsettled?() or PolicyChanges.open?() or
-          (verify? and WorkloadRoutes.current() == "exos")
+          (verify? and WorkloadRoutes.current() == "exos") or
+          (first? and ExOSBaselines.leaving?())
       end)
 
     cond do
@@ -383,11 +423,17 @@ defmodule Macus.ExOS.AgentAccess do
 
       true ->
         with :ok <- exchange(state, deadline),
-             do: bring_in_line(state, deadline, rounds - 1, false)
+             do: bring_in_line(state, deadline, rounds - 1, false, false)
     end
   end
 
   defp exchange(state, deadline) do
+    result = exchanged(state, deadline)
+    if transaction(state, &ExOSBaselines.shorter?/0), do: SeedDelivery.kick(state.state)
+    result
+  end
+
+  defp exchanged(state, deadline) do
     with {:ok, %Client{} = client} <- client(state),
          {:ok, policy} <- Policy.read(client, left(deadline)) do
       case transaction(state, fn -> plan!(client, policy) end) do
@@ -421,6 +467,7 @@ defmodule Macus.ExOS.AgentAccess do
   defp plan!(client, policy) do
     PolicyChanges.abandon!()
     PolicyChanges.compare!(policy.revision, policy.digest)
+    seen!(client, policy)
 
     scope = AgentGrants.scope()
 
@@ -436,11 +483,8 @@ defmodule Macus.ExOS.AgentAccess do
       do: settle!(policy.document, &OwnerGrants.taken?(policy, &1, client.gateway, client.target))
 
     open = AgentGrants.open()
-    {entries, unmet} = OwnerGrants.next(policy, open, scope, client.gateway, client.target)
-
-    revision = PolicyChanges.next_revision(policy.revision)
-    base = OwnerGrants.document(policy, entries, revision, Policy.host(client))
-    document = OwnerGrants.with_owner(base, policy.baseline, scope.open, client.target)
+    next = next(client, policy, open, scope)
+    %{entries: entries, unmet: unmet, document: document} = next
 
     # The owner is told now. The reads of an agent wait for another baseline, and so
     # does another project of an agreement that is in force.
@@ -450,11 +494,11 @@ defmodule Macus.ExOS.AgentAccess do
     # A refused request alone must not create a first document. An existing
     # document still needs its owner roles. After repair the requested read
     # stays unsettled, so bring_in_line/4 returns its own refusal.
-    roles = document != base and (unmet == [] or not is_nil(policy.document))
+    roles = document != next.base and (unmet == [] or not is_nil(policy.document))
 
     cond do
       entries != OwnerGrants.grants(policy.document) or PolicyChanges.open?() or roles ->
-        plan_put!(client, policy, scope, document)
+        plan_put!(client, policy, scope, next)
 
       Enum.any?(unmet, &(&1.access == "look" or &1.current_state == "active")) ->
         settle!(policy.document)
@@ -469,21 +513,20 @@ defmodule Macus.ExOS.AgentAccess do
   # A new grant or a role repair must not prevent a withdrawal. Keep the
   # original error for the deferred work. Only record a revision and digest
   # for a document we can actually send and compare after a lost reply.
-  defp plan_put!(client, policy, scope, document) do
+  defp plan_put!(client, policy, scope, %{document: document, own: own}) do
     case Policy.checked(document) do
       {:ok, _} ->
-        stage!(document, :ok)
+        stage!(document, own, :ok)
 
       {:error, {:not_sent, code}} = failure ->
         end_agreements!("refuse", code)
 
         with true <- code in @limits and not is_nil(policy.document),
-             open = AgentGrants.open(),
-             kept = OwnerGrants.withdrawals(policy, open, scope, client.gateway, client.target),
-             true <- kept != OwnerGrants.grants(policy.document) or PolicyChanges.open?(),
-             reduced = %{policy.document | "revision" => document["revision"], "grants" => kept},
+             {reduced, own} = reduced(client, policy, scope),
+             true <- reduced != policy.document or PolicyChanges.open?(),
+             reduced = %{reduced | "revision" => document["revision"]},
              {:ok, _} <- Policy.checked(reduced) do
-          stage!(reduced, failure)
+          stage!(reduced, own, failure)
         else
           false -> failure
           {:error, _} = error -> error
@@ -491,15 +534,26 @@ defmodule Macus.ExOS.AgentAccess do
     end
   end
 
-  defp stage!(document, result) do
-    change = PolicyChanges.create!(document["revision"], OwnerGrants.digest(document))
+  # What exOS has, without all that has to go.
+  defp reduced(client, policy, scope) do
+    %{gateway: gateway, target: target} = client
+    bounds = ExOSBaselines.bounds(policy.baseline)
+    policy = Map.put(policy, :wanted, bounds.wanted)
+    kept = OwnerGrants.withdrawals(policy, AgentGrants.open(), scope, gateway, target)
+    own = PolicyChanges.approvers(policy.revision, policy.digest)
+    # Without a baseline no approver is added.
+    OwnerGrants.with_owner(%{policy.document | "grants" => kept}, %{}, scope.open, target, own)
+  end
+
+  defp stage!(document, own, result) do
+    change = PolicyChanges.create!(document["revision"], OwnerGrants.digest(document), own)
     {:put, change, document, result}
   end
 
   defp put(state, client, change, document, deadline) do
     case Policy.replace(client, document, left(deadline)) do
       :ok ->
-        activated(state, change, document)
+        activated(state, client, change, document)
 
       {:error, {:unknown, code}} ->
         change = transaction(state, fn -> PolicyChanges.answer!(change, "lose", code) end)
@@ -507,7 +561,7 @@ defmodule Macus.ExOS.AgentAccess do
         case Policy.read(client, left(deadline)) do
           {:ok, %{revision: revision, digest: digest}}
           when revision == change.revision and digest == change.digest ->
-            activated(state, change, document)
+            activated(state, client, change, document)
 
           _ ->
             transaction(state, fn -> end_agreements!("lose", code) end)
@@ -521,14 +575,21 @@ defmodule Macus.ExOS.AgentAccess do
   end
 
   # exOS takes no earlier document after this one.
-  defp activated(state, change, document) do
+  defp activated(state, client, change, document) do
     transaction(state, fn ->
       PolicyChanges.answer!(change, "activate")
       PolicyChanges.compare!(change.revision, change.digest)
+      seen!(client, %{revision: change.revision, digest: change.digest, document: document})
       settle!(document)
     end)
 
     :ok
+  end
+
+  # What the baseline has to keep (`Macus.Store.ExOSBaselines`).
+  defp seen!(client, %{revision: revision, digest: digest, document: document}) do
+    own = PolicyChanges.approvers(revision, digest)
+    OwnerDocuments.seen!(revision, digest, OwnerGrants.names(document, own, client.target))
   end
 
   # Records what exOS has, once no other document can still arrive. A grant

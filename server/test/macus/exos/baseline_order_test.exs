@@ -1,0 +1,942 @@
+defmodule Macus.ExOS.BaselineOrderTest do
+  @moduledoc """
+  The baseline and the owner grants together, with a test for each row of design
+  decision 5 of `deliver-exos-baseline`. The appliance and the policy of exOS are
+  fixtures (`Macus.TestSupport.BaselineAppliance`, `Macus.TestSupport.ExOSPolicy`).
+  The baseline that the first one has in force is the one of the second.
+
+  Each step is one check of one of the two processes. The one for the owner grants
+  runs only for its own step here, so between any two steps it was stopped. After
+  every step `safe!/1` holds.
+  """
+
+  use ExUnit.Case, async: true
+
+  @moduletag :capture_log
+
+  import Ecto.Query
+
+  alias Macus.{Configuration, Repo, Store}
+
+  alias Macus.ExOS.{
+    AgentAccess,
+    BaselineDelivery,
+    Client,
+    Key,
+    RepoAddress,
+    SeedDelivery
+  }
+
+  alias Macus.Store.{
+    Actor,
+    AgentClients,
+    AgentGrant,
+    AgentGrants,
+    AgentImage,
+    AgentImageVersion,
+    AgentProject,
+    AgentProjects,
+    ExOSBaseline,
+    ExOSBaselines,
+    ExOSIdentity,
+    Governed,
+    OwnerDocument,
+    PolicyChange,
+    WorkloadRoutes
+  }
+
+  alias Macus.TestSupport.{BaselineAppliance, ExOSPolicy, ExOSRouter, StoreFixtures}
+
+  @create "incus_instance_create"
+  @gib 1_073_741_824
+  @config %{"cpu_count" => 4, "memory_mib" => 4096, "data_disk_gib" => 32}
+  @smaller %{"cpu_count" => 2, "memory_mib" => 3072, "data_disk_gib" => 16}
+  @larger %{"cpu_count" => 8, "memory_mib" => 8192, "data_disk_gib" => 64}
+
+  setup do
+    root = Path.join(System.tmp_dir!(), "mxb-#{System.unique_integer([:positive])}")
+    server = Path.join(root, "server")
+    File.mkdir_p!(server)
+    for dir <- [root, server], do: File.chmod!(dir, 0o700)
+    on_exit(fn -> File.rm_rf!(root) end)
+    {:ok, state} = Configuration.new(root)
+    uid = File.lstat!(root).uid
+    store = StoreFixtures.start!(state, uid)
+    StoreFixtures.projects!(state, uid, ["agents", "builds"])
+    {:ok, key} = Key.create(state, uid)
+    Store.run(state, fn -> ExOSIdentity.adopt_host!("vz") end)
+
+    names = [gateway: "macus", audience: "vz", target: "local", domain: "macus.internal"]
+    {:ok, client} = Client.new(state, uid, [key: key] ++ names)
+
+    seed = %{
+      "version" => 1,
+      "host_id" => "vz",
+      "domain" => "macus.internal",
+      "targets" => ["vz", "local"],
+      "gateways" => [%{"id" => "macus", "keys" => [Key.seed_entry(key)]}]
+    }
+
+    policy = start_supervised!({ExOSPolicy, []})
+    path = Configuration.exos_socket(state)
+    start_supervised!({ExOSRouter, path: path, seed: seed, handler: ExOSPolicy.handler(policy)})
+    vm = BaselineAppliance.start!(state)
+    BaselineAppliance.run!(vm, "vz")
+    {:ok, runtime} = Macus.Runtime.Client.new(state, uid)
+
+    ctx = %{state: state, uid: uid, store: store, client: client, policy: policy, vm: vm}
+    ctx = Map.put(ctx, :runtime, runtime)
+
+    run(ctx, fn ->
+      for {name, letter} <- [{"debian/13", "a"}, {"alpine/3.23", "b"}],
+          do: name |> image!() |> version!(letter)
+    end)
+
+    :delivered = deliver(ctx)
+    look(ctx)
+    :active = deliver(ctx)
+
+    # Both are connected before the switch.
+    with_access(ctx, fn ->
+      for name <- ["claude", "codex"], do: connect!(ctx, name, true)
+      StoreFixtures.access!(state, uid, "claude")
+      StoreFixtures.access!(state, uid, "codex", ["agents"])
+      run(ctx, fn -> {:ok, 1} = WorkloadRoutes.change(uid, "exos") end)
+      connect!(ctx, "claude", true)
+    end)
+
+    finish!(ctx)
+    assert allowed(ctx, "claude") == ["agents", "builds"]
+    assert limits(ctx) == %{"cpu" => 4, "memory_bytes" => 3 * @gib, "disk_bytes" => 24 * @gib}
+    ctx
+  end
+
+  def client(client), do: {:ok, client}
+
+  # What each row changes, and what of it to look for in the two documents.
+  @rows %{
+    "another project" => {:open, {:project, "later"}, :more},
+    "another version of an agreed image" => {:update, {:image, "c"}, :more},
+    "a larger VM" => {{:resize, @larger}, {:limit, "cpu", 8}, :more},
+    "a project closed" => {:close, {:project, "builds"}, :less},
+    "an image removed" => {:remove, {:image, "b"}, :less},
+    "a smaller VM" => {{:resize, @smaller}, {:limit, "memory_bytes", 3 * @gib}, :less},
+    "a VM with fewer CPUs only" =>
+      {{:resize, %{@config | "cpu_count" => 1}}, {:limit, "cpu", 4}, :less},
+    "a version that is replaced" => {:replace, {:image, "a"}, :less}
+  }
+
+  @orders %{
+    more: [{false, false}, {true, false}, {true, true}],
+    less: [{true, true}, {true, false}, {false, false}]
+  }
+
+  describe "design decision 5:" do
+    for {title, {change, thing, kind}} <- @rows, stop <- [:nothing, :server, :vm] do
+      test "#{title}, with a stop of #{stop} between any two steps", ctx do
+        thing = unquote(Macro.escape(thing))
+        ready!(ctx, unquote(Macro.escape(change)))
+        before = [has(ctx, thing)]
+        change!(ctx, unquote(Macro.escape(change)))
+        seen = before ++ finish!(ctx, thing, unquote(stop))
+        assert Enum.dedup(seen) == @orders[unquote(kind)]
+        refute run(ctx, &ExOSBaselines.leaving?/0)
+        # Another round finds nothing to do.
+        counts = counts(ctx)
+        finish!(ctx)
+        assert counts(ctx) == counts
+      end
+    end
+
+    test "a new version comes before the oldest one goes", ctx do
+      ready!(ctx, :replace)
+      assert images(ctx) == prints(~w(a b))
+      change!(ctx, :replace)
+
+      # Until the baseline has the new ones, the agent keeps the old one.
+      agents!(ctx)
+      assert images(ctx) == prints(~w(a b))
+      # The baseline has the old and the new, then the owner grants change.
+      assert {deliver(ctx), look(ctx), deliver(ctx)} == {:delivered, :ok, :active}
+      assert bounds(ctx)["images"] == prints(~w(a b c d))
+      assert images(ctx) == prints(~w(a b))
+      agents!(ctx)
+      assert images(ctx) == prints(~w(b c d))
+      assert bounds(ctx)["images"] == prints(~w(a b c d))
+      finish!(ctx)
+      assert bounds(ctx)["images"] == prints(~w(b c d))
+
+      assert run(ctx, fn ->
+               Repo.all(
+                 from v in AgentImageVersion,
+                   order_by: v.id,
+                   select: {v.fingerprint, v.current_state}
+               )
+             end) ==
+               Enum.zip(prints(~w(a b c d)), ~w(dropped current previous current))
+    end
+  end
+
+  describe "a lost answer" do
+    for {title, {change, thing, kind}} <- @rows,
+        fault <- [:baseline_lost, :baseline_gone, :grants_lost, :grants_unavailable, :grants_held] do
+      test "#{title}: #{fault}", ctx do
+        thing = unquote(Macro.escape(thing))
+        ready!(ctx, unquote(Macro.escape(change)))
+        before = [has(ctx, thing)]
+        change!(ctx, unquote(Macro.escape(change)))
+        fault!(ctx, unquote(fault))
+        seen = for _ <- 1..2, step <- [:agents, :baseline, :look], do: step!(ctx, step, thing)
+        fault!(ctx, nil)
+        # A document that was held arrives, or is too old by now.
+        ExOSPolicy.arrive(ctx.policy)
+        safe!(ctx)
+        seen = before ++ seen ++ [has(ctx, thing)] ++ finish!(ctx, thing, :server)
+        assert Enum.dedup(seen) == @orders[unquote(kind)]
+      end
+    end
+
+    test "keeps a closed project in the baseline while the document can arrive", ctx do
+      # A document that still names the project is on its way when the owner closes it.
+      connect_later!(ctx)
+      ExOSPolicy.set(ctx.policy, put: :held)
+      agents!(ctx)
+      ExOSPolicy.set(ctx.policy, put: {:refused, 503, "policy_unavailable"})
+      change!(ctx, :close)
+      agents!(ctx)
+
+      for _ <- 1..2 do
+        assert deliver(ctx) == :active
+        look(ctx)
+      end
+
+      assert {true, _} = has(ctx, {:project, "builds"})
+      ExOSPolicy.set(ctx.policy, put: :answered)
+      ExOSPolicy.arrive(ctx.policy)
+      safe!(ctx)
+      finish!(ctx)
+      assert has(ctx, {:project, "builds"}) == {false, false}
+    end
+  end
+
+  describe "the closed project" do
+    test "leaves a request in another project that can still be approved", ctx do
+      approver = &%{owner() | "namespaces" => [&1]}
+      assert document(ctx)["approvers"] == [approver.("agents"), approver.("builds")]
+      claims = claims("claude")
+      change!(ctx, :close)
+
+      for _ <- 1..3, step <- [:agents, :baseline, :look] do
+        step!(ctx, step)
+        assert ExOSPolicy.writes?(ctx.policy, claims, @create, "agents")
+        assert approver.("agents") in document(ctx)["approvers"]
+      end
+
+      # The one of Macus for the closed project is gone, in both documents.
+      assert document(ctx)["approvers"] == [approver.("agents")]
+      assert [%{"namespaces" => ["agents"]}] = ExOSPolicy.bounds(ctx.policy)["approvers"]
+      refute ExOSPolicy.writes?(ctx.policy, claims, @create, "builds")
+    end
+
+    test "stays in the baseline while another entry names it, then only its approvers", ctx do
+      grant = %{
+        "id" => "mine",
+        "approval" => "restricted",
+        "principals" => ["agent:other"],
+        "targets" => ["local"],
+        "operations" => ["incus_instance_get"],
+        "namespaces" => ["agents", "builds"]
+      }
+
+      both = %{owner() | "namespaces" => ["builds", "agents"]}
+
+      # The owner writes a document of their own, in another way.
+      write!(ctx, fn document ->
+        %{document | "grants" => document["grants"] ++ [grant], "approvers" => [both]}
+      end)
+
+      change!(ctx, :close)
+      finish!(ctx)
+      assert has(ctx, {:project, "builds"}) == {true, true}
+
+      assert waiting(ctx) == [
+               %{
+                 "kind" => "project",
+                 "value" => "builds",
+                 "entries" => ["grants/mine", "approvers/0"]
+               }
+             ]
+
+      assert grant in document(ctx)["grants"]
+      assert document(ctx)["approvers"] == [both]
+      # Agents have nothing there.
+      assert allowed(ctx, "claude") == ["agents"]
+      refute ExOSPolicy.writes?(ctx.policy, claims("claude"), @create, "builds")
+
+      # exOS goes on taking documents of Macus.
+      sent = counts(ctx).documents
+      connect_later!(ctx)
+      finish!(ctx)
+      assert counts(ctx).documents > sent
+      assert has(ctx, {:project, "builds"}) == {true, true}
+
+      write!(ctx, &%{&1 | "grants" => List.delete(&1["grants"], grant)})
+      finish!(ctx)
+
+      assert waiting(ctx) == [
+               %{"kind" => "project", "value" => "builds", "entries" => ["approvers/0"]}
+             ]
+
+      assert document(ctx)["approvers"] == [both]
+      assert has(ctx, {:project, "builds"}) == {true, true}
+
+      write!(ctx, &%{&1 | "approvers" => [%{both | "namespaces" => ["agents"]}]})
+      finish!(ctx)
+      assert waiting(ctx) == []
+      assert has(ctx, {:project, "builds"}) == {false, false}
+      assert document(ctx)["approvers"] == [%{both | "namespaces" => ["agents"]}]
+    end
+
+    test "stays the same with an image and a limit of the owner's entry", ctx do
+      [entry] = for %{"id" => "macus:changes:claude:" <> _} = e <- document(ctx)["grants"], do: e
+      mine = %{entry | "id" => "mine", "principals" => ["agent:other"]}
+      write!(ctx, &%{&1 | "grants" => &1["grants"] ++ [mine]})
+      change!(ctx, :remove)
+      change!(ctx, {:resize, @smaller})
+      finish!(ctx)
+
+      assert waiting(ctx) |> Enum.map(&{&1["kind"], &1["value"], &1["entries"]}) |> Enum.sort() ==
+               Enum.sort([
+                 {"image", print("b"), ["grants/mine"]},
+                 {"limit", "cpu", ["grants/mine"]},
+                 {"limit", "disk_bytes", ["grants/mine"]},
+                 {"limit", "memory_bytes", ["grants/mine"]}
+               ])
+
+      assert mine in document(ctx)["grants"]
+      assert images(ctx) == prints(~w(a))
+      assert limits(ctx) == %{"cpu" => 2, "memory_bytes" => 2 * @gib, "disk_bytes" => 12 * @gib}
+      # All containers together never get more than the VM has.
+      assert [%{"memory_bytes" => memory}] = ExOSPolicy.bounds(ctx.policy)["capacity"]
+      assert memory == 2 * @gib
+
+      # The owner corrects a part of it. The baseline follows as far as it can.
+      partly = %{mine | "images" => prints(~w(a)), "limits" => %{mine["limits"] | "cpu" => 3}}
+      write!(ctx, &%{&1 | "grants" => List.delete(&1["grants"], mine) ++ [partly]})
+      finish!(ctx)
+      assert bounds(ctx)["limits"]["cpu"] == 3
+      assert bounds(ctx)["images"] == prints(~w(a))
+      write!(ctx, &%{&1 | "grants" => List.delete(&1["grants"], partly)})
+      finish!(ctx)
+      assert waiting(ctx) == []
+      assert bounds(ctx)["limits"] == limits(ctx)
+    end
+
+    test "that is opened again before the baseline changed stays, and works", ctx do
+      change!(ctx, :open)
+      finish!(ctx)
+      close!(ctx, "later")
+      agents!(ctx)
+      assert has(ctx, {:project, "later"}) == {true, false}
+      # A baseline without it is on its way when the owner opens it again.
+      assert deliver(ctx) == :delivered
+      change!(ctx, :open)
+      # exOS would refuse a document with it later, so none is sent now.
+      agents!(ctx)
+      assert has(ctx, {:project, "later"}) == {true, false}
+      look(ctx)
+      safe!(ctx)
+      agents!(ctx)
+      finish!(ctx)
+      assert has(ctx, {:project, "later"}) == {true, true}
+      assert allowed(ctx, "claude") == ["agents", "builds", "later"]
+    end
+  end
+
+  describe "the approver entries of Macus" do
+    test "go once, and the same one of the owner stays", ctx do
+      mine = %{owner() | "namespaces" => ["builds"]}
+      assert mine in document(ctx)["approvers"]
+
+      # The owner writes the same entry again, in a document of their own.
+      write!(ctx, &%{&1 | "approvers" => [mine | &1["approvers"]]})
+      change!(ctx, :close)
+      finish!(ctx)
+      # Macus cannot know any more which one is its own, so it takes none.
+      assert Enum.count(document(ctx)["approvers"], &(&1 == mine)) == 2
+
+      assert [%{"value" => "builds", "entries" => ["approvers/0", "approvers/2"]}] =
+               waiting(ctx)
+
+      assert allowed(ctx, "claude") == ["agents"]
+    end
+
+    test "are not written where the owner's entry is enough", ctx do
+      both = %{owner() | "namespaces" => ["agents", "builds"]}
+      write!(ctx, &%{&1 | "approvers" => [both]})
+      finish!(ctx)
+      connect_later!(ctx)
+      finish!(ctx)
+      assert document(ctx)["approvers"] == [both]
+      change!(ctx, :open)
+      finish!(ctx)
+      assert document(ctx)["approvers"] == [both, %{owner() | "namespaces" => ["later"]}]
+      # That one is from Macus, and goes with its project.
+      close!(ctx, "later")
+      finish!(ctx)
+      assert document(ctx)["approvers"] == [both]
+      assert has(ctx, {:project, "later"}) == {false, false}
+    end
+
+    test "are known again after a restored data disk", ctx do
+      earlier = document(ctx)
+      change!(ctx, :open)
+      finish!(ctx)
+      assert length(document(ctx)["approvers"]) == 3
+      ExOSPolicy.set(ctx.policy, current: earlier, used: used(earlier))
+      change!(ctx, :close)
+      finish!(ctx)
+
+      assert Enum.map(document(ctx)["approvers"], & &1["namespaces"]) == [["agents"], ["later"]]
+      assert has(ctx, {:project, "builds"}) == {false, false}
+    end
+
+    test "go from a data disk of before the project was closed", ctx do
+      earlier = document(ctx)
+      change!(ctx, :close)
+      finish!(ctx)
+      assert has(ctx, {:project, "builds"}) == {false, false}
+      ExOSPolicy.set(ctx.policy, current: earlier, used: used(earlier))
+      assert "approvers/1" in Enum.map(ExOSPolicy.beyond(ctx.policy), & &1["entry"])
+
+      # One document that fits again. The baseline does not get longer for it.
+      for _ <- 1..2 do
+        agents!(ctx)
+        assert deliver(ctx) == :active
+      end
+
+      assert ExOSPolicy.beyond(ctx.policy) == []
+      assert Enum.map(document(ctx)["approvers"], & &1["namespaces"]) == [["agents"]]
+      assert has(ctx, {:project, "builds"}) == {false, false}
+    end
+
+    for way <- [:corrected, :opened] do
+      test "are the owner's for a new store, until the owner acts: #{way}", ctx do
+        :ok = drop_store!(ctx)
+        StoreFixtures.projects!(ctx.state, ctx.uid)
+        renew!(ctx)
+        run(ctx, fn -> {:ok, 1} = WorkloadRoutes.change(ctx.uid, "exos") end)
+        before = document(ctx)["approvers"]
+        agents!(ctx)
+        # The baseline does not grow because of them, and Macus changes none. exOS
+        # takes no document of Macus until then.
+        assert has(ctx, {:project, "builds"}) == {false, true}
+        assert document(ctx)["approvers"] == before
+        assert "approvers/1" in Enum.map(ExOSPolicy.beyond(ctx.policy), & &1["entry"])
+
+        case unquote(way) do
+          :corrected ->
+            write!(ctx, &%{&1 | "grants" => [], "approvers" => Enum.take(before, 1)})
+
+          :opened ->
+            run(ctx, fn -> {:ok, _} = WorkloadRoutes.change(ctx.uid, "direct") end)
+            StoreFixtures.projects!(ctx.state, ctx.uid, ["agents", "builds"])
+            renew!(ctx)
+            run(ctx, fn -> {:ok, _} = WorkloadRoutes.change(ctx.uid, "exos") end)
+        end
+
+        sent = counts(ctx).documents
+
+        with_access(ctx, fn ->
+          connect!(ctx, "claude", true)
+          StoreFixtures.access!(ctx.state, ctx.uid, "claude", ["agents"])
+          connect!(ctx, "claude", true)
+        end)
+
+        assert counts(ctx).documents > sent
+        assert ExOSPolicy.beyond(ctx.policy) == []
+        assert allowed(ctx, "claude") == ["agents"]
+        assert document(ctx)["approvers"] == Enum.take(before, length(document(ctx)["approvers"]))
+      end
+    end
+  end
+
+  test "both processes come to the end by themselves after one change", ctx do
+    seed = [
+      client: ctx.runtime,
+      seed: {__MODULE__, :no_seed, []},
+      baseline: {__MODULE__, :deliver_and_look, [ctx]},
+      interval_ms: 3_600_000,
+      name: {:via, Registry, {Store.registry(), {SeedDelivery, gateway(ctx)}}}
+    ]
+
+    update = &BaselineAppliance.set!(ctx.vm, seed: Map.put(&1, "state", "installed"))
+    update.(BaselineAppliance.get(ctx.vm, :seed))
+    start_supervised!({SeedDelivery, seed})
+    access!(ctx)
+
+    change!(ctx, :close)
+    AgentAccess.kick(ctx.state)
+    assert eventually(fn -> has(ctx, {:project, "builds"}) == {false, false} end)
+
+    change!(ctx, :open)
+    SeedDelivery.kick(ctx.state)
+    assert eventually(fn -> has(ctx, {:project, "later"}) == {true, true} end)
+    safe!(ctx)
+  end
+
+  def no_seed, do: :error
+
+  # exOS reads the file within five seconds, and the next check comes soon after it.
+  def deliver_and_look(ctx, client) do
+    with :delivered <- BaselineDelivery.bring_in_line(ctx.state, client) do
+      look(ctx)
+      BaselineDelivery.bring_in_line(ctx.state, client)
+    end
+  end
+
+  describe "while another baseline is on its way" do
+    test "less still goes from the owner grants at once", ctx do
+      # exOS has not read the file with the smaller limits.
+      change!(ctx, {:resize, @smaller})
+      assert deliver(ctx) == :delivered
+      change!(ctx, :remove)
+      agents!(ctx)
+      assert limits(ctx) == %{"cpu" => 2, "memory_bytes" => 2 * @gib, "disk_bytes" => 12 * @gib}
+      assert images(ctx) == prints(~w(a))
+      safe!(ctx)
+      finish!(ctx)
+      assert has(ctx, {:image, "b"}) == {false, false}
+    end
+
+    test "an image that comes back waits for the next one", ctx do
+      ready!(ctx, :update)
+      change!(ctx, :remove)
+      agents!(ctx)
+      assert deliver(ctx) == :delivered
+      run(ctx, fn -> "alpine/3.23" |> image!() |> version!("b") end)
+      agents!(ctx)
+      assert images(ctx) == prints(~w(a))
+      look(ctx)
+      safe!(ctx)
+      finish!(ctx)
+      assert has(ctx, {:image, "b"}) == {true, true}
+    end
+
+    test "a read that exOS has stays, although another document can still arrive", ctx do
+      run(ctx, fn ->
+        {:ok, _, _} = AgentClients.add(ctx.uid, "third", false, [])
+        project = Repo.get_by!(AgentProject, name: "agents", current_state: "active")
+        {:ok, _} = AgentProjects.admit(ctx.uid, {project.id, project.revision}, "agent:third")
+      end)
+
+      ExOSPolicy.set(ctx.policy, put: :held)
+      for _ <- 1..2, do: agents!(ctx)
+      [_, first] = Agent.get(ctx.policy, & &1.held)
+      ExOSPolicy.set(ctx.policy, put: :answered, held: [first])
+      ExOSPolicy.arrive(ctx.policy)
+      assert [_ | _] = ExOSPolicy.allowed(ctx.policy, "agent:third")
+
+      change!(ctx, :open)
+      assert deliver(ctx) == :delivered
+      # Only the next document shows whether it is kept.
+      close!(ctx, "builds")
+      before = document(ctx)["revision"]
+      agents!(ctx)
+      assert document(ctx)["revision"] > before
+      assert [_ | _] = ExOSPolicy.allowed(ctx.policy, "agent:third")
+      safe!(ctx)
+    end
+  end
+
+  test "a running process reads what exOS has when something has to go", ctx do
+    access!(ctx)
+    change!(ctx, :remove)
+    AgentAccess.kick(ctx.state)
+    [{pid, _}] = Registry.lookup(Store.registry(), {AgentAccess, gateway(ctx)})
+    assert :sys.get_state(pid).outcome == :ok
+    assert images(ctx) == prints(~w(a))
+  end
+
+  describe "a refused baseline" do
+    test "stops nothing that the earlier one allows", ctx do
+      change!(ctx, :open)
+      assert deliver(ctx) == :delivered
+      refuse!(ctx)
+      assert deliver(ctx) == {:refused, "policy_malformed"}
+      # The agent without a token for changes gets one, and the new project waits.
+      with_access(ctx, fn -> connect!(ctx, "codex", true) end)
+      agents!(ctx)
+      assert allowed(ctx, "codex") == ["agents"]
+      assert has(ctx, {:project, "later"}) == {false, false}
+      safe!(ctx)
+    end
+
+    test "keeps what the one before it had", ctx do
+      # exOS still names `builds`, and refuses the baseline that has `later` too.
+      change!(ctx, :open)
+      assert deliver(ctx) == :delivered
+      refuse!(ctx)
+      assert deliver(ctx) == {:refused, "policy_malformed"}
+      change!(ctx, :close)
+      assert deliver(ctx) == {:refused, "policy_malformed"}
+      close!(ctx, "later")
+      finish!(ctx)
+      assert has(ctx, {:project, "builds"}) == {false, false}
+      assert has(ctx, {:project, "later"}) == {false, false}
+    end
+  end
+
+  test "a name in the owner's document puts nothing into the baseline", ctx do
+    change!(ctx, :close)
+    finish!(ctx)
+    # From a data disk of before the project was closed.
+    old = update_in(document(ctx), ["approvers", Access.at(0), "namespaces"], &(&1 ++ ["builds"]))
+    ExOSPolicy.set(ctx.policy, current: old, used: used(old))
+    agents!(ctx)
+    for _ <- 1..2, do: assert(deliver(ctx) == :active)
+    assert has(ctx, {:project, "builds"}) == {false, true}
+    assert waiting(ctx) == []
+  end
+
+  test "an agreement without names of images never gets another version", ctx do
+    change!(ctx, :replace)
+    finish!(ctx)
+    assert images(ctx) == prints(~w(b))
+    assert bounds(ctx)["images"] == prints(~w(b c d))
+  end
+
+  # What a row needs before it, so that the agreement names the images.
+  defp ready!(ctx, change) when change in [:update, :replace] do
+    run(ctx, fn ->
+      grant =
+        Repo.one!(
+          from g in AgentGrant, where: g.access == "changes" and g.current_state == "active"
+        )
+
+      owner = Actor.owner(ctx.uid)
+
+      {:ok, _} =
+        Governed.transition(grant, owner, "widen", %{images: ["debian/13", "alpine/3.23"]})
+    end)
+  end
+
+  defp ready!(_ctx, _change), do: :ok
+
+  defp change!(ctx, {:resize, config}), do: BaselineAppliance.set!(ctx.vm, config: config)
+
+  defp change!(ctx, :open) do
+    address = %RepoAddress{kind: :repository, address: "example.com/fixture/later"}
+
+    run(ctx, fn ->
+      {:ok, project} = AgentProjects.open(ctx.uid, address, "later", "agent:claude")
+      {:ok, _} = AgentProjects.opened(project.id)
+    end)
+  end
+
+  defp change!(ctx, :close), do: close!(ctx, "builds")
+
+  defp change!(ctx, :update), do: run(ctx, fn -> take!("debian/13", "c") end)
+
+  # Two newer versions of one image, so the first one is not even the one before.
+  defp change!(ctx, :replace) do
+    run(ctx, fn ->
+      take!("debian/13", "c")
+      take!("debian/13", "d")
+    end)
+  end
+
+  defp change!(ctx, :remove) do
+    run(ctx, fn ->
+      image = Repo.get_by!(AgentImage, name: "alpine/3.23")
+      {:ok, _} = Governed.transition(image, Actor.owner(ctx.uid), "remove")
+    end)
+  end
+
+  defp close!(ctx, name) do
+    run(ctx, fn ->
+      project = Repo.get_by!(AgentProject, name: name, current_state: "active")
+      {:ok, _} = AgentProjects.close(ctx.uid, {project.id, project.revision})
+    end)
+  end
+
+  defp fault!(ctx, fault) do
+    BaselineAppliance.set!(ctx.vm,
+      put: Map.get(%{baseline_lost: :lost, baseline_gone: %{raw: ""}}, fault, :ok)
+    )
+
+    puts = %{grants_lost: :lost, grants_unavailable: :unavailable, grants_held: :held}
+    ExOSPolicy.set(ctx.policy, put: Map.get(puts, fault, :answered))
+  end
+
+  # Both processes in turn until nothing changes. Returns `has/2` after each step.
+  defp finish!(ctx, thing \\ {:project, "agents"}, stop \\ :nothing) do
+    seen =
+      for _ <- 1..5, step <- [:agents, :baseline, :look] do
+        if stop == :server, do: restart!(ctx)
+
+        # exOS starts again, before a delivery without the file.
+        if stop == :vm do
+          if step != :look, do: BaselineAppliance.new_root!(ctx.vm)
+          BaselineAppliance.run!(ctx.vm, "vz")
+          look(ctx)
+        end
+
+        step!(ctx, step, thing)
+      end
+
+    refute run(ctx, &AgentGrants.unsettled?/0)
+    refute run(ctx, &ExOSBaselines.shorter?/0)
+    assert deliver(ctx) == :active
+    assert outcome(ctx) == :ok
+    seen
+  end
+
+  defp step!(ctx, step, thing \\ {:project, "agents"}) do
+    case step do
+      :agents -> agents!(ctx)
+      :baseline -> deliver(ctx)
+      :look -> look(ctx)
+    end
+
+    safe!(ctx)
+    has(ctx, thing)
+  end
+
+  # Nothing is beyond the baseline, and the agent has its token, its agreement and
+  # its changes in the project that no test closes. The owner can approve them.
+  defp safe!(ctx) do
+    assert ExOSPolicy.beyond(ctx.policy) == []
+    # Nor did Macus ever try it.
+    assert "policy_outside_baseline" not in answers(ctx)
+    assert run(ctx, fn -> AgentGrants.agreed?("agent:claude") end)
+    assert run(ctx, fn -> AgentGrants.may_change?("agent:claude", DateTime.utc_now()) end)
+    assert ExOSPolicy.writes?(ctx.policy, claims("claude"), @create, "agents")
+
+    assert Enum.any?(document(ctx)["approvers"], &("agents" in &1["namespaces"]))
+  end
+
+  # Whether the baseline in force and the owner grants have `thing`.
+  defp has(ctx, {:project, name}) do
+    named? = fn document ->
+      Enum.any?(document["grants"] ++ document["approvers"], &(name in (&1["namespaces"] || [])))
+    end
+
+    {named?.(ExOSPolicy.bounds(ctx.policy)), named?.(document(ctx))}
+  end
+
+  defp has(ctx, {:image, letter}),
+    do: {print(letter) in bounds(ctx)["images"], print(letter) in images(ctx)}
+
+  defp has(ctx, {:limit, name, value}),
+    do: {bounds(ctx)["limits"][name] >= value, limits(ctx)[name] >= value}
+
+  defp bounds(ctx) do
+    %{"grants" => [_, creates]} = ExOSPolicy.bounds(ctx.policy)
+    creates
+  end
+
+  defp images(ctx), do: Enum.sort(changes(ctx)["images"])
+  defp limits(ctx), do: changes(ctx)["limits"]
+
+  defp changes(ctx) do
+    [entry | _] =
+      for %{"id" => "macus:changes:claude:" <> _} = e <- document(ctx)["grants"], do: e
+
+    entry
+  end
+
+  defp document(ctx), do: ExOSPolicy.document(ctx.policy)
+
+  defp allowed(ctx, name) do
+    for {@create, project} <- ExOSPolicy.allowed(ctx.policy, "agent:" <> name), do: project
+  end
+
+  defp claims(name),
+    do: %{"principal" => "agent:" <> name, "gateway" => "macus", "target" => "local"}
+
+  defp owner do
+    %{
+      "principals" => ["macus:owner"],
+      "targets" => ["local"],
+      "operations" => [@create],
+      "namespaces" => []
+    }
+  end
+
+  # The owner's own document, with the next revision, as another client would send it.
+  defp write!(ctx, change) do
+    document = change.(document(ctx))
+    document = %{document | "revision" => document["revision"] + 1}
+    ExOSPolicy.set(ctx.policy, current: document, used: used(document))
+    assert ExOSPolicy.beyond(ctx.policy) == []
+  end
+
+  defp used(document), do: {document["revision"], ExOSPolicy.digest(document)}
+
+  # As the owner's status has it.
+  defp waiting(ctx) do
+    conn =
+      Plug.Test.conn(:get, "/control/exos")
+      |> Macus.Control.Router.call(%{store: ctx.store})
+
+    assert conn.status == 200
+    Jason.decode!(conn.resp_body)["baseline_waiting"]
+  end
+
+  # The codes with which documents of Macus were refused or lost.
+  defp answers(ctx) do
+    run(ctx, fn -> for e <- Repo.all(PolicyChange.Event), do: e.metadata.comment end)
+  end
+
+  defp counts(ctx) do
+    run(ctx, fn ->
+      %{
+        documents: Repo.aggregate(PolicyChange, :count),
+        baselines: Repo.aggregate(ExOSBaseline, :count),
+        seen: Repo.aggregate(OwnerDocument, :count)
+      }
+    end)
+  end
+
+  defp refuse!(ctx) do
+    bytes = List.last(BaselineAppliance.baselines(ctx.vm))
+
+    report =
+      BaselineAppliance.fixture("refused", %{
+        ["target"] => "vz",
+        ["document", "sha256"] => BaselineAppliance.sha256(bytes),
+        ["document", "reason"] => "policy_malformed",
+        ["highest_revision"] => 0
+      })
+
+    BaselineAppliance.set!(ctx.vm, report: report)
+  end
+
+  defp deliver(ctx), do: BaselineDelivery.bring_in_line(ctx.state, ctx.runtime)
+
+  # exOS reads the file. A baseline that it takes is in force for the owner grants.
+  defp look(ctx) do
+    BaselineAppliance.look(ctx.vm)
+
+    with file when file != nil <- BaselineAppliance.get(ctx.vm, :file),
+         %{"document" => %{"state" => "active"}} <- BaselineAppliance.get(ctx.vm, :report),
+         do: ExOSPolicy.set(ctx.policy, baseline: Jason.decode!(file))
+
+    :ok
+  end
+
+  # One start of the process, with its check, and its stop.
+  defp agents!(ctx), do: with_access(ctx, fn -> :ok end)
+
+  defp outcome(ctx) do
+    %{outcome: outcome} = access!(ctx)
+    :ok = stop_supervised(AgentAccess)
+    outcome
+  end
+
+  defp with_access(ctx, fun) do
+    access!(ctx)
+    result = fun.()
+    :ok = stop_supervised(AgentAccess)
+    result
+  end
+
+  defp access!(ctx) do
+    client = {__MODULE__, :client, [ctx.client]}
+    opts = [state: ctx.state, uid: ctx.uid, client: client, interval_ms: 3_600_000]
+    {AgentAccess, opts} |> start_supervised!() |> :sys.get_state()
+  end
+
+  # Another baseline is delivered and in force.
+  defp renew!(ctx),
+    do: assert({deliver(ctx), look(ctx), deliver(ctx)} == {:delivered, :ok, :active})
+
+  defp connect!(ctx, name, changes) do
+    run(ctx, fn ->
+      {:ok, _token, client} = AgentAccess.add(ctx.state, ctx.uid, name, changes, [])
+      {:ok, _, _} = AgentClients.complete(ctx.uid, name, client.bearer_token.token_id)
+    end)
+  end
+
+  # Something that needs another document.
+  defp connect_later!(ctx) do
+    run(ctx, fn ->
+      name = "more-#{System.unique_integer([:positive])}"
+      {:ok, _, _} = AgentClients.add(ctx.uid, name, false, [])
+      project = Repo.get_by!(AgentProject, name: "agents", current_state: "active")
+      {:ok, _} = AgentProjects.admit(ctx.uid, {project.id, project.revision}, "agent:" <> name)
+    end)
+  end
+
+  defp stop_store!(ctx) do
+    for spec <- Store.child_specs(ctx.store),
+        do: stop_supervised(Supervisor.child_spec(spec, []).id)
+
+    assert Store.repo(ctx.state) == nil
+  end
+
+  defp restart!(ctx) do
+    stop_store!(ctx)
+    StoreFixtures.start!(ctx.state, ctx.uid)
+  end
+
+  defp drop_store!(ctx) do
+    stop_store!(ctx)
+    # SQLite removes some of them itself at that moment.
+    for file <- Path.wildcard(Store.path(ctx.state) <> "*"), do: File.rm(file)
+    refute File.exists?(Store.path(ctx.state))
+    StoreFixtures.start!(ctx.state, ctx.uid)
+    run(ctx, fn -> ExOSIdentity.adopt_host!("vz") end)
+    :ok
+  end
+
+  defp gateway(ctx), do: Configuration.gateway_dir(ctx.state)
+
+  defp eventually(fun, tries \\ 200) do
+    cond do
+      fun.() -> true
+      tries == 0 -> false
+      true -> Process.sleep(25) && eventually(fun, tries - 1)
+    end
+  end
+
+  defp image!(name), do: created!(%AgentImage{name: name}, "add")
+
+  defp version!(image, letter) do
+    %AgentImageVersion{
+      agent_image_id: image.id,
+      fingerprint: print(letter),
+      released_at: ~U[2026-12-29 05:24:00.000000Z]
+    }
+    |> created!("copy")
+    |> move!("take")
+  end
+
+  # As the command for images will do it.
+  defp take!(name, letter) do
+    image = Repo.get_by!(AgentImage, name: name)
+
+    AgentImageVersion
+    |> Repo.get_by!(agent_image_id: image.id, current_state: "current")
+    |> move!("replace")
+
+    version!(image, letter)
+  end
+
+  defp created!(record, event) do
+    record = Repo.insert!(record)
+    schema = Module.concat(record.__struct__, Event)
+    {:ok, _} = Governed.created(schema, record, Actor.system(), event)
+    record
+  end
+
+  defp move!(record, event) do
+    {:ok, record} = Governed.transition(record, Actor.system(), event)
+    record
+  end
+
+  defp print(letter), do: String.duplicate(letter, 64)
+  defp prints(letters), do: Enum.map(letters, &print/1)
+  defp run(ctx, fun), do: Store.run(ctx.state, fun)
+end

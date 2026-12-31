@@ -18,6 +18,7 @@ defmodule Macus.ExOS.AgentAccessTest do
     Expiry,
     Governed,
     PolicyChange,
+    PolicyChanges,
     WorkloadRoutes
   }
 
@@ -274,14 +275,16 @@ defmodule Macus.ExOS.AgentAccessTest do
 
     test "a target reader needs no open project or empty approver selector", ctx do
       baseline = ExOSPolicy.baseline()
-      current = OwnerGrants.with_owner(%{}, baseline, [], ctx.client.target)
+      {current, []} = OwnerGrants.with_owner(%{}, baseline, [], ctx.client.target)
       assert current == %{"operator_readers" => baseline["operator_readers"]}
 
       for section <- ["approvers", "operator_readers"] do
         [entry] = baseline[section]
         full = for n <- 1..256, do: %{entry | "principals" => ["other-#{n}"]}
         original = OwnerGrants.document(%{document: nil}, [], 1, "vz") |> Map.put(section, full)
-        proposed = OwnerGrants.with_owner(original, baseline, ["agents"], ctx.client.target)
+
+        {proposed, _own} =
+          OwnerGrants.with_owner(original, baseline, ["agents"], ctx.client.target)
 
         assert {:error, {:not_sent, "policy_selector_limit"}} =
                  Policy.replace(ctx.client, proposed, 5_000)
@@ -927,18 +930,29 @@ defmodule Macus.ExOS.AgentAccessTest do
       :ok
     end
 
-    for {limit, code} <- [bytes: "policy_too_large", grants: "policy_grant_limit"] do
-      test "a new read at the #{limit} limit cannot block closing with both owner roles", ctx do
+    for {limit, code} <- [bytes: "policy_too_large", grants: "policy_grant_limit"],
+        author <- [:macus, :owner] do
+      test "a new read at the #{limit} limit cannot block closing, approvers of #{author}", ctx do
         {token, _} = add!(ctx, "claude", true)
         settled!(ctx)
         full = at_limit(ExOSPolicy.document(ctx.policy), unquote(limit))
+        full = %{full | "revision" => full["revision"] + 1}
         assert [_] = full["operator_readers"]
-        assert [_] = full["approvers"]
+        assert [_, _] = full["approvers"]
 
         ExOSPolicy.set(ctx.policy,
           current: full,
           used: {full["revision"], ExOSPolicy.digest(full)}
         )
+
+        # Only in a document that Macus sent the entries are its own.
+        if unquote(author) == :macus do
+          run(ctx, fn ->
+            full["revision"]
+            |> PolicyChanges.create!(ExOSPolicy.digest(full), ["agents", "builds"])
+            |> PolicyChanges.answer!("activate")
+          end)
+        end
 
         add!(ctx, "other", false)
         before = length(requests(ctx))
@@ -949,6 +963,12 @@ defmodule Macus.ExOS.AgentAccessTest do
         assert access(ctx, token) == :changes
         reduced = ExOSPolicy.document(ctx.policy)
         expected = update_in(full, ["grants", Access.all(), "namespaces"], &(&1 -- ["builds"]))
+
+        expected =
+          if unquote(author) == :macus,
+            do: Map.update!(expected, "approvers", &Enum.take(&1, 1)),
+            else: expected
+
         assert reduced["revision"] > full["revision"]
         assert reduced == %{expected | "revision" => reduced["revision"]}
         assert {"agent:other", "look", "requested"} in states(ctx)
@@ -1293,7 +1313,7 @@ defmodule Macus.ExOS.AgentAccessTest do
       assert sent == OwnerGrants.encode(reduced)
       assert byte_size(sent) < 262_144
 
-      candidate =
+      {candidate, _own} =
         OwnerGrants.with_owner(reduced, ExOSPolicy.baseline(), ["agents"], ctx.client.target)
 
       assert byte_size(OwnerGrants.encode(candidate)) > 262_144
@@ -2068,8 +2088,10 @@ defmodule Macus.ExOS.AgentAccessTest do
       settled!(ctx)
       document = ExOSPolicy.document(ctx.policy)
       baseline = ExOSPolicy.baseline()
-      [entry] = document["approvers"]
-      assert entry["namespaces"] == ["agents", "builds"]
+      # One for each project.
+      assert [%{"namespaces" => ["agents"]} = entry, other] = document["approvers"]
+      assert other == %{entry | "namespaces" => ["builds"]}
+      entry = %{entry | "namespaces" => ["agents", "builds"]}
       working = {"working", "working"}
       sent = Enum.count(methods(ctx), &(&1 == "PUT"))
 
