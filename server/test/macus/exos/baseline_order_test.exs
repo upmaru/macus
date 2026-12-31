@@ -664,7 +664,8 @@ defmodule Macus.ExOS.BaselineOrderTest do
           :ok = stop_supervised(AgentAccess)
         end)
 
-      refute log =~ "not settled"
+      # Tests that run at the same time write to this log too.
+      refute log =~ "policy_baseline_pending"
 
       for access <- ["look", "changes"],
           do:
