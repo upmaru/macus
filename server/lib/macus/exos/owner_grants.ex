@@ -60,25 +60,37 @@ defmodule Macus.ExOS.OwnerGrants do
   end
 
   @doc """
-  Whether `policy` already has the requested reads of `grant` in force, and
-  nothing beyond them. An entry can also come from an earlier store, with more
-  than Macus asks for now or in a form that allows no read. That one is written
-  again. An agreement to changes
-  is never taken from the policy, because the owner has only just made it.
+  Whether `policy` already has the requested reads of `grant` in force, in one
+  project at least. Each project in its entries needs all of the reads there,
+  and the baseline has to give Macus each of them now. The other projects can
+  follow later (`next/5`).
+
+  An entry can also come from an earlier store, with more than that, with only
+  some of the reads or in a form that allows none. That one does not count, so
+  it is written again or goes. An agreement to changes is never taken from the
+  policy, because the owner has only just made it.
   """
-  @spec taken?(map(), AgentGrant.t(), String.t()) :: boolean()
-  def taken?(policy, %{access: "look", current_state: "requested"} = grant, target) do
-    in_force?(policy, grant) and
-      Enum.all?(grants(policy.document), fn %{"id" => id} = entry ->
-        not entry_of?(id, grant) or
-          (entry["principals"] == [grant.principal] and entry["targets"] == [target] and
-             Permitted.unlimited?(entry) and not Permitted.asks?("look", entry) and
-             entry["operations"] -- grant.operations == [] and
-             (entry["namespaces"] || []) -- grant.projects == [])
-      end)
+  @spec taken?(map(), AgentGrant.t(), String.t(), String.t()) :: boolean()
+  def taken?(policy, %{access: "look", current_state: "requested"} = grant, gateway, target) do
+    entries =
+      for %{"id" => id} = entry <- grants(policy.document), entry_of?(id, grant), do: entry
+
+    has = pairs(entries)
+    projects = has |> Enum.map(&elem(&1, 1)) |> Enum.uniq()
+    whole = for project <- projects, operation <- grant.operations, do: {operation, project}
+
+    has != [] and in_force?(policy, grant) and Enum.all?(entries, &read_of?(&1, grant, target)) and
+      whole -- has == [] and
+      has -- pairs(build(grant, policy.baseline, gateway, target)) == []
   end
 
-  def taken?(_policy, _grant, _target), do: false
+  def taken?(_policy, _grant, _gateway, _target), do: false
+
+  # Whether exOS uses the entry for a read of this agent alone.
+  defp read_of?(entry, grant, target) do
+    entry["principals"] == [grant.principal] and entry["targets"] == [target] and
+      Permitted.unlimited?(entry) and not Permitted.asks?("look", entry)
+  end
 
   defp ending?(grant), do: grant.current_state == "withdrawing"
 
@@ -126,12 +138,15 @@ defmodule Macus.ExOS.OwnerGrants do
 
   @doc """
   Only removes or narrows entries already in force. Never builds new or wider
-  grants. A requested read stays if exOS has it (`taken?/3`), although the
-  record cannot say so while another document can still arrive.
+  grants. A requested read stays if exOS has it (`taken?/4`), although the
+  record cannot say so while another document can still arrive. Any other entry
+  of a requested read goes. The read is asked for again once there is room.
   """
-  @spec withdrawals(map(), [AgentGrant.t()], [String.t()], String.t()) :: [map()]
-  def withdrawals(policy, open, projects, target) do
-    stay = Enum.filter(open, &(&1.current_state == "active" or taken?(policy, &1, target)))
+  @spec withdrawals(map(), [AgentGrant.t()], [String.t()], String.t(), String.t()) :: [map()]
+  def withdrawals(policy, open, projects, gateway, target) do
+    stay =
+      Enum.filter(open, &(&1.current_state == "active" or taken?(policy, &1, gateway, target)))
+
     kept(policy.document, open, projects, stay)
   end
 
@@ -221,7 +236,8 @@ defmodule Macus.ExOS.OwnerGrants do
   end
 
   defp pairs(entries),
-    do: for(e <- entries, o <- e["operations"], p <- e["namespaces"], uniq: true, do: {o, p})
+    do:
+      for(e <- entries, o <- e["operations"], p <- e["namespaces"] || [], uniq: true, do: {o, p})
 
   defp narrow(%{access: "look"} = grant, bound, target),
     do: Map.put(common(grant, bound, target), "approval", bound["approval"])

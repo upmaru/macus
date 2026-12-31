@@ -416,7 +416,7 @@ defmodule Macus.ExOS.AgentAccess do
     # Record what this policy shows before anything new is sent. Later it can be
     # too late: the next answer can be lost, or the next document may not fit.
     unless PolicyChanges.open?(),
-      do: settle!(policy.document, &OwnerGrants.taken?(policy, &1, client.target))
+      do: settle!(policy.document, &OwnerGrants.taken?(policy, &1, client.gateway, client.target))
 
     projects = AgentProjects.list()
     open = AgentGrants.open()
@@ -437,7 +437,7 @@ defmodule Macus.ExOS.AgentAccess do
 
     cond do
       entries != OwnerGrants.grants(policy.document) or PolicyChanges.open?() or roles ->
-        plan_put!(policy, projects, client.target, document)
+        plan_put!(client, policy, projects, document)
 
       Enum.any?(unmet, &(&1.access == "look")) ->
         settle!(policy.document)
@@ -452,7 +452,7 @@ defmodule Macus.ExOS.AgentAccess do
   # A new grant or a role repair must not prevent a withdrawal. Keep the
   # original error for the deferred work. Only record a revision and digest
   # for a document we can actually send and compare after a lost reply.
-  defp plan_put!(policy, projects, target, document) do
+  defp plan_put!(client, policy, projects, document) do
     case Policy.checked(document) do
       {:ok, _} ->
         stage!(document, :ok)
@@ -462,7 +462,7 @@ defmodule Macus.ExOS.AgentAccess do
 
         with true <- code in @limits and not is_nil(policy.document),
              open = AgentGrants.open(),
-             kept = OwnerGrants.withdrawals(policy, open, projects, target),
+             kept = OwnerGrants.withdrawals(policy, open, projects, client.gateway, client.target),
              true <- kept != OwnerGrants.grants(policy.document) or PolicyChanges.open?(),
              reduced = %{policy.document | "revision" => document["revision"], "grants" => kept},
              {:ok, _} <- Policy.checked(reduced) do
