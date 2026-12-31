@@ -111,13 +111,14 @@ The confirmation SHALL be a signature with a private key in the Secure Enclave o
 #### Scenario: Not set up
 
 - **WHEN** the owner approves a request before there is a key
-- **THEN** nothing is approved, and `macus` names the command that sets it up
+- **THEN** nothing is approved, the result is `not_confirmed` with `not_set_up`, and `macus` names the command that sets it up
+- **AND** the app shows that command for a terminal and does not run it
 
 ### Requirement: One use, and an end
 
 A confirmation SHALL last two minutes at most, and never longer than the request if it is for one. It SHALL be a governed record. It SHALL be marked as used before anything is changed or sent, and only one caller SHALL be able to do that.
 
-- It SHALL end without an effect if the owner cancels, if its time runs out, if the server restarts, if the request ends, changes or is denied, or if the key is replaced. One for a project SHALL also end if the number or revision of the project is another one, one for a connected agent if the agent is removed or loses its last token, and one for a draft if the draft is revised or decided.
+- It SHALL end without an effect if the owner cancels, if its time runs out, if the server restarts, if the request ends, changes or is denied, or if the key is replaced. One for a project SHALL also end if the number or revision of the project is another one, one that names an agent if that agent is removed or loses its last token meanwhile, whatever the action is, and one for a draft if the draft is revised or decided.
 - The change of a project and the use of its confirmation SHALL be one transaction.
 - Macus SHALL send a decision for a container to exOS at most once for each confirmation. If the answer is lost, the result SHALL be `unknown`. Macus MAY then read what became of it and SHALL NOT send it again.
 - The same signature sent again SHALL give the first result and decide nothing. A token SHALL NOT be given a second time.
@@ -141,6 +142,11 @@ A confirmation SHALL last two minutes at most, and never longer than the request
 
 - **WHEN** another agent joins a project while the owner is asked about a request to join it
 - **THEN** the signature is refused, nothing changes, and the owner sees the present request
+
+#### Scenario: Agent loses its access while macOS asks
+
+- **WHEN** the owner opens a project for `claude` without a request, and the last token of `claude` is revoked before the owner answers
+- **THEN** the signature is refused, and no project is opened
 
 #### Scenario: Server stops after the use
 

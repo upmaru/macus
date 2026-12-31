@@ -56,7 +56,7 @@ The app already runs its bundled `macus` for the access of agents. Requests go t
 | `macus mcp project approve ID`, `deny ID` | Answers it |
 | `macus mcp project open`, `add`, `remove`, `address`, `close` | Confirms the card for it |
 
-Each with `--json`. Everything else of `macus mcp project` stays in the terminal: `automatic`, and `normal` without a request.
+Each with `--json`. Everything else of `macus mcp project` stays in the terminal: `automatic`, and `normal` without a request. So do `macus confirmation setup` and `status`: the app runs neither. If an answer is `not_confirmed` with `not_set_up`, it shows `macus confirmation setup` to copy into a terminal.
 
 **One set of commands answers both kinds.** `add-agent-repo-projects` plans `requests`, `approve` and `deny` for projects. Task 2.11 of `route-workloads-through-exos` plans the same for containers and names no command. A container is always asked for in a project, so `macus mcp project requests` lists both. The ID says which kind it is, and the app needs no second form.
 
@@ -253,7 +253,7 @@ A normal is smaller only if no number is larger and no list has something new. E
 **The key.** `macus confirmation setup` makes it, once for each Mac and user:
 
 1. It makes the key in the Secure Enclave. What it saves in the owner's files works only in this Secure Enclave, and only after Touch ID or the password.
-2. It shows one command with `sudo` that copies the **public** key to `/Library/Application Support/Macus/owner-keys/UID.json`, which belongs to root. The command runs only a program of macOS, never one that the owner's account can replace. The app shows the same command to copy.
+2. It shows one command with `sudo` that copies the **public** key to `/Library/Application Support/Macus/owner-keys/UID.json`, which belongs to root. The command runs only a program of macOS, never one that the owner's account can replace.
 3. It reads the file again, compares it with its own key and asks for one signature as a test. If something differs, it says so and what to do.
 
 The server reads this file for each confirmation. It accepts it only if the file and each folder above it belong to root and nobody else can write there, if it is no link, and if it holds exactly one key. If it is missing or not safe, nothing that needs a confirmation works, and `macus doctor` says why. There is no way around it, also not with `--json`. A new key needs the same step again. macOS offers no proof to others that a key is in a Secure Enclave. The server trusts it because an administrator put it there.
@@ -291,6 +291,7 @@ A confirmation is a governed record of its own and changes only through Eventful
 | --- | --- |
 | The owner cancels | `not_confirmed`, `cancelled`. The request goes on waiting |
 | Nobody answers for two minutes | `not_confirmed`, `expired`. `macus` closes the question |
+| There is no usable key | `not_confirmed`, `not_set_up`. No question comes |
 | `macus`, the app or the connection ends before the signature arrived | Nothing is decided. The confirmation ends by its time |
 | The connection ends after that | `unknown`. `macus` asks once by the ID of the confirmation, and sends nothing again |
 | The same signature arrives again | The result of the first time, but never a token again. Nothing is decided again |
