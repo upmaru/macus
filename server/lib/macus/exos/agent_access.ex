@@ -402,9 +402,13 @@ defmodule Macus.ExOS.AgentAccess do
     for %{access: "changes"} = grant <- unmet,
         do: AgentGrants.move!(grant, Actor.system(), "refuse", "policy_outside_baseline")
 
+    # A refused request alone must not create a first document. An existing
+    # document still needs its owner roles. After repair the requested read
+    # stays unsettled, so bring_in_line/4 returns its own refusal.
+    roles = document != base and (unmet == [] or not is_nil(policy.document))
+
     cond do
-      entries != OwnerGrants.grants(policy.document) or PolicyChanges.open?() or
-          (document != base and unmet == []) ->
+      entries != OwnerGrants.grants(policy.document) or PolicyChanges.open?() or roles ->
         {:put, PolicyChanges.create!(revision, OwnerGrants.digest(document)), document}
 
       Enum.any?(unmet, &(&1.access == "look")) ->

@@ -220,6 +220,41 @@ defmodule Macus.ExOS.AgentAccessTest do
       assert ExOSPolicy.document(ctx.policy) == restored
     end
 
+    test "an unmet read does not block repair of the owner's existing policy", ctx do
+      switch!(ctx, "exos")
+      add!(ctx, "claude", true)
+      settled!(ctx)
+      initial = ExOSPolicy.document(ctx.policy)
+
+      # Only the existing agent fits. Another one will wait for a different baseline.
+      baseline =
+        update_in(ExOSPolicy.baseline(), ["grants", Access.at(0)], fn reads ->
+          reads |> Map.delete("new_principals") |> Map.put("principals", ["agent:claude"])
+        end)
+
+      lost = Map.drop(initial, ["operator_readers", "approvers"])
+
+      ExOSPolicy.set(ctx.policy,
+        baseline: baseline,
+        current: lost,
+        used: {lost["revision"], ExOSPolicy.digest(lost)}
+      )
+
+      add!(ctx, "other", false)
+      assert reach(ctx, "claude") == %{"agents" => {"working", "waiting"}}
+      prior = Enum.count(methods(ctx), &(&1 == "PUT"))
+
+      assert {:error, {:refused, "policy_outside_baseline"}} = settle(ctx)
+      repaired = ExOSPolicy.document(ctx.policy)
+      assert Map.delete(repaired, "revision") == Map.delete(initial, "revision")
+      assert repaired["revision"] > initial["revision"]
+      assert reach(ctx, "claude") == %{"agents" => {"working", "working"}}
+      assert reach(ctx, "other") == %{"agents" => "refused"}
+      assert {"agent:other", "look", "requested"} in states(ctx)
+      assert {:error, {:refused, "policy_outside_baseline"}} = settle(ctx)
+      assert Enum.count(methods(ctx), &(&1 == "PUT")) == prior + 1
+    end
+
     test "a target reader needs no open project or empty approver selector", ctx do
       baseline = ExOSPolicy.baseline()
       current = OwnerGrants.with_owner(%{}, baseline, [], ctx.client.target)
