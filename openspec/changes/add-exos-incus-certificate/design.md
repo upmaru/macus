@@ -30,7 +30,7 @@ What happens after a start, with a change by hand and with damaged files is a ch
 
 ### 1. The list comes from the server's store
 
-The owner names the agent projects with `macus mcp client projects`. The server keeps them already, at most 16, as records with events. [`add-agent-repo-projects`](../add-agent-repo-projects/design.md) raises this to 64, the most that the list can have, and adds projects that agents ask for. They are the only source. Nothing else is one, neither the seed nor the policy or what Incus has now.
+The owner names the agent projects with `macus mcp client projects`. The server keeps them already, at most 64, as records with events. That is the most that the list can have. [`add-agent-repo-projects`](../add-agent-repo-projects/design.md) adds projects that agents ask for. They are the only source. Nothing else is one, neither the seed nor the policy or what Incus has now.
 
 The server signs the list with the key with which it signs requests for exOS. The VM knows its public half from the seed. The format is that of the exOS plan: a number that rises (`revision`), the projects, the certificate that Macus wants (`generation`), the fingerprints of earlier certificates that must not work any more (`revoked`), and the value of the present start of the VM (`start`).
 

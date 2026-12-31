@@ -284,7 +284,7 @@ Every state changes only through Eventful, each kind with its own table of event
 | **Baseline**: revision, hash | `sent` → `stored` → `active` → `superseded`; `sent`, `stored` → `refused`, `superseded` |
 | **Image**: name | `active` → `removed` |
 | **Version of an image**: hash, date, whether Macus copied it | `copying` → `current` → `previous` → `dropped`; `copying` → `failed` |
-| **Agreement of an agent** (exists): also the image names that the owner agreed to. Its projects are [records of their own](../add-agent-repo-projects/design.md#8-records) | Its state does not change. The event `widen` records a confirmation of the owner that names the agent, and `narrow` what was taken away |
+| **Agreement of an agent** (exists): also the image names that the owner agreed to. Its projects are [records of their own](../add-agent-repo-projects/design.md#8-records) | Its state does not change. The event `widen` records what the owner gave in addition, with a confirmation that names the agent, and `narrow` what was taken away. For another project `widen` is followed by `activate` once exOS has it |
 
 ### 10. Task for upmaru/macus-appliance
 
