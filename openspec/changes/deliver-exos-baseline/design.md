@@ -179,6 +179,11 @@ The server reads the state at intervals, as for the list of the certificate, and
 | The host ID changes | Writes a baseline for the new host and sends it before the seed. New owner grants follow |
 | An answer is lost | Reads the state, and sends again only if the bytes differ |
 
+- **The report counts only for this host and exactly these bytes.** After a changed host ID, exOS still has the earlier seed and reports `policy_wrong_target` for the earlier host. That is no refusal.
+- **A higher revision is tried only if it can help.** Another refusal, or a `highest_revision` below the refused one, would only repeat itself. The baseline stays refused until its content changes, the file is gone or exOS says something else. `policy_unavailable` is no refusal, because exOS tries again by itself.
+- **The seed waits for the baseline** as long as it is not known whether it is there. It does not wait if the appliance takes none, exOS refuses it or it is held back. exOS then goes on with the baseline that it has stored.
+- **Until decision 5 is built, a changed baseline is held back** if agents use exOS, or if Macus has ever sent owner grants there. Before the first switch, neither is true.
+
 ### 5. More and less
 
 | Change | Order |
