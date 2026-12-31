@@ -960,6 +960,78 @@ defmodule Macus.ExOS.AgentAccessTest do
       end
     end
 
+    test "a closed project whose confirmation is lost is confirmed at the limit too", ctx do
+      {token, _} = add!(ctx, "claude", true)
+      settled!(ctx)
+      full!(ctx, 256)
+      add!(ctx, "other", false)
+      close!(ctx, ["agents"])
+      lost!(ctx)
+      assert pairs(ctx, "claude") == pairs(["agents"], [@create | @reads])
+      assert {access(ctx, token), closing(ctx)} == {:none, ["builds"]}
+
+      # exOS has it already. The read of the other agent still does not fit.
+      records = length(changes(ctx))
+      assert {:error, {:not_sent, "policy_grant_limit"}} = settle(ctx)
+      assert {access(ctx, token), closing(ctx)} == {:changes, []}
+      assert length(changes(ctx)) == records
+    end
+
+    test "an agent whose read never fitted can be removed at the limit", ctx do
+      add!(ctx, "claude", true)
+      settled!(ctx)
+      full!(ctx, 256)
+      for name <- ["one", "two"], do: add!(ctx, name, false)
+      assert {:error, {:not_sent, "policy_grant_limit"}} = settle(ctx)
+      records = changes(ctx)
+      remove!(ctx, "one")
+      assert {"agent:one", "look", "withdrawing"} in states(ctx)
+      assert {:error, {:not_sent, "policy_grant_limit"}} = settle(ctx)
+      refute Enum.any?(states(ctx), &(elem(&1, 0) == "agent:one"))
+      assert {"agent:two", "look", "requested"} in states(ctx)
+      assert changes(ctx) == records
+    end
+
+    test "a read that exOS took without an answer stays when another does not fit", ctx do
+      add!(ctx, "claude", true)
+      settled!(ctx)
+      full!(ctx, 255)
+      add!(ctx, "one", false)
+      lost!(ctx)
+      assert pairs(ctx, "one") == pairs(["agents", "builds"], @reads)
+      assert {"agent:one", "look", "requested"} in states(ctx)
+
+      records = length(changes(ctx))
+      add!(ctx, "two", false)
+      assert {:error, {:not_sent, "policy_grant_limit"}} = settle(ctx)
+      assert {"agent:one", "look", "active"} in states(ctx)
+      assert {"agent:two", "look", "requested"} in states(ctx)
+      assert pairs(ctx, "one") == pairs(["agents", "builds"], @reads)
+      assert length(changes(ctx)) == records
+    end
+
+    test "a removal at the limit waits while an earlier document can still arrive", ctx do
+      add!(ctx, "claude", true)
+      settled!(ctx)
+      full!(ctx, 255)
+      ExOSPolicy.set(ctx.policy, put: :held)
+      add!(ctx, "one", false)
+      assert {:error, {:unknown, _}} = settle(ctx)
+
+      # exOS does not have the read of this agent, but still can get it.
+      remove!(ctx, "one")
+      for name <- ["two", "three"], do: add!(ctx, name, false)
+      ExOSPolicy.set(ctx.policy, put: {:refused, 409, "policy_busy"})
+      assert {:error, {:refused, "policy_busy"}} = settle(ctx)
+      assert {"agent:one", "look", "withdrawing"} in states(ctx)
+
+      ExOSPolicy.set(ctx.policy, put: :answered)
+      assert {:error, {:not_sent, "policy_grant_limit"}} = settle(ctx)
+      refute Enum.any?(states(ctx), &(elem(&1, 0) == "agent:one"))
+      assert [{409, _}] = ExOSPolicy.arrive(ctx.policy)
+      assert pairs(ctx, "one") == []
+    end
+
     test "closing a project comes before adding the reader to a full document", ctx do
       {token, _} = add!(ctx, "claude", true)
       settled!(ctx)
@@ -2113,6 +2185,27 @@ defmodule Macus.ExOS.AgentAccessTest do
     ]
 
     start_supervised!({AgentAccess, Keyword.merge(defaults, opts)})
+  end
+
+  # exOS has as many grants as this, most of them not from Macus.
+  defp full!(ctx, count) do
+    full = at_limit(ExOSPolicy.document(ctx.policy), :grants)
+    full = %{full | "grants" => Enum.take(full["grants"], count)}
+    ExOSPolicy.set(ctx.policy, current: full, used: {full["revision"], ExOSPolicy.digest(full)})
+  end
+
+  # exOS takes the next document, but neither its answer nor the read after it arrives.
+  defp lost!(ctx) do
+    replace_router!(ctx, fn request ->
+      answer = ExOSPolicy.handler(ctx.policy).(request)
+      if request.method == "PUT", do: ExOSPolicy.set(ctx.policy, get: :lost)
+      answer
+    end)
+
+    ExOSPolicy.set(ctx.policy, put: :lost)
+    assert {:error, {:unknown, _}} = settle(ctx)
+    replace_router!(ctx, nil)
+    ExOSPolicy.set(ctx.policy, put: :answered, get: :ok)
   end
 
   defp at_limit(base, :bytes), do: full_document(base)

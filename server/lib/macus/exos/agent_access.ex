@@ -432,7 +432,7 @@ defmodule Macus.ExOS.AgentAccess do
 
     cond do
       entries != OwnerGrants.grants(policy.document) or PolicyChanges.open?() or roles ->
-        plan_put!(policy, open, projects, document)
+        plan_put!(policy, projects, document)
 
       Enum.any?(unmet, &(&1.access == "look")) ->
         settle!(policy.document)
@@ -447,16 +447,20 @@ defmodule Macus.ExOS.AgentAccess do
   # A new grant or a role repair must not prevent a withdrawal. Keep the
   # original error for the deferred work. Only record a revision and digest
   # for a document we can actually send and compare after a lost reply.
-  defp plan_put!(policy, open, projects, document) do
+  # What exOS has already, or has no more, is recorded first. Otherwise a
+  # withdrawal whose reply was lost would stay outstanding, and a read that
+  # exOS took would be withdrawn again.
+  defp plan_put!(policy, projects, document) do
     case Policy.checked(document) do
       {:ok, _} ->
         stage!(document, :ok)
 
       {:error, {:not_sent, code}} = failure ->
         end_agreements!("refuse", code)
+        unless PolicyChanges.open?(), do: settle!(policy.document)
 
         with true <- code in @limits and not is_nil(policy.document),
-             kept <- OwnerGrants.withdrawals(policy.document, open, projects),
+             kept <- OwnerGrants.withdrawals(policy.document, AgentGrants.open(), projects),
              true <- kept != OwnerGrants.grants(policy.document) or PolicyChanges.open?(),
              reduced = %{policy.document | "revision" => document["revision"], "grants" => kept},
              {:ok, _} <- Policy.checked(reduced) do
