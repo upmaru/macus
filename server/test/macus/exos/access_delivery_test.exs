@@ -6,7 +6,7 @@ defmodule Macus.ExOS.AccessDeliveryTest do
   import ExUnit.CaptureLog
 
   alias Macus.{Configuration, Repo, Store}
-  alias Macus.ExOS.{AccessDelivery, Identity, Key, SeedDelivery}
+  alias Macus.ExOS.{AccessDelivery, Identity, IncusAccess, Key, SeedDelivery}
   alias Macus.Runtime.Client
 
   alias Macus.Store.{
@@ -192,6 +192,62 @@ defmodule Macus.ExOS.AccessDeliveryTest do
       %{host: host}
     end
 
+    @tag :capture_log
+    test "the owner and switch never use another disk's report", ctx do
+      disk!(ctx, ctx.host)
+      seed_delivery!(ctx)
+      pid = compare!(ctx)
+      eventually(fn -> in_force?(ctx) end)
+      assert %{"state" => "ready"} = run(ctx, fn -> IncusAccess.show(ctx.state) end)
+      assert IncusAccess.missing(ctx.state) == []
+
+      disk!(ctx, @other)
+      eventually(fn -> :sys.get_state(pid).outcome == :other_host end)
+      assert_blocked(ctx, :other_host)
+    end
+
+    test "an unverified disk cannot supply a report or trigger replacement", ctx do
+      compare!(ctx)
+      assert_blocked(ctx, :host_unverified)
+      AccessProgram.change(ctx.vm, runtime: nil)
+      assert_blocked(ctx, :host_unverified)
+
+      # A stopped runtime can still have the owner's request waiting for it.
+      AccessProgram.change(ctx.vm, runtime: "stopped")
+
+      assert {:ok, %{off: true, replaced: false}} =
+               run(ctx, fn -> IncusAccess.replace(ctx.state, ctx.uid, true, wait_ms: 0) end)
+
+      assert sent(ctx) == []
+      assert run(ctx, &ExOSAccess.replacing?/0)
+    end
+
+    defp assert_blocked(ctx, reason) do
+      before = {records(ctx), AccessProgram.get(ctx.vm, :reads), sent(ctx)}
+
+      code = Atom.to_string(reason)
+
+      assert %{
+               "state" => "unavailable",
+               "projects" => [],
+               "certificate" => nil,
+               "problems" => [%{"code" => ^code}],
+               "notes" => []
+             } =
+               run(ctx, fn -> IncusAccess.show(ctx.state) end)
+
+      assert IncusAccess.missing(ctx.state) == [:incus_access]
+      view = %{reach: fn _, _ -> %{"agents" => "working"} end}
+      limited = run(ctx, fn -> IncusAccess.limit(view, ctx.state) end)
+      assert limited.reach.("claude", "look") == %{"agents" => "unknown"}
+
+      assert {:error, ^reason} =
+               run(ctx, fn -> IncusAccess.replace(ctx.state, ctx.uid, true, wait_ms: 0) end)
+
+      assert {records(ctx), AccessProgram.get(ctx.vm, :reads), sent(ctx)} == before
+      refute run(ctx, &ExOSAccess.replacing?/0)
+    end
+
     test "of another installation: nothing is asked, recorded or sent until it is gone", ctx do
       disk!(ctx, @other)
 
@@ -273,6 +329,8 @@ defmodule Macus.ExOS.AccessDeliveryTest do
         assert SeedDelivery.problem(ctx.state) == {:reader_key, unquote(reason)}
         assert SeedDelivery.host(ctx.state) == :ok
         assert seeds(ctx) == 0
+        assert %{"state" => "ready"} = run(ctx, fn -> IncusAccess.show(ctx.state) end)
+        assert IncusAccess.missing(ctx.state) == []
       end
     end
 

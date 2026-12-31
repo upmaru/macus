@@ -776,7 +776,13 @@ defmodule Macus.GatewayTest do
     test "the gateway never routes /control", context do
       gateway = serve!(context)
 
-      for path <- ["/control/tokens", "/control/trust-tokens", "/control/docker"] do
+      for path <- [
+            "/control/tokens",
+            "/control/trust-tokens",
+            "/control/docker",
+            "/control/exos-incus-access",
+            "/control/exos-incus-certificate/replace"
+          ] do
         {:ok, socket} = tls(gateway.config.port, gateway.certificate.der)
         response = get(socket, path)
         assert response =~ ~r/\AHTTP\/1.1 404/, response

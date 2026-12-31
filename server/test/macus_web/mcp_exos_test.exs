@@ -1464,7 +1464,50 @@ defmodule MacusWeb.MCPExOSTest do
       options = [state: ctx.state, uid: ctx.uid, client: client, interval_ms: 3_600_000]
       start_supervised!({Macus.ExOS.AgentAccess, options})
       ctx = with_router(ctx, handler)
-      Map.merge(ctx, %{policy: policy, handler: handler})
+      vm = vm!(ctx, 50)
+      until(fn -> AccessProgram.covered(vm) == ["agents", "builds"] end)
+      Map.merge(ctx, %{policy: policy, handler: handler, vm: vm})
+    end
+
+    test "is no access where the certificate of exOS does not cover the project", ctx do
+      connect!(ctx, "claude", true)
+      access = fn -> listed(ctx, "claude")["project_access"] end
+
+      row = fn name, state ->
+        %{"project" => name, "look" => state, "create" => state}
+      end
+
+      assert access.() == [row.("agents", "working"), row.("builds", "working")]
+
+      for reason <- ["missing", "unrestricted"] do
+        AccessProgram.change(ctx.vm, skip: %{"builds" => reason})
+        assert access.() == [row.("agents", "working"), row.("builds", "refused")]
+      end
+
+      AccessProgram.change(ctx.vm, skip: %{}, answer: :dropped)
+      AccessProgram.restart(ctx.vm)
+      assert access.() == [row.("agents", "waiting"), row.("builds", "waiting")]
+
+      for {changes, state} <- [
+            {[mode: 503], "unknown"},
+            {[mode: %{state: "unavailable"}], "unknown"},
+            {[mode: %{state: "absent"}], "refused"},
+            {[mode: :ready, runtime: "stopped"], "unknown"}
+          ] do
+        AccessProgram.change(ctx.vm, changes)
+        assert access.() == [row.("agents", state), row.("builds", state)]
+      end
+    end
+
+    test "is refused where exOS's policy refuses it, whatever the certificate covers", ctx do
+      [reads | rest] = ExOSPolicy.baseline()["grants"]
+      grants = [%{reads | "projects" => ["agents"]} | rest]
+      baseline = %{ExOSPolicy.baseline() | "grants" => grants}
+      ExOSPolicy.set(ctx.policy, baseline: baseline, current: nil)
+      connect!(ctx, "claude", false)
+      assert looks(listed(ctx, "claude")) == %{"agents" => "working", "builds" => "refused"}
+      AccessProgram.change(ctx.vm, mode: 503)
+      assert looks(listed(ctx, "claude")) == %{"agents" => "unknown", "builds" => "refused"}
     end
 
     test "is what each of the three reads finds, in every project", ctx do
@@ -1548,19 +1591,7 @@ defmodule MacusWeb.MCPExOSTest do
       [spec] = Macus.Control.child_specs(%Store{state: ctx.state, uid: ctx.uid, path: ""})
       start_supervised!(spec)
 
-      {:ok, key} = Key.load(ctx.state, ctx.uid)
-      vm = start_supervised!(%{id: :vm, start: {AccessProgram, :start_link, [key]}})
-      path = Configuration.runtime_socket(ctx.state)
-      handler = &AccessProgram.answer(vm, &1)
-      start_supervised!({HTTPFixture, transport: :gen_tcp, path: path, handler: handler})
-      {:ok, runtime} = Macus.Runtime.Client.new(ctx.state, ctx.uid)
-      seed = {__MODULE__, :seed, [key]}
-
-      start_supervised!(
-        {Macus.ExOS.AccessDelivery,
-         state: ctx.state, client: runtime, seed: seed, interval_ms: 50}
-      )
-
+      vm = vm!(ctx, 50)
       policy = start_supervised!({ExOSPolicy, []})
       covered = fn -> AccessProgram.covered(vm) end
       ExOSIntake.set(ctx.intake, policy: policy, covered: covered)
@@ -1700,6 +1731,20 @@ defmodule MacusWeb.MCPExOSTest do
   end
 
   def seed(key), do: {:ok, %{host_id: "host-1", gateway: "macus", keys: [key]}}
+
+  # The VM behind the daemon's socket, and the process that sends it the list.
+  defp vm!(ctx, interval) do
+    {:ok, key} = Key.load(ctx.state, ctx.uid)
+    vm = start_supervised!(%{id: :vm, start: {AccessProgram, :start_link, [key]}})
+    path = Configuration.runtime_socket(ctx.state)
+    handler = &AccessProgram.answer(vm, &1)
+    start_supervised!({HTTPFixture, transport: :gen_tcp, path: path, handler: handler})
+    {:ok, client} = Macus.Runtime.Client.new(ctx.state, ctx.uid)
+    seed = {__MODULE__, :seed, [key]}
+    opts = [state: ctx.state, client: client, seed: seed, interval_ms: interval]
+    start_supervised!({Macus.ExOS.AccessDelivery, opts})
+    vm
+  end
 
   defp close!(ctx, names) do
     {200, answer} = owner(ctx, "POST", %{"projects" => names}, "/control/agent-projects")
@@ -1871,8 +1916,12 @@ defmodule MacusWeb.MCPExOSTest do
     test "refuses the switch on every Macus of today, whatever is in place", ctx do
       Application.delete_env(:macus, Macus.ExOS.Switch)
       # exOS runs and answers, and the projects are named.
-      codes = ~w(reader_key instance_reads owner_approvals journal_checkpoint live_data app_texts)
+      codes =
+        ~w(incus_connection reader_key instance_reads owner_approvals journal_checkpoint live_data
+           app_texts)
+
       assert missing(ctx) == codes
+      refused!(ctx, "This Macus does not let exOS use Incus yet.")
       refused!(ctx, "Macus has not verified exOS's journal yet.")
       refused!(ctx, "The Macus app would still describe what agents could do before the switch.")
 
@@ -1889,6 +1938,32 @@ defmodule MacusWeb.MCPExOSTest do
       refused!(ctx, "nothing was changed")
       release(call)
       assert %{"operation_error" => _} = answer(call)
+    end
+
+    test "refuses the switch until exOS can use Incus in every project", ctx do
+      Application.delete_env(:macus, Macus.ExOS.Switch)
+      StoreFixtures.projects!(ctx.state, ctx.uid, ["agents", "builds"])
+      vm = vm!(ctx, 50)
+      until(fn -> "incus_access" not in missing(ctx) end)
+      refute "incus_connection" in missing(ctx)
+
+      for {name, value, text} <- [
+            {:skip, %{"builds" => "unrestricted"}, "macus doctor says why"},
+            {:mode, 503, "macus doctor says why"},
+            {:damaged, [1], "macus doctor says why"}
+          ] do
+        whole = AccessProgram.get(vm, name)
+        AccessProgram.change(vm, [{name, value}])
+        assert "incus_access" in missing(ctx)
+        refused!(ctx, text)
+        AccessProgram.change(vm, [{name, whole}])
+        until(fn -> "incus_access" not in missing(ctx) end)
+      end
+
+      # A list that was not sent since the VM started covers nothing.
+      AccessProgram.change(vm, answer: :dropped)
+      AccessProgram.restart(vm)
+      assert "incus_access" in missing(ctx)
     end
 
     test "refuses the switch without projects", ctx do

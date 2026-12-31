@@ -23,7 +23,7 @@ defmodule Macus.ExOS.Switch do
   """
 
   alias Macus.{Configuration, Store}
-  alias Macus.ExOS.{AgentAccess, Client, Identity}
+  alias Macus.ExOS.{AgentAccess, Client, Identity, IncusAccess}
   alias Macus.Store.{AgentProjects, RouteGate}
 
   # Codes of what does not exist yet, with the task that builds it.
@@ -44,6 +44,8 @@ defmodule Macus.ExOS.Switch do
           :exos_connection
           | :exos_answers
           | :agent_projects
+          | :incus_connection
+          | :incus_access
           | :reader_key
           | :signing_key
           | :other_host
@@ -58,8 +60,12 @@ defmodule Macus.ExOS.Switch do
   @spec missing(Configuration.t()) :: [requirement()]
   def missing(state) do
     case Application.get_env(:macus, __MODULE__, [])[:missing] do
-      {module, function, args} -> apply(module, function, [state | args])
-      nil -> connection() ++ projects(state) ++ reader_key(state) ++ @not_built
+      {module, function, args} ->
+        apply(module, function, [state | args])
+
+      nil ->
+        connection() ++
+          projects(state) ++ IncusAccess.missing(state) ++ reader_key(state) ++ @not_built
     end
   end
 
@@ -95,6 +101,11 @@ defmodule Macus.ExOS.Switch do
   def describe(:exos_connection), do: "This Macus is not connected to exOS."
   def describe(:exos_answers), do: "exOS does not answer."
   def describe(:agent_projects), do: "You have not named the projects that agents may use."
+
+  def describe(:incus_connection), do: "This Macus does not let exOS use Incus yet."
+
+  def describe(:incus_access),
+    do: "exOS cannot use Incus in every project for agents yet. macus doctor says why."
 
   def describe(:reader_key),
     do: "Macus has no key to read what exOS records, and without one exOS runs nothing."

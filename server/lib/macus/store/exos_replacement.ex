@@ -1,9 +1,10 @@
 defmodule Macus.Store.ExOSReplacement do
   @moduledoc """
-  The owner's request for another certificate of exOS, made while the VM has
-  named none (`Macus.Store.ExOSAccess`). This is so if the store is new and the
-  certificate in the VM is damaged. Otherwise the certificate itself has the
-  request, as `replacing`.
+  The owner's request for another certificate of exOS that the present
+  certificate cannot have as `replacing` (`Macus.Store.ExOSAccess`). There are
+  two such cases. The VM has named no certificate, because the store is new and
+  the files in the VM are damaged. Or the present one is `replacing` already, and
+  the files of the next one were damaged before the VM named it.
 
   `generation` is the one that the last list for this request asked for.
 

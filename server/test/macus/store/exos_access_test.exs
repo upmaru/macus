@@ -385,6 +385,23 @@ defmodule Macus.Store.ExOSAccessTest do
       end)
     end
 
+    test "the latest replacement revokes a restored certificate even after 64 others", ctx do
+      run(ctx, fn ->
+        for n <- 1..66, do: next!(ready(n, "#{n}", 1))
+        %{list: restored} = next!(ready(66, "1", 1))
+        next!(ready(restored.revision, "1", 1))
+        {:ok, _} = ExOSAccess.replace(ctx.uid)
+        %{list: requested} = next!(ready(restored.revision, "1", 1))
+        %{list: revoking} = next!(ready(requested.revision, "new", requested.generation))
+        assert length(revoking.revoked) == 64
+        assert print("1") in revoking.revoked
+        refute print("new") in revoking.revoked
+        assert ExOSAccess.removing?()
+        next!(ready(revoking.revision, "new", requested.generation))
+        refute ExOSAccess.removing?()
+      end)
+    end
+
     test "the newest 64 earlier ones are revoked", ctx do
       run(ctx, fn ->
         for n <- 1..66, do: next!(ready(n, "#{n}", 1))
@@ -519,6 +536,126 @@ defmodule Macus.Store.ExOSAccessTest do
                ]
       end)
     end
+  end
+
+  # The VM made the certificate that the owner had asked for, and lost its files
+  # before Macus saw it. The present list does not ask for a higher generation.
+  describe "a new certificate that is damaged before Macus saw it" do
+    setup ctx do
+      run(ctx, fn ->
+        next!(waiting())
+        next!(ready(1))
+        {:ok, _} = ExOSAccess.replace(ctx.uid, ready(1))
+        assert %{list: %{revision: 2, generation: 2}} = next!(ready(1))
+      end)
+
+      :ok
+    end
+
+    test "is replaced when the owner asks again", ctx do
+      run(ctx, fn ->
+        lost = damaged(2, 2)
+        assert %{in_force: true} = next!(lost)
+        assert ExOSAccess.replacing?()
+        before = everything()
+        next!(lost)
+        assert everything() == before
+
+        assert {:ok, %ExOSReplacement{current_state: "asked"}} = ExOSAccess.replace(ctx.uid, lost)
+        assert %{list: %{revision: 3, generation: asked}, in_force: false} = next!(lost)
+        assert asked > 2
+        next!(damaged(3, asked))
+
+        # The next list only ends the replaced one, and asks for no other.
+        assert %{list: list, in_force: false} = next!(ready(3, "b", asked))
+        assert %{revision: 4, generation: ^asked, revoked: [revoked]} = list
+        assert revoked == print("a")
+        assert %{in_force: true} = next!(ready(4, "b", asked))
+        assert states() == %{"a" => "replaced", "b" => "current"}
+        refute ExOSAccess.replacing?()
+
+        assert events(ExOSReplacement) == [
+                 {1, "ask", ctx.owner},
+                 {1, "send", @system},
+                 {1, "confirm", @system}
+               ]
+      end)
+    end
+
+    test "can be asked for again if the next one is lost too", ctx do
+      run(ctx, fn ->
+        next!(damaged(2, 2))
+        {:ok, _} = ExOSAccess.replace(ctx.uid, damaged(2, 2))
+        %{list: %{generation: first}} = next!(damaged(2, 2))
+
+        # Its list has not arrived, so there is nothing to ask again.
+        assert {:ok, %ExOSCertificate{}} = ExOSAccess.replace(ctx.uid, damaged(2, 2))
+        assert ExOSAccess.replacement().current_state == "sent"
+
+        assert {:ok, %{current_state: "asked"}} = ExOSAccess.replace(ctx.uid, damaged(3, first))
+        assert %{list: %{generation: second}} = next!(damaged(3, first))
+        assert second > first
+      end)
+    end
+
+    test "is not asked for again in any other case", ctx do
+      run(ctx, fn ->
+        before = everything()
+
+        for report <- [
+              nil,
+              %{},
+              # The list that asks for it is not there yet.
+              damaged(1, 1),
+              waiting(%{"revision" => 2, "generation" => 2}),
+              # It works, and Macus only has not seen it.
+              ready(2, "b", 2),
+              Map.put(damaged(2, 2), "certificate", certificate("b", 2)),
+              %{damaged(2, 2) | "reason" => "incus_unavailable"},
+              Map.delete(damaged(2, 2), "start")
+            ] do
+          assert {:ok, %ExOSCertificate{current_state: "replacing"}} =
+                   ExOSAccess.replace(ctx.uid, report)
+        end
+
+        assert everything() == before
+      end)
+    end
+
+    test "is not mistaken for the damaged one that the owner replaces", ctx do
+      run(ctx, fn ->
+        next!(ready(2, "b", 2))
+        assert %{in_force: true} = next!(ready(3, "b", 2))
+        lost = damaged(3, 2)
+        assert %{in_force: true} = next!(lost)
+        {:ok, %ExOSCertificate{}} = ExOSAccess.replace(ctx.uid, lost)
+        # Twice in a row, before the list could go.
+        {:ok, %ExOSCertificate{}} = ExOSAccess.replace(ctx.uid, lost)
+        assert ExOSAccess.replacement() == nil
+        assert %{list: %{generation: 3}} = next!(lost)
+      end)
+    end
+  end
+
+  test "a certificate that nobody asked for is told apart from a replaced one", ctx do
+    run(ctx, fn ->
+      assert ExOSAccess.made_alone() == nil
+      next!(waiting())
+      next!(ready(1))
+      assert ExOSAccess.made_alone() == nil
+      next!(ready(1, "b", 1))
+      assert %DateTime{} = ExOSAccess.made_alone()
+
+      # A restored backup brings the first one back. That one is not new.
+      next!(ready(2, "a", 1))
+      assert ExOSAccess.made_alone() == nil
+
+      {:ok, _} = ExOSAccess.replace(ctx.uid)
+      assert ExOSAccess.made_alone() == nil
+      next!(ready(3, "c", 2))
+      assert ExOSAccess.certificate().fingerprint == print("c")
+      assert ExOSAccess.made_alone() == nil
+    end)
   end
 
   test "a report without a start or with a wrong value changes nothing", ctx do

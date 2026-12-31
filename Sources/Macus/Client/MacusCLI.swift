@@ -337,6 +337,7 @@ private enum Command {
   case serverTrustTokenRevoke(id: String)
   case serverLogs(lines: Int, follow: Bool)
   case mcpClient(MCPClientCommand)
+  case exosCertificateReplace(confirmed: Bool)
 }
 
 private struct Invocation {
@@ -395,7 +396,7 @@ private func defaultTimeout(_ command: Command) -> Int {
   case .capabilities, .runtimeStatus, .doctor, .dockerStatus, .serverConfigShow, .serverConfigSet,
     .serverConfigReset, .serverTokenIssue, .serverTokenList, .serverTokenRevoke,
     .serverTrustTokenIssue, .serverTrustTokenList, .serverTrustTokenRevoke, .serverLogs,
-    .mcpClient, .startPlan:
+    .mcpClient, .exosCertificateReplace, .startPlan:
     MacusCLI.readOnlyTimeout
   }
 }
@@ -826,6 +827,9 @@ private func parse(_ arguments: [String]) throws -> Invocation {
       throw UsageError(message: "mcp client route takes exos or direct, or nothing to show it")
     }
     command = .mcpClient(.route(route ?? nil, confirmed: confirm))
+  } else if positionals == ["exos", "incus-certificate", "replace"] {
+    // Not in the help yet: no release lets exOS use Incus.
+    command = .exosCertificateReplace(confirmed: confirm)
   } else if positionals.prefix(2) == ["mcp", "client"] {
     throw UsageError(message: "Use mcp client add NAME, mcp client list or mcp client remove NAME")
   } else if positionals == ["list"] || positionals.first == "show" {
@@ -854,6 +858,7 @@ private func parse(_ arguments: [String]) throws -> Invocation {
   }
   if confirm, case .runtimeBackupsPrune = command {
   } else if confirm, case .mcpClient(.route(.some, _)) = command {
+  } else if confirm, case .exosCertificateReplace = command {
   } else if confirm {
     throw UsageError(message: "--confirm is only valid with runtime backups prune")
   }
@@ -975,6 +980,10 @@ private func parse(_ arguments: [String]) throws -> Invocation {
     guard timeout == nil else {
       throw UsageError(message: "mcp client commands do not accept --timeout")
     }
+  case .exosCertificateReplace:
+    guard timeout == nil else {
+      throw UsageError(message: "exos incus-certificate replace does not accept --timeout")
+    }
   default: break
   }
   return Invocation(
@@ -988,6 +997,10 @@ private func execute(
 ) async throws {
   let presentation = HumanPresentation(streams: streams, environment: environment)
   switch command {
+  case .exosCertificateReplace(let confirmed):
+    try await ExosCertificate.replace(
+      confirmed: confirmed, directory: directory, json: json, streams: streams,
+      presentation: presentation)
   case .capabilities:
     let capabilities: HostCapabilities
     if let detect = overrides.capabilities {
@@ -1004,10 +1017,13 @@ private func execute(
   case .runtimeStatus:
     let response = try await gatewayRequest(
       "GET", "/runtime/status", directory: directory, timeout: timeout, transport: gateway)
+    let access = try await ExosAccessView.read(directory: directory, timeout: timeout)
     if json {
-      streams.writeOutput(try jsonText(jsonObject(response.body)))
+      streams.writeOutput(try jsonText(access.added(to: jsonObject(response.body))))
     } else {
-      presentation.runtime(try jsonObject(response.body), directory: directory)
+      presentation.runtime(
+        try jsonObject(response.body), directory: directory,
+        exosAccess: access.lines(everything: false))
     }
   case .runtimeStart:
     let response = try await gatewayRequest(
@@ -1252,6 +1268,7 @@ private func doctor(
   } catch {
     observations["docker"] = (error as? RuntimeError)?.message ?? error.localizedDescription
   }
+  let access = try await ExosAccessView.read(directory: directory, timeout: timeout)
   let report: [String: Any] = [
     "capabilities": capabilities ?? NSNull(),
     "health": health ?? NSNull(),
@@ -1261,11 +1278,11 @@ private func doctor(
     ],
   ]
   if json {
-    streams.writeOutput(try jsonText(report))
+    streams.writeOutput(try jsonText(access.added(to: report)))
   } else {
     presentation.doctor(
       status: status, capabilities: capabilities, health: health,
-      directory: directory,
+      directory: directory, exosAccess: access.lines(everything: true),
       error: readinessError(status: status, capabilities: capabilities, health: health),
       observations: observations)
     if let dockerReport { presentation.docker(dockerReport) }

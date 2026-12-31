@@ -39,7 +39,7 @@ defmodule Macus.ExOS.AccessDelivery do
 
   require Logger
 
-  alias Macus.ExOS.{AccessList, SeedDelivery}
+  alias Macus.ExOS.{AccessList, IncusAccess, SeedDelivery}
   alias Macus.{Configuration, Runtime, Store}
   alias Macus.Runtime.{Client, Response}
   alias Macus.Store.ExOSAccess
@@ -94,8 +94,33 @@ defmodule Macus.ExOS.AccessDelivery do
   def start_link(opts),
     do: GenServer.start_link(__MODULE__, opts, name: name(Keyword.fetch!(opts, :state)))
 
-  defp name(state),
-    do: {:via, Registry, {Store.registry(), {__MODULE__, Configuration.gateway_dir(state)}}}
+  defp name(state), do: {:via, Registry, {Store.registry(), key(state)}}
+  defp key(state), do: {__MODULE__, Configuration.gateway_dir(state)}
+
+  @typedoc """
+  The client, the latest host comparison and since when each check has found the VM
+  `waiting` for a list or `unavailable`, in monotonic milliseconds.
+  """
+  @type registered :: %{
+          client: Client.t(),
+          seen: {String.t(), integer()} | nil,
+          host: :ok | :other_host | :not_ready
+        }
+
+  @doc """
+  What a running process says about itself, or nil without one. This does not
+  wait for a check.
+  """
+  @spec registered(Configuration.t()) :: registered() | nil
+  def registered(state) do
+    case Registry.lookup(Store.registry(), key(state)) do
+      [{_pid, %{client: client, seen: seen, compares_host: compares}}] ->
+        %{client: client, seen: seen, host: host(%{state: state, compares_host: compares})}
+
+      _ ->
+        nil
+    end
+  end
 
   @doc """
   Compares with the VM soon, also while it waits after failures. Does nothing
@@ -117,6 +142,7 @@ defmodule Macus.ExOS.AccessDelivery do
       timer: nil
     }
 
+    {_, _} = register(state, nil)
     {:ok, state, {:continue, :check}}
   end
 
@@ -151,9 +177,34 @@ defmodule Macus.ExOS.AccessDelivery do
     _, _ -> :failed
   end
 
+  defp register(state, seen) do
+    Registry.update_value(Store.registry(), key(state.state), fn _ ->
+      %{client: state.client, seen: seen, compares_host: state.compares_host}
+    end)
+  end
+
+  # A word that stays keeps its time.
+  defp saw(state, read) do
+    word =
+      case read do
+        {:ok, %{"state" => "waiting"}} -> "waiting"
+        :unavailable -> "unavailable"
+        _ -> nil
+      end
+
+    seen =
+      case registered(state.state) do
+        %{seen: {^word, _since} = seen} -> seen
+        _ -> if word, do: {word, System.monotonic_time(:millisecond)}
+      end
+
+    register(state, seen)
+    read
+  end
+
   defp compare(%{seed: {module, function, args}} = state) do
     with :ok <- host(state),
-         {:ok, report} <- report(state.client),
+         {:ok, report} <- report(state),
          {:ok, %{gateway: _, host_id: _, keys: [_ | _]} = values} <- apply(module, function, args) do
       bring_in_line(state, values, report, 0)
     else
@@ -169,17 +220,23 @@ defmodule Macus.ExOS.AccessDelivery do
     with :unknown <- SeedDelivery.host(state), do: :not_ready
   end
 
-  defp report(client) do
-    with {:ok, %Response{status: 200, body: body}} <- Runtime.exos_incus_access(client, timeout()),
-         {:ok, %{"state" => state} = report} <- Jason.decode(body) do
-      if state == "absent", do: :unsupported, else: {:ok, report}
-    else
+  defp report(state) do
+    case saw(state, IncusAccess.read(state.client, @timeout)) do
+      {:ok, report} -> {:ok, report}
+      :absent -> :unsupported
       # Stopped, starting or upgrading, or the VM does not answer.
       _ -> :not_ready
     end
   end
 
   defp bring_in_line(state, values, report, sent) do
+    # A host comparison can change while the report or a delivery is in flight.
+    with :ok <- host(state) do
+      reconcile(state, values, report, sent)
+    end
+  end
+
+  defp reconcile(state, values, report, sent) do
     case Store.run(state.state, fn -> ExOSAccess.next(report) end) do
       {:ok, %{in_force: true}} ->
         if sent == 0, do: :current, else: :delivered
