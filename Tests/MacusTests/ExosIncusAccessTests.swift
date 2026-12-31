@@ -3,7 +3,7 @@ import Testing
 
 @testable import Macus
 
-/// `UpgradeVM` that sends a list each time the daemon asks it to stop, to boot or whether it
+/// `UpgradeVM` that sends a list and a baseline each time the daemon asks it to stop, to boot or whether it
 /// runs, which is while an operation is under way.
 private actor AccessVM: VirtualMachineDriver {
   let machine = UpgradeVM()
@@ -46,6 +46,14 @@ private actor Attempts {
       _ = try await service.exosIncusAccess()
       answers.insert("reported")
     } catch { answers.insert(error.localizedDescription) }
+    do {
+      _ = try await service.deliverExosPolicy(Data(#"{"revision":1}"#.utf8))
+      answers.insert("stored")
+    } catch { answers.insert(error.localizedDescription) }
+    do {
+      _ = try await service.exosPolicy()
+      answers.insert("read")
+    } catch { answers.insert(error.localizedDescription) }
   }
   func take() -> (moments: [String], answers: Set<String>) {
     defer { (moments, answers) = ([], []) }
@@ -59,12 +67,12 @@ private func accessHealth(_ payload: String, _ appliance: String) -> GuestHealth
   var health = upgradeHealth(payload: payload, appliance: appliance)
   health.exos = GuestExos(
     relayVersion: FlowRelayProtocol.version, router: "unavailable",
-    incusAccess: GuestIncusAccess(state: "waiting"))
+    seed: GuestExosSeed(state: "absent"), incusAccess: GuestIncusAccess(state: "waiting"))
   return health
 }
 
-/// A list that arrived in one of these moments could reach a root that is not committed yet.
-@Test func noListIsSentWhileAnUpgradeARollbackOrAResetRuns() async throws {
+/// What arrived in one of these moments could reach a root that is not committed yet.
+@Test func noListAndNoBaselineIsSentWhileAnUpgradeARollbackOrAResetRuns() async throws {
   let fixture = try UpgradeFixture()
   defer { fixture.clean() }
   try fixture.record()
@@ -86,7 +94,7 @@ private func accessHealth(_ payload: String, _ appliance: String) -> GuestHealth
   // Between operations it goes to the guest.
   await attempts.send(to: service, "ready")
   #expect(await attempts.take().answers == ["No stream in fake"])
-  #expect(await driver.opened == [ExosSeedDelivery.port, ExosSeedDelivery.port])
+  #expect(await driver.opened == Array(repeating: ExosSeedDelivery.port, count: 4))
 
   box.value = service
   await driver.during { await attempts.send(to: service, $0) }

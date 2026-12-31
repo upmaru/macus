@@ -182,7 +182,7 @@ defmodule Macus.Dex.RuntimeTest do
     end
   end
 
-  test "no operation asks for the private report on exOS and Incus", ctx do
+  test "no operation reaches the private routes for exOS", ctx do
     inputs = %{
       "macus_runtime_create" => @config,
       "macus_runtime_config_update" => @config,
@@ -205,7 +205,7 @@ defmodule Macus.Dex.RuntimeTest do
     targets = Enum.map(HTTPFixture.requests(ctx.fixture), & &1.target)
     assert length(targets) >= length(RuntimeDocument.operation_ids())
     assert Enum.all?(targets, &String.starts_with?(&1, "/runtime"))
-    refute Jason.encode!(RuntimeDocument.document()) =~ ~r/incus.access/
+    refute Jason.encode!(RuntimeDocument.document()) =~ ~r/incus.access|exos.policy|baseline/
   end
 
   describe "lifecycle requests match the Swift CLI" do

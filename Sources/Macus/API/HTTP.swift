@@ -71,6 +71,11 @@ public struct HTTPResponse: Sendable {
     self.status = status
     body = try JSON.encoder().encode(value)
   }
+  /// An answer that is JSON already and must not change on the way.
+  init(json: Data) {
+    status = 200
+    body = json
+  }
   public static func error(_ error: Error) -> HTTPResponse {
     struct Envelope: Encodable { let error: RuntimeError }
     let runtime = error as? RuntimeError ?? RuntimeError(.io, error.localizedDescription)
