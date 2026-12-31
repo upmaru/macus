@@ -1678,6 +1678,44 @@ defmodule MacusWeb.MCPExOSTest do
       end
     end
 
+    test "an expired token still shows a local failure without regaining access", ctx do
+      file = confirmed_reader!(ctx)
+      StoreFixtures.agreed!(ctx.state, ctx.uid, "claude")
+      past = DateTime.add(DateTime.utc_now(), -7200)
+
+      {:ok, _, _} =
+        run(ctx, fn ->
+          AgentClients.add(ctx.uid, "claude", true,
+            now: past,
+            expires_at: DateTime.add(past, 3600)
+          )
+        end)
+
+      list = fn ->
+        assert {200, %{"workload_route" => "exos", "clients" => [only]}} =
+                 owner(ctx, "GET", %{}, "/control/agent-clients")
+
+        only
+      end
+
+      expired = list.()
+      assert expired["token_state"] == "expired"
+      assert expired["project_access"] == []
+      assert expired["allow_changes"] == false
+      assert expired["agreement_needed"] == false
+      assert "incus.write" in expired["scopes"]
+      assert expired["exos_answers"]
+      refute Map.has_key?(expired, "access_blocked")
+
+      File.rename!(file, file <> ".saved")
+      assert list.() == Map.put(expired, "access_blocked", "reader_key_missing")
+      File.rename!(file <> ".saved", file)
+      assert list.() == expired
+
+      assert AgentClients.local_access([expired], fn -> {:error, :store_unavailable} end) ==
+               [Map.put(expired, "access_blocked", "access_unavailable")]
+    end
+
     test "a different local failure blocks working access without blaming the reader", ctx do
       {_, _, before} = connect!(ctx, "claude", true)
       assert looks(before) == both("working")

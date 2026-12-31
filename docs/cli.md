@@ -578,7 +578,7 @@ Even when `exos_answers` is `true`, Macus can block instance requests locally. W
 - `reader_key_missing` means the reader key is missing or damaged. Restore the original file if possible. If you [replace the lost key](#macus-exos-reader-key-replace), anything sealed to it stays unreadable.
 - `access_unavailable` means Macus could not check local access for another reason. Check `macus doctor` and try again. This message alone is no reason to replace a key.
 
-In either case, a `look` or `create` that would otherwise be `working` is `blocked` in `project_access`. The projects, token scopes and your agreement to changes (`allow_changes`) stay in place.
+In either case, a `look` or `create` that would otherwise be `working` is `blocked` in `project_access`. The projects, token scopes and your agreement to changes (`allow_changes`) stay in place. An expired token still shows the local warning. Its `project_access` stays empty and `allow_changes` stays false.
 
 ### macus mcp
 

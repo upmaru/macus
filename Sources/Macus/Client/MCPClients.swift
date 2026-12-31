@@ -687,8 +687,8 @@ extension HumanPresentation {
     return (changes ? "Changes with approval" : "Look only") + ", not confirmed by exOS"
   }
 
-  /// What the agent can do through exOS, or nil on another route and for a token that is not
-  /// active. An outstanding withdrawal is always said, since a new token would not help before it.
+  /// What the agent can do through exOS. A local failure or outstanding withdrawal still
+  /// matters after expiry because a new token alone would not restore access.
   private func exOSAccess(_ client: MCPClient) -> String? {
     guard case .exos(let access) = client.route else { return nil }
     var text = ""
@@ -706,8 +706,8 @@ extension HumanPresentation {
 
         """
     }
-    guard client.tokenState == "active" else { return nil }
     if access.blocked != nil { return text }
+    guard client.tokenState == "active" else { return nil }
     if client.allowChanges {
       text += reach(
         access.access, { $0.create }, "ask to create instances",

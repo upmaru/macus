@@ -732,6 +732,36 @@ private func told(_ text: String, _ name: String) -> [String] {
   #expect(states(fresh["claude"]) == ["agents working working", "builds working working"])
 }
 
+@Test func anExpiredTokenStillShowsLocalFailuresWithoutAccess() async throws {
+  let fixture = try ClientFixture()
+  defer { fixture.remove() }
+  fixture.server.setRoute("exos")
+  let added = try await fixture.add("claude", "--allow-changes")
+  for reason in ["reader_key_missing", "access_unavailable", nil] {
+    var expired: [String: Any] = [
+      "token_state": "expired", "allow_changes": false, "project_access": [],
+    ]
+    expired["access_blocked"] = reason
+    fixture.server.setRoute("exos", ["claude": expired])
+    let row = try #require(try await fixture.listed()["claude"])
+    #expect(row["token_state"] as? String == "expired")
+    #expect(row["token_id"] as? String == added["token_id"] as? String)
+    #expect(row["scopes"] as? [String] == added["scopes"] as? [String])
+    #expect(row["access_blocked"] as? String == reason)
+    #expect(row["allow_changes"] as? Bool == false)
+    #expect(row["agreement_needed"] as? Bool == false)
+    #expect((row["project_access"] as? [Any])?.isEmpty == true)
+    let listed = await fixture.cli("list")
+    #expect(listed.status == 0)
+    #expect(listed.output.contains("Token: Expired"))
+    #expect(listed.output.contains("Access: No access to instances"))
+    #expect(!listed.output.contains("This agent can"))
+    #expect(listed.output.contains("reader key") == (reason == "reader_key_missing"))
+    #expect(
+      listed.output.contains("cannot verify local access") == (reason == "access_unavailable"))
+  }
+}
+
 @Test func changingRoutesInvalidateTheAnswerWithoutAnOutage() async throws {
   let fixture = try ClientFixture()
   defer { fixture.remove() }

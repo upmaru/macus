@@ -342,6 +342,7 @@ defmodule Macus.Store.AgentClients do
   transactions. Even if a route change invalidated both policy answers, the
   owner can still learn why Macus cannot read what exOS records. A local
   failure turns only working grants into `blocked`, preserving the agreement.
+  A token that is no longer valid still shows the failure with no project access.
   """
   @spec local_access([map()], (-> :ok | {:error, term()})) :: [map()]
   def local_access([%{"workload_route" => "exos"} | _] = rows, readable) do
@@ -354,7 +355,7 @@ defmodule Macus.Store.AgentClients do
 
   def local_access(rows, _readable), do: rows
 
-  defp blocked(%{"token_state" => "active"} = shown, reason) do
+  defp blocked(shown, reason) do
     state = fn
       "working" -> "blocked"
       other -> other
@@ -367,8 +368,6 @@ defmodule Macus.Store.AgentClients do
 
     Map.merge(shown, %{"access_blocked" => reason, "project_access" => access})
   end
-
-  defp blocked(shown, _), do: shown
 
   defp project_access(_token, %{valid: false}, _outstanding?, _reach), do: []
 
