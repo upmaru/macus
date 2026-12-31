@@ -74,9 +74,18 @@ Macus cannot see in which folder an agent works. **An agent can name any reposit
 - **The order matters.** Nothing is allowed before everything is there: the certificate covers the project before exOS can admit a create, and exOS refuses owner grants that go beyond its baseline.
 - **The settings of the project:** its own images and profiles, `restricted=true`, and only the network `incusbr0`. The profile `default` gets a root disk of 2 GiB in the pool `default` and a network card, as in the [baseline](../deliver-exos-baseline/design.md#2-what-a-profile-adds-to-a-create).
 - **If a project of that name is there without the mark,** Macus does not touch it. The opening ends, and the owner is asked again with another name.
-- **It takes some seconds.** If a step does not succeed, the owner sees which one. They can cancel. Then Macus goes back in the opposite order, and an empty project in Incus is deleted.
+- **It takes some seconds.** If a step does not succeed, the owner sees which one. They can cancel. Then Macus goes back in the opposite order, and a project in Incus with nothing of the owner in it is deleted.
 - **If the agent loses its access meanwhile,** the opening is cancelled.
 - **Several openings at once** follow each other from step 3 on, because each list and each policy is one document.
+
+Building step 2 showed these rules:
+
+- **Macus looks before each request and after it.** It never sends one again without having looked first. Incus makes a project with all its settings in one step, so there is no half-made one.
+- **Images are copied only inside Incus.** The new project gets the version in use of each image that the owner allows, from any other project that has it. The file is there once. No image server is asked, so opening a project makes no connection that the owner did not ask for. If no project has the image, the opening stops there and says so.
+- **The project also needs the name of the image.** Aliases of Macus have the description `Made by Macus for agents`. Only those are moved to a newer version. If the owner has an alias of that name for another image, the opening stops and names it.
+- **A project that is opened again keeps what is in it,** also a larger disk, and limits for CPUs and memory in its profile. What is missing is added. If a setting that restricts the project was changed, or the profile has another key or device, Macus overwrites nothing. It stops and names the setting.
+- **Without an allowed image** the project is made all the same.
+- **After a cancelled opening** the project still has the images that Macus added, and Incus deletes no project with an image. So Macus first takes those with its own mark out, and then deletes the project. It never forces Incus. If anything else is in it or was changed, such as an instance, a volume, an image or an alias of the owner, everything stays. If that comes in between, an image of Macus can be gone already. Only an opening that was cancelled is taken back. A project that the owner closed always stays.
 
 **Why this widens nothing by itself.** Each step comes from the stored answer of the owner, which only the control socket can write. An agent has no way to it. No step gives another agent more, because owner grants are written for each agent by itself.
 

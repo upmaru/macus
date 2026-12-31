@@ -647,6 +647,13 @@ Before the daemon sends a seed, it compares `image_versions` in health with `exo
 - `macus mcp client list` shows the projects of each agent in `projects`. An upgraded store keeps its projects, and none of its agents has one.
 - A repository address is in no event, log or printed record. It can be private.
 
+**Making an agent project in Incus.** `Macus.ExOS.IncusProject` makes the project of a record that is `opening`, with its mark, number, profile and images, and takes it away after a cancelled opening. Nothing calls it yet.
+- It looks before each request and after it, so it can go on after a stop at any point. Between two requests it checks that the opening was not cancelled.
+- A project of the same name without the mark `user.macus.agent-project`, or with another number, is not touched.
+- `Macus.Store.AgentImages.allowed/0` names the images. Incus copies them from another of its projects. No image server is asked.
+- It deletes only what Macus made, and only if nothing else is in the project. It never uses `force`.
+- Incus gets the name and the number of a project, and never its repository address.
+
 **Closing an agent project.** `Macus.ExOS.Closing` records the shorter list of projects and starts both deliveries at once: the list to the VM and the grants to exOS. Neither waits for the other. A project counts as closed when the VM has confirmed a list without it and exOS has confirmed grants without it. Until then `closing` in the answers of the private routes `/control/agent-projects` and `/control/agent-clients` names it with `waiting_for` (`incus`, `exos` or both).
 - What is outstanding follows from the records, so it survives a restart: a project in a list that the VM may still have, or in a grant that exOS has not confirmed to be narrower. Until exOS confirms, the server signs no request for the agents concerned.
 - An agent with other projects keeps its grants there. The event `narrow` takes only the closed project out of its record, after exOS has confirmed.

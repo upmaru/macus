@@ -251,7 +251,9 @@ An agent without any image left keeps its agreement and can create nothing until
 6. The owner grants get the new versions.
 7. Macus deletes versions that it copied itself and that no list names any more. It never deletes an image that the owner copied.
 
-An alias of the same name that Macus did not make is never moved. The command says so and stops. At most 16 names are possible.
+An alias of the same name that Macus did not make is never moved. The command says so and stops. At most 16 names are possible. An alias of Macus has the description `Made by Macus for agents`.
+
+**Incus has to keep each allowed version somewhere, also while there is no agent project,** for example in its project `default`. A project that is opened later takes its images only from another project and asks no image server ([opening a project](../add-agent-repo-projects/design.md#4-opening-a-project)). A project that is being opened while `add` or `update` runs needs the new version too.
 
 **The reader is part of Macus and not of opsmaru_incus,** because stage 3 of `route-workloads-through-exos` removes that library from the server, and the check of the release refuses it. The catalog is a public JSON file over HTTPS, so the reader needs no Incus client. It uses Mint, which the server already has, and the certificate authorities of macOS. It only reads this one server, follows no redirect to another one, and has a limit for the size and the time of an answer.
 

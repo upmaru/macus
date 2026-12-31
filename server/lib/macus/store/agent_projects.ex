@@ -185,6 +185,24 @@ defmodule Macus.Store.AgentProjects do
     end)
   end
 
+  @doc """
+  The projects whose opening was cancelled and that nobody opened again. Incus can
+  still have what Macus made for them (`Macus.ExOS.IncusProject.unmake/2`). One that
+  the owner closed after it was open is not there: what is in it stays.
+  """
+  @spec cancelled() :: [AgentProject.t()]
+  def cancelled do
+    last = from e in AgentProject.Event, group_by: e.agent_project_id, select: max(e.id)
+
+    Repo.all(
+      from p in AgentProject,
+        join: e in AgentProject.Event,
+        on: e.agent_project_id == p.id,
+        where: e.id in subquery(last) and e.name == "cancel",
+        order_by: p.id
+    )
+  end
+
   @doc "Closes the project for all agents, or cancels its opening. Nothing in it is changed."
   @spec close(non_neg_integer(), seen()) :: {:ok, AgentProject.t()} | {:error, term()}
   def close(uid, seen), do: change(uid, seen, &close!/2)
