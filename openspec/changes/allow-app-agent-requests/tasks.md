@@ -16,7 +16,7 @@ Fixtures (1 to 3) and the test with the real app (4) are different evidence. Non
 
 ## 1. Rules
 
-- [ ] 1.1 Apply the texts of the design to `AGENTS.md` and `openspec/config.yaml`, with the owner's explicit yes to the words. Verification: both name the same actions as decision 2, start, stop, restart and the creation of an instance keep their limits, and strict OpenSpec validation passes.
+- [x] 1.1 Apply the texts of the design to `AGENTS.md` and `openspec/config.yaml`, with the owner's explicit yes to the words. Verification: both name the same actions as decision 2, start, stop, restart and the creation of an instance keep their limits, and strict OpenSpec validation passes.
 - [ ] 1.2 Ask upmaru/exos to add the amounts of design decision 7 to its change `add-approved-normals`, in task 1.4 there. Verification: a link to the merged change. If its form differs, correct decision 7 here.
 
 ## 2. The topic

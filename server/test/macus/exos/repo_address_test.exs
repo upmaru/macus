@@ -177,13 +177,25 @@ defmodule Macus.ExOS.RepoAddressTest do
         capture_log(fn ->
           # A caller that is wrong about the input, so that the refusal crashes it.
           {:ok, pid} = Task.start_link(fn -> {:ok, _} = RepoAddress.read(input, "claude") end)
-          assert_receive {:EXIT, ^pid, reason}
-          refute inspect(reason, limit: :infinity, printable_limit: :infinity) =~ @secret
+
+          receive do
+            {:EXIT, ^pid, reason} ->
+              refute_password(inspect(reason, limit: :infinity, printable_limit: :infinity))
+          after
+            5_000 -> flunk("The caller did not exit in time")
+          end
         end)
 
-      assert log =~ "MatchError" or log =~ "no match of right hand side"
-      refute log =~ @secret
-      refute log =~ inspect(String.to_charlist(@secret), charlists: :as_lists)
+      refute_password(log)
+
+      unless log =~ "MatchError" or log =~ "no match of right hand side",
+        do: flunk("The expected match failure was not logged")
     end
+  end
+
+  # A failing assertion must not print the crash report or the exit reason.
+  defp refute_password(text) do
+    bytes = inspect(String.to_charlist(@secret), charlists: :as_lists)
+    if String.contains?(text, [@secret, bytes]), do: flunk("The password was disclosed")
   end
 end

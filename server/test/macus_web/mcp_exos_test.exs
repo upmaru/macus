@@ -1637,11 +1637,27 @@ defmodule MacusWeb.MCPExOSTest do
 
       # exOS does not get the new grants, so only Incus is there to refuse it.
       ExOSPolicy.set(ctx.policy, put: :held)
-      put_env(Macus.ExOS.Closing, wait_ms: 500)
-      assert %{"closing" => [%{"waiting_for" => ["exos"]}]} = close!(ctx, ["agents"])
+      put_env(Macus.ExOS.Closing, wait_ms: 0)
+      assert %{"closed" => []} = close!(ctx, ["agents"])
+
+      closing = fn ->
+        {200, %{"projects" => ["agents"], "closing" => pending}} =
+          owner(ctx, "GET", %{}, "/control/agent-projects")
+
+        pending
+      end
+
+      until(fn -> closing.() == [%{"project" => "builds", "waiting_for" => ["exos"]}] end)
+      assert AccessProgram.covered(ctx.vm) == ["agents"]
+      assert {@create, "builds"} in ExOSPolicy.allowed(ctx.policy, "agent:claude")
       ExOSIntake.advance(ctx.intake, :submit)
+
+      # The background check can finish the close before another command arrives.
       ExOSPolicy.set(ctx.policy, put: :answered)
-      assert %{"closed" => ["builds"]} = close!(ctx, ["agents"])
+      run(ctx, fn -> Macus.ExOS.AgentAccess.settle(ctx.state) end)
+      until(fn -> closing.() == [] end)
+      refute {@create, "builds"} in ExOSPolicy.allowed(ctx.policy, "agent:claude")
+      assert %{"closed" => [], "closing" => []} = close!(ctx, ["agents"])
       assert withheld(ctx) == {id, "provider_refused"}
       assert ExOSIntake.created(ctx.intake) == []
     end
