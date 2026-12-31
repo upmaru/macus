@@ -259,6 +259,19 @@ defmodule Macus.ExOS.AgentAccessTest do
       assert Enum.count(methods(ctx), &(&1 == "PUT")) == prior + 1
     end
 
+    test "a baseline without the owner's roles gets none, and withdrawals still work", ctx do
+      baseline = Map.drop(ExOSPolicy.baseline(), ["approvers", "operator_readers"])
+      ExOSPolicy.set(ctx.policy, baseline: baseline)
+      switch!(ctx, "exos")
+      add!(ctx, "claude", true)
+      settled!(ctx)
+      assert reach(ctx, "claude") == %{"agents" => {"working", "refused"}}
+      assert ExOSPolicy.document(ctx.policy) |> Map.take(["approvers", "operator_readers"]) == %{}
+      remove!(ctx, "claude")
+      settled!(ctx)
+      assert document(ctx) == []
+    end
+
     test "a target reader needs no open project or empty approver selector", ctx do
       baseline = ExOSPolicy.baseline()
       current = OwnerGrants.with_owner(%{}, baseline, [], ctx.client.target)

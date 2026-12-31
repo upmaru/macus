@@ -315,10 +315,27 @@ defmodule Macus.TestSupport.ExOSPolicy do
 
   # Each entry has to fit inside a single one of the baseline.
   defp excess(document, baseline) do
-    for grant <- document["grants"],
-        fields = nearest(grant, baseline["grants"]),
-        fields != [],
-        do: %{"entry" => "grants/" <> grant["id"], "fields" => fields}
+    grants =
+      for grant <- document["grants"],
+          fields = nearest(grant, baseline["grants"]),
+          fields != [],
+          do: %{"entry" => "grants/" <> grant["id"], "fields" => fields}
+
+    grants ++
+      for section <- ["approvers", "operator_readers"],
+          bounds = Map.get(baseline, section, []),
+          {entry, index} <- Enum.with_index(Map.get(document, section, [])),
+          fields = nearest_selector(entry, bounds),
+          fields != [],
+          do: %{"entry" => "#{section}/#{index}", "fields" => fields}
+  end
+
+  defp nearest_selector(_entry, []), do: ["operations"]
+
+  defp nearest_selector(entry, bounds) do
+    bounds
+    |> Enum.map(fn bound -> for {key, names} <- entry, names -- bound[key] != [], do: key end)
+    |> Enum.min_by(&length/1)
   end
 
   defp nearest(_grant, []), do: ["operations"]
