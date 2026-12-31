@@ -88,11 +88,17 @@ EXOS_STATE_RESULT = '/run/tama-exos-state'
 EXOS_CHECKPOINT_KEY = '/run/tama-exos/checkpoint.pub'
 EXOS_KEY_UNIT = 'exos-checkpoint-key.service'
 EXOS_KEY_DAMAGED = '65'
+# storage.sh writes both before exOS first runs from this data disk: the host ID of the seed,
+# and then the versions of the state.
+EXOS_POOL = 'tama-data'
+EXOS_HOST_PROPERTY = 'tama:exos-host'
+EXOS_STATE_PROPERTY = 'tama:exos-state'
+EXOS_ZFS_TIMEOUT = 5
 # In such an image the target holds the state step, the key step, exOS and its providers.
 EXOS_TARGET = 'tama-exos.target'
 EXOS_UNITS = ('tama-exos-state.service', 'exos*.service')
 EXOS_REFUSALS = {'unsupported_storage', 'no_space', 'state_missing', 'state_unsafe',
-                 'state_newer', 'root_state_present', 'mount_failed'}
+                 'state_newer', 'root_state_present', 'mount_failed', 'other_host'}
 # These can pass while the guest runs. The others need the owner or another image.
 EXOS_RETRIED_REFUSALS = {'no_space', 'mount_failed'}
 EXOS_RETRY_SECONDS = 60
@@ -133,6 +139,8 @@ package_lock = threading.Lock()
 package_cache = {'value': None}
 exos_seed_lock = threading.Lock()
 exos_seed_state = {'value': {'state': 'absent'}}
+# `host_id` is None for a data disk without a host, and missing if that is not known.
+exos_host_state = {'value': {}, 'logged': False}
 # Held for a request and for keeping its result, so an earlier status never replaces a later one.
 exos_access_lock = threading.Lock()
 # `unknown` until the first check.
@@ -371,6 +379,51 @@ def write_exos_seed(data):
         raise
 
 
+class OtherHost(Exception):
+    """The data disk belongs to another host than the seed."""
+
+
+def pool_property(name):
+    try:
+        value = subprocess.run(
+            ['zfs', 'get', '-H', '-o', 'value', name, EXOS_POOL], check=True,
+            timeout=EXOS_ZFS_TIMEOUT, **dict(QUIET, stdout=subprocess.PIPE)).stdout.decode('ascii')
+    except (subprocess.SubprocessError, ValueError):
+        raise OSError('the pool cannot be read') from None
+    return None if value.strip() == '-' else value.strip()
+
+
+def read_exos_host():
+    """The host that the data disk belongs to, or None for a disk without one. An OSError means
+    that this is not known, and nothing may take the disk for a new one then."""
+    backend = read_token(STORAGE_BACKEND, TOKEN)
+    if backend == 'ext4':
+        # The state step refuses such a disk, so it never has state of exOS.
+        return None
+    if backend != 'zfs':
+        raise OSError('storage has not started')
+    host = pool_property(EXOS_HOST_PROPERTY)
+    if host is None and pool_property(EXOS_STATE_PROPERTY) is not None:
+        raise OSError('state without a host')
+    if host is not None and not EXOS_IDENTIFIER.fullmatch(host):
+        raise OSError('not a host ID')
+    return host
+
+
+def refresh_exos_host():
+    """For health, which has no time to ask ZFS. An image that keeps the state of exOS elsewhere
+    reports nothing."""
+    result, unknown = {}, False
+    if os.path.lexists(EXOS_STATE_LIST):
+        try:
+            result['host_id'] = read_exos_host()
+        except OSError as error:
+            unknown = True
+            if not exos_host_state['logged']:
+                print(f'TAMA_EXOS_HOST_UNKNOWN: {error}', flush=True)
+    exos_host_state.update(value=result, logged=unknown)
+
+
 def load_exos_seed():
     """Reports what an earlier run of this helper installed. Nothing here may stop the guest."""
     try:
@@ -389,6 +442,7 @@ def load_exos_seed():
         # The kind only: the seed's contents never reach a log.
         print(f'TAMA_EXOS_SEED_{result["state"].upper()}: {type(error).__name__}', flush=True)
     exos_seed_state['value'] = result
+    refresh_exos_host()
 
 
 def exos_versions(items, pattern):
@@ -476,7 +530,11 @@ def restart_exos():
 def restart_with_seed(description):
     """The restart that EXOS_RESTART_PENDING announces. The mark stays if it fails."""
     exos_seed_state['value'] = dict(description, state='pending')
-    restart_exos()
+    try:
+        restart_exos()
+    finally:
+        # The state step gives a new data disk its host.
+        refresh_exos_host()
     os.unlink(EXOS_RESTART_PENDING)
     exos_seed_state['value'] = description
 
@@ -496,6 +554,8 @@ def watch_exos_state(sleep=time.sleep):
     while True:
         sleep(EXOS_RETRY_SECONDS)
         try:
+            with exos_seed_lock:
+                refresh_exos_host()
             retry_exos_state()
         except Exception as error:
             print(f'TAMA_EXOS_RETRY_FAILED: {type(error).__name__}', flush=True)
@@ -507,6 +567,10 @@ def install_exos_seed(data):
     again and the restart is tried again."""
     description = describe_exos_seed(data)
     with exos_seed_lock:
+        if os.path.lexists(EXOS_STATE_LIST):
+            owner = read_exos_host()
+            if owner is not None and owner != parse_exos_seed(data)['host_id']:
+                raise OtherHost
         pending = os.path.lexists(EXOS_RESTART_PENDING)
         same = read_exos_seed() == data
         if same and not pending:
@@ -539,7 +603,8 @@ def exos_health():
     """The exOS side of this appliance. It never decides whether the guest is healthy."""
     result = {'relay_version': FLOW_VERSION,
               'router': 'available' if exos_router_answers() else 'unavailable',
-              'seed': exos_seed_state['value'], 'incus_access': exos_access_state['value'],
+              'seed': {**exos_seed_state['value'], **exos_host_state['value']},
+              'incus_access': exos_access_state['value'],
               **exos_state()}
     if result['state'] == 'ready':
         result['checkpoint_key'] = exos_checkpoint_key()
@@ -1061,6 +1126,8 @@ def answer_exos_seed(client, body):
         code, result = '200 OK', install_exos_seed(body)
     except ValueError as error:
         code, result, failure = '400 Bad Request', {'error': 'invalid_seed'}, error
+    except OtherHost as error:
+        code, result, failure = '409 Conflict', {'error': 'other_host'}, error
     except subprocess.SubprocessError as error:
         code, result, failure = '503 Service Unavailable', {'error': 'exos_not_restarted'}, error
     except OSError as error:

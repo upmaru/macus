@@ -28,6 +28,7 @@ enum ExosRefusal: String, Sendable, CaseIterable {
   case stateNewer = "state_newer"
   case rootStatePresent = "root_state_present"
   case mountFailed = "mount_failed"
+  case otherHost = "other_host"
   case checkpointKeyDamaged = "checkpoint_key_damaged"
   /// A reason of a newer guest. Its own word is not passed on.
   case other
@@ -62,6 +63,8 @@ enum ExosRefusal: String, Sendable, CaseIterable {
         isProvider
           ? "its state on the data disk could not be opened. Run macus runtime restart to try again"
           : "its state on the data disk could not be opened. The appliance tries again every minute; if this stays, run macus runtime restart"
+      case .otherHost:
+        "the data disk belongs to another Macus installation. Both were left unchanged. Bring back the data disk of this Mac, or the server directory that belongs to this disk"
       case .checkpointKeyDamaged:
         "its signing key on the data disk is damaged and is not replaced by a new one. \(Self.restore)"
       case .other:

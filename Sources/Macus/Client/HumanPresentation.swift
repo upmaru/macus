@@ -104,13 +104,13 @@ struct HumanPresentation {
     next(commands)
   }
 
-  func runtime(_ object: [String: Any], directory: URL) {
+  func runtime(_ object: [String: Any], directory: URL, exosIdentity: [String] = []) {
     let state = jsonString(object["state"]) ?? "unavailable"
     heading("Macus runtime: \(terminalSafe(state.capitalized))")
-    runtimeFields(object, directory: directory)
+    runtimeFields(object, directory: directory, exosIdentity: exosIdentity)
     next(runtimeCommands(state: state, directory: directory))
   }
-  func runtimeFields(_ object: [String: Any], directory: URL) {
+  func runtimeFields(_ object: [String: Any], directory: URL, exosIdentity: [String] = []) {
     heading("\nRuntime")
     field("Status", jsonString(object["state"])?.capitalized)
     field("Uptime", jsonInt(object["uptime_seconds"]).map(humanDuration))
@@ -126,6 +126,7 @@ struct HumanPresentation {
     for problem in exos?["problems"] as? [[String: Any]] ?? [] {
       if let detail = jsonString(problem["detail"]) { field("exOS", detail) }
     }
+    self.exosIdentity(exosIdentity)
     if let error = jsonString(object["last_error"]), !error.isEmpty { field("Last error", error) }
   }
   func host(_ object: [String: Any], title: String = "Host support") {
@@ -167,7 +168,8 @@ struct HumanPresentation {
   }
   func doctor(
     status: [String: Any], capabilities: [String: Any]?, health: [String: Any]?,
-    directory: URL, error: RuntimeError?, observations: [String: String] = [:]
+    directory: URL, exosIdentity: [String] = [], error: RuntimeError?,
+    observations: [String: String] = [:]
   ) {
     if error == nil {
       noora.success(.alert("Macus is healthy"))
@@ -176,7 +178,7 @@ struct HumanPresentation {
     } else {
       noora.warning(.alert("Macus needs attention"))
     }
-    runtimeFields(status, directory: directory)
+    runtimeFields(status, directory: directory, exosIdentity: exosIdentity)
     if let capabilities {
       host(capabilities)
     } else {
