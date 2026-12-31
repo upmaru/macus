@@ -1,0 +1,12 @@
+{
+  "format": "exos-policy-report/1",
+  "mode": "baseline",
+  "target": null,
+  "document": {
+    "state": "refused",
+    "reason": "policy_host_unknown",
+    "sha256": "98f90c72a15591d791badf40d9fdd1cb6a8b333e51a566054458c3e801d44cae"
+  },
+  "active": null,
+  "highest_revision": null
+}

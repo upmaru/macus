@@ -9,8 +9,10 @@ import json
 import os
 import errno
 import glob
+import grp
 import hashlib
 import re
+import stat
 import struct
 import subprocess
 import time
@@ -57,6 +59,9 @@ EXOS_SEED_REQUEST = b'PUT /seed HTTP/1.1'
 EXOS_ACCESS_REQUEST = b'PUT /incus-access HTTP/1.1'
 # What the program says now, and not what it said up to a minute ago as in health.
 EXOS_ACCESS_STATUS_REQUEST = b'GET /incus-access HTTP/1.1'
+# On the same port too: the baseline, which is the most that agents can ever get from exOS.
+EXOS_POLICY_REQUEST = b'PUT /policy HTTP/1.1'
+EXOS_POLICY_STATUS_REQUEST = b'GET /policy HTTP/1.1'
 FLOW_VERSION = 1
 WINDOW = 262144
 MAX_PAYLOAD = 65536
@@ -116,6 +121,17 @@ EXOS_ACCESS_STATUS_TIMEOUT = 5
 EXOS_ACCESS_SECONDS = 60
 # While the program does not answer, for example because it is starting.
 EXOS_ACCESS_RETRY_SECONDS = 5
+# exOS reads the baseline here while it runs, and only if it belongs to root and nobody else can
+# write it. The image makes the directory. An image without it has an exOS that reads none.
+EXOS_POLICY = '/var/lib/exos-policy/baseline.json'
+EXOS_POLICY_OWNER = 0
+EXOS_POLICY_GROUP = 'exos'
+EXOS_POLICY_MODE = 0o640
+EXOS_POLICY_LIMIT = 262144
+EXOS_POLICY_TEMPORARY = '.baseline-'
+# What became of it, in exOS's own words. systemd removes it when exOS stops.
+EXOS_POLICY_REPORT = '/run/exos/policy.json'
+EXOS_POLICY_REPORT_LIMIT = 65536
 QUIET = {'stdin': subprocess.DEVNULL, 'stdout': subprocess.DEVNULL, 'stderr': subprocess.DEVNULL}
 EXOS_IDENTIFIER = re.compile(r'[A-Za-z0-9._:-]{1,128}')
 EXOS_DOMAIN = re.compile(r'(?=.{1,253}\Z)[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?'
@@ -145,6 +161,7 @@ exos_host_state = {'value': {}, 'logged': False}
 exos_access_lock = threading.Lock()
 # `unknown` until the first check.
 exos_access_state = {'value': {'state': 'unknown'}}
+exos_policy_lock = threading.Lock()
 
 
 def host_peer(peer):
@@ -329,6 +346,9 @@ def parse_exos_seed(data):
     require_unique([document['domain']], EXOS_DOMAIN)
     if 'targets' in document:
         require_unique(document['targets'], EXOS_IDENTIFIER)
+        # The policy and the journal are requests for the host. exOS would refuse each of them.
+        if document['host_id'] not in document['targets']:
+            raise ValueError('the host is not a target')
     if not isinstance(document['gateways'], list) or not document['gateways']:
         raise ValueError('no gateways')
     for gateway in document['gateways']:
@@ -363,20 +383,30 @@ def read_exos_seed():
         return None
 
 
-def write_exos_seed(data):
-    directory = os.path.dirname(EXOS_SEED)
-    os.makedirs(directory, mode=0o700, exist_ok=True)
+def replace_file(path, prefix, data, allow=lambda descriptor: None):
     # mkstemp creates the file readable by its owner only; the rename shows it complete.
-    descriptor, temporary = tempfile.mkstemp(prefix=EXOS_SEED_TEMPORARY, dir=directory)
+    descriptor, temporary = tempfile.mkstemp(prefix=prefix, dir=os.path.dirname(path))
     try:
         with os.fdopen(descriptor, 'wb') as stream:
+            allow(stream.fileno())
             stream.write(data)
             stream.flush()
             os.fsync(stream.fileno())
-        os.replace(temporary, EXOS_SEED)
+        os.replace(temporary, path)
     except BaseException:
         os.unlink(temporary)
         raise
+
+
+def remove_unfinished(path, prefix):
+    """What `replace_file` left behind in a helper that was killed."""
+    for temporary in glob.glob(os.path.join(os.path.dirname(path), prefix + '*')):
+        os.unlink(temporary)
+
+
+def write_exos_seed(data):
+    os.makedirs(os.path.dirname(EXOS_SEED), mode=0o700, exist_ok=True)
+    replace_file(EXOS_SEED, EXOS_SEED_TEMPORARY, data)
 
 
 class OtherHost(Exception):
@@ -427,9 +457,7 @@ def refresh_exos_host():
 def load_exos_seed():
     """Reports what an earlier run of this helper installed. Nothing here may stop the guest."""
     try:
-        for temporary in glob.glob(os.path.join(os.path.dirname(EXOS_SEED),
-                                                EXOS_SEED_TEMPORARY + '*')):
-            os.unlink(temporary)
+        remove_unfinished(EXOS_SEED, EXOS_SEED_TEMPORARY)
         data = read_exos_seed()
         if data is None:
             result = {'state': 'absent'}
@@ -801,6 +829,114 @@ def deliver_exos_access(data):
             update_exos_access()
 
 
+def load_exos_policy():
+    """At the start of the helper. Nothing here may stop the guest."""
+    try:
+        remove_unfinished(EXOS_POLICY, EXOS_POLICY_TEMPORARY)
+    except OSError as error:
+        print(f'TAMA_EXOS_POLICY_FAILED: {type(error).__name__}', flush=True)
+
+
+def require_json_object(data):
+    def refuse(_):
+        raise ValueError('not JSON')
+    try:
+        value = json.loads(data.decode(), parse_constant=refuse)
+    except RecursionError:
+        raise ValueError('nested too deeply') from None
+    if not isinstance(value, dict):
+        raise ValueError('not an object')
+
+
+def read_exos_file(path, limit):
+    """The bytes of a regular file, at most one more than `limit`, and its `stat`. None twice if
+    there is no such file. exOS's own account can put anything in the place of its report, so
+    this follows no link and waits for no pipe."""
+    try:
+        descriptor = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    except OSError as error:
+        if error.errno in (errno.ENOENT, errno.ELOOP):
+            return None, None
+        raise
+    try:
+        status = os.fstat(descriptor)
+        if not stat.S_ISREG(status.st_mode):
+            return None, None
+        with open(descriptor, 'rb', closefd=False) as stream:
+            return stream.read(limit + 1), status
+    finally:
+        os.close(descriptor)
+
+
+def exos_policy_in_image():
+    """Whether exOS looks for a baseline. Nothing here ever makes the directory."""
+    try:
+        return stat.S_ISDIR(os.lstat(os.path.dirname(EXOS_POLICY)).st_mode)
+    except FileNotFoundError:
+        return False
+
+
+def exos_group():
+    try:
+        return grp.getgrnam(EXOS_POLICY_GROUP).gr_gid
+    except KeyError:
+        raise OSError('no such group') from None
+
+
+def exos_policy_report():
+    """The exact bytes of exOS's report, or None. What they say is for the Mac to judge."""
+    try:
+        data, _ = read_exos_file(EXOS_POLICY_REPORT, EXOS_POLICY_REPORT_LIMIT)
+        if data is None:
+            return None
+        if len(data) > EXOS_POLICY_REPORT_LIMIT:
+            raise ValueError('too large')
+        require_json_object(data)
+        return data
+    except (OSError, ValueError) as error:
+        print(f'TAMA_EXOS_POLICY_REPORT_UNREADABLE: {type(error).__name__}', flush=True)
+        return None
+
+
+def describe_exos_policy(data, supported=True):
+    """The answer to both requests, for these bytes of the file or None. The report goes into it
+    as it is, because decoding and encoding it again could change it."""
+    state = 'unsupported' if not supported else 'missing' if data is None else 'installed'
+    result = {'state': state,
+              'sha256': None if data is None else hashlib.sha256(data).hexdigest()}
+    report = exos_policy_report() if supported else None
+    return b'%s,"report":%s}' % (
+        json.dumps(result, separators=(',', ':')).encode()[:-1], report or b'null')
+
+
+def exos_policy():
+    if not exos_policy_in_image():
+        return describe_exos_policy(None, supported=False)
+    # A longer file is cut, so it never has the hash of a baseline that the Mac sent.
+    return describe_exos_policy(read_exos_file(EXOS_POLICY, EXOS_POLICY_LIMIT)[0])
+
+
+def install_exos_policy(data):
+    """Stores exactly these bytes, or does nothing if exOS can read them already. exOS sees the
+    new file by itself, so nothing is ever restarted. It needs no seed: exOS starts with the
+    seed, and then finds the baseline."""
+    require_json_object(data)
+    with exos_policy_lock:
+        if not exos_policy_in_image():
+            return describe_exos_policy(None, supported=False)
+        group = exos_group()
+
+        def allow(descriptor):
+            os.fchown(descriptor, EXOS_POLICY_OWNER, group)
+            os.fchmod(descriptor, EXOS_POLICY_MODE)
+        present, status = read_exos_file(EXOS_POLICY, EXOS_POLICY_LIMIT)
+        if present != data or (status.st_uid, status.st_gid, stat.S_IMODE(status.st_mode)) != (
+                EXOS_POLICY_OWNER, group, EXOS_POLICY_MODE):
+            replace_file(EXOS_POLICY, EXOS_POLICY_TEMPORARY, data, allow)
+            print('TAMA_EXOS_POLICY_STORED', flush=True)
+        return describe_exos_policy(data)
+
+
 class ProtocolError(Exception):
     pass
 
@@ -1084,10 +1220,9 @@ def delivery(head):
     fields = [(name.strip().lower(), value.strip()) for name, _, value in
               (header.partition(b':') for header in headers)]
     lengths = [value for name, value in fields if name == b'content-length']
-    if line == EXOS_ACCESS_STATUS_REQUEST and not lengths:
+    if line in EXOS_READS and not lengths:
         lengths = [b'0']
-    if line not in (EXOS_SEED_REQUEST, EXOS_ACCESS_REQUEST, EXOS_ACCESS_STATUS_REQUEST) \
-            or len(lengths) != 1 \
+    if line not in (*EXOS_READS, *EXOS_DELIVERIES) or len(lengths) != 1 \
             or not re.fullmatch(rb'[0-9]{1,7}', lengths[0]) \
             or {name for name, _ in fields} & {b'transfer-encoding', b'upgrade', b'expect'}:
         return None, None
@@ -1100,15 +1235,13 @@ def exos_delivery(client):
         return
     head, _, body = request.partition(b'\r\n\r\n')
     line, length = delivery(head)
-    if length is None or len(body) > length or (line == EXOS_ACCESS_STATUS_REQUEST and length):
+    if length is None or len(body) > length or (line in EXOS_READS and length):
         respond(client, '404 Not Found', {'error': 'unknown seed route'})
         return
-    if line == EXOS_ACCESS_STATUS_REQUEST:
-        respond(client, '200 OK', refresh_exos_access())
+    if line in EXOS_READS:
+        EXOS_READS[line](client)
         return
-    limit, error, answer = \
-        (EXOS_SEED_LIMIT, 'seed_too_large', answer_exos_seed) if line == EXOS_SEED_REQUEST else \
-        (EXOS_ACCESS_LIMIT, 'list_too_large', answer_exos_access)
+    limit, error, answer = EXOS_DELIVERIES[line]
     if length > limit:
         respond(client, '413 Content Too Large', {'error': error})
         return
@@ -1152,6 +1285,47 @@ def answer_exos_access(client, body):
         return
     print(f'TAMA_EXOS_ACCESS_ANSWERED: {code}', flush=True)
     send_answer(client, f'{code} {http.client.responses.get(code, "Answer")}', answer)
+
+
+def answer_exos_access_status(client):
+    respond(client, '200 OK', refresh_exos_access())
+
+
+def answer_exos_policy_status(client):
+    try:
+        answer = exos_policy()
+    except OSError as error:
+        refuse_exos_policy(client, '503 Service Unavailable', 'policy_unreadable', error)
+        return
+    send_answer(client, '200 OK', answer)
+
+
+def answer_exos_policy(client, body):
+    try:
+        answer = install_exos_policy(body)
+    except ValueError as error:
+        refuse_exos_policy(client, '400 Bad Request', 'invalid_policy', error)
+        return
+    except OSError as error:
+        refuse_exos_policy(client, '503 Service Unavailable', 'policy_not_stored', error)
+        return
+    send_answer(client, '200 OK', answer)
+
+
+def refuse_exos_policy(client, code, reason, error):
+    # The kind only: a baseline names projects.
+    print(f'TAMA_EXOS_POLICY_REFUSED: {reason} {type(error).__name__}', flush=True)
+    respond(client, code, {'error': reason})
+
+
+# Everything that the seed port takes: requests without a body, and for each delivery its limit,
+# the error for a longer one and what takes the body.
+EXOS_READS = {EXOS_ACCESS_STATUS_REQUEST: answer_exos_access_status,
+              EXOS_POLICY_STATUS_REQUEST: answer_exos_policy_status}
+EXOS_DELIVERIES = {
+    EXOS_SEED_REQUEST: (EXOS_SEED_LIMIT, 'seed_too_large', answer_exos_seed),
+    EXOS_ACCESS_REQUEST: (EXOS_ACCESS_LIMIT, 'list_too_large', answer_exos_access),
+    EXOS_POLICY_REQUEST: (EXOS_POLICY_LIMIT, 'policy_too_large', answer_exos_policy)}
 
 
 def serve(port, handler, ready=None):
@@ -1210,6 +1384,7 @@ def run_or_exit(port, handler, ready=None):
 
 def main():
     load_exos_seed()
+    load_exos_policy()
     threading.Thread(target=watch_incus_package, daemon=True).start()
     threading.Thread(target=watch_exos_access, daemon=True).start()
     if os.path.lexists(EXOS_STATE_LIST):
