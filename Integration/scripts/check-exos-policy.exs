@@ -82,6 +82,33 @@ defmodule Macus.PolicyCheck do
     assert Policy.operator_reader?(effective, "macus:owner", target)
   end
 
+  test "a retained selector keeps the baseline open until its author removes it" do
+    baseline = ExOSPolicy.baseline()
+    [selector] = baseline["approvers"]
+    kept = %{selector | "namespaces" => ["agents", "builds"]}
+    original = %{ExOSCore.owner_grants() | "approvers" => [kept]}
+    owner = OwnerGrants.with_owner(original, baseline, ["agents"], ExOSCore.target())
+    assert owner == original
+    {:ok, parsed} = Document.parse(OwnerGrants.encode(owner))
+    {:ok, bounds} = Document.parse(JSON.encode!(baseline))
+    assert Containment.excess(parsed, bounds) == []
+
+    # A premature shrink would prevent exOS from accepting even an unrelated edit.
+    for {section, fields} <- [{"approvers", [:namespaces]}, {"operator_readers", [:targets]}] do
+      narrow =
+        case section do
+          "approvers" ->
+            %{baseline | "approvers" => [%{selector | "namespaces" => ["agents"]}]}
+
+          "operator_readers" ->
+            update_in(baseline, [section, Access.at(0), "targets"], fn _ -> [ExOSCore.host()] end)
+        end
+
+      {:ok, smaller} = Document.parse(JSON.encode!(narrow))
+      assert Containment.excess(parsed, smaller) == [%{entry: section <> "/0", fields: fields}]
+    end
+  end
+
   defp check(baseline) do
     owner = ExOSCore.owner_grants()
     host = ExOSCore.host()

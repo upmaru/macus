@@ -80,9 +80,27 @@ defmodule Macus.ExOS.Policy do
   @doc "Sends `document` as the new owner grants, once."
   @spec replace(Client.t(), map(), non_neg_integer()) :: :ok | {:error, failure()}
   def replace(client, document, timeout_ms) do
-    if current_fields?(document),
-      do: put(client, document, OwnerGrants.encode(document), timeout_ms),
-      else: {:error, {:not_sent, "policy_malformed"}}
+    with {:ok, body} <- checked(document), do: put(client, document, body, timeout_ms)
+  end
+
+  @doc "Checks the fields and the exact bytes exOS would receive, without sending."
+  @spec checked(map()) :: {:ok, binary()} | {:error, failure()}
+  def checked(%{"approvers" => entries}) when length(entries) > @max_items,
+    do: {:error, {:not_sent, "policy_selector_limit"}}
+
+  def checked(%{"operator_readers" => entries}) when length(entries) > @max_items,
+    do: {:error, {:not_sent, "policy_selector_limit"}}
+
+  def checked(document) do
+    if current_fields?(document) do
+      body = OwnerGrants.encode(document)
+
+      if byte_size(body) <= @max_bytes,
+        do: {:ok, body},
+        else: {:error, {:not_sent, "policy_too_large"}}
+    else
+      {:error, {:not_sent, "policy_malformed"}}
+    end
   end
 
   # We keep other entries across replacements. Never carry an old field forward
@@ -113,10 +131,6 @@ defmodule Macus.ExOS.Policy do
       Enum.all?(values, &(is_binary(&1) and Regex.match?(pattern, &1))) and
       Enum.uniq(values) == values
   end
-
-  # exOS limits the whole document. Check the exact bytes we sign and send.
-  defp put(_client, _document, body, _timeout_ms) when byte_size(body) > @max_bytes,
-    do: {:error, {:not_sent, "policy_too_large"}}
 
   defp put(client, document, body, timeout_ms) do
     path = "/policy/owner-grants"

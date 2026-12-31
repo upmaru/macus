@@ -54,12 +54,12 @@ defmodule Macus.ExOS.Preview do
 
   def open(_, _, _), do: {:error, :not_permitted}
 
-  # Accept the snapshot and the operator event, which also has a stage.
-  # Executions.body/2 submits exactly one step with this ID.
   @doc "Whether a snapshot item still names one waiting create."
   @spec waiting?(term()) :: boolean()
   def waiting?(item), do: waiting(item) == :ok
 
+  # Accept the snapshot and the operator event, which also has a stage.
+  # Executions.body/2 submits exactly one step with this ID.
   defp waiting(
          %{
            "status" => "pending",

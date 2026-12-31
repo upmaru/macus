@@ -96,19 +96,27 @@ defmodule Macus.ExOS.OwnerGrants do
           do: {grant, wider}
 
     active = active -- Enum.map(wider, &elem(&1, 0))
-    ending = for grant <- open, ending?(grant), do: grant.principal
-    closed = for grant <- open, name <- AgentGrants.closed(grant, projects), do: {grant, name}
-
-    kept =
-      for entry <- grants(policy.document),
-          entry = keep(entry, active, ending),
-          entry = narrowed(entry, closed),
-          do: entry
-
+    kept = kept(policy.document, open, projects, active)
     requested = Enum.filter(open, &(&1.current_state == "requested"))
     built = Enum.map(requested, &{&1, build(within.(&1), policy.baseline, gateway, target)})
     unmet = for {grant, []} <- built, do: grant
     {kept ++ Enum.flat_map(wider ++ built, &elem(&1, 1)), unmet}
+  end
+
+  @doc "Only remove or narrow entries already in force. Never build new or wider grants."
+  @spec withdrawals(map(), [AgentGrant.t()], [String.t()]) :: [map()]
+  def withdrawals(document, open, projects) do
+    kept(document, open, projects, Enum.filter(open, &(&1.current_state == "active")))
+  end
+
+  defp kept(document, open, projects, active) do
+    ending = for grant <- open, ending?(grant), do: grant.principal
+    closed = for grant <- open, name <- AgentGrants.closed(grant, projects), do: {grant, name}
+
+    for entry <- grants(document),
+        entry = keep(entry, active, ending),
+        entry = narrowed(entry, closed),
+        do: entry
   end
 
   # The entries of a grant for reads, if the baseline now gives it something that

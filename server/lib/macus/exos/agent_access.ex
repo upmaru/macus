@@ -62,6 +62,7 @@ defmodule Macus.ExOS.AgentAccess do
   @agreement_ms 20_000
   @request_ms 5_000
   @verify_ms 300_000
+  @limits ~w(policy_too_large policy_selector_limit)
   @shown_ms 2_000
   @settle_ms 5_000
 
@@ -274,6 +275,8 @@ defmodule Macus.ExOS.AgentAccess do
         do: guarded(fn -> agreement(state, name, opts, deadline) end),
         else: {:error, {:not_sent, "timeout"}}
 
+    state = recheck_limits(state, answer)
+
     answer =
       with {:error, {outcome, code}} when outcome in [:not_sent, :refused, :unknown] <- answer,
            do: {:error, {:agreement, {outcome, code}}}
@@ -316,8 +319,16 @@ defmodule Macus.ExOS.AgentAccess do
     if outcome != state.outcome, do: log(outcome)
     failures = if outcome == :ok, do: 0, else: state.failures + 1
     verified_at = if outcome == :ok and verify?, do: now(), else: state.verified_at
-    schedule(%{state | outcome: outcome, verified_at: verified_at}, failures)
+    state = recheck_limits(%{state | outcome: outcome, verified_at: verified_at}, outcome)
+    schedule(state, failures)
   end
+
+  # A withdrawal may have settled the last agent grant while the owner's
+  # roles still don't fit. Verify again on the next scheduled comparison.
+  defp recheck_limits(state, {:error, {:not_sent, code}}) when code in @limits,
+    do: %{state | verified_at: nil}
+
+  defp recheck_limits(state, _outcome), do: state
 
   defp schedule(state, failures) do
     if state.timer, do: Process.cancel_timer(state.timer)
@@ -357,8 +368,11 @@ defmodule Macus.ExOS.AgentAccess do
     with {:ok, %Client{} = client} <- client(state),
          {:ok, policy} <- Policy.read(client, left(deadline)) do
       case transaction(state, fn -> plan!(client, policy) end) do
-        {:put, change, document} -> put(state, client, change, document, deadline)
-        other -> other
+        {:put, change, document, result} ->
+          with :ok <- put(state, client, change, document, deadline), do: result
+
+        other ->
+          other
       end
     else
       # Nothing was sent that changes the policy, whatever became of the read.
@@ -390,9 +404,8 @@ defmodule Macus.ExOS.AgentAccess do
         do: AgentGrants.move!(grant, Actor.system(), "withdraw", "not_in_force")
 
     projects = AgentProjects.list()
-
-    {entries, unmet} =
-      OwnerGrants.next(policy, AgentGrants.open(), projects, client.gateway, client.target)
+    open = AgentGrants.open()
+    {entries, unmet} = OwnerGrants.next(policy, open, projects, client.gateway, client.target)
 
     revision = PolicyChanges.next_revision(policy.revision)
     base = OwnerGrants.document(policy, entries, revision, Policy.host(client))
@@ -409,7 +422,8 @@ defmodule Macus.ExOS.AgentAccess do
 
     cond do
       entries != OwnerGrants.grants(policy.document) or PolicyChanges.open?() or roles ->
-        {:put, PolicyChanges.create!(revision, OwnerGrants.digest(document)), document}
+        {next, result} = prioritize_withdrawal(policy, open, projects, document, roles)
+        {:put, PolicyChanges.create!(revision, OwnerGrants.digest(next)), next, result}
 
       Enum.any?(unmet, &(&1.access == "look")) ->
         settle!(policy.document)
@@ -418,6 +432,22 @@ defmodule Macus.ExOS.AgentAccess do
       true ->
         settle!(policy.document)
         :ok
+    end
+  end
+
+  # If role repair would prevent a withdrawal, send only the reductions.
+  # Keep the original error for the deferred work. The revision and digest
+  # used to settle a lost reply must belong to the document actually sent.
+  defp prioritize_withdrawal(policy, open, projects, document, roles) do
+    with true <- roles and not is_nil(policy.document),
+         {:error, {:not_sent, code}} = failure when code in @limits <- Policy.checked(document),
+         kept <- OwnerGrants.withdrawals(policy.document, open, projects),
+         true <- kept != OwnerGrants.grants(policy.document) or PolicyChanges.open?() do
+      end_agreements!("refuse", code)
+      reduced = %{policy.document | "revision" => document["revision"], "grants" => kept}
+      {reduced, failure}
+    else
+      _ -> {document, :ok}
     end
   end
 

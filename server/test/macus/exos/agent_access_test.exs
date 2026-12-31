@@ -117,6 +117,10 @@ defmodule Macus.ExOS.AgentAccessTest do
       assert {:error, :not_permitted} == Owner.prepare(conn, ctx.client, action)
     end
 
+    other = %{ctx.client | socket: ctx.client.socket <> ".other"}
+    assert {:error, :not_permitted} == Owner.prepare(conn, other, :executions)
+    assert {:error, :not_permitted} == Owner.join(conn, other)
+
     wrong = {:decision, %{item | "execution_id" => "../journal"}}
     assert {:error, :not_permitted} == Owner.prepare(%{conn | method: "POST"}, ctx.client, wrong)
     assert requests(ctx) == []
@@ -266,11 +270,55 @@ defmodule Macus.ExOS.AgentAccessTest do
         original = OwnerGrants.document(%{document: nil}, [], 1, "vz") |> Map.put(section, full)
         proposed = OwnerGrants.with_owner(original, baseline, ["agents"], ctx.client.target)
 
-        assert {:error, {:not_sent, "policy_malformed"}} =
+        assert {:error, {:not_sent, "policy_selector_limit"}} =
                  Policy.replace(ctx.client, proposed, 5_000)
       end
 
       assert requests(ctx) == []
+    end
+
+    test "removing an agent comes before repairing a full list of readers", ctx do
+      switch!(ctx, "exos")
+      add!(ctx, "claude", true)
+      settled!(ctx)
+
+      names = for n <- 1..256, do: "reader-#{n}"
+      [owner] = ExOSPolicy.baseline()["operator_readers"]
+      other = %{owner | "principals" => names}
+      baseline = %{ExOSPolicy.baseline() | "operator_readers" => [owner, other]}
+      readers = for name <- names, do: %{other | "principals" => [name]}
+      full = %{ExOSPolicy.document(ctx.policy) | "operator_readers" => readers}
+
+      ExOSPolicy.set(ctx.policy,
+        baseline: baseline,
+        current: full,
+        put: :lost,
+        used: {full["revision"], ExOSPolicy.digest(full)}
+      )
+
+      before = length(requests(ctx))
+
+      add!(ctx, "other", false)
+      remove!(ctx, "claude")
+      tokens = token_count(ctx)
+
+      assert {:error, {:agreement, {:not_sent, "policy_selector_limit"}} = failure} =
+               add(ctx, "other", true)
+
+      assert Router.describe(failure) ==
+               {409, "conflict",
+                "Macus could not add this agent's grants. exOS allows at most 256 approver entries and 256 operator reader entries. No token was issued"}
+
+      assert token_count(ctx) == tokens
+      assert Enum.drop(methods(ctx), before) == ["GET", "PUT", "GET"]
+      reduced = ExOSPolicy.document(ctx.policy)
+      assert reduced["revision"] > full["revision"]
+      assert reduced == %{full | "revision" => reduced["revision"], "grants" => []}
+      assert states(ctx) == [{"agent:other", "look", "requested"}]
+      assert [%{current_state: "activated", digest: digest} | _] = changes(ctx)
+      assert digest == OwnerGrants.digest(reduced)
+      assert {:error, {:not_sent, "policy_selector_limit"}} = settle(ctx)
+      assert Enum.count(Enum.drop(requests(ctx), before), &(&1.method == "PUT")) == 1
     end
 
     test "only the owner is signed, with one policy scope for each request", ctx do
@@ -857,6 +905,59 @@ defmodule Macus.ExOS.AgentAccessTest do
       StoreFixtures.projects!(ctx.state, ctx.uid, ["agents", "builds"])
       switch!(ctx, "exos")
       :ok
+    end
+
+    test "closing a project comes before adding the reader to a full document", ctx do
+      {token, _} = add!(ctx, "claude", true)
+      settled!(ctx)
+      full = ExOSPolicy.document(ctx.policy) |> Map.delete("operator_readers") |> full_document()
+      assert byte_size(OwnerGrants.encode(full)) == 262_144
+      ExOSPolicy.set(ctx.policy, current: full, used: {full["revision"], ExOSPolicy.digest(full)})
+
+      close!(ctx, ["agents"])
+      assert closing(ctx) == ["builds"]
+
+      # exOS still has to accept the reduction. A refusal cannot confirm it.
+      ExOSPolicy.set(ctx.policy, put: {:refused, 422, "policy_outside_baseline"})
+      assert {:error, {:refused, "policy_outside_baseline"}} = settle(ctx)
+      assert closing(ctx) == ["builds"]
+      assert access(ctx, token) == :none
+      assert ExOSPolicy.document(ctx.policy) == full
+
+      ExOSPolicy.set(ctx.policy, put: :answered)
+      before = length(requests(ctx))
+      assert {:error, {:not_sent, "policy_too_large"}} = settle(ctx)
+      assert closing(ctx) == []
+      assert access(ctx, token) == :changes
+      reduced = ExOSPolicy.document(ctx.policy)
+      expected = update_in(full, ["grants", Access.all(), "namespaces"], &(&1 -- ["builds"]))
+      assert reduced["revision"] > full["revision"]
+      assert reduced == %{expected | "revision" => reduced["revision"]}
+      assert [%{method: "GET"}, %{method: "PUT", body: sent}] = Enum.drop(requests(ctx), before)
+      assert sent == OwnerGrants.encode(reduced)
+      assert byte_size(sent) < 262_144
+
+      candidate =
+        OwnerGrants.with_owner(reduced, ExOSPolicy.baseline(), ["agents"], ctx.client.target)
+
+      assert byte_size(OwnerGrants.encode(candidate)) > 262_144
+
+      # The closure succeeded, but a check still cannot report the roles repaired.
+      assert {:error, {:not_sent, "policy_too_large"}} = settle(ctx)
+      assert ExOSPolicy.document(ctx.policy) == reduced
+
+      # With room for the reader again, one revision restores it.
+      smaller = update_in(reduced["grants"], &Enum.drop(&1, -1))
+
+      ExOSPolicy.set(ctx.policy,
+        current: smaller,
+        used: {smaller["revision"], ExOSPolicy.digest(smaller)}
+      )
+
+      settled!(ctx)
+      restored = ExOSPolicy.document(ctx.policy)
+      assert restored["operator_readers"] == ExOSPolicy.baseline()["operator_readers"]
+      assert restored["grants"] == smaller["grants"]
     end
 
     test "ends there alone, and the agreement to the others stays", ctx do
@@ -1961,7 +2062,7 @@ defmodule Macus.ExOS.AgentAccessTest do
 
   # Fill the document with valid agent names. Each list and each name still
   # fits the field limits even when the whole document grows too large.
-  defp full_document do
+  defp full_document(base \\ OwnerGrants.document(%{document: nil}, [], 9, "vz")) do
     grants =
       for i <- 1..4 do
         %{
@@ -1974,14 +2075,16 @@ defmodule Macus.ExOS.AgentAccessTest do
         }
       end
 
-    document = OwnerGrants.document(%{document: nil}, grants, 9, "vz")
+    document = %{base | "grants" => base["grants"] ++ grants}
     remaining = 262_144 - byte_size(OwnerGrants.encode(document))
 
-    update_in(document, ["grants", Access.all(), "principals", Access.all()], fn "agent:" <> id =
-                                                                                   name ->
-      extra = if String.to_integer(id) <= rem(remaining, 1024), do: 1, else: 0
-      name <> String.duplicate("x", div(remaining, 1024) + extra)
-    end)
+    padded =
+      update_in(grants, [Access.all(), "principals", Access.all()], fn "agent:" <> id = name ->
+        extra = if String.to_integer(id) <= rem(remaining, 1024), do: 1, else: 0
+        name <> String.duplicate("x", div(remaining, 1024) + extra)
+      end)
+
+    %{base | "grants" => base["grants"] ++ padded}
   end
 
   defp up!(ctx, handler \\ nil) do
