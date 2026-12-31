@@ -16,7 +16,7 @@ They are planned here and not in a change of their own, because this change alre
 ## What Changes
 
 - **The app may answer through its bundled `macus`,** with fixed commands and only after a press of the owner. The same way lets it open, change and close projects. The app itself has no question for Touch ID.
-- **A yes needs a person at the Mac.** `macus` has macOS ask for Touch ID or the password, for the app and the terminal alike. The server checks a signature over exactly this request, this project and this agent, and uses it once. A no needs nothing. This follows the recommendations. [The choices are still open](design.md#what-the-owner-still-has-to-choose).
+- **A yes needs a person at the Mac.** `macus` has macOS ask for Touch ID or the password, for the app and the terminal alike. The server checks a signature over exactly this action, with the request, the project, the agent or the access that it is about, and uses it once. A no needs nothing. This follows the recommendations. [The choices are still open](design.md#what-the-owner-still-has-to-choose).
 - **A project is known by its installation, number and revision,** in the topic, in the details, and in each change. A change that was meant for an earlier project or an earlier state changes nothing.
 - **A new read-only topic on `/live`** says what waits, which projects there are and how agents work. It has no text of an agent and no address of a repository. Only the credential of the owner opens it.
 - **The app may show the details of one waiting request,** as long as the owner has it open. They come through the same `macus` and never through the gateway.
@@ -28,7 +28,7 @@ They are planned here and not in a change of their own, because this change alre
 - What an agent sent, and the result of anything that has ended.
 - Answering over the gateway, `/mcp` or `/live`.
 - The screens. They are in upmaru/opsmaru-desktop.
-- The switch of agents to exOS. It does not wait for the app, because the owner can answer in a terminal. It does wait for the confirmation (tasks 1.3, 2.3 to 2.5 and 3.5).
+- The switch of agents to exOS. It does not wait for the app, because the owner can answer in a terminal. It does wait for the confirmation (tasks 1.3, 2.3 to 2.6 and 3.5).
 - A wall between two programs of the same account. The [design](design.md#11-what-it-does-not-stop) says what stays possible.
 - A yes over SSH or from another computer, if the owner chooses as recommended.
 
@@ -44,6 +44,7 @@ They are planned here and not in a change of their own, because this change alre
 - `app-onboarding`: the list of what the app may run gets these commands.
 - `server-gateway`: a new topic with a credential of its own, which names the installation and the number and revision of each project.
 - `exos-relay`: the way of a preview to the app, reads as the owner for the topic, the confirmation before an approval, and the number and revision of a project. Corrected directly in [`route-workloads-through-exos`](../route-workloads-through-exos/specs/exos-relay/spec.md) and [`add-agent-repo-projects`](../add-agent-repo-projects/specs/exos-relay/spec.md), which are not archived yet.
+- `policy-drafts`: `macus` asks before a widening draft, and not the app. Corrected directly in [`add-policy-drafts`](../add-policy-drafts/specs/policy-drafts/spec.md).
 
 ## Impact
 

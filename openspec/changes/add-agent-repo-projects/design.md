@@ -146,10 +146,11 @@ Every state changes only through Eventful, each kind with its own table of event
 | --- | --- |
 | **Request:** agent, address, what it asks for | `waiting` → `approved`, `denied`, `expired`, `withdrawn` |
 | **Agent project** (exists): also address, name, number for the mark | `opening` → `active` → `removed`; `opening` → `removed`; `removed` → `opening` for the same address |
-| **Access:** one agent in one project, and the `sequence` of exOS when it became active | `granting` → `active` → `ended`; `granting` → `ended` |
+| **Access:** one agent in one project. Once exOS has confirmed its end, also the revision of the owner grants that ended it | `granting` → `active` → `ended`; `granting` → `ended` |
 
 - The database allows one waiting request for each agent and address, one project for each name and for each address, and one access that has not ended for each agent and project.
 - **A project also has a `revision`.** It counts what the owner agrees to: opening, closing, the address, and which agents are in it. [Decision 8 of `allow-app-agent-requests`](../allow-app-agent-requests/design.md#8-which-project-is-meant) says what it is for, and why the number alone does not tell a project from the same one after closing and opening.
+- **An ended access keeps the revision of the owner grants** with which exOS confirmed its end. The same agent gets a new access to a project of this name only after that. So a create from before the closing is told from a later one ([the same decision 8](../allow-app-agent-requests/design.md#8-which-project-is-meant)).
 - **An access says what the owner gave.** It becomes `active` when exOS has confirmed it for the first time. It ends when the owner takes the agent out, closes the project or removes the agent. An agent that is added later under the same name starts without a project.
 - **The grant** (exists, `Macus.Store.AgentGrant`) says what exOS was asked for and has now.
 - **The agreement of an agent stays what it was:** which operations it may ask for. Where it may ask comes from its accesses. So a new project needs no new token.

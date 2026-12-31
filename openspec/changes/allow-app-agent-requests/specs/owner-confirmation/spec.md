@@ -9,10 +9,12 @@ Macus SHALL carry out the following only after a person at the Mac confirmed exa
 - An approval of a waiting container, with or without a new normal, and of a request for a project.
 - Opening a project, letting an agent in, and giving a project another address.
 - A larger normal. A normal is larger if a number in it is larger or a list has something new.
+- Turning automatic approval on, once that is offered.
+- Applying a policy draft that exOS marks as widening, once drafts are offered.
 - Connecting an agent with changes allowed, or giving it a new token with them, on either route once the confirmation is set up. On the exOS route it SHALL always be needed.
 - Once the confirmation is set up: issuing a token by hand, and issuing an enrollment token for a certificate, also for the app of this Mac.
 
-Looking, denying, taking an agent out, closing a project, canceling an opening, a smaller or no normal, removing an agent and every revocation SHALL need no confirmation, and SHALL work without a key, a screen or the app. The gateway, `/mcp` and `/live` SHALL have no route that confirms. Automatic approval SHALL stay off, and one confirmation SHALL never count for a second action.
+Looking, denying, taking an agent out, closing a project, canceling an opening, a smaller or no normal, turning automatic approval off, rejecting a draft, removing an agent and every revocation SHALL need no confirmation, and SHALL work without a key, a screen or the app. The gateway, `/mcp` and `/live` SHALL have no route that confirms. Automatic approval SHALL stay off, and one confirmation SHALL never count for a second action.
 
 #### Scenario: Agent in a terminal
 
@@ -36,13 +38,41 @@ Looking, denying, taking an agent out, closing a project, canceling an opening, 
 
 ### Requirement: What a confirmation covers
 
-For each confirmation the server SHALL write a statement from its own store and from exOS, and SHALL NOT take a value for it from the command other than to compare it. The statement SHALL name its random ID, the installation, the action, the agent, the project with its number, revision and name, its end, and as far as they exist:
+For each confirmation the server SHALL write a statement from its own store and from exOS, and SHALL NOT take a value for it from the command other than to compare it. Every statement SHALL have its random ID, the installation, the action and its end. Beyond that it SHALL have exactly what its action is about, and a statement with a field too many or too few SHALL be refused:
 
-- the request, with the target, the step and `plan_sha256` of a container, or the revision of a request for a project;
-- the proposed normal, by the revision that it replaces and a digest of all of it;
-- the address or the access that is given without a request.
+- **an approval of a container:** the agent, the project, and the request with its target, step and `plan_sha256`. With a new normal also the revision that it replaces and a digest of all of it;
+- **an approval of a request for a project:** the agent, the project, and the request with its revision;
+- **opening a project or letting an agent in:** the agent and the project, and for opening the address;
+- **another address, or automatic approval:** the project and no agent, and the address if it changes;
+- **a larger normal:** the agent, the project and the normal as above;
+- **an agent that gets changes allowed:** the agent, the route, the operations and the end of the token, and no project;
+- **a token by hand:** its name, its scopes and its end, and neither an agent nor a project;
+- **an enrollment token for a certificate:** its name, its scope, the fingerprint of the certificate or that any may use it, and its end, and neither an agent nor a project;
+- **a policy draft:** the agent that wrote it, and its ID, revision and digest, and no project.
 
-A project that does not exist yet SHALL be named by the name that it gets. `macus` SHALL compare the statement with what it showed or with its arguments and SHALL ask nothing if they differ. The question of macOS SHALL name the action, the agent and the project, and nothing else that an agent wrote.
+A project SHALL be given by its number, revision and name, and one that does not exist yet by the name that it gets. `macus` SHALL compare the statement with what it showed or with its arguments and SHALL ask nothing if they differ.
+
+The question of macOS SHALL say in fixed words what is given, and for a token or certificate how much, as worked out from the statement. It SHALL put the names of the agent, the project, the token or the client in quotation marks. The name of a new token or client SHALL be marked as one that was only chosen for it, and SHALL NOT be shown as proof of who asks. Nothing else that an agent or the caller wrote SHALL be in the question.
+
+#### Scenario: App enrolls after the setup
+
+- **WHEN** the confirmation is set up, and the owner presses **Connect to workloads** in the app
+- **THEN** the statement has the name, scope, fingerprint and end of the enrollment token and neither an agent nor a project, one question of macOS appears, and after the owner's yes the app is enrolled
+
+#### Scenario: Client with a misleading name
+
+- **WHEN** a program asks for an enrollment token with the name `Macus.app` and full access to Incus
+- **THEN** the question says that a new client called "Macus.app" would use all of Incus, and does not say that the app asks
+
+#### Scenario: Token by hand
+
+- **WHEN** the owner issues a token for `ci` that may change instances
+- **THEN** the question names "ci" and that it can change instances, and a signature for it does not issue a token with other scopes
+
+#### Scenario: Another address
+
+- **WHEN** the owner gives the project `shop`, which two agents use, another address
+- **THEN** the statement has the project and the new address and no agent, and the question names "shop"
 
 #### Scenario: Other normal
 
@@ -85,12 +115,12 @@ The confirmation SHALL be a signature with a private key in the Secure Enclave o
 
 ### Requirement: One use, and an end
 
-A confirmation SHALL last two minutes at most and never longer than the request that it is for. It SHALL be a governed record. It SHALL be marked as used before anything is changed or sent, and only one caller SHALL be able to do that.
+A confirmation SHALL last two minutes at most, and never longer than the request if it is for one. It SHALL be a governed record. It SHALL be marked as used before anything is changed or sent, and only one caller SHALL be able to do that.
 
-- It SHALL end without an effect if the owner cancels, if its time runs out, if the server restarts, if the request ends, changes or is denied, if the number or revision of its project is another one, if the agent is removed or loses its last token, or if the key is replaced.
+- It SHALL end without an effect if the owner cancels, if its time runs out, if the server restarts, if the request ends, changes or is denied, or if the key is replaced. One for a project SHALL also end if the number or revision of the project is another one, one for a connected agent if the agent is removed or loses its last token, and one for a draft if the draft is revised or decided.
 - The change of a project and the use of its confirmation SHALL be one transaction.
 - Macus SHALL send a decision for a container to exOS at most once for each confirmation. If the answer is lost, the result SHALL be `unknown`. Macus MAY then read what became of it and SHALL NOT send it again.
-- The same signature sent again SHALL give the first result and decide nothing.
+- The same signature sent again SHALL give the first result and decide nothing. A token SHALL NOT be given a second time.
 
 #### Scenario: Canceled
 
@@ -124,7 +154,7 @@ The owner SHALL be able to confirm everything with `macus` in a terminal on the 
 #### Scenario: Terminal, no app
 
 - **WHEN** no app is installed, and the owner approves a waiting request in a terminal and answers the question of macOS
-- **THEN** the approval is recorded as from the app
+- **THEN** the approval is recorded in the same way as one that was made in the app, and the record does not say which of the two was used
 
 #### Scenario: Script
 
@@ -133,9 +163,9 @@ The owner SHALL be able to confirm everything with `macus` in a terminal on the 
 
 ### Requirement: What is recorded of a confirmation
 
-For each confirmation the audit trail SHALL have the action, the ID of the request or execution, the number and revision of the project, the agent, the ID of the public key, how it ended and why. For a container, exOS's journal SHALL stay the source for the decision, and Macus's record SHALL name the same execution.
+For each confirmation the audit trail SHALL have the action, the ID of the public key, how it ended and why, and as far as the action has them the ID of the request, execution or draft, the number and revision of the project, the agent, and the ID of the issued token. For a container, exOS's journal SHALL stay the source for the decision, and Macus's record SHALL name the same execution.
 
-The record, the events, the logs and the errors SHALL NOT have the statement, the signature, a digest of a plan or normal, an address, or the name, image, size or description of a container. The guides SHALL say that a confirmation protects Macus's commands, sockets and gateway, and does not separate two programs of the same account that use Macus's own files or the owner's `incus` command.
+The record, the events, the logs and the errors SHALL NOT have the statement, the signature, the secret of a token, a digest of a plan or normal, an address, or the name, image, size or description of a container. The guides SHALL say that a confirmation protects Macus's commands, sockets and gateway, and does not separate two programs of the same account that use Macus's own files or the owner's `incus` command.
 
 #### Scenario: Approved container in the audit trail
 

@@ -45,12 +45,19 @@ The server SHALL serve a `policy` topic on `/live` to credentials with `runtime.
 
 ### Requirement: Policy page decisions
 
-The Policy page SHALL show each open draft as a diff over the active grants, with ExOS's widening marks shown before and apart from the agent's explanations, and SHALL offer Apply and Reject only for `proposed` drafts by running the bundled `macus policy drafts apply|reject` with the revision and digest on screen at the time of the click. For a draft with widening entries the app SHALL require LocalAuthentication before running Apply.
+The Policy page SHALL show each open draft as a diff over the active grants, with ExOS's widening marks shown before and apart from the agent's explanations, and SHALL offer Apply and Reject only for `proposed` drafts by running the bundled `macus policy drafts apply|reject` with the revision and digest on screen at the time of the click. Applying a draft with widening entries, in the app or a terminal, SHALL need the confirmation of `owner-confirmation` (`allow-app-agent-requests`), for which `macus` has macOS ask. The app SHALL NOT ask a second time. Rejecting a draft SHALL need no confirmation.
+
+This follows the recommendation for choice 1 of `allow-app-agent-requests`, which is open. With the other answer the app asks before it runs `macus`, and `macus` does not ask.
 
 #### Scenario: Widening draft
 
 - **WHEN** the owner clicks Apply on a draft that adds a project
-- **THEN** the app asks for Touch ID or the login password, and only after success runs `macus policy drafts apply` with that draft's digest.
+- **THEN** the app runs `macus policy drafts apply` with that draft's revision and digest, `macus` has macOS ask once, and the draft is applied only after the owner's yes.
+
+#### Scenario: Not confirmed
+
+- **WHEN** the owner cancels the question of macOS
+- **THEN** the draft stays `proposed` and the active policy is unchanged.
 
 #### Scenario: Refused draft
 

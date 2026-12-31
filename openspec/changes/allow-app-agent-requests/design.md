@@ -160,13 +160,22 @@ It goes up in the transaction of the change. It is not the `lock_version` of the
 
 **The rules:**
 
-- The topic, the details of a project and the statement of decision 9 all carry the three values. A name is only there to be read.
+- The topic, the details of a project and each statement of decision 9 about a project all carry the three values. A name is only there to be read.
 - **Details that arrive late:** the app shows them only if `installation` and `number` are those that the topic has now for the open page. If only the revision is older, it says that they are old and offers **Read again**. After another installation or a lost connection it drops what it had.
 - **A change:** the server compares number and revision in the transaction that changes the project. If one differs, nothing changes, and the result is `changed` with the present project. The owner has to look and press again. That also holds for `remove` and `close`, which need no confirmation. So a late **Close** never closes a replacement.
 - In a terminal without `--json` the owner gives the name. `macus` reads the project, shows it, and sends the number and revision that it showed.
 - **The request has a revision of its own.** The two are never compared with each other.
 
-**A container that was asked for before its project was closed.** exOS knows only the name, and checks the grants again at the decision. If the project was closed and opened again within the five minutes, it would accept an approval of the old request. So Macus keeps, with each access of an agent to a project, the `sequence` of a checkpoint of exOS's journal that it asks for right after the access became active. The server may read that by itself already ([decision 18](../route-workloads-through-exos/design.md#18-checkpoints-of-the-journal)). It approves no request from before that and answers `changed`. The owner can still deny it.
+**A container that was asked for before its project was closed.** exOS knows only the name, and checks the grants again at the decision. If the project was closed and opened again within the five minutes, it would accept an approval of the old request. So Macus has to tell the requests from before the closing from those after it.
+
+**The revision of the owner grants does that.** exOS writes into the journal entry of each request [which revision was in force](https://github.com/upmaru/exos/blob/ef2c418/docs/deployment-policy.md#at-admission), as `policy.owner_grants_revision`, in the same transaction in which it checks the grants. Macus sends these documents itself, and their revisions only go up.
+
+- When exOS has confirmed the end of an agent's access to a project, Macus keeps the revision of the document that it confirmed, with the ended access. The same agent gets access to a project of this name again only after that.
+- Before an approval Macus reads the entry of the request, which it does anyway for the agent and the project. If this agent had an access to a project of this name that ended, and the request has a **lower** revision than that end, Macus sends no approval and answers `changed`. The owner can still deny it.
+- An equal or higher revision is from after the closing. Between the closing and the next opening exOS admits nothing from this agent there, so such a request belongs to the new access. That also holds if it arrives in the moment before Macus has noted that the access is active.
+- An entry without the revision gets no approval.
+
+*Rejected: the `sequence` of a checkpoint after the opening.* A request between the opening and the checkpoint would be refused, and would stay refused.
 
 **What stays open.** After a restored backup of `macus.db`, a number can be given a second time in the same installation. The server restarts for it, so every open question ends and the app reads again. Macus also does not notice if somebody deletes a project in Incus by hand and makes another one of that name.
 
@@ -191,19 +200,42 @@ macus (from the app or a terminal)              server                     exOS
 
 **What is signed.** The server writes the statement from its own store and from exOS, and never from what the command says. The command only names what the owner saw. The signature covers the word `macus-confirmation/1`, a zero byte and the exact bytes of the statement:
 
-| Field | Content |
+| In every statement | Content |
 | --- | --- |
 | `id` | 128 random bits, for one use |
 | `installation` | As in decision 8, so a signature for one state directory is worth nothing in another |
-| `action` | For example `approve_container`, `open_project`, `add_agent` |
+| `action` | One of the table below |
+| `expires_at` | Two minutes from now, and never later than the end of the request, if there is one |
+
+**Not every action has an agent or a project.** Each one has exactly these further fields:
+
+| `action` | Further fields | The question of macOS, for example |
+| --- | --- | --- |
+| `approve_container` | `agent`, `project`, `request`, and `normal` if one is proposed | Allow a container for "claude" in "shop". With a normal: …and make it the new normal |
+| `approve_project` | `agent`, `project`, `request` | Open "shop" for "claude". Or: Let "codex" into "shop" |
+| `open_project` | `agent`, `project`, `address` | Open "shop" for "claude" |
+| `add_agent` | `agent`, `project` | Let "codex" into "shop" |
+| `change_address` | `project`, `address`. No agent | Give "shop" another repository |
+| `raise_normal` | `agent`, `project`, `normal` | Raise the normal of "claude" in "shop" |
+| `automatic_on` | `project`. No agent, because it holds for all in it | Stop asking inside the normals of "shop" |
+| `connect_agent` | `agent`, `access`. No project | Allow changes for "claude" |
+| `issue_token` | `access`. No agent, no project | Make a token called "ci" that can change instances |
+| `enroll_certificate` | `access`. No agent, no project | Let a new client called "laptop" use all of Incus. Or: …use Docker |
+| `apply_draft` | `agent` that wrote the draft, `draft`. No project | Apply a policy draft of "claude" that gives more |
+
+| Field | Content |
+| --- | --- |
 | `agent` | Its name |
 | `project` | Number, revision and name. For a project that does not exist yet only the name that it gets |
 | `request` | Its ID. For a container also target, step and `plan_sha256`. For a project the revision of the request |
-| `normal` | If one is proposed: the revision that it replaces and the SHA-256 of the whole new normal |
-| `change` | For a change without a request: the address, or the access that is given |
-| `expires_at` | Two minutes from now, and never later than the end of the request |
+| `normal` | The revision that it replaces and the SHA-256 of the whole new normal |
+| `address` | The one that the project gets |
+| `access` | What is given, in full. For an agent: the route, the operations and the end of the token. For a token: its name, all scopes and its end. For a certificate: the name, the scope (`incus` or `docker`), the fingerprint of the certificate or that any may use it, and the end of the enrollment token |
+| `draft` | ID, revision and digest ([`add-policy-drafts`](../add-policy-drafts/design.md#2-deciding-is-local-only)) |
 
-`macus` compares the statement with what it showed, or with its arguments. If they differ, it asks nothing. The question of macOS names the action, the agent and the project, for example "allow a container for claude in shop". It has nothing else that an agent wrote.
+A statement with a field too many or too few is refused on both sides. `macus` compares it with what it showed, or with its arguments. If they differ, it asks nothing.
+
+**What the question may say.** Its words are fixed, and what is given is in Macus's own words, worked out from `access`. Every name stands in quotation marks. A name has only letters, digits and `.`, `_`, `@`, `-`, and one with more than 63 characters is cut with `…`. Nothing else in it comes from an agent or from whoever ran the command: no address, no description, no name of a container. The name of a new token or client is one that the command chose, so the question says "called", and never that it is the app or somebody known. `macus` and the app show the rest before.
 
 **What needs it:**
 
@@ -213,9 +245,10 @@ macus (from the app or a terminal)              server                     exOS
 | Approve a project or a join. `open`, `add`, `address` | `remove`, `close`, cancel an opening |
 | A larger normal, and turning automatic approval on, when that exists | A smaller normal, taking it away, turning automatic approval off |
 | Connect an agent with changes allowed, or give it such a token again. On both routes, once the key is set up | Connect an agent that may only look, remove an agent, revoke anything |
-| Choice 4: a token issued by hand, and each enrollment token for a certificate, once the key is set up. That includes the app and `macus client setup`, because the server cannot tell who asks | The token that `macus start` makes for the CLI. It reaches the runtime and no workload |
+| Choice 4: a token issued by hand, and each enrollment token for a certificate, once the key is set up. That includes the enrollment of the app and of `incus` or Docker on this Mac, because the server cannot tell who asks | The token that `macus start` makes for the CLI. It reaches the runtime and no workload |
+| Apply a policy draft that exOS marks as widening, when drafts exist | Reject a draft, or apply one that only takes away |
 
-A normal is smaller only if no number is larger and no list has something new. Everything else counts as larger. The rollback of the route asks nothing, because it gives no agent anything. Naming a project of the owner's own with `macus mcp client projects` asks nothing either, because no agent gets it before `add`.
+A normal is smaller only if no number is larger and no list has something new. Everything else counts as larger. The switch of the route and its rollback ask nothing here, because they give no agent anything that the owner has not given it before. Naming a project of the owner's own with `macus mcp client projects` asks nothing either, because no agent gets it before `add`.
 
 **The key.** `macus confirmation setup` makes it, once for each Mac and user:
 
@@ -260,17 +293,18 @@ A confirmation is a governed record of its own and changes only through Eventful
 | Nobody answers for two minutes | `not_confirmed`, `expired`. `macus` closes the question |
 | `macus`, the app or the connection ends before the signature arrived | Nothing is decided. The confirmation ends by its time |
 | The connection ends after that | `unknown`. `macus` asks once by the ID of the confirmation, and sends nothing again |
-| The same signature arrives again | The result of the first time. Nothing is decided again |
+| The same signature arrives again | The result of the first time, but never a token again. Nothing is decided again |
 | The request changed, ended or was answered elsewhere | `changed` or `ended`. A new look and a new question |
 | exOS refuses, for example because the normal changed | What exOS says, as in decision 3 |
 | No answer from exOS | `unknown`. The next time the owner asks, the server reads what became of it from exOS. It does not send the decision again |
+| An agent gets changes allowed | The use comes first, then the owner grants and the token as today. `recorded` only once the token is issued. If the answer of exOS is lost, the existing rules for it hold, and the confirmation is `unknown` |
 | The server restarts | `waiting` becomes `ended`, `confirmed` becomes `unknown` |
 
-**A waiting confirmation also ends** when the revision of its project goes up, when the owner denies the request, when the agent is removed or loses its last token, and when the key is replaced. So closing and opening a project again always ends it, and so does a new address. It does not end by what leaves the revision as it is.
+**A waiting confirmation also ends** when the revision of its project goes up, when the owner denies the request, when its agent is removed or loses its last token, when its draft gets another revision or is decided, and when the key is replaced. What a statement does not have cannot end it: an enrollment does not end because of a project. So closing and opening a project again always ends it, and so does a new address. It does not end by what leaves the revision as it is.
 
 At most three confirmations wait at once, and 20 can start in ten minutes. A wrong signature ends its confirmation.
 
-**What is recorded:** the action, the ID of the request or execution, the number and revision of the project, the agent, the ID of the public key, how it ended and why. **What is not:** the statement, the signature, the address, a digest, and anything of the container. `macus` and the server log neither. The history of a container has the entry of exOS, with `macus:owner` and the decision, and the same execution ID.
+**What is recorded:** the action, the ID of the public key, how it ended and why, and as far as the action has them the ID of the request, execution or draft, the number and revision of the project, the agent, and the ID of the token that was issued. It does not say whether the app or a terminal was used, because the server cannot see that. **What is not:** the statement, the signature, the address, a digest, and anything of the container. `macus` and the server log neither. The history of a container has the entry of exOS, with `macus:owner` and the decision, and the same execution ID.
 
 ### 11. What it does not stop
 
@@ -325,7 +359,7 @@ New words are in bold here only.
 | `add-first-run-onboarding` design, decision 10 | A pointer to decision 2 here |
 | `route-workloads-through-exos`, `exos-relay` and tasks 2.11 and 2.21 | An approval, and connecting an agent with changes allowed, need the confirmation of decision 9. The switch needs its key |
 | `add-agent-repo-projects` design, decisions 8 and 9, its `exos-relay`, and tasks 1.1, 1.5 and 3.1 | The number and revision of a project, and the confirmation |
-| `add-policy-drafts` design, section 4 | Macus asks before a draft that gives more, and not the app |
+| `add-policy-drafts`, all parts | Macus asks before a draft that gives more, and not the app |
 | `add-app-distribution` task 1.2 | Its modified "Read-only boundary" must keep this exception too |
 
 ## Risks
@@ -333,7 +367,7 @@ New words are in bold here only.
 - **The confirmation has limits** ([decision 11](#11-what-it-does-not-stop)). The guides name them (task 3.4).
 - **An owner who says yes to every question.** Macus shows the question of macOS only after the details, one at a time, and never by itself.
 - **The assumptions about macOS can be wrong.** That is why the trial (task 2.3) comes before the rest of the confirmation.
-- **Whoever controls the app can show the owner something else** than what it asks for. The question of macOS names the action, the agent and the project, and comes from `macus`. What this change adds is a reason to press yes quickly. The app shows the details first, starts on **Deny**, and checks the answer against what it showed.
+- **Whoever controls the app can show the owner something else** than what it asks for. The question of macOS says in fixed words what is given, and comes from `macus`. What this change adds is a reason to press yes quickly. The app shows the details first, starts on **Deny**, and checks the answer against what it showed.
 - **The topic tells which agents work on what.** A program that can read the owner-local credential can already read the access log and run `macus`.
 - **Other plans change the same requirement.** A modified requirement replaces the whole text. The one here holds start, stop, restart and the creation of an instance with all their limits.
 - **An older app or an older Macus.** The app sees a missing topic as `unmatched topic` and shows no requests. A command that an older `macus` lacks changes nothing.
