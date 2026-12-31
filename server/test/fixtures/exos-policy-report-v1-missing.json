@@ -1,0 +1,12 @@
+{
+  "format": "exos-policy-report/1",
+  "mode": "standalone",
+  "target": "mac-1",
+  "document": {
+    "state": "missing",
+    "reason": null,
+    "sha256": null
+  },
+  "active": null,
+  "highest_revision": null
+}
