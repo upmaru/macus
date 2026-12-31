@@ -12,7 +12,8 @@ The application MAY create one instance in the `default` project after the owner
 
 The application MAY show and answer the waiting requests of agents, and MAY list, open, change and close the projects of agents. It SHALL do so only through the `macus` inside its own bundle, one run for each explicit action of the owner, and never through the gateway or a private socket.
 - An approval SHALL name the request and what the owner was shown: the plan of a container, or the revision of a request for a project. A denial SHALL name the request. An answer that may have been accepted MUST NOT be sent again without a new action of the owner. The application MAY run its `macus` once more to ask what became of it.
-- Before an approval, before opening a project and before giving a project another agent or address, the application SHALL have macOS confirm the owner with Touch ID or the password. If that is not confirmed or not possible, nothing SHALL be sent.
+- An approval, opening a project and giving a project another agent or address SHALL need the confirmation of `owner-confirmation`, for which the bundled `macus` has macOS ask. The application SHALL NOT ask a second time and SHALL NOT count its own question as a confirmation. If the owner did not confirm, it SHALL say that nothing was changed.
+- A change of a project SHALL name the installation, by the state that the application selected, and the number and revision of the project that was shown. The application SHALL show details only for the installation and number that the live channel has for the open page, and SHALL drop them after a lost connection or a change of the installation. If Macus says that the project changed, the application SHALL show the present one and wait for a new action of the owner.
 - The application SHALL read the details of a request only while the owner has that request open, SHALL keep them in memory only, and SHALL discard them when it closes or ends.
 - The application MUST NOT turn on automatic approval, and MUST NOT change a normal other than with an approval.
 
@@ -76,10 +77,30 @@ The application MAY show and answer the waiting requests of agents, and MAY list
 - **WHEN** the owner opens a request to join a project, approves it and confirms with Touch ID
 - **THEN** the approval names the revision of the request that was shown, and no plan
 
+#### Scenario: Details arrive after a replacement
+
+- **WHEN** the owner opens the page of `shop`, and `shop` is replaced under the same name before its details arrive
+- **THEN** the application does not show those details for the new `shop`
+
+#### Scenario: Closing an earlier project
+
+- **WHEN** the owner confirms **Close project** on a card that was opened before the project was closed and opened again
+- **THEN** nothing is closed, and the application shows the present project
+
+#### Scenario: Another address meanwhile
+
+- **WHEN** a project gets another address in a terminal while the application shows the card that lets an agent in
+- **THEN** the agent is not let in, and the application shows the present address
+
+#### Scenario: Read again
+
+- **WHEN** the owner reads the same unchanged project again and then confirms a change of it
+- **THEN** the change is made
+
 #### Scenario: Touch ID canceled
 
-- **WHEN** the owner presses the approval and cancels the check of macOS
-- **THEN** no approval is sent and the request goes on waiting
+- **WHEN** the owner presses the approval and cancels the question of macOS
+- **THEN** nothing is approved and the request goes on waiting
 
 #### Scenario: Request arrives
 

@@ -49,7 +49,7 @@ The server subscribes to ExOS draft events and serves a `policy` topic on `/live
 - The diff view shows the current grants with added entries in green, removed in red, changed side by side, a widening mark from ExOS on each widening entry, and the agent's explanation beneath it, in quotes and labelled as the agent's words.
 - A refused draft shows the baseline's reasons and no Apply button.
 - A revised draft replaces the view and says "Updated by claude just now"; capture the displayed ID, revision and digest at the click for either decision, before any authentication prompt.
-- **Apply** and **Reject…** run the bundled `macus`. If the draft has any widening entry, the app asks for the owner's authentication with LocalAuthentication (Touch ID or the login password) first. A failed or cancelled authentication runs nothing.
+- **Apply** and **Reject…** run the bundled `macus`. If the draft has any widening entry, the app asks for the owner's authentication with LocalAuthentication (Touch ID or the login password) first. A failed or cancelled authentication runs nothing. *Changed by [`allow-app-agent-requests`](../allow-app-agent-requests/design.md#9-the-owners-confirmation), if the owner chooses as recommended there: `macus` asks instead of the app, and the server checks the answer for the draft's ID, revision and digest.*
 
 ### 5. The skill
 

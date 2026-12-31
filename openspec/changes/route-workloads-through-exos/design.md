@@ -552,7 +552,7 @@ The server opens `exos-seal/1` with X-Wing as [`adopt-post-quantum-crypto`](../a
 2. Check the envelope against `content_sha256`, and choose the private key by the key ID in the entry. A retired key counts too.
 3. Open it with the context `journal/<host ID>/<content ID>`, from Macus's own host ID.
 4. Compare the preview with the waiting item: gateway, target, execution, operation, contract version and expiry. If one differs, show nothing and offer no approval. The owner can still deny.
-5. Show it. An approval then carries the `plan_sha256` of that same item. Macus cannot recompute that digest, because it is keyed in exOS.
+5. Show it. An approval then needs a [person at the Mac](../allow-app-agent-requests/design.md#9-the-owners-confirmation) and carries the `plan_sha256` of that same item. Macus cannot recompute that digest, because it is keyed in exOS.
 
 **Opened content exists only in memory, for that one answer.** It is not written to the store, a cache, a log, the access log, an error, telemetry or a crash report. The process that holds it is marked as sensitive, and the answer has `Cache-Control: no-store`. Content that does not open gives one error, `content_unreadable`, whatever the cause. A private key that is gone gives `reader_key_missing`, and content that exOS has removed gives `content_removed`.
 
@@ -581,7 +581,7 @@ Macus signs these scopes as `macus:owner`, only for a request on the control soc
 | `GET /executions`, `GET /activity`, a join of `activity:{target}` | `approvals.decide`, `journal.read` | What waits, what runs, and how each execution ended, with its `reason` |
 | `GET /journal` | `journal.read` | The cause that an agent is not told, such as `no_approver` |
 | `GET /journal/{sequence}/content` of a waiting request | `approvals.decide` | The sealed preview (decision 15) |
-| `POST /executions/{id}/approvals` | `approvals.decide` | Whether the decision was recorded |
+| `POST /executions/{id}/approvals`. To approve only after [the owner's confirmation](../allow-app-agent-requests/design.md#9-the-owners-confirmation) | `approvals.decide` | Whether the decision was recorded |
 | `GET /policy` | `policy.read` | The active policy |
 | `PUT /policy/owner-grants` | `policy.write` | |
 | `GET /journal`, `GET /journal/checkpoint` for the host ID, by the server itself | `journal.read` | Nothing. It only checks the history (decision 18) |

@@ -146,9 +146,10 @@ Every state changes only through Eventful, each kind with its own table of event
 | --- | --- |
 | **Request:** agent, address, what it asks for | `waiting` → `approved`, `denied`, `expired`, `withdrawn` |
 | **Agent project** (exists): also address, name, number for the mark | `opening` → `active` → `removed`; `opening` → `removed`; `removed` → `opening` for the same address |
-| **Access:** one agent in one project | `granting` → `active` → `ended`; `granting` → `ended` |
+| **Access:** one agent in one project, and the `sequence` of exOS when it became active | `granting` → `active` → `ended`; `granting` → `ended` |
 
 - The database allows one waiting request for each agent and address, one project for each name and for each address, and one access that has not ended for each agent and project.
+- **A project also has a `revision`.** It counts what the owner agrees to: opening, closing, the address, and which agents are in it. [Decision 8 of `allow-app-agent-requests`](../allow-app-agent-requests/design.md#8-which-project-is-meant) says what it is for, and why the number alone does not tell a project from the same one after closing and opening.
 - **An access says what the owner gave.** It becomes `active` when exOS has confirmed it for the first time. It ends when the owner takes the agent out, closes the project or removes the agent. An agent that is added later under the same name starts without a project.
 - **The grant** (exists, `Macus.Store.AgentGrant`) says what exOS was asked for and has now.
 - **The agreement of an agent stays what it was:** which operations it may ask for. Where it may ask comes from its accesses. So a new project needs no new token.
@@ -172,7 +173,7 @@ Every state changes only through Eventful, each kind with its own table of event
 | --- | --- |
 | `macus mcp project list`, `list PROJECT` | Projects with address, agents, use, and what is not finished. With a name, also its normals and how its requests ended |
 | `macus mcp project requests`, `requests ID` | Requests that wait, for projects and containers. With an ID, everything about one |
-| `macus mcp project approve ID`, `deny ID` | Answers one. `approve` shows what will happen and needs a confirmation |
+| `macus mcp project approve ID`, `deny ID` | Answers one. `approve` shows what will happen and needs [Touch ID or the password](../allow-app-agent-requests/design.md#9-the-owners-confirmation). So do `open`, `add`, `address` and a larger normal |
 | `macus mcp project open ADDRESS --agent NAME` | Opens one without a request |
 | `macus mcp project add PROJECT --agent NAME`, `remove` | Lets another agent in, or takes one out |
 | `macus mcp project close PROJECT` | Closes it for all agents, as [`add-exos-incus-certificate`](../add-exos-incus-certificate/design.md#3-closing-a-project-while-requests-run) describes |
