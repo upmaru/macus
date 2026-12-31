@@ -10,6 +10,7 @@ Evidence is recorded in three separate kinds: fixtures on any Mac (1 to 3), the 
 - [ ] 0.2 **Owner decision:** the five choices at the start of the design. Verification: strict OpenSpec validation after the answers are recorded.
 - [ ] 0.3 Agree B1 of [design decision 10](design.md#10-task-for-upmarumacus-appliance) with upmaru/macus-appliance: the three settings of exOS. Verification: a link to the change there.
 - [ ] 0.4 The policy field `projects` is renamed to `namespaces`, first in exOS and then in Macus: the owner grants that Macus writes, and the policy that it reads from exOS. Each is a code change of its own. The one in Macus comes with an image that has the exOS with the new name, because exOS refuses the old one and Macus would not understand its answer. Verification: links to both here. Fixtures of the owner grants that this exOS accepts, and none with the old name. The signed list for the Incus access program is unchanged byte for byte.
+  - [Macus fixtures and the exOS policy check](evidence/task-0.4-policy-namespaces.md) passed. The matching image and the real-core recovery run are pending.
 
 ## 1. Write the baseline
 
