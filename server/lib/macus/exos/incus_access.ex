@@ -60,28 +60,27 @@ defmodule Macus.ExOS.IncusAccess do
         _ -> {:ok, report}
       end
     else
-      _ -> if running?(client, timeout_ms), do: :unavailable, else: :off
+      _ -> if stopped?(client, timeout_ms), do: :off, else: :unavailable
     end
   end
 
-  # A registered delivery process is not proof that this disk belongs to us.
-  # Check again after the read, as the disk may have changed in the meantime.
-  defp checked(state, %{host: :ok, client: client}) do
-    result = read(client, @shown_ms)
+  # A new delivery process may have registered for the same socket while we
+  # waited. Neither the old report nor its runtime status belongs to that check.
+  defp checked(_state, %{host: :other_host}), do: :other_host
+
+  defp checked(state, %{pid: pid, host: host, client: client}) do
+    result =
+      case host do
+        :ok -> read(client, @shown_ms)
+        # A stopped runtime allows a local request without asking the guest.
+        :not_ready -> if stopped?(client, @shown_ms), do: :off, else: :host_unverified
+      end
 
     case AccessDelivery.registered(state) do
-      %{host: :ok} -> result
+      %{pid: ^pid, host: ^host} -> result
       %{host: :other_host} -> :other_host
       _ -> :host_unverified
     end
-  end
-
-  defp checked(_state, %{host: :other_host}), do: :other_host
-
-  # While the runtime is stopped the owner can queue a request without asking
-  # the guest. Delivery still needs the comparison after the next start.
-  defp checked(_state, %{host: :not_ready, client: client}) do
-    if runtime_state(client, @shown_ms) == "stopped", do: :off, else: :host_unverified
   end
 
   @doc "A host problem for the owner, without using any part of a guest report."
@@ -97,16 +96,14 @@ defmodule Macus.ExOS.IncusAccess do
     )
   end
 
-  # Without an answer nobody knows. That is not `off`.
-  defp running?(client, timeout_ms), do: runtime_state(client, timeout_ms) in [nil, "ready"]
-
-  defp runtime_state(client, timeout_ms) do
+  # A failed report also happens during startup or an upgrade.
+  defp stopped?(client, timeout_ms) do
     with {:ok, %Response{status: 200, body: body}} <-
            Runtime.status(client, timeout_ms: timeout_ms),
-         {:ok, %{"state" => state}} <- Jason.decode(body) do
-      state
+         {:ok, %{"state" => "stopped"}} <- Jason.decode(body) do
+      true
     else
-      _ -> nil
+      _ -> false
     end
   end
 

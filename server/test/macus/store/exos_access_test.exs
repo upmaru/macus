@@ -385,6 +385,39 @@ defmodule Macus.Store.ExOSAccessTest do
       end)
     end
 
+    test "a replacement with no revision evidence cannot use an earlier revocation", ctx do
+      run(ctx, fn ->
+        next!(waiting())
+        next!(ready(1))
+        next!(ready(1, "b"))
+        next!(ready(2, "b"))
+        next!(ready(2, "a"))
+        next!(ready(3, "a"))
+        {:ok, replacing} = ExOSAccess.replace(ctx.uid)
+
+        # A confirmation with no after_revision cannot establish which list
+        # would prove removal, even though an older list revoked this name.
+        {:ok, _} = Governed.transition(replacing, Actor.system(), "confirm")
+        assert ExOSAccess.removing?()
+        assert ExOSAccess.replacing?()
+      end)
+    end
+
+    test "the first list can confirm an explicit zero revision", ctx do
+      run(ctx, fn ->
+        record!(ExOSCertificate, "replacing")
+        assert ExOSAccess.list() == nil
+        %{list: first} = next!(waiting(%{"certificate" => certificate("b", 2)}))
+        assert first.revision == 1
+        assert first.revoked == [print("a")]
+        confirmed = Repo.one!(from e in ExOSCertificate.Event, where: e.name == "confirm")
+        assert confirmed.metadata.parameters["after_revision"] == 0
+        assert ExOSAccess.removing?()
+        next!(ready(1, "b", 2))
+        refute ExOSAccess.removing?()
+      end)
+    end
+
     test "the latest replacement revokes a restored certificate even after 64 others", ctx do
       run(ctx, fn ->
         for n <- 1..66, do: next!(ready(n, "#{n}", 1))

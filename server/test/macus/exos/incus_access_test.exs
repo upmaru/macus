@@ -167,20 +167,20 @@ defmodule Macus.ExOS.IncusAccessTest do
       assert %{"state" => "absent", "problems" => [problem], "notes" => []} = access(ctx)
       assert problem["message"] =~ "does not let exOS use Incus. Run macus runtime upgrade."
 
-      for state <- ["stopped", "starting", "absent"] do
-        AccessProgram.change(ctx.vm, mode: :ready, runtime: state)
-        check!(ctx)
-        later!(ctx, 3_600)
+      AccessProgram.change(ctx.vm, mode: :ready, runtime: "stopped")
+      check!(ctx)
+      later!(ctx, 3_600)
 
-        assert %{"state" => "off", "problems" => [], "notes" => [], "projects" => []} =
-                 access(ctx)
-      end
+      assert %{"state" => "off", "problems" => [], "notes" => [], "projects" => []} =
+               access(ctx)
     end
 
-    test "off only if the daemon says so", ctx do
-      AccessProgram.change(ctx.vm, runtime: nil)
-      assert %{"state" => "unavailable"} = access(ctx)
-      assert {:ok, %{replaced: false, off: false}} = change(ctx, 0)
+    test "only an explicitly stopped runtime is off", ctx do
+      for state <- [nil, "starting", "stopping", "absent", "failed", "unknown", "future", 42] do
+        AccessProgram.change(ctx.vm, runtime: state)
+        assert %{"state" => "unavailable"} = access(ctx)
+        assert {:ok, %{replaced: false, off: false}} = change(ctx, 0)
+      end
     end
 
     test "a change by hand that was put back", ctx do
@@ -250,6 +250,45 @@ defmodule Macus.ExOS.IncusAccessTest do
     assert IncusAccess.missing(ctx.state) == [:incus_connection]
     assert requests(ctx) == []
     assert records(ctx) == [0, 0, 0]
+  end
+
+  for {host_check, runtime} <- [{false, "ready"}, {true, "stopped"}] do
+    test "a #{runtime} reply cannot authorize a replacement after delivery restarts", ctx do
+      AccessProgram.change(ctx.vm, runtime: unquote(runtime))
+      opts = [compares_host: unquote(host_check)]
+      deliver!(ctx, 3_600_000, opts)
+      check!(ctx)
+      before = records(ctx)
+
+      # Hold the answer across a real process restart at the same socket.
+      caller = self()
+      handler = :sys.get_state(ctx.daemon).handler
+
+      :sys.replace_state(ctx.daemon, fn daemon ->
+        blocked = fn request ->
+          response = handler.(request)
+          send(caller, {:reply_ready, self()})
+
+          receive do
+            :release -> response
+          after
+            3_000 -> flunk("the fixture did not release the answer")
+          end
+        end
+
+        %{daemon | handler: blocked}
+      end)
+
+      replacing = Task.async(fn -> change(ctx, 0) end)
+      assert_receive {:reply_ready, worker}, 2_000
+      :sys.replace_state(ctx.daemon, &%{&1 | handler: handler})
+      :ok = stop_supervised(AccessDelivery)
+      deliver!(ctx, 3_600_000, opts)
+      send(worker, :release)
+
+      assert Task.await(replacing) == {:error, :host_unverified}
+      assert records(ctx) == before
+    end
   end
 
   test "the direct route shows the same clients without asking for a certificate", ctx do

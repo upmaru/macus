@@ -98,10 +98,11 @@ defmodule Macus.ExOS.AccessDelivery do
   defp key(state), do: {__MODULE__, Configuration.gateway_dir(state)}
 
   @typedoc """
-  The client, the latest host comparison and since when each check has found the VM
+  The process, client, latest host comparison and since when each check has found the VM
   `waiting` for a list or `unavailable`, in monotonic milliseconds.
   """
   @type registered :: %{
+          pid: pid(),
           client: Client.t(),
           seen: {String.t(), integer()} | nil,
           host: :ok | :other_host | :not_ready
@@ -114,8 +115,13 @@ defmodule Macus.ExOS.AccessDelivery do
   @spec registered(Configuration.t()) :: registered() | nil
   def registered(state) do
     case Registry.lookup(Store.registry(), key(state)) do
-      [{_pid, %{client: client, seen: seen, compares_host: compares}}] ->
-        %{client: client, seen: seen, host: host(%{state: state, compares_host: compares})}
+      [{pid, %{client: client, seen: seen, compares_host: compares}}] ->
+        %{
+          pid: pid,
+          client: client,
+          seen: seen,
+          host: host(%{state: state, compares_host: compares})
+        }
 
       _ ->
         nil

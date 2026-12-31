@@ -161,18 +161,15 @@ defmodule Macus.Store.ExOSAccess do
   @spec removing?() :: boolean()
   def removing? do
     # A backup may have brought a previously revoked certificate back into use.
-    # Only a list issued after this replacement can prove removal. Older events
-    # have no revision recorded and retain their previous interpretation.
+    # Only a later list can prove removal. A missing revision compares as NULL,
+    # so it can never stand in for an explicit zero before the first list.
     removed =
       from e in ProjectList.Event,
         join: l in assoc(e, :project_list),
         where: e.name == "confirm",
         where:
           l.revision >
-            coalesce(
-              json_extract_path(parent_as(:ended).metadata, ["parameters", "after_revision"]),
-              0
-            ),
+            json_extract_path(parent_as(:ended).metadata, ["parameters", "after_revision"]),
         where: parent_as(:certificate).fingerprint in l.revoked
 
     Repo.exists?(
