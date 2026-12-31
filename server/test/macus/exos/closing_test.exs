@@ -182,16 +182,23 @@ defmodule Macus.ExOS.ClosingTest do
       assert change(ctx, ["agents"]) == done(["agents"], [])
     end
 
+    @tag delivery_interval: 3_600_000
     test "names both while neither has confirmed it, and later that it is closed", ctx do
       AccessProgram.available(ctx.vm, false)
       :ok = stop_supervised(ExOSRouter)
       assert change(ctx, ["agents"], 100) == left(["agents"], [], "builds", ["incus", "exos"])
       assert access(ctx) == :none
+
+      # Finish both attempts before restoring the fixtures. Leave delivery to the
+      # next command so that builds is still closing when that command starts.
+      assert :sys.get_state(ctx.delivery).outcome == :not_ready
+      assert match?({:error, _}, :sys.get_state(ctx.agents).outcome)
       AccessProgram.available(ctx.vm, true)
       exos!(ctx)
 
-      # The same command once more, or another one. Both say what is closed by now.
+      assert run(ctx, &ExOSAccess.closing/0) == ["builds"]
       assert change(ctx, []) == done([], ["agents", "builds"])
+      assert {AccessProgram.covered(ctx.vm), granted(ctx)} == {[], []}
     end
 
     test "is confirmed after a lost answer from each", ctx do
