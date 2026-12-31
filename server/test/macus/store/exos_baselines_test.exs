@@ -1,0 +1,475 @@
+defmodule Macus.Store.ExOSBaselinesTest do
+  use ExUnit.Case, async: true
+
+  import Ecto.Query
+
+  alias Macus.{Configuration, Repo, Store}
+
+  alias Macus.Store.{
+    Actor,
+    AgentGrant,
+    AgentGrants,
+    AgentImage,
+    AgentImageVersion,
+    AgentProjects,
+    ExOSBaseline,
+    ExOSBaselines,
+    Governed,
+    Migrations,
+    Migrator,
+    WorkloadRoutes
+  }
+
+  alias Macus.TestSupport.StoreFixtures
+
+  @gib 1_073_741_824
+  @host %{host: "vz", target: "vz-1", gateway: "macus"}
+  @vm %{cpus: 4, memory_bytes: 4 * @gib, disk_bytes: 32 * @gib}
+  @system "system:macus"
+  @added 20_261_231_000_001
+
+  setup do
+    root = Path.join(System.tmp_dir!(), "macus-baselines-#{System.unique_integer([:positive])}")
+    server = Path.join(root, "server")
+    File.mkdir_p!(server)
+    for dir <- [root, server], do: File.chmod!(dir, 0o700)
+    on_exit(fn -> File.rm_rf!(root) end)
+    {:ok, state} = Configuration.new(root)
+    %{state: state, uid: File.lstat!(root).uid}
+  end
+
+  describe "the document" do
+    setup :store
+
+    test "has no project, one or several, as the store has them", ctx do
+      run(ctx, fn ->
+        for names <- [[], ["agents"], ["builds", "agents", "tests"]] do
+          {:ok, _} = AgentProjects.set(ctx.uid, names)
+          document = next!() |> document()
+
+          for entry <- document["grants"] ++ document["approvers"],
+              do: assert(entry["namespaces"] == Enum.sort(names))
+        end
+      end)
+    end
+
+    test "has the versions of images that agents may still use", ctx do
+      run(ctx, fn ->
+        assert listed(next!()) == []
+        debian = image!("debian/13")
+        old = version!(debian, "c")
+        # Nothing is allowed before every project has the version.
+        assert listed(next!()) == []
+
+        old = move!(old, "take")
+        assert listed(next!()) == [print("c")]
+
+        old = move!(old, "replace")
+        debian |> version!("a") |> move!("take")
+        # Two names of one version are one entry.
+        "debian/trixie" |> image!() |> version!("a") |> move!("take")
+        "alpine/3.23" |> image!() |> version!("b") |> move!("fail")
+        assert listed(next!()) == [print("a"), print("c")]
+
+        # Taking the name away does not take the version out before exOS confirmed it.
+        {:ok, _} = Governed.transition(debian, Actor.owner(ctx.uid), "remove")
+        assert listed(next!()) == [print("a"), print("c")]
+        move!(old, "drop")
+        assert listed(next!()) == [print("a")]
+      end)
+    end
+
+    test "is the same for records that were made in another order", ctx do
+      names = ["agents", "builds", "tests"]
+
+      bytes =
+        for {order, prints} <- [{names, ~w(a b c)}, {Enum.reverse(names), ~w(c a b)}] do
+          run(ctx, fn ->
+            {:error, document} =
+              Repo.transaction(fn ->
+                {:ok, _} = AgentProjects.set(ctx.uid, order)
+                for p <- prints, do: "image/#{p}" |> image!() |> version!(p) |> move!("take")
+                Repo.rollback(next!(7_000_000_000).bytes)
+              end)
+
+            document
+          end)
+        end
+
+      assert [same, same] = bytes
+      assert %{"revision" => 7_000_000_001} = Jason.decode!(same)
+    end
+  end
+
+  describe "the revision" do
+    setup :store
+
+    test "of a new store is at least the present time", ctx do
+      run(ctx, fn ->
+        assert ExOSBaselines.last() == nil
+        before = System.os_time(:second)
+        %{baseline: baseline, bytes: bytes} = next!()
+        assert baseline.revision in before..System.os_time(:second)
+        assert Jason.decode!(bytes)["revision"] == baseline.revision
+        assert baseline.digest == digest(bytes)
+        assert ExOSBaselines.last() == Repo.get!(ExOSBaseline, baseline.id)
+        assert events() == [{baseline.revision, "send", @system}]
+      end)
+    end
+
+    test "stays while the content is the same, in every state that counts", ctx do
+      run(ctx, fn ->
+        first = next!()
+
+        for event <- [nil, "store", "activate"] do
+          if event, do: move!(ExOSBaselines.last(), event)
+          before = everything()
+          again = next!(first.baseline.revision)
+          assert {again.bytes, again.baseline.id} == {first.bytes, first.baseline.id}
+          assert next!(nil).bytes == first.bytes
+          assert everything() == before
+        end
+      end)
+    end
+
+    test "rises with the content, also after the clock went back", ctx do
+      run(ctx, fn ->
+        # As if this Mac's clock had been far ahead when this one was made.
+        future = System.os_time(:second) + 1_000_000
+        assert %{baseline: %{revision: first}} = next!(future)
+        assert first == future + 1
+
+        {:ok, _} = AgentProjects.set(ctx.uid, ["agents"])
+        assert %{baseline: %{revision: second}} = next!()
+        assert second == first + 1
+
+        assert %{baseline: %{revision: third}} = next!(first, %{@vm | cpus: 2})
+        assert third == second + 1
+
+        other = %{@host | host: "other"}
+        assert {:ok, %{baseline: %{revision: fourth}}} = ExOSBaselines.next(other, @vm, nil)
+        assert fourth == third + 1
+
+        assert events() == [
+                 {first, "send", @system},
+                 {first, "supersede", @system},
+                 {second, "send", @system},
+                 {second, "supersede", @system},
+                 {third, "send", @system},
+                 {third, "supersede", @system},
+                 {fourth, "send", @system}
+               ]
+      end)
+    end
+
+    test "goes above a higher one that exOS reports, with the same content", ctx do
+      run(ctx, fn ->
+        first = next!()
+        highest = first.baseline.revision + 5_000_000
+        second = next!(highest)
+        assert second.baseline.revision == highest + 1
+        assert Repo.get!(ExOSBaseline, first.baseline.id).current_state == "superseded"
+
+        assert Map.delete(document(second), "revision") ==
+                 Map.delete(document(first), "revision")
+
+        # What exOS reported before stays below.
+        assert next!(highest).baseline.id == second.baseline.id
+      end)
+    end
+
+    test "is a new one after a refusal", ctx do
+      run(ctx, fn ->
+        first = next!()
+        move!(first.baseline, "refuse")
+        assert ExOSBaselines.last() == nil
+        second = next!(first.baseline.revision)
+        assert second.baseline.revision > first.baseline.revision
+        assert Repo.get!(ExOSBaseline, first.baseline.id).current_state == "refused"
+      end)
+    end
+
+    test "an answer that is no revision, or a value that exOS refuses, changes nothing", ctx do
+      run(ctx, fn ->
+        next!()
+        {:ok, _} = AgentProjects.set(ctx.uid, ["agents"])
+        before = everything()
+
+        for highest <- [-1, 1.5, "7", 9_007_199_254_740_991],
+            do: assert(ExOSBaselines.next(@host, @vm, highest) == {:error, :no_report})
+
+        assert ExOSBaselines.next(@host, %{@vm | cpus: 0}) == {:error, "policy_malformed"}
+        assert ExOSBaselines.next(%{@host | target: ""}, @vm) == {:error, "policy_malformed"}
+        assert everything() == before
+      end)
+    end
+  end
+
+  @graphs %{
+    ExOSBaseline => {
+      ~w(sent stored active refused superseded),
+      ~w(send store activate refuse supersede),
+      %{
+        {"sent", "store"} => "stored",
+        {"sent", "refuse"} => "refused",
+        {"sent", "supersede"} => "superseded",
+        {"stored", "activate"} => "active",
+        {"stored", "refuse"} => "refused",
+        {"stored", "supersede"} => "superseded",
+        {"active", "supersede"} => "superseded"
+      }
+    },
+    AgentImage => {~w(active removed), ~w(add remove), %{{"active", "remove"} => "removed"}},
+    AgentImageVersion => {
+      ~w(copying current previous dropped failed),
+      ~w(copy take fail replace drop),
+      %{
+        {"copying", "take"} => "current",
+        {"copying", "fail"} => "failed",
+        {"current", "replace"} => "previous",
+        {"previous", "drop"} => "dropped"
+      }
+    }
+  }
+
+  describe "the records" do
+    setup :store
+
+    test "have exactly these graphs" do
+      for {schema, {_, _, allowed}} <- @graphs do
+        expected = for {{from, event}, to} <- allowed, do: {from, to, event}
+        assert Governed.graph(Module.concat(schema, Transitions)) == Enum.sort(expected)
+        assert [%{governs: :current_state, lock: :lock_version}] = schema.governors()
+      end
+    end
+
+    for {schema, {states, names, allowed}} <- @graphs, from <- states, event <- names do
+      name = schema |> Module.split() |> List.last()
+      to = allowed[{from, event}]
+      title = if to, do: "moves #{from} to #{to}", else: "is refused from #{from}"
+
+      test "#{name}: #{event} #{title}", ctx do
+        {schema, event, to} = {unquote(schema), unquote(event), unquote(to)}
+
+        run(ctx, fn ->
+          record = record!(schema, unquote(from))
+          owner = Actor.owner(ctx.uid)
+
+          if to do
+            assert {:ok, changed} = Governed.transition(record, owner, event)
+            assert {changed.current_state, changed.lock_version} == {to, 1}
+            assert Repo.get!(schema, record.id).current_state == to
+            assert steps(schema) == [{event, owner.key}]
+            assert {:error, :state_changed} = Governed.transition(record, owner, event)
+          else
+            assert Governed.transition(record, owner, event) == {:error, :invalid_transition}
+            assert Repo.get!(schema, record.id) == record
+          end
+
+          assert length(steps(schema)) == if(to, do: 1, else: 0)
+        end)
+      end
+    end
+
+    test "an agreement in force keeps its state when the owner confirms more", ctx do
+      run(ctx, fn ->
+        {:ok, _} = AgentProjects.set(ctx.uid, ["agents"])
+        {:ok, 1} = WorkloadRoutes.change(ctx.uid, "exos")
+        owner = Actor.owner(ctx.uid)
+        assert %{images: []} = wanted = AgentGrants.wanted("agent:claude", "changes")
+
+        for state <- ~w(requested active refused unanswered withdrawing withdrawn) do
+          grant = Repo.insert!(%{wanted | principal: "agent:#{state}", current_state: state})
+          answer = Governed.transition(grant, owner, "widen", %{images: ["debian/13"]})
+
+          if state == "active" do
+            assert {:ok, %{current_state: "active", images: ["debian/13"]}} = answer
+            assert Repo.get!(AgentGrant, grant.id).images == ["debian/13"]
+          else
+            assert answer == {:error, :invalid_transition}
+            assert Repo.get!(AgentGrant, grant.id).images == []
+          end
+        end
+
+        assert steps(AgentGrant) == [{"widen", owner.key}]
+      end)
+    end
+
+    test "keep their values, their events and one that counts", ctx do
+      run(ctx, fn ->
+        %{baseline: baseline} = next!()
+        image = image!("debian/13")
+        image |> version!("a") |> move!("take")
+        other = image!("debian/12")
+
+        for sql <- [
+              "UPDATE exos_baselines SET revision = 9",
+              "UPDATE exos_baselines SET digest = 'x'",
+              "UPDATE agent_images SET name = 'x'",
+              "UPDATE agent_image_versions SET fingerprint = 'x'",
+              "UPDATE agent_image_versions SET agent_image_id = #{other.id}",
+              "UPDATE agent_image_versions SET released_at = '2099-01-01'",
+              "UPDATE exos_baseline_events SET name = 'x'",
+              "UPDATE agent_image_events SET name = 'x'",
+              "UPDATE agent_image_version_events SET name = 'x'",
+              "DELETE FROM exos_baseline_events",
+              "DELETE FROM agent_image_events",
+              "DELETE FROM agent_image_version_events",
+              "DELETE FROM exos_baselines",
+              "DELETE FROM agent_images",
+              "DELETE FROM agent_image_versions"
+            ],
+            do: assert({:error, %Exqlite.Error{}} = Repo.query(sql), sql)
+
+        # Not even a record that no event refers to can go.
+        for schema <- [ExOSBaseline, AgentImageVersion] do
+          bare = record!(schema, List.last(elem(@graphs[schema], 0)))
+
+          assert_raise Exqlite.Error, ~r/refuses DELETE/, fn -> Repo.delete(bare) end
+        end
+
+        # A second one of each that the index refuses.
+        for {record, constraint} <- [
+              {%ExOSBaseline{revision: 9, digest: "x"}, "exos_baselines_one"},
+              {%ExOSBaseline{
+                 revision: baseline.revision,
+                 digest: "x",
+                 current_state: "refused"
+               }, "revision"},
+              {%AgentImage{name: "debian/13"}, "name"},
+              {version(image, "a"), "fingerprint"},
+              {%{version(image, "b") | current_state: "current"}, "agent_image_id"}
+            ] do
+          error = assert_raise Ecto.ConstraintError, fn -> Repo.insert!(record) end
+          assert error.message =~ constraint
+        end
+
+        # What is over can come again.
+        {:ok, _} = Governed.transition(image, Actor.owner(ctx.uid), "remove")
+        again = image!("debian/13")
+        for _ <- 1..2, do: again |> version!("a") |> move!("fail")
+        again |> version!("a") |> move!("take")
+      end)
+    end
+
+    test "have no name of a project or a host", ctx do
+      run(ctx, fn ->
+        {:ok, _} = AgentProjects.set(ctx.uid, ["MARK-project"])
+        {:ok, _} = ExOSBaselines.next(%{@host | host: "MARK-host"}, @vm)
+        rows = for table <- ~w(exos_baselines exos_baseline_events), do: rows(table)
+        refute inspect(rows, limit: :infinity, printable_limit: :infinity) =~ "MARK"
+      end)
+    end
+  end
+
+  test "a store from before keeps its agreements, which name no image", ctx do
+    before = Enum.reject(Migrations.all(), fn {version, _} -> version >= @added end)
+    store = StoreFixtures.start!(ctx.state, ctx.uid, migrations: before)
+
+    run(ctx, fn ->
+      Repo.query!(
+        "INSERT INTO agent_grants (principal, access, operations, projects, route_count, " <>
+          "current_state, inserted_at, updated_at) VALUES ('agent:claude', 'changes', " <>
+          "'[\"incus_instance_create\"]', '[\"agents\"]', 1, 'active', " <>
+          "'2026-12-30T00:00:00.000000Z', '2026-12-30T00:00:00.000000Z')"
+      )
+
+      assert {:ok, %{applied: applied}} =
+               Migrator.migrate(%{store | migrations: nil}, DateTime.utc_now())
+
+      assert @added in applied
+
+      assert [%{principal: "agent:claude", projects: ["agents"], images: []} = grant] =
+               AgentGrants.open()
+
+      assert grant.current_state == "active"
+      assert %{baseline: %{current_state: "sent"}} = next!()
+    end)
+  end
+
+  defp store(ctx) do
+    StoreFixtures.start!(ctx.state, ctx.uid)
+    :ok
+  end
+
+  defp next!(highest \\ nil, vm \\ @vm) do
+    assert {:ok, next} = ExOSBaselines.next(@host, vm, highest)
+    next
+  end
+
+  defp document(%{bytes: bytes}), do: Jason.decode!(bytes)
+
+  defp listed(next) do
+    assert [%{"id" => "reads"} = reads, %{"id" => "creates", "images" => images}] =
+             document(next)["grants"]
+
+    refute Map.has_key?(reads, "images")
+    images
+  end
+
+  defp print(letter), do: String.duplicate(letter, 64)
+
+  defp digest(bytes),
+    do: "sha256:" <> Base.encode16(:crypto.hash(:sha256, bytes), case: :lower)
+
+  defp image!(name), do: created!(%AgentImage{name: name}, "add")
+  defp version!(image, letter), do: image |> version(letter) |> created!("copy")
+
+  defp version(image, letter) do
+    %AgentImageVersion{
+      agent_image_id: image.id,
+      fingerprint: print(letter),
+      released_at: ~U[2026-12-29 05:24:00.000000Z]
+    }
+  end
+
+  defp created!(record, event) do
+    record = Repo.insert!(record)
+
+    {:ok, _} =
+      Governed.created(Module.concat(record.__struct__, Event), record, Actor.system(), event)
+
+    record
+  end
+
+  defp move!(record, event) do
+    {:ok, record} = Governed.transition(record, Actor.system(), event)
+    record
+  end
+
+  defp record!(ExOSBaseline, state),
+    do: stored!(%ExOSBaseline{revision: 7, digest: "sha256:x", current_state: state})
+
+  defp record!(AgentImage, state),
+    do: stored!(%AgentImage{name: "debian/13", current_state: state})
+
+  defp record!(AgentImageVersion, state) do
+    image = Repo.insert!(%AgentImage{name: "fixture/1"})
+    stored!(%{version(image, "a") | current_state: state})
+  end
+
+  defp stored!(%schema{} = record), do: Repo.get!(schema, Repo.insert!(record).id)
+
+  defp events do
+    Repo.all(
+      from e in ExOSBaseline.Event,
+        join: b in assoc(e, :exos_baseline),
+        join: a in assoc(e, :actor),
+        order_by: e.id,
+        select: {b.revision, e.name, a.key}
+    )
+  end
+
+  defp steps(schema) do
+    Repo.all(
+      from e in Module.concat(schema, Event),
+        join: a in assoc(e, :actor),
+        order_by: e.id,
+        select: {e.name, a.key}
+    )
+  end
+
+  defp everything, do: for(t <- ~w(exos_baselines exos_baseline_events), do: rows(t))
+  defp rows(table), do: Repo.query!("SELECT * FROM #{table} ORDER BY id").rows
+  defp run(ctx, fun), do: Store.run(ctx.state, fun)
+end

@@ -7,8 +7,9 @@ defmodule Macus.Store.AgentGrant do
   or `changes` for what the owner agreed that the agent may ask for.
   `operations` and `projects` are exactly those, so an operation that comes
   later is not part of an earlier agreement. The projects get fewer once exOS
-  has confirmed that it has one no more that the owner closed. `route_count` is
-  the number of route changes at the time of the agreement.
+  has confirmed that it has one no more that the owner closed. `images` are the
+  names of the images that the owner agreed to for changes. `route_count` is the
+  number of route changes at the time of the agreement.
 
   | State | Meaning |
   | --- | --- |
@@ -23,7 +24,8 @@ defmodule Macus.Store.AgentGrant do
   (refuse), `unanswered` (lose) or `withdrawing` (withdraw), `active` and
   `unanswered` → `withdrawing` (withdraw), `unanswered` and `withdrawing` →
   `withdrawn` (confirm). `requested` and `active` stay as they are when closed
-  projects are taken out of the record (narrow).
+  projects are taken out of the record (narrow). `active` also stays when the
+  owner confirms more for this agent (widen). Nothing does that yet.
   """
 
   use Ecto.Schema
@@ -41,6 +43,7 @@ defmodule Macus.Store.AgentGrant do
     field :access, :string
     field :operations, {:array, :string}
     field :projects, {:array, :string}
+    field :images, {:array, :string}, default: []
     field :route_count, :integer
     field :current_state, :string, default: "requested"
     field :lock_version, :integer, default: 0
@@ -78,6 +81,11 @@ defmodule Macus.Store.AgentGrant do
 
     AgentGrant
     |> transition([from: "active", to: "active", via: "narrow"], fn changes ->
+      transit(changes)
+    end)
+
+    AgentGrant
+    |> transition([from: "active", to: "active", via: "widen"], fn changes ->
       transit(changes)
     end)
 

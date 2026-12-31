@@ -2222,6 +2222,7 @@ defmodule Macus.ExOS.AgentAccessTest do
   test "the graphs are exactly these" do
     assert Governed.graph(AgentGrant.Transitions) == [
              {"active", "active", "narrow"},
+             {"active", "active", "widen"},
              {"active", "withdrawing", "withdraw"},
              {"requested", "active", "activate"},
              {"requested", "refused", "refuse"},
