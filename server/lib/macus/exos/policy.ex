@@ -19,6 +19,14 @@ defmodule Macus.ExOS.Policy do
   @max_bytes 262_144
   @max_items 256
   @namespace ~r/\A[A-Za-z0-9_][A-Za-z0-9._-]{0,254}\z/
+  @reader %{
+    "principals" => ~r/\A[A-Za-z0-9._:@\/+-]{1,256}\z/,
+    "targets" => ~r/\A[A-Za-z0-9._:-]{1,128}\z/
+  }
+  @approver Map.merge(@reader, %{
+              "operations" => ~r/\A[a-z][a-z0-9_.-]{0,127}\z/,
+              "namespaces" => @namespace
+            })
   @code ~r/\A[a-z][a-z0-9_]{0,63}\z/
 
   @typedoc """
@@ -80,23 +88,31 @@ defmodule Macus.ExOS.Policy do
   # We keep other entries across replacements. Never carry an old field forward
   # or mistake it for an empty grant. Only grants may omit namespaces.
   defp current_fields?(%{"grants" => grants} = document) when is_list(grants) do
-    approvers = Map.get(document, "approvers", [])
-
-    is_list(approvers) and length(grants) <= @max_items and length(approvers) <= @max_items and
-      Enum.all?(grants, &namespaces?(&1, [])) and Enum.all?(approvers, &namespaces?(&1, nil))
+    length(grants) <= @max_items and Enum.all?(grants, &grant?/1) and
+      selectors?(Map.get(document, "approvers", []), @approver) and
+      selectors?(Map.get(document, "operator_readers", []), @reader)
   end
 
   defp current_fields?(_), do: false
 
-  defp namespaces?(entry, default) when is_map(entry) do
-    names = Map.get(entry, "namespaces", default)
-
-    not Map.has_key?(entry, "projects") and is_list(names) and length(names) <= @max_items and
-      Enum.all?(names, &(is_binary(&1) and Regex.match?(@namespace, &1))) and
-      Enum.uniq(names) == names
+  defp grant?(grant) do
+    is_map(grant) and not Map.has_key?(grant, "projects") and
+      values?(Map.get(grant, "namespaces", []), @namespace)
   end
 
-  defp namespaces?(_, _), do: false
+  defp selectors?(entries, fields) do
+    is_list(entries) and length(entries) <= @max_items and
+      Enum.all?(entries, fn entry ->
+        is_map(entry) and map_size(entry) == map_size(fields) and
+          Enum.all?(fields, fn {name, pattern} -> values?(entry[name], pattern) end)
+      end)
+  end
+
+  defp values?(values, pattern) do
+    is_list(values) and length(values) <= @max_items and
+      Enum.all?(values, &(is_binary(&1) and Regex.match?(pattern, &1))) and
+      Enum.uniq(values) == values
+  end
 
   # exOS limits the whole document. Check the exact bytes we sign and send.
   defp put(_client, _document, body, _timeout_ms) when byte_size(body) > @max_bytes,

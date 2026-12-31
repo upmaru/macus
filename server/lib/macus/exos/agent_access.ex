@@ -226,7 +226,13 @@ defmodule Macus.ExOS.AgentAccess do
     {entries, _unmet} = OwnerGrants.next(policy, open, projects, client.gateway, client.target)
     first? = policy.status == "policy_incomplete" and is_nil(policy.document)
     status = if first?, do: "active", else: policy.status
-    %{policy | status: status, document: %{"grants" => entries}}
+
+    document =
+      policy
+      |> OwnerGrants.document(entries, policy.revision + 1, Policy.host(client))
+      |> OwnerGrants.with_owner(policy.baseline, projects, client.target)
+
+    %{policy | status: status, document: document}
   end
 
   @impl true
@@ -331,7 +337,7 @@ defmodule Macus.ExOS.AgentAccess do
         AgentGrants.prepare!(DateTime.utc_now())
 
         AgentGrants.unsettled?() or PolicyChanges.open?() or
-          (verify? and AgentGrants.open() != [])
+          (verify? and WorkloadRoutes.current() == "exos")
       end)
 
     cond do
@@ -383,23 +389,22 @@ defmodule Macus.ExOS.AgentAccess do
         not OwnerGrants.in_force?(policy, grant),
         do: AgentGrants.move!(grant, Actor.system(), "withdraw", "not_in_force")
 
+    projects = AgentProjects.list()
+
     {entries, unmet} =
-      OwnerGrants.next(
-        policy,
-        AgentGrants.open(),
-        AgentProjects.list(),
-        client.gateway,
-        client.target
-      )
+      OwnerGrants.next(policy, AgentGrants.open(), projects, client.gateway, client.target)
+
+    revision = PolicyChanges.next_revision(policy.revision)
+    base = OwnerGrants.document(policy, entries, revision, Policy.host(client))
+    document = OwnerGrants.with_owner(base, policy.baseline, projects, client.target)
 
     # The owner is told now. The reads of an agent wait for another baseline.
     for %{access: "changes"} = grant <- unmet,
         do: AgentGrants.move!(grant, Actor.system(), "refuse", "policy_outside_baseline")
 
     cond do
-      entries != OwnerGrants.grants(policy.document) or PolicyChanges.open?() ->
-        revision = PolicyChanges.next_revision(policy.revision)
-        document = OwnerGrants.document(policy, entries, revision, Policy.host(client))
+      entries != OwnerGrants.grants(policy.document) or PolicyChanges.open?() or
+          (document != base and unmet == []) ->
         {:put, PolicyChanges.create!(revision, OwnerGrants.digest(document)), document}
 
       Enum.any?(unmet, &(&1.access == "look")) ->

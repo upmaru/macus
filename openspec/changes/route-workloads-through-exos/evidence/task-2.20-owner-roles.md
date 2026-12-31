@@ -1,0 +1,22 @@
+# Task 2.20 — Owner policy and signed scopes
+
+The checks use isolated Macus stores, private socket fixtures and the policy modules from [exOS bd8b784](https://github.com/upmaru/exos/tree/bd8b784/lib/exos). No installation, VM or running exOS is involved.
+
+| Check | Coverage |
+| --- | --- |
+| `agent_access_test.exs` | Macus adds only missing owner roles that fit the baseline. It keeps the target reader after the last agent leaves, restores a missing role on verification, and avoids a repeated write. Listing never repairs policy. A create needs an approver for the same target, operation and project in both documents. Reads are independent. An extra selector beyond 256 fails before sending. |
+| `agent_access_test.exs`, `channels_test.exs` | The private fixture verifies signed assertions for the list, activity, journal, waiting preview, decision path, join, policy read and policy replacement. The upgrade has no scopes. No decision is delivered to an execution. |
+| `agent_test.exs`, `preview_test.exs` | Bearers do not receive the owner scopes. A bearer named `owner` is a different principal. Only a waiting create supplies a preview sequence or decision ID. |
+| [Policy check](../../../../Integration/scripts/check-exos-policy.exs) | exOS parses the recovery and generated documents, checks containment and computes both roles independently. Removing the target reader leaves approver coverage but removes operator access. With no open projects Macus adds no empty approver selector. |
+
+Run the policy check from `server` with a trusted local exOS source tree.
+
+```sh
+MIX_ENV=test mix run --no-start ../Integration/scripts/check-exos-policy.exs /path/to/exos
+```
+
+## Still open
+
+- The role checks establish the policy inputs to visibility. A fixture still needs to follow the same execution through its waiting preview and end, then hide the end without the operator role.
+- No CLI or live topic calls the request builders. The relay must check the owner's decision, the exact pending plan and any outstanding withdrawal. Host journal access belongs to 2.22.
+- The baseline here is a fixture. Provisioning the baseline and assigning projects to individual agents remain separate work. Existing selectors have no identifiers and can have another author. Macus retains them when closing a project. The baseline must keep a project while any such selector still names it.

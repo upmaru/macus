@@ -7,7 +7,7 @@ defmodule Macus.ExOS.AgentAccessTest do
 
   alias Macus.{Configuration, Repo, Store}
   alias Macus.Control.Router
-  alias Macus.ExOS.{AgentAccess, Client, Key, OwnerGrants, Permitted, Policy}
+  alias Macus.ExOS.{AgentAccess, Client, Key, Owner, OwnerGrants, Permitted, Policy}
 
   alias Macus.Store.{
     AgentClients,
@@ -66,6 +66,75 @@ defmodule Macus.ExOS.AgentAccessTest do
 
   def client(client), do: {:ok, client}
 
+  test "each owner view signs only its own scopes for this target", ctx do
+    id = "019b4a5e-0000-7000-8000-000000000001"
+
+    item = %{
+      "sequence" => 42,
+      "status" => "pending",
+      "execution_id" => id,
+      "approval_id" => id,
+      "step_id" => "1",
+      "operation_id" => @create,
+      "contract_version" => "1",
+      "expires_at" => System.os_time(:millisecond) + 120_000,
+      "plan_sha256" => String.duplicate("a", 64)
+    }
+
+    conn = Plug.Test.conn(:get, "/control") |> Plug.Conn.put_private(:macus_store, ctx.store)
+    view = ["approvals.decide", "journal.read"]
+
+    routes = [
+      {:executions, "GET", "/executions", view},
+      {:activity, "GET", "/activity", view},
+      {:journal, "GET", "/journal", ["journal.read"]},
+      {{:preview, item}, "GET", "/journal/42/content", ["approvals.decide"]},
+      {{:decision, item}, "POST", "/executions/#{id}/approvals", ["approvals.decide"]}
+    ]
+
+    for bad <- [
+          Plug.Test.conn(:get, "/control"),
+          %{conn | path_info: ["mcp"]},
+          %{conn | path_info: ["live"]},
+          %{conn | req_headers: [{"Authorization", "Bearer example"}]},
+          Plug.Conn.put_private(conn, :macus_store, %{ctx.store | uid: ctx.uid + 1})
+        ] do
+      for {action, method, _, _} <- routes do
+        assert {:error, :not_permitted} ==
+                 Owner.prepare(%{bad | method: method}, ctx.client, action)
+      end
+
+      assert {:error, :not_permitted} == Owner.join(bad, ctx.client)
+    end
+
+    for action <- [
+          :policy,
+          :checkpoint,
+          "/executions",
+          {:preview, %{item | "status" => "approved"}},
+          {:decision, item}
+        ] do
+      assert {:error, :not_permitted} == Owner.prepare(conn, ctx.client, action)
+    end
+
+    wrong = {:decision, %{item | "execution_id" => "../journal"}}
+    assert {:error, :not_permitted} == Owner.prepare(%{conn | method: "POST"}, ctx.client, wrong)
+    assert requests(ctx) == []
+
+    for {action, method, path, scopes} <- routes do
+      assert {:ok, caller, request} = Owner.prepare(%{conn | method: method}, ctx.client, action)
+      # Fixture checks the assertion, without submitting any decision.
+      assert {:ok, _} = Client.request(ctx.client, caller, request)
+      claims = List.last(requests(ctx)).claims
+      assert claims["principal"] == "macus:owner"
+      assert claims["target"] == "vz-1"
+      assert claims["api_version"] == "1"
+      assert {claims["method"], claims["path"], claims["scopes"]} == {method, path, scopes}
+    end
+
+    assert length(requests(ctx)) == length(routes)
+  end
+
   describe "after the switch" do
     test "each connected agent gets the reads in the agent projects, and no more", ctx do
       add!(ctx, "look", false)
@@ -109,6 +178,64 @@ defmodule Macus.ExOS.AgentAccessTest do
                  "namespaces" => ["agents"],
                  "approval" => "always"
                })
+    end
+
+    test "the owner keeps the view of this target after the last agent leaves", ctx do
+      switch!(ctx, "exos")
+      add!(ctx, "claude", true)
+      settled!(ctx)
+      initial = ExOSPolicy.document(ctx.policy)
+      owner = %{"principals" => ["macus:owner"], "targets" => ["vz-1"]}
+      approver = Map.merge(owner, %{"operations" => [@create], "namespaces" => ["agents"]})
+      assert initial["approvers"] == [approver]
+      assert initial["operator_readers"] == [owner]
+
+      remove!(ctx, "claude")
+      settled!(ctx)
+      final = ExOSPolicy.document(ctx.policy)
+      assert final["grants"] == []
+      assert final["approvers"] == [approver]
+      assert final["operator_readers"] == [owner]
+      assert final["revision"] > initial["revision"]
+    end
+
+    test "a verification restores only missing owner roles, even without agents", ctx do
+      switch!(ctx, "exos")
+      :ok = stop_supervised(AgentAccess)
+      access!(ctx, verify_ms: 0)
+      settled!(ctx)
+      assert methods(ctx) == ["GET", "PUT", "GET"]
+      initial = ExOSPolicy.document(ctx.policy)
+      assert initial["grants"] == []
+      assert [%{"namespaces" => ["agents"]}] = initial["approvers"]
+      assert [%{"targets" => ["vz-1"]}] = initial["operator_readers"]
+
+      lost = Map.delete(initial, "operator_readers")
+      ExOSPolicy.set(ctx.policy, current: lost, used: {lost["revision"], ExOSPolicy.digest(lost)})
+      settled!(ctx)
+      restored = ExOSPolicy.document(ctx.policy)
+      assert Map.delete(restored, "revision") == Map.delete(initial, "revision")
+      assert restored["revision"] > initial["revision"]
+      settled!(ctx)
+      assert ExOSPolicy.document(ctx.policy) == restored
+    end
+
+    test "a target reader needs no open project or empty approver selector", ctx do
+      baseline = ExOSPolicy.baseline()
+      current = OwnerGrants.with_owner(%{}, baseline, [], ctx.client.target)
+      assert current == %{"operator_readers" => baseline["operator_readers"]}
+
+      for section <- ["approvers", "operator_readers"] do
+        [entry] = baseline[section]
+        full = for n <- 1..256, do: %{entry | "principals" => ["other-#{n}"]}
+        original = OwnerGrants.document(%{document: nil}, [], 1, "vz") |> Map.put(section, full)
+        proposed = OwnerGrants.with_owner(original, baseline, ["agents"], ctx.client.target)
+
+        assert {:error, {:not_sent, "policy_malformed"}} =
+                 Policy.replace(ctx.client, proposed, 5_000)
+      end
+
+      assert requests(ctx) == []
     end
 
     test "only the owner is signed, with one policy scope for each request", ctx do
@@ -202,7 +329,7 @@ defmodule Macus.ExOS.AgentAccessTest do
         %{"namespaces" => Enum.map(1..257, &to_string/1)}
       ]
 
-      for section <- ["grants", "approvers"],
+      for section <- ["grants", "approvers", "operator_readers"],
           fields <- if(section == "approvers", do: [%{} | invalid], else: invalid) do
         malformed = fn document ->
           update_in(document, [section, Access.at(0)], fn entry ->
@@ -1431,6 +1558,42 @@ defmodule Macus.ExOS.AgentAccessTest do
       assert {:error, {:unknown, "invalid_response"}} = Policy.read(ctx.client, 5_000)
       assert shown(ctx)["claude"]["exos_answers"] == false
       assert reach(ctx, "claude") == %{"agents" => unknown, "builds" => unknown}
+    end
+
+    test "a create needs the owner for this operation and project in both documents", ctx do
+      add!(ctx, "claude", true)
+      settled!(ctx)
+      document = ExOSPolicy.document(ctx.policy)
+      baseline = ExOSPolicy.baseline()
+      [entry] = document["approvers"]
+      assert entry["namespaces"] == ["agents", "builds"]
+      working = {"working", "working"}
+      sent = Enum.count(methods(ctx), &(&1 == "PUT"))
+
+      for wrong <- [
+            %{"targets" => ["vz"]},
+            %{"principals" => ["other"]},
+            %{"operations" => ["incus_instance_delete"]}
+          ] do
+        selectors = [Map.put(entry, "namespaces", ["agents"]), Map.merge(entry, wrong)]
+
+        ExOSPolicy.set(ctx.policy,
+          baseline: %{baseline | "approvers" => selectors},
+          current: document
+        )
+
+        assert reach(ctx, "claude") == %{"agents" => working, "builds" => {"working", "refused"}}
+
+        ExOSPolicy.set(ctx.policy,
+          baseline: baseline,
+          current: %{document | "approvers" => selectors}
+        )
+
+        assert reach(ctx, "claude") == %{"agents" => working, "builds" => {"working", "waiting"}}
+      end
+
+      # Listing is read-only even when the next reconciliation would add a selector.
+      assert Enum.count(methods(ctx), &(&1 == "PUT")) == sent
     end
 
     test "for changes only while exOS has that grant", ctx do

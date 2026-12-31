@@ -30,6 +30,58 @@ defmodule Macus.PolicyCheck do
     check(ExOSPolicy.baseline())
   end
 
+  test "the approver and operator grants are independent even after the last agent leaves" do
+    target = ExOSCore.target()
+    baseline = ExOSPolicy.baseline()
+    [selector] = baseline["approvers"]
+    selectors = for name <- ["agents", "builds"], do: %{selector | "namespaces" => [name]}
+    baseline = %{baseline | "approvers" => selectors}
+    {:ok, bounds} = Document.parse(JSON.encode!(baseline))
+
+    owner =
+      ExOSCore.owner_grants()
+      |> Map.drop(["approvers", "operator_readers"])
+      |> OwnerGrants.with_owner(baseline, ["agents", "builds", "other"], target)
+
+    assert owner["approvers"] == selectors
+    assert owner["grants"] == []
+    assert owner == OwnerGrants.with_owner(owner, baseline, ["agents", "builds"], target)
+
+    for {document, waiting, ended} <- [
+          {owner, true, true},
+          {Map.delete(owner, "operator_readers"), true, false},
+          {Map.delete(owner, "approvers"), false, true}
+        ] do
+      {:ok, parsed} = Document.parse(OwnerGrants.encode(document))
+      assert [] == Containment.excess(parsed, bounds)
+      {:ok, effective} = Policy.compose(:baseline, "fixture", [bounds, parsed])
+
+      # ExOS.Journal.Visibility uses the approver for a pending preview and
+      # the target operator for another principal's execution after its end.
+      names = Policy.approver_namespaces(effective, "macus:owner", target)
+      assert names == if(waiting, do: %{@create => ["agents", "builds"]}, else: %{})
+      assert Policy.operator_reader?(effective, "macus:owner", target) == ended
+      refute Policy.operator_reader?(effective, "macus:owner", ExOSCore.host())
+    end
+  end
+
+  test "without projects the owner can read the outcome but cannot approve a projectless write" do
+    target = ExOSCore.target()
+    baseline = ExOSCore.baseline()
+
+    owner =
+      ExOSCore.owner_grants()
+      |> Map.drop(["approvers", "operator_readers"])
+      |> OwnerGrants.with_owner(baseline, [], target)
+
+    {:ok, bounds} = Document.parse(JSON.encode!(baseline))
+    {:ok, parsed} = Document.parse(OwnerGrants.encode(owner))
+    {:ok, effective} = Policy.compose(:baseline, "fixture", [bounds, parsed])
+    agent = %{gateway: "macus", target: target, principal: "agent:look"}
+    refute Policy.approver?(effective, "macus:owner", read(agent, @create))
+    assert Policy.operator_reader?(effective, "macus:owner", target)
+  end
+
   defp check(baseline) do
     owner = ExOSCore.owner_grants()
     host = ExOSCore.host()
@@ -55,8 +107,14 @@ defmodule Macus.PolicyCheck do
       end
 
     assert {entries, []} = OwnerGrants.next(policy, requested, ["agents"], caller.gateway, target)
-    next = OwnerGrants.document(policy, entries, 2, host)
+
+    next =
+      policy
+      |> OwnerGrants.document(entries, 2, host)
+      |> OwnerGrants.with_owner(baseline, ["agents"], target)
+
     assert next["approvers"] == owner["approvers"]
+    assert next["operator_readers"] == owner["operator_readers"]
     assert {:ok, parsed} = Document.parse(OwnerGrants.encode(next))
     assert parsed.digest == OwnerGrants.digest(next)
     assert [] == Containment.excess(parsed, bounds)
@@ -65,6 +123,8 @@ defmodule Macus.PolicyCheck do
     assert %{@create => ["agents"]} ==
              Policy.approver_namespaces(effective, "macus:owner", target)
 
+    assert Policy.operator_reader?(effective, "macus:owner", target)
+    refute Policy.operator_reader?(effective, "macus:owner", host)
     policy = %{policy | document: next}
 
     for {agent, expected} <- [{caller, ["agents"]}, {%{caller | principal: "agent:other"}, []}] do

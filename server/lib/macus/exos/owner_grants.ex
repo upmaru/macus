@@ -8,7 +8,7 @@ defmodule Macus.ExOS.OwnerGrants do
   The policy calls Incus projects `namespaces` in both grants and approvers.
   The entries Macus writes for an agent have the ID `macus:ACCESS:NAME:N`.
   They exist exactly while the store has the grant (`Macus.Store.AgentGrant`).
-  Everything else in the document stays as it is, with two exceptions. An agent
+  Other grants stay as they are, with two exceptions. An agent
   whose access ends is taken out of every entry. And a project that the owner
   closes is taken out of every entry that names an agent with a grant there.
 
@@ -225,6 +225,47 @@ defmodule Macus.ExOS.OwnerGrants do
 
     Map.merge(base, %{"grants" => entries, "revision" => revision})
   end
+
+  @doc """
+  Names the owner for creates in the agent projects and for the target's activity.
+  Also applies after the last agent leaves. Never copy the baseline wholesale:
+  each addition must fit in one selector and must grant nothing to anyone else.
+  Existing selectors have no IDs and can belong to the owner. Keep them intact.
+  """
+  @spec with_owner(map(), map(), [String.t()], String.t()) :: map()
+  def with_owner(document, baseline, projects, target) do
+    owner = %{"principals" => [Agent.owner_principal()], "targets" => [target]}
+    approver = Map.put(owner, "operations", ["incus_instance_create"])
+    existing = Map.get(document, "approvers", [])
+    named = Enum.filter(existing, &covers?(&1, approver))
+    missing = projects -- Enum.flat_map(named, & &1["namespaces"])
+
+    {add, _} =
+      for bound <- Map.get(baseline, "approvers", []),
+          covers?(bound, approver),
+          reduce: {[], missing} do
+        {add, left} ->
+          names = Enum.filter(left, &(&1 in bound["namespaces"]))
+
+          if names != [],
+            do: {[Map.put(approver, "namespaces", names) | add], left -- names},
+            else: {add, left}
+      end
+
+    document = append(document, "approvers", Enum.reverse(add))
+    reader? = fn doc -> Enum.any?(Map.get(doc, "operator_readers", []), &covers?(&1, owner)) end
+
+    if reader?.(baseline) and not reader?.(document),
+      do: append(document, "operator_readers", [owner]),
+      else: document
+  end
+
+  defp covers?(bound, selector) do
+    Enum.all?(selector, fn {field, [value]} -> value in bound[field] end)
+  end
+
+  defp append(document, _, []), do: document
+  defp append(document, key, rows), do: Map.update(document, key, rows, &(&1 ++ rows))
 
   @doc "The grants of an owner grants document, or none."
   @spec grants(map() | nil) :: [map()]

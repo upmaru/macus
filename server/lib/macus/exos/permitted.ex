@@ -11,7 +11,8 @@ defmodule Macus.ExOS.Permitted do
       no such grant asks for an approval. One that does counts whatever the others
       say, because nobody can approve a read.
     * `changes`, for a write: `ExOS.Policy.granted_namespaces/3`. Both documents
-      name the project. exOS then decides about the plan.
+      name the project. Both must also let the owner approve that operation
+      there (`ExOS.Policy.approver_namespaces/3`). exOS decides about the plan.
 
   A project counts only for all of the operations. An agent finds an operation
   in a search as soon as both documents name it, so a search result is no proof.
@@ -23,7 +24,7 @@ defmodule Macus.ExOS.Permitted do
   @doc "The projects of `policy` for all `operations`, while exOS has it in force."
   @spec projects(Macus.ExOS.Policy.t(), String.t(), caller(), [String.t(), ...]) :: [String.t()]
   def projects(%{status: "active", document: %{}} = policy, access, caller, operations) do
-    layers = [policy.baseline["grants"] || [], policy.document["grants"]]
+    layers = [policy.baseline, policy.document]
 
     operations
     |> Enum.map(&allowed(access, layers, caller, &1))
@@ -35,10 +36,26 @@ defmodule Macus.ExOS.Permitted do
 
   defp allowed(access, layers, caller, operation) do
     covering =
-      for layer <- layers, do: Enum.filter(layer, &covers?(access, &1, caller, operation))
+      for layer <- layers,
+          do: Enum.filter(layer["grants"], &covers?(access, &1, caller, operation))
 
     asking = for grant <- Enum.concat(covering), asks?(access, grant), do: grant
-    covering |> Enum.map(&named/1) |> common() |> MapSet.difference(named(asking))
+    grants = covering |> Enum.map(&named/1) |> common() |> MapSet.difference(named(asking))
+
+    if access == "changes" do
+      Enum.reduce(layers, grants, fn layer, allowed ->
+        approvers =
+          for entry <- Map.get(layer, "approvers", []),
+              Macus.ExOS.Agent.owner_principal() in entry["principals"],
+              caller.target in entry["targets"],
+              operation in entry["operations"],
+              do: entry
+
+        MapSet.intersection(allowed, named(approvers))
+      end)
+    else
+      grants
+    end
   end
 
   defp covers?(access, grant, caller, operation) do

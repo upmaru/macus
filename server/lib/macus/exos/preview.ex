@@ -56,6 +56,10 @@ defmodule Macus.ExOS.Preview do
 
   # Accept the snapshot and the operator event, which also has a stage.
   # Executions.body/2 submits exactly one step with this ID.
+  @doc "Whether a snapshot item still names one waiting create."
+  @spec waiting?(term()) :: boolean()
+  def waiting?(item), do: waiting(item) == :ok
+
   defp waiting(
          %{
            "status" => "pending",
