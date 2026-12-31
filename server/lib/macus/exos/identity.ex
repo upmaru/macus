@@ -252,6 +252,20 @@ defmodule Macus.ExOS.Identity do
   end
 
   @doc """
+  The host, the target and the gateway, as `seed/2` names them. Needs no key.
+  """
+  @spec names(Configuration.t()) ::
+          {:ok, Macus.ExOS.Baseline.host()} | {:error, problem()}
+  def names(state) do
+    Store.run(state, fn ->
+      case ExOSIdentity.host() do
+        %{host_id: host_id} -> {:ok, %{host: host_id, target: @target, gateway: @gateway}}
+        nil -> {:error, :host_unknown}
+      end
+    end)
+  end
+
+  @doc """
   Whether Macus can read what exOS records now. exOS may already have a key that
   waits here, so that one counts too. A state without a host ID has no exOS of
   its own, and there is nothing to read.
