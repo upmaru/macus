@@ -13,6 +13,7 @@ import io
 import json
 import os
 from pathlib import Path
+import shutil
 import socket
 import socketserver
 import stat
@@ -710,6 +711,7 @@ b.install_exos_seed(sys.stdin.buffer.read())
             'domain': changed(lambda s, g, k: s.update(domain='SECRET.internal')),
             'trailing newline': changed(lambda s, g, k: s.update(domain='macus.internal\n')),
             'targets': changed(lambda s, g, k: s.update(targets=[])),
+            'no host in targets': changed(lambda s, g, k: s.update(targets=['local'])),
             'no gateways': changed(lambda s, g, k: s.update(gateways=[])),
             'same gateway twice': changed(lambda s, g, k: s['gateways'].append(g)),
             'no keys': changed(lambda s, g, k: g.update(keys=[])),
@@ -753,6 +755,18 @@ b.install_exos_seed(sys.stdin.buffer.read())
 
     def test_the_seed_of_the_contract_is_accepted(self):
         self.assertEqual(self.deliver(json.loads(VECTOR.read_text())['seed'])[0], 200)
+
+    def test_the_host_is_always_a_target(self):
+        for targets in (['host-1'], ['host-1', 'local'], ['local', 'host-1']):
+            with self.subTest(targets):
+                self.assertEqual(self.deliver(dict(self.seed(), targets=targets))[0], 200)
+        # exOS takes the host itself then.
+        seed = self.seed()
+        del seed['targets']
+        self.assertEqual(self.deliver(seed)[0], 200)
+        self.assertEqual(self.deliver(dict(self.seed(), targets=['host-2', 'local'])),
+                         (400, {'error': 'invalid_seed'}))
+        self.assertEqual(self.installed.read_bytes(), json.dumps(seed).encode())
 
     def test_the_largest_numbers_of_a_reader_key_are_accepted(self):
         reader = b'\x00\x0d\xd0' * 384 + bytes(32) + (9).to_bytes(32, 'little')
@@ -1199,7 +1213,8 @@ class ExosStateTests(ExosSeedTests):
         first = self.seed()
         self.step = self.claim
         self.deliver(first)
-        for other in (dict(first, host_id='host-2'), dict(first, host_id='HOST-1')):
+        for host in ('host-2', 'HOST-1'):
+            other = dict(first, host_id=host, targets=[host])
             self.calls.clear()
             self.assertEqual(self.deliver(other), (409, {'error': 'other_host'}))
             self.assertEqual(self.log, 'TAMA_EXOS_SEED_REFUSED: other_host OtherHost\n')
@@ -1208,7 +1223,7 @@ class ExosStateTests(ExosSeedTests):
             self.assertEqual((self.reported(), self.host()), (self.expected(first), 'host-1'))
         # Also on a new root, where no seed is installed.
         self.installed.unlink()
-        self.assertEqual(self.deliver(dict(first, host_id='host-2'))[0], 409)
+        self.assertEqual(self.deliver(other)[0], 409)
         self.assertEqual((self.installed.exists(), self.calls), (False, []))
 
     def test_a_host_that_is_not_known_is_never_a_disk_without_one(self):
@@ -1590,6 +1605,393 @@ class ExosAccessTests(ExosCase):
                 mock.patch.object(bridge, 'run_or_exit'), contextlib.redirect_stdout(io.StringIO()):
             bridge.main()
         self.assertIn(bridge.watch_exos_access, [call.kwargs['target'] for call in threads.call_args_list])
+
+
+# How exOS writes its report, from upmaru/exos.
+REPORTS = {path.stem.removeprefix('exos-policy-report-v1-'): path.read_bytes()
+           for path in VECTOR.parent.glob('exos-policy-report-v1-*.json')}
+
+
+class ExosPolicyTests(ExosCase):
+    """The baseline on the seed port, in a directory that stands in for the one of the image.
+    This account stands in for root, and one of its groups for the group of exOS."""
+
+    def setUp(self):
+        super().setUp()
+        self.file = self.root / 'exos-policy' / 'baseline.json'
+        self.file.parent.mkdir(mode=0o750)
+        self.report = self.root / 'exos' / 'policy.json'
+        # A new file gets another group by itself if this account has more than one.
+        created = self.file.parent.stat().st_gid
+        self.group = next((group for group in os.getgroups() if group != created), created)
+        self.patch('EXOS_POLICY', str(self.file))
+        self.patch('EXOS_POLICY_REPORT', str(self.report))
+        self.patch('EXOS_POLICY_OWNER', os.getuid())
+        self.patch('grp', types.SimpleNamespace(getgrnam=self.getgrnam))
+        self.patch('EXOS_SEED', str(self.root / 'exos-seed' / 'seed.json'))
+        self.patch('EXOS_RESTART_PENDING', str(self.root / 'restart-pending'))
+        self.patch('EXOS_STATE_LIST', str(self.root / 'state-list'))
+        # exOS keeps its process, whatever happens here, so nothing may run a command.
+        self.commands = []
+        self.patch('subprocess', types.SimpleNamespace(
+            **{**vars(subprocess), 'run': lambda command, **_: self.commands.append(command)}))
+        self.addCleanup(lambda: self.assertEqual(self.commands, []))
+
+    def getgrnam(self, name):
+        self.assertEqual(name, 'exos')
+        return types.SimpleNamespace(gr_gid=self.group)
+
+    def baseline(self, revision=1798588800, project='agents'):
+        """Bytes that no JSON writer here would make, so nothing can have written them again."""
+        return b'{ "revision":%d,\t"namespaces":["%s"], "kind" : "baseline"}\n' % (
+            revision, project.encode())
+
+    def exchange(self, data):
+        """The status code and the exact bytes of the answer."""
+        with contextlib.redirect_stdout(io.StringIO()) as log:
+            host, worker = self.handled(bridge.exos_delivery)
+            host.sendall(data)
+            response = test_bridge.read_all(host)
+            worker.join(5)
+            self.assertFalse(worker.is_alive())
+        self.log = log.getvalue()
+        head, _, body = response.partition(b'\r\n\r\n')
+        return int(head.split(b' ')[1]), body
+
+    def deliver(self, data, line=b'PUT /policy HTTP/1.1'):
+        code, body = self.exchange(
+            line + b'\r\nHost: guest\r\nContent-Length: %d\r\n\r\n' % len(data) + data)
+        return code, json.loads(body)
+
+    def current(self):
+        code, body = self.exchange(b'GET /policy HTTP/1.1\r\nHost: guest\r\n\r\n')
+        return code, json.loads(body)
+
+    def state(self, state, data=None, report=None):
+        return 200, {'state': state, 'sha256': data and hashlib.sha256(data).hexdigest(),
+                     'report': report}
+
+    def write_report(self, data):
+        self.report.parent.mkdir(exist_ok=True)
+        self.report.write_bytes(data)
+
+    def names(self):
+        return sorted(os.listdir(self.file.parent))
+
+    def test_the_paths_and_the_account_are_those_of_exos(self):
+        source = test_bridge.BRIDGE.read_text()
+        for line in ("EXOS_POLICY = '/var/lib/exos-policy/baseline.json'",
+                     "EXOS_POLICY_REPORT = '/run/exos/policy.json'", 'EXOS_POLICY_OWNER = 0',
+                     "EXOS_POLICY_GROUP = 'exos'", 'EXOS_POLICY_MODE = 0o640',
+                     'EXOS_POLICY_LIMIT = 262144'):
+            self.assertIn(line + '\n', source)
+
+    def test_stores_the_exact_bytes_for_root_and_exos_only(self):
+        self.assertEqual(self.current(), self.state('missing'))
+        data = self.baseline()
+        self.assertEqual(self.deliver(data), self.state('installed', data))
+        self.assertEqual(self.log, 'TAMA_EXOS_POLICY_STORED\n')
+        self.assertEqual(self.file.read_bytes(), data)
+        status = self.file.stat()
+        self.assertEqual((status.st_uid, status.st_gid, stat.S_IMODE(status.st_mode)),
+                         (os.getuid(), self.group, 0o640))
+        self.assertEqual(self.names(), ['baseline.json'])
+        self.assertEqual(self.current(), self.state('installed', data))
+        self.assertEqual(self.log, '')
+
+    def test_the_file_never_has_its_name_before_it_is_complete(self):
+        self.deliver(self.baseline())
+        data = self.baseline(revision=1798675200)
+        real, seen = os.replace, []
+
+        def replace(temporary, path):
+            status = os.stat(temporary)
+            seen.append((path, status.st_uid, status.st_gid, stat.S_IMODE(status.st_mode)))
+            self.assertEqual(Path(temporary).read_bytes(), data)
+            self.assertEqual(Path(temporary).parent, self.file.parent)
+            self.assertEqual(self.file.read_bytes(), self.baseline())
+            real(temporary, path)
+        with mock.patch.object(bridge.os, 'replace', replace):
+            self.assertEqual(self.deliver(data), self.state('installed', data))
+        self.assertEqual(seen, [(str(self.file), os.getuid(), self.group, 0o640)])
+
+    def test_the_same_bytes_leave_the_file_as_it_is(self):
+        data = self.baseline()
+        self.deliver(data)
+        before = self.file.stat()
+        for _ in range(2):
+            self.assertEqual(self.deliver(data), self.state('installed', data))
+            self.assertEqual(self.log, '')
+        after = self.file.stat()
+        self.assertEqual((before.st_ino, before.st_mtime_ns, before.st_ctime_ns),
+                         (after.st_ino, after.st_mtime_ns, after.st_ctime_ns))
+
+    def test_the_same_bytes_in_a_file_that_exos_would_refuse_are_stored_again(self):
+        data = self.baseline()
+        for mode in (0o660, 0o644, 0o600):
+            with self.subTest(oct(mode)):
+                self.deliver(data)
+                self.file.chmod(mode)
+                self.assertEqual(self.deliver(data), self.state('installed', data))
+                self.assertEqual(stat.S_IMODE(self.file.stat().st_mode), 0o640)
+        # Another owner, and another group.
+        for place, name in ((bridge, 'EXOS_POLICY_OWNER'), (self, 'group')):
+            with self.subTest(name), mock.patch.object(bridge.os, 'fchown') as owned, \
+                    mock.patch.object(place, name, getattr(place, name) + 1):
+                self.assertEqual(self.deliver(data)[0], 200)
+                self.assertEqual(self.log, 'TAMA_EXOS_POLICY_STORED\n')
+                owned.assert_called_once_with(mock.ANY, bridge.EXOS_POLICY_OWNER, self.group)
+
+    def test_a_link_or_a_pipe_in_its_place_is_no_baseline_and_is_replaced(self):
+        data = self.baseline()
+        other = self.root / 'other.json'
+        other.write_bytes(data)
+        for make in (lambda: self.file.symlink_to(other), lambda: os.mkfifo(self.file)):
+            make()
+            self.assertEqual(self.current(), self.state('missing'))
+            self.assertEqual(self.deliver(data), self.state('installed', data))
+            self.assertTrue(stat.S_ISREG(self.file.lstat().st_mode))
+            self.assertEqual(other.read_bytes(), data)
+            self.file.unlink()
+
+    def test_the_report_of_exos_is_passed_on_unchanged(self):
+        self.assertEqual(set(REPORTS), {
+            'active', 'missing', 'missing-with-policy', 'refused', 'refused-host-unknown',
+            'refused-unreadable'})
+        data = self.baseline()
+        digest = hashlib.sha256(data).hexdigest().encode()
+        # Also one of a later format, which only the Mac may judge.
+        for name, report in {**REPORTS, 'later': b'{"format":"exos-policy-report/2","n":1.50}'}.items():
+            with self.subTest(name):
+                self.write_report(report)
+                self.file.unlink(missing_ok=True)
+                self.assertEqual(self.current(), self.state('missing', None, json.loads(report)))
+                self.assertEqual(self.deliver(data), self.state('installed', data, json.loads(report)))
+                code, body = self.exchange(b'GET /policy HTTP/1.1\r\n\r\n')
+                self.assertEqual((code, body), (
+                    200, b'{"state":"installed","sha256":"%s","report":%s}' % (digest, report)))
+
+    def test_what_is_no_report_is_left_out_and_not_logged(self):
+        data = self.baseline()
+        self.deliver(data)
+        largest = b'{"SECRET":1}'.ljust(bridge.EXOS_POLICY_REPORT_LIMIT)
+        self.write_report(largest)
+        self.assertEqual(self.current()[1]['report'], {'SECRET': 1})
+        for report in (b'', b'{"SECRET', b'["SECRET"]', b'\xff{}', b'{"SECRET":NaN}', b'[' * 60000,
+                       largest + b' '):
+            with self.subTest(report[:12]):
+                self.write_report(report)
+                self.assertEqual(self.current(), self.state('installed', data))
+                self.assertRegex(
+                    self.log, r'\ATAMA_EXOS_POLICY_REPORT_UNREADABLE: [A-Za-z]+\n\Z')
+        # exOS's own account can write there. It must not get at a file of root through this
+        # helper, or make it wait.
+        secret = self.root / 'secret.json'
+        secret.write_bytes(b'{"SECRET":1}')
+        for make in (lambda: self.report.symlink_to(secret), lambda: os.mkfifo(self.report),
+                     self.report.mkdir):
+            if self.report.exists():
+                self.report.unlink()
+            make()
+            self.assertEqual(self.current(), self.state('installed', data))
+
+    def test_it_is_stored_before_the_seed_and_outlives_its_delivery(self):
+        """exOS starts with the seed and has to find the baseline then."""
+        data = self.baseline()
+        self.assertEqual(bridge.read_exos_seed(), None)
+        self.assertEqual(self.deliver(data), self.state('installed', data))
+        self.assertFalse(Path(bridge.EXOS_SEED).parent.exists())
+        self.assertFalse(Path(bridge.EXOS_RESTART_PENDING).exists())
+
+        def restart():
+            self.assertEqual(self.file.read_bytes(), data)
+        with mock.patch.object(bridge, 'restart_exos', side_effect=restart) as restarted:
+            seed = json.loads(VECTOR.read_text())['seed']
+            self.assertEqual(self.deliver(json.dumps(seed).encode(), b'PUT /seed HTTP/1.1')[0], 200)
+            restarted.assert_called_once_with()
+            self.assertEqual(self.deliver(self.baseline(project='builds'))[0], 200)
+            restarted.assert_called_once_with()
+
+    def test_an_image_without_the_directory_gets_nothing(self):
+        self.file.parent.rmdir()
+        self.write_report(REPORTS['active'])
+        for present in (None, self.file.parent.touch):
+            if present:
+                present()
+            self.assertEqual(self.current(), self.state('unsupported'))
+            self.assertEqual(self.deliver(self.baseline()), self.state('unsupported'))
+            self.assertEqual(self.log, '')
+        self.file.parent.unlink()
+        # Not one that somebody else put there either.
+        (self.root / 'elsewhere').mkdir()
+        self.file.parent.symlink_to(self.root / 'elsewhere')
+        self.assertEqual(self.deliver(self.baseline()), self.state('unsupported'))
+        self.assertEqual(os.listdir(self.root / 'elsewhere'), [])
+
+    def test_a_refused_baseline_keeps_the_present_one_and_is_not_logged(self):
+        data = self.baseline()
+        self.deliver(data)
+        for bad in (b'', b'{"SECRET', b'["SECRET"]', b'"SECRET"', b'null', b'{"SECRET":NaN}',
+                    b'{"SECRET":-Infinity}', b'\xff\xfe', data.decode().encode('utf-16'),
+                    data + data, b'[' * 200000):
+            with self.subTest(bad[:12]):
+                self.assertEqual(self.deliver(bad), (400, {'error': 'invalid_policy'}))
+                self.assertRegex(
+                    self.log, r'\ATAMA_EXOS_POLICY_REFUSED: invalid_policy [A-Za-z]+\n\Z')
+        self.assertEqual((self.file.read_bytes(), self.names()), (data, ['baseline.json']))
+
+    def test_the_limit_and_a_body_that_ends_early(self):
+        head = b'PUT /policy HTTP/1.1\r\nContent-Length: %d\r\n\r\n'
+        self.assertEqual(self.request(bridge.exos_delivery, head % (bridge.EXOS_POLICY_LIMIT + 1)),
+                         (413, {'error': 'policy_too_large'}))
+        data = self.baseline()
+        self.assertEqual(self.request(bridge.exos_delivery, head % len(data) + data[:-1]), (None, None))
+        self.assertEqual(self.names(), [])
+        largest = data.ljust(bridge.EXOS_POLICY_LIMIT)
+        self.assertEqual(self.deliver(largest), self.state('installed', largest))
+        # One that is too long already is there under a hash that no baseline of the Mac has.
+        self.file.write_bytes(largest + b'more')
+        code, answer = self.current()
+        self.assertEqual((code, answer['state']), (200, 'installed'))
+        self.assertNotEqual(answer['sha256'], hashlib.sha256(largest).hexdigest())
+        self.assertEqual(self.deliver(largest), self.state('installed', largest))
+        self.assertEqual(self.file.read_bytes(), largest)
+
+    def test_every_other_request_is_refused(self):
+        data = self.baseline()
+        for line in (b'POST /policy', b'DELETE /policy', b'PUT /policy/', b'PUT /policy?a=1',
+                     b'PUT /exos/policy', b'GET /policy', b'PUT /baseline.json'):
+            with self.subTest(line):
+                self.assertEqual(self.request(
+                    bridge.exos_delivery,
+                    line + b' HTTP/1.1\r\nContent-Length: %d\r\n\r\n' % len(data) + data)[0], 404)
+        self.assertEqual(self.names(), [])
+
+    def test_only_the_host_can_send_or_read_one(self):
+        data = self.baseline(project='SECRET')
+        put = b'PUT /policy HTTP/1.1\r\nContent-Length: %d\r\n\r\n' % len(data) + data
+        for request in (put, b'GET /policy HTTP/1.1\r\n\r\n'):
+            guests = [self.pair() for _ in range(4)]
+            for guest, _ in guests:
+                guest.sendall(request)
+            # A nested instance, the hypervisor, the guest itself and a wildcard.
+            accepted = [(end, (cid, 9)) for (_, end), cid in zip(guests, (3, 0, 1, 0xffffffff))]
+            with self.serve(bridge.EXOS_SEED_PORT, bridge.exos_delivery, accepted):
+                for guest, _ in guests:
+                    with contextlib.suppress(ConnectionResetError):
+                        self.assertEqual(guest.recv(1), b'')
+            self.assertEqual(self.names(), [])
+        host, vsock = self.pair()
+        host.sendall(put)
+        with contextlib.redirect_stdout(io.StringIO()), \
+                self.serve(bridge.EXOS_SEED_PORT, bridge.exos_delivery, [(vsock, (2, 9))]):
+            self.assertTrue(test_bridge.read_all(host).startswith(b'HTTP/1.1 200'))
+        self.assertEqual(self.file.read_bytes(), data)
+
+    def test_a_write_that_fails_keeps_the_present_one(self):
+        first, data = self.baseline(), self.baseline(revision=1798675200)
+        self.deliver(first)
+        for name in ('fchown', 'fchmod', 'fsync', 'replace'):
+            with self.subTest(name), \
+                    mock.patch.object(bridge.os, name, side_effect=OSError(errno.ENOSPC, 'SECRET')):
+                self.assertEqual(self.deliver(data), (503, {'error': 'policy_not_stored'}))
+                self.assertEqual(self.log, 'TAMA_EXOS_POLICY_REFUSED: policy_not_stored OSError\n')
+            self.assertEqual((self.file.read_bytes(), self.names()), (first, ['baseline.json']))
+        # An image whose exOS has no group. The file is not left to another one.
+        with mock.patch.object(bridge.grp, 'getgrnam', side_effect=KeyError('exos')), \
+                mock.patch.object(bridge.os, 'fchown') as owned:
+            self.assertEqual(self.deliver(data), (503, {'error': 'policy_not_stored'}))
+            owned.assert_not_called()
+        self.assertEqual(self.file.read_bytes(), first)
+
+    def test_a_directory_that_cannot_be_read_is_not_an_image_without_it(self):
+        with mock.patch.object(bridge.os, 'lstat', side_effect=PermissionError('SECRET')):
+            self.assertEqual(self.current(), (503, {'error': 'policy_unreadable'}))
+            self.assertEqual(self.log, 'TAMA_EXOS_POLICY_REFUSED: policy_unreadable PermissionError\n')
+            self.assertEqual(self.deliver(self.baseline()), (503, {'error': 'policy_not_stored'}))
+        self.assertEqual(self.names(), [])
+
+    def test_a_helper_killed_at_any_step_leaves_a_whole_baseline(self):
+        """Each step is reached in a process of its own, which then ends without cleaning up."""
+        first, data = self.baseline(), self.baseline(revision=1798675200)
+        steps = {'fchown': first, 'fchmod': first, 'write': first, 'fsync': first,
+                 'replace': first, 'answer': data}
+        for step, left in steps.items():
+            with self.subTest(step):
+                self.deliver(first)
+                script = f'''
+import importlib.util, os, sys, types
+spec = importlib.util.spec_from_file_location("bridge", {str(test_bridge.BRIDGE)!r})
+b = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(b)
+b.EXOS_POLICY, b.EXOS_POLICY_REPORT = {str(self.file)!r}, {str(self.report)!r}
+b.EXOS_POLICY_OWNER, b.exos_group = os.getuid(), lambda: {self.group}
+end = lambda *_: os._exit(7)
+real = os.fdopen
+class Half:
+    def __init__(self, *arguments): self.stream = real(*arguments)
+    def __enter__(self): return self
+    def __exit__(self, *_): self.stream.close()
+    def fileno(self): return self.stream.fileno()
+    def write(self, data):
+        self.stream.write(data[:9])
+        self.stream.flush()
+        end()
+if {step!r} == "write": b.os.fdopen = Half
+elif {step!r} == "answer": b.describe_exos_policy = end
+else: setattr(b.os, {step!r}, end)
+b.install_exos_policy(sys.stdin.buffer.read())
+'''
+                self.assertEqual(subprocess.run([sys.executable, '-c', script], input=data,
+                                                timeout=10, stdout=subprocess.DEVNULL).returncode, 7)
+                self.assertEqual(self.file.read_bytes(), left)
+                self.assertEqual(self.current(), self.state('installed', left))
+                self.assertEqual(len(self.names()), 1 if step == 'answer' else 2)
+                # The next helper removes what the write left behind, and nothing else.
+                bridge.load_exos_policy()
+                self.assertEqual(self.names(), ['baseline.json'])
+                self.assertEqual(self.deliver(data), self.state('installed', data))
+
+    def test_nothing_in_the_directory_can_stop_the_helper(self):
+        (self.file.parent / '.baseline-directory').mkdir()
+        with mock.patch.object(bridge.threading, 'Thread'), \
+                mock.patch.object(bridge, 'run_or_exit') as health, \
+                contextlib.redirect_stdout(io.StringIO()) as log:
+            bridge.main()
+        health.assert_called_once_with(8444, bridge.health)
+        self.assertRegex(log.getvalue(), r'\ATAMA_EXOS_POLICY_FAILED: [A-Za-z]+\n\Z')
+
+    def test_health_is_the_same_byte_for_byte(self):
+        for event in (bridge.relay_ready, bridge.exos_ready):
+            event.set()
+            self.addCleanup(event.clear)
+        self.patch('incus_health', lambda: {'protocol_version': 1})
+        self.patch('guest_identity', lambda: {'guest_contract': 1})
+
+        def health():
+            host, worker = self.handled(bridge.health)
+            host.sendall(b'GET /health HTTP/1.1\r\nHost: guest\r\n\r\n')
+            return test_bridge.read_all(host)
+        before = health()
+        self.assertTrue(before.startswith(b'HTTP/1.1 200'))
+        self.write_report(REPORTS['refused'])
+        self.assertEqual(self.deliver(self.baseline())[1]['report'], json.loads(REPORTS['refused']))
+        self.assertEqual(health(), before)
+        shutil.rmtree(self.file.parent)
+        self.assertEqual(health(), before)
+
+    def test_two_deliveries_at_once_leave_one_whole_file(self):
+        bodies = [self.baseline(revision=number) for number in range(1, 9)]
+        with contextlib.redirect_stdout(io.StringIO()):
+            workers = [threading.Thread(target=bridge.install_exos_policy, args=(body,))
+                       for body in bodies]
+            for worker in workers:
+                worker.start()
+            for worker in workers:
+                worker.join(5)
+        self.assertIn(self.file.read_bytes(), bodies)
+        self.assertEqual(self.names(), ['baseline.json'])
+
 
 
 if __name__ == '__main__':

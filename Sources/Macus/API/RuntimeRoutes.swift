@@ -29,6 +29,12 @@ public struct RuntimeRoutes: Sendable {
         return try HTTPResponse(value: await service.deliverIncusAccess(request.body))
       case ("GET", "/exos/incus-access"):
         return try HTTPResponse(value: await service.exosIncusAccess())
+      // Private too: a baseline names projects, and no key that signs requests may be enough to
+      // replace it.
+      case ("PUT", "/exos/policy"):
+        return try await HTTPResponse(json: service.deliverExosPolicy(request.body).body)
+      case ("GET", "/exos/policy"):
+        return try await HTTPResponse(json: service.exosPolicy().body)
       case ("GET", "/runtime/config"): return try HTTPResponse(value: await service.config())
       case ("POST", "/runtime/create"):
         return try HTTPResponse(

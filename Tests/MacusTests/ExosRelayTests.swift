@@ -40,6 +40,19 @@ private final class BridgeGuest: @unchecked Sendable {
             return text or None
         bridge.read_exos_host = pool_host
     bridge.load_exos_seed()
+    # The baseline. This account stands in for root and for the group of exOS.
+    bridge.EXOS_POLICY, bridge.EXOS_POLICY_REPORT = root + "/policy/baseline.json", root + "/policy.json"
+    bridge.EXOS_POLICY_OWNER, bridge.exos_group = os.getuid(), os.getgid
+    if sys.argv[6] != "absent":
+        os.mkdir(root + "/policy", 0o750)
+    if sys.argv[6] == "old":
+        del bridge.EXOS_READS[bridge.EXOS_POLICY_STATUS_REQUEST]
+        del bridge.EXOS_DELIVERIES[bridge.EXOS_POLICY_REQUEST]
+    stores = bridge.install_exos_policy
+    def install(data):
+        log("baseline")
+        return stores(data)
+    bridge.install_exos_policy = install
     report = bridge.exos_health
     bridge.exos_health = lambda: {**report(), "relay_version": exos} if exos else None
     if "8449" not in ports:
@@ -152,9 +165,12 @@ private final class BridgeGuest: @unchecked Sendable {
   /// serves neither of the ports that came with exOS. `takesSeed` is false for the helpers that
   /// came after it and before the seed port. `access` is the program that takes the list of
   /// agent projects: in the image, `absent` from it, or `old` for a helper that takes no list.
-  /// With `namesHost` the image keeps the state of exOS on the data disk.
+  /// With `namesHost` the image keeps the state of exOS on the data disk. `policy` is the
+  /// directory for the baseline: in the image, `absent` from it, or `old` for a helper that
+  /// takes no baseline.
   init(
-    exos: Int? = 1, takesSeed: Bool = true, access: String = "present", namesHost: Bool = false
+    exos: Int? = 1, takesSeed: Bool = true, access: String = "present", namesHost: Bool = false,
+    policy: String = "present"
   ) async throws {
     directory = URL(fileURLWithPath: "/private/tmp/mxr-\(UUID().uuidString.prefix(8))")
     try FileManager.default.createDirectory(
@@ -163,7 +179,7 @@ private final class BridgeGuest: @unchecked Sendable {
     process.arguments = [
       "python3", "-c", Self.script, BridgeInterop.bridgePath, directory.path,
       (exos == nil ? "8443,8444" : "8443,8444,8446,8448") + (takesSeed ? ",8449" : ""),
-      "\(exos ?? 0)", access,
+      "\(exos ?? 0)", access, policy,
     ]
     process.standardInput = input
     if namesHost {
@@ -286,12 +302,12 @@ private struct ExosRuntime {
 
   init(
     exos: Int? = 1, takesSeed: Bool = true, access: String = "present", namesHost: Bool = false,
-    startLimit: Duration = .seconds(120),
+    policy: String = "present", startLimit: Duration = .seconds(120),
     probeTimeout: Duration = .seconds(10)
   ) async throws {
     state = try Fixture()
     guest = try await BridgeGuest(
-      exos: exos, takesSeed: takesSeed, access: access, namesHost: namesHost)
+      exos: exos, takesSeed: takesSeed, access: access, namesHost: namesHost, policy: policy)
     service = try RuntimeService(
       driver: BridgeVM(guest),
       store: StateStore(paths: state.paths), stallLimit: .seconds(300),
@@ -304,13 +320,16 @@ private struct ExosRuntime {
   }
   func exos() async -> ExosStatus? { await service.status().exos }
   func json(_ path: String) async throws -> [String: Any] {
+    let response = try await get(path)
+    #expect(response.status == 200)
+    return try #require(try JSONSerialization.jsonObject(with: response.body) as? [String: Any])
+  }
+  func get(_ path: String) async throws -> LocalHTTPResponse {
     let socket = try client(state.paths.controlSocket)
-    let response = try await SocketIO.run {
+    return try await SocketIO.run {
       try UnixHTTPClient.exchange(
         on: socket, method: "GET", path: path, deadline: .now.advanced(by: .seconds(10)))
     }
-    #expect(response.status == 200)
-    return try #require(try JSONSerialization.jsonObject(with: response.body) as? [String: Any])
   }
   /// `PUT /exos/seed` on the daemon's private socket, as the server sends it.
   func deliver(_ seed: Data, to path: String = "/exos/seed") async throws -> (
@@ -973,6 +992,156 @@ func applianceWithoutTheProgramIsNotSentAList(access: String) async throws {
   #expect(try await runtime.json(accessPath) as? [String: String] == ["state": "absent"])
   // The seed has nothing to do with it.
   #expect(try await runtime.deliver(madeSeed().bytes).status == 200)
+  await runtime.close()
+}
+
+// MARK: Baseline
+
+private let policyPath = "/exos/policy"
+/// Written in a way in which nothing here writes JSON.
+private func madeBaseline(_ revision: Int = 1_798_588_800, size: Int = 0) -> Data {
+  let text = "{ \"revision\":\(revision),\t\"namespaces\":[\"MARK-project\"]}\n"
+  return Data(text.utf8) + Data(repeating: 32, count: max(0, size - text.utf8.count))
+}
+
+private func policyAnswer(_ baseline: Data?, report: String = "null") -> String {
+  let digest = baseline.map {
+    "\"" + SHA256.hash(data: $0).map { String(format: "%02x", $0) }.joined() + "\""
+  }
+  return #"{"state":"\#(baseline == nil ? "missing" : "installed")","sha256":\#(digest ?? "null"),"#
+    + #""report":\#(report)}"#
+}
+
+private func body(_ text: String) -> String {
+  text.range(of: "\r\n\r\n").map { String(text[$0.upperBound...]) } ?? ""
+}
+
+@Test func baselineAndTheReportOfExosPassUnchangedAndExosKeepsRunning() async throws {
+  let runtime = try await ExosRuntime()
+  // Not started.
+  #expect(try await runtime.deliver(madeBaseline(), to: policyPath).status == 503)
+  #expect(try await runtime.get(policyPath).status == 503)
+  try await runtime.start()
+  func present() async throws -> String {
+    let response = try await runtime.get(policyPath)
+    #expect(response.status == 200)
+    return String(decoding: response.body, as: UTF8.self)
+  }
+  #expect(try await present() == policyAnswer(nil))
+
+  // Before the seed, with which exOS starts.
+  let first = madeBaseline()
+  let answer = try await runtime.deliver(first, to: policyPath)
+  #expect(answer.status == 200 && body(answer.text) == policyAnswer(first))
+  #expect(try await runtime.installedSeed() == ["state": "absent"])
+  let file = runtime.guest.directory.appendingPathComponent("policy/baseline.json")
+  #expect(try Data(contentsOf: file) == first)
+  let seed = madeSeed()
+  #expect(try await runtime.deliver(seed.bytes).status == 200)
+
+  // As exOS writes it, with a number and an order that no encoder here would choose.
+  let report =
+    #"{"target":"mac-1","format":"exos-policy-report/1","highest_revision":1.7985888e9,"document":{"state":"refused"}}"#
+  try Data(report.utf8).write(
+    to: runtime.guest.directory.appendingPathComponent("policy.json"))
+  #expect(try await present() == policyAnswer(first, report: report))
+  // The longest one.
+  let second = madeBaseline(1_798_675_200, size: 262_144)
+  for _ in 0..<2 {
+    let answer = try await runtime.deliver(second, to: policyPath)
+    #expect(answer.status == 200 && body(answer.text) == policyAnswer(second, report: report))
+  }
+  #expect(try Data(contentsOf: file) == second)
+  #expect(try await present() == policyAnswer(second, report: report))
+  // Only for the seed.
+  #expect(runtime.guest.count("restart") == 1)
+
+  // The daemon keeps no copy.
+  let files = FileManager.default.enumerator(
+    at: runtime.state.paths.directory, includingPropertiesForKeys: nil)
+  while let file = files?.nextObject() as? URL {
+    guard let data = try? Data(contentsOf: file) else { continue }
+    #expect(data.range(of: Data("MARK".utf8)) == nil, "\(file.lastPathComponent)")
+  }
+  await runtime.close()
+}
+
+@Test func publicHealthIsTheSameByteForByteWithABaselineAndItsReport() async throws {
+  let runtime = try await ExosRuntime()
+  try await runtime.start()
+  let paths = ["health", "capabilities", "progress", "config"].map { "/runtime/\($0)" }
+  func published() async throws -> [Data] {
+    var bodies: [Data] = []
+    for path in paths { bodies.append(try await runtime.get(path).body) }
+    return bodies
+  }
+  let before = try await published()
+  #expect(before.allSatisfy { !$0.isEmpty })
+  try Data(#"{"format":"exos-policy-report/1","target":"MARK-host"}"#.utf8).write(
+    to: runtime.guest.directory.appendingPathComponent("policy.json"))
+  let answer = try await runtime.deliver(madeBaseline(), to: policyPath)
+  #expect(answer.status == 200 && answer.text.contains("MARK-host"))
+  // Asked anew, so that health is not one from before.
+  #expect(try await runtime.service.health().exos != nil)
+  #expect(try await published() == before)
+  let status = "\(try await runtime.json("/runtime/status"))"
+  var events = try await runtime.service.openEvents().makeAsyncIterator()
+  let event = String(decoding: try JSON.encoder().encode(await events.next()), as: UTF8.self)
+  for text in [status, event] {
+    #expect(!text.contains("MARK") && !text.lowercased().contains("policy"))
+  }
+  await runtime.close()
+}
+
+@Test func refusedBaselineKeepsThePresentOneAndIsNotQuoted() async throws {
+  let runtime = try await ExosRuntime()
+  try await runtime.start()
+  let good = madeBaseline()
+  #expect(try await runtime.deliver(good, to: policyPath).status == 200)
+  for bad in [Data(), Data("MARK".utf8), Data(#"["MARK"]"#.utf8), good + good] {
+    let answer = try await runtime.deliver(bad, to: policyPath)
+    #expect(answer.status == 400 && answer.text.contains("refused the baseline"))
+    #expect(!answer.text.contains("MARK"))
+  }
+  // One byte too long is not sent to the guest at all.
+  let asked = runtime.guest.count("port 8449")
+  let long = try await runtime.deliver(madeBaseline(size: 262_145), to: policyPath)
+  #expect(long.status == 400 && long.text.contains("262144"))
+  #expect(runtime.guest.count("port 8449") == asked)
+
+  // A disk of the guest that takes nothing.
+  let directory = runtime.guest.directory.appendingPathComponent("policy").path
+  #expect(chmod(directory, 0o500) == 0)
+  let full = try await runtime.deliver(madeBaseline(2), to: policyPath)
+  #expect(full.status == 503 && full.text.contains("could not store the baseline"))
+  #expect(!full.text.contains("MARK") && !full.text.contains("policy/"))
+  #expect(chmod(directory, 0o700) == 0)
+  let present = try await runtime.get(policyPath)
+  #expect(String(decoding: present.body, as: UTF8.self) == policyAnswer(good))
+  #expect(await runtime.service.status().state == .ready)
+  await runtime.close()
+}
+
+/// The appliances from before the baseline: without exOS, without the seed port, with a helper
+/// that has no such route, and with an exOS that has no directory for it.
+@Test(arguments: [
+  (Int?.none, false, "present"), (1, false, "present"), (1, true, "old"), (1, true, "absent"),
+])
+func applianceThatTakesNoBaselineSaysSoAndGetsNone(
+  relay: Int?, takesSeed: Bool, policy: String
+) async throws {
+  let runtime = try await ExosRuntime(exos: relay, takesSeed: takesSeed, policy: policy)
+  try await runtime.start()
+  let unsupported = #"{"state":"unsupported","sha256":null,"report":null}"#
+  // It is asked first, so the longest one is not sent to a helper that would not read it.
+  let answer = try await runtime.deliver(madeBaseline(size: 262_144), to: policyPath)
+  #expect(answer.status == 200 && body(answer.text) == unsupported)
+  let present = try await runtime.get(policyPath)
+  #expect(present.status == 200 && String(decoding: present.body, as: UTF8.self) == unsupported)
+  #expect(runtime.guest.count("port 8449") == (takesSeed ? 2 : 0))
+  #expect(runtime.guest.count("baseline") == 0)
+  let file = runtime.guest.directory.appendingPathComponent("policy/baseline.json")
+  #expect(!FileManager.default.fileExists(atPath: file.path))
   await runtime.close()
 }
 

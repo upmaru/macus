@@ -1,0 +1,12 @@
+{
+  "format": "exos-policy-report/1",
+  "mode": "baseline",
+  "target": "mac-1",
+  "document": {
+    "state": "refused",
+    "reason": "document_unreadable",
+    "sha256": null
+  },
+  "active": null,
+  "highest_revision": null
+}
