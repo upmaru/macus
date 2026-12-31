@@ -7,7 +7,7 @@ defmodule Macus.ExOS.AgentAccessTest do
 
   alias Macus.{Configuration, Repo, Store}
   alias Macus.Control.Router
-  alias Macus.ExOS.{AgentAccess, Client, Key, Permitted, Policy}
+  alias Macus.ExOS.{AgentAccess, Client, Key, OwnerGrants, Permitted, Policy}
 
   alias Macus.Store.{
     AgentClients,
@@ -144,6 +144,37 @@ defmodule Macus.ExOS.AgentAccessTest do
       refused = {:error, {:refused, "policy_wrong_target"}}
       assert Policy.replace(ctx.client, other, 5_000) == refused
       assert ExOSPolicy.document(ctx.policy) == document
+    end
+
+    test "the encoded owner grants fit at the byte limit and one byte more sends nothing", ctx do
+      document = full_document()
+      body = OwnerGrants.encode(document)
+      assert byte_size(body) == 262_144
+      assert :ok = Policy.replace(ctx.client, document, 5_000)
+      assert [%{method: "PUT", body: ^body}] = requests(ctx)
+
+      # A second revision digit adds one byte without invalidating any field.
+      larger = %{document | "revision" => 10}
+      assert byte_size(OwnerGrants.encode(larger)) == 262_145
+
+      assert {:error, {:not_sent, "policy_too_large"}} =
+               Policy.replace(ctx.client, larger, 5_000)
+
+      assert methods(ctx) == ["PUT"]
+      assert ExOSPolicy.document(ctx.policy) == document
+
+      smaller = update_in(larger["grants"], &Enum.take(&1, 1))
+      assert :ok = Policy.replace(ctx.client, smaller, 5_000)
+      assert methods(ctx) == ["PUT", "PUT"]
+      assert ExOSPolicy.document(ctx.policy) == smaller
+    end
+
+    test "an oversized replacement is distinct from an unavailable exOS" do
+      assert Router.describe({:agreement, {:not_sent, "policy_too_large"}}) ==
+               {409, "conflict",
+                "Macus did not send the owner grants because they exceed the exOS limit of 262,144 bytes. No token was issued"}
+
+      assert {503, "exos_unavailable", _} = Router.describe({:agreement, {:not_sent, "timeout"}})
     end
 
     test "old or malformed policy fields cannot be read or sent back", ctx do
@@ -1728,6 +1759,31 @@ defmodule Macus.ExOS.AgentAccessTest do
     ]
 
     start_supervised!({AgentAccess, Keyword.merge(defaults, opts)})
+  end
+
+  # Fill the document with valid agent names. Each list and each name still
+  # fits the field limits even when the whole document grows too large.
+  defp full_document do
+    grants =
+      for i <- 1..4 do
+        %{
+          "id" => "reads:#{i}",
+          "approval" => "restricted",
+          "targets" => ["vz-1"],
+          "operations" => ["incus_instance_get"],
+          "namespaces" => ["agents"],
+          "principals" => for(n <- 1..256, do: "agent:#{(i - 1) * 256 + n}")
+        }
+      end
+
+    document = OwnerGrants.document(%{document: nil}, grants, 9, "vz")
+    remaining = 262_144 - byte_size(OwnerGrants.encode(document))
+
+    update_in(document, ["grants", Access.all(), "principals", Access.all()], fn "agent:" <> id =
+                                                                                   name ->
+      extra = if String.to_integer(id) <= rem(remaining, 1024), do: 1, else: 0
+      name <> String.duplicate("x", div(remaining, 1024) + extra)
+    end)
   end
 
   defp up!(ctx, handler \\ nil) do
