@@ -368,6 +368,32 @@ defmodule Macus.Store.ExOSAccessTest do
       end)
     end
 
+    test "a replaced certificate can return twice without another one being named", ctx do
+      run(ctx, fn ->
+        next!(waiting())
+        next!(ready(1))
+        {:ok, _} = ExOSAccess.replace(ctx.uid)
+        next!(ready(1))
+        next!(ready(2, "b", 2))
+        next!(ready(3, "b", 2))
+
+        restored =
+          waiting(%{"revision" => 1, "generation" => 1, "certificate" => certificate("a", 1)})
+
+        next!(restored)
+        assert ExOSAccess.removing?()
+
+        # The files are gone before the VM makes the new certificate.
+        %{list: revoking} = next!(waiting())
+        assert print("a") in revoking.revoked
+        next!(damaged(revoking.revision, 2))
+        refute ExOSAccess.removing?()
+
+        next!(restored)
+        assert ExOSAccess.removing?()
+      end)
+    end
+
     test "a replacement asked for while the VM is off survives a restored backup", ctx do
       run(ctx, fn ->
         next!(waiting())
@@ -432,6 +458,64 @@ defmodule Macus.Store.ExOSAccessTest do
         assert ExOSAccess.removing?()
         next!(ready(revoking.revision, "new", requested.generation))
         refute ExOSAccess.removing?()
+      end)
+    end
+
+    test "a restored, already replaced certificate needs a fresh revocation after 64 others",
+         ctx do
+      run(ctx, fn ->
+        next!(waiting())
+        next!(ready(1))
+        {:ok, _} = ExOSAccess.replace(ctx.uid)
+        next!(ready(1))
+        next!(ready(2, "b", 2))
+        next!(ready(3, "b", 2))
+        refute ExOSAccess.replacing?()
+
+        for n <- 1..65, do: next!(ready(n + 2, "later-#{n}", 2))
+        refute print("a") in ExOSAccess.list().revoked
+
+        # The disk brings back the certificate and its trust entry together.
+        restored =
+          waiting(%{"revision" => 1, "generation" => 1, "certificate" => certificate("a", 1)})
+
+        %{list: asked} = next!(restored)
+        assert asked.generation == 2
+        refute print("a") in asked.revoked
+        assert ExOSAccess.certificate() == nil
+        before = everything()
+        assert %{list: ^asked} = next!(restored)
+        assert everything() == before
+
+        %{list: revoking} = next!(ready(asked.revision, "fresh", 2))
+        assert length(revoking.revoked) == 64
+        assert print("a") in revoking.revoked
+        refute print("fresh") in revoking.revoked
+        assert revoking.generation == 2
+        assert ExOSAccess.removing?()
+        assert ExOSAccess.replacing?()
+        assert %{list: ^revoking} = next!(ready(asked.revision, "fresh", 2))
+        assert ExOSAccess.removing?()
+
+        next!(ready(revoking.revision, "fresh", 2))
+        refute ExOSAccess.replacing?()
+
+        # A second restore invalidates even that confirmation. Again only the
+        # list after the VM has named another certificate can prove removal.
+        %{list: again} = next!(restored)
+        assert ExOSAccess.removing?()
+        assert again.generation == 2
+        refute print("a") in again.revoked
+        %{list: second} = next!(ready(again.revision, "last", 2))
+        assert print("a") in second.revoked
+        assert ExOSAccess.removing?()
+        next!(ready(second.revision, "last", 2))
+        refute ExOSAccess.replacing?()
+
+        assert Repo.aggregate(
+                 from(e in ExOSCertificate.Event, where: e.name == "restore"),
+                 :count
+               ) == 2
       end)
     end
 
@@ -765,7 +849,7 @@ defmodule Macus.Store.ExOSAccessTest do
              event <- ~w(confirm alter supersede send),
              do: {ProjectList, from, event}
   @certificates for from <- ~w(current replacing replaced gone),
-                    event <- ~w(replace confirm lose return name),
+                    event <- ~w(replace confirm restore lose return name),
                     do: {ExOSCertificate, from, event}
   @replacements for from <- ~w(asked sent done),
                     event <- ~w(ask send confirm),
@@ -780,6 +864,7 @@ defmodule Macus.Store.ExOSAccessTest do
     {ProjectList, "altered", "supersede"} => "superseded",
     {ExOSCertificate, "current", "replace"} => "replacing",
     {ExOSCertificate, "replacing", "confirm"} => "replaced",
+    {ExOSCertificate, "replaced", "restore"} => "replaced",
     {ExOSCertificate, "current", "lose"} => "gone",
     {ExOSCertificate, "gone", "return"} => "current",
     {ExOSReplacement, "asked", "send"} => "sent",
@@ -796,7 +881,16 @@ defmodule Macus.Store.ExOSAccessTest do
     end
   end
 
-  for {{schema, from, event}, to} <- @allowed do
+  test "restore records the return without changing the replaced certificate", ctx do
+    run(ctx, fn ->
+      certificate = record!(ExOSCertificate, "replaced")
+      assert {:ok, ^certificate} = Governed.transition(certificate, Actor.system(), "restore")
+      assert Repo.get!(ExOSCertificate, certificate.id) == certificate
+      assert [{"a", "restore", @system}] = events(ExOSCertificate)
+    end)
+  end
+
+  for {{schema, from, event}, to} <- @allowed, from != to do
     name = schema |> Module.split() |> List.last()
 
     test "#{name}: #{event} moves #{from} to #{to} with one event", ctx do

@@ -14,7 +14,8 @@ defmodule Macus.Store.ExOSCertificate do
 
   Graph (`Transitions`): `current` → `replacing` (replace) → `replaced`
   (confirm), `current` → `gone` (lose), and `gone` → `current` (return), when a
-  restored backup brings it back.
+  restored backup brings it back. A backup of a replaced certificate leaves
+  it `replaced` (restore) and requires a new confirmation of removal.
   """
 
   use Ecto.Schema
@@ -62,6 +63,11 @@ defmodule Macus.Store.ExOSCertificate do
 
     ExOSCertificate
     |> transition([from: "replacing", to: "replaced", via: "confirm"], fn changes ->
+      transit(changes)
+    end)
+
+    ExOSCertificate
+    |> transition([from: "replaced", to: "replaced", via: "restore"], fn changes ->
       transit(changes)
     end)
 

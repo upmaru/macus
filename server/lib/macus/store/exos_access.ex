@@ -185,7 +185,7 @@ defmodule Macus.Store.ExOSAccess do
         as: :ended,
         join: c in assoc(e, :exos_certificate),
         as: :certificate,
-        where: e.name == "confirm" and not exists(subquery(removed))
+        where: e.name in ["confirm", "restore"] and not exists(subquery(removed))
     )
   end
 
@@ -261,9 +261,12 @@ defmodule Macus.Store.ExOSAccess do
   defp end_certificate!(%{current_state: "current"} = present, system),
     do: move!(present, system, "lose")
 
-  defp end_certificate!(%{current_state: "replacing"} = present, system) do
+  defp end_certificate!(%{current_state: "replacing"} = present, system),
+    do: revoke!(present, system, "confirm")
+
+  defp revoke!(certificate, system, event) do
     after_revision = if last = list(), do: last.revision, else: 0
-    move!(present, system, "confirm", %{}, parameters: %{after_revision: after_revision})
+    move!(certificate, system, event, %{}, parameters: %{after_revision: after_revision})
   end
 
   defp named!(nil, named, system) do
@@ -274,9 +277,25 @@ defmodule Macus.Store.ExOSAccess do
   defp named!(%{current_state: "gone"} = known, _named, system),
     do: move!(known, system, "return")
 
-  # A restored backup. The next list asks for the present generation, so the VM
-  # replaces it again.
-  defp named!(%{current_state: "replaced"}, _named, _system), do: :ok
+  # A backup can restore the Incus trust entry too. Keep the owner's decision
+  # and generation, but require a fresh removal and count this use among the
+  # newest 64. Repeated reports of the same return are one observation.
+  defp named!(%{current_state: "replaced"} = known, _named, system) do
+    last =
+      Repo.one(
+        from e in ExOSCertificate.Event,
+          order_by: [desc: e.id],
+          limit: 1,
+          select: {e.exos_certificate_id, e.name}
+      )
+
+    # A report without a certificate can have put it back on the revocation
+    # list without another certificate event.
+    latest = list()
+
+    if last != {known.id, "restore"} or (latest != nil and known.fingerprint in latest.revoked),
+      do: revoke!(known, system, "restore")
+  end
 
   # A request ends when the VM names a certificate. If that is not the one that
   # was asked for, for example because the VM was only off, it is the one that

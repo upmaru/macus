@@ -105,6 +105,7 @@ defmodule Macus.ExOS.AccessDelivery do
           pid: pid(),
           client: Client.t(),
           seen: {String.t(), integer()} | nil,
+          verification: reference() | nil,
           host: :ok | :other_host | :not_ready
         }
 
@@ -115,12 +116,15 @@ defmodule Macus.ExOS.AccessDelivery do
   @spec registered(Configuration.t()) :: registered() | nil
   def registered(state) do
     case Registry.lookup(Store.registry(), key(state)) do
-      [{pid, %{client: client, seen: seen, compares_host: compares}}] ->
+      [{pid, %{client: client, seen: seen, compares_host: compares, verification: previous}}] ->
+        {host, verification} = host(%{state: state, compares_host: compares})
+
         %{
           pid: pid,
           client: client,
-          seen: seen,
-          host: host(%{state: state, compares_host: compares})
+          seen: if(host == :ok and verification == previous, do: seen),
+          verification: verification,
+          host: host
         }
 
       _ ->
@@ -148,7 +152,7 @@ defmodule Macus.ExOS.AccessDelivery do
       timer: nil
     }
 
-    {_, _} = register(state, nil)
+    {_, _} = register(state, nil, nil)
     {:ok, state, {:continue, :check}}
   end
 
@@ -183,14 +187,19 @@ defmodule Macus.ExOS.AccessDelivery do
     _, _ -> :failed
   end
 
-  defp register(state, seen) do
+  defp register(state, seen, verification) do
     Registry.update_value(Store.registry(), key(state.state), fn _ ->
-      %{client: state.client, seen: seen, compares_host: state.compares_host}
+      %{
+        client: state.client,
+        seen: seen,
+        compares_host: state.compares_host,
+        verification: verification
+      }
     end)
   end
 
-  # A word that stays keeps its time.
-  defp saw(state, read) do
+  # Keep the time only over uninterrupted checks of this host.
+  defp saw(state, read, verification) do
     word =
       case read do
         {:ok, %{"state" => "waiting"}} -> "waiting"
@@ -200,34 +209,35 @@ defmodule Macus.ExOS.AccessDelivery do
 
     seen =
       case registered(state.state) do
-        %{seen: {^word, _since} = seen} -> seen
+        %{verification: ^verification, seen: {^word, _since} = seen} -> seen
         _ -> if word, do: {word, System.monotonic_time(:millisecond)}
       end
 
-    register(state, seen)
+    register(state, seen, verification)
     read
   end
 
   defp compare(%{seed: {module, function, args}} = state) do
-    with :ok <- host(state),
-         {:ok, report} <- report(state),
+    with {:ok, verification} <- host(state),
+         {:ok, report} <- report(state, verification),
          {:ok, %{gateway: _, host_id: _, keys: [_ | _]} = values} <- apply(module, function, args) do
-      bring_in_line(state, values, report, 0)
+      bring_in_line(state, values, report, 0, verification)
     else
-      outcome when outcome in [:not_ready, :other_host, :unsupported] -> outcome
+      {outcome, nil} when outcome in [:not_ready, :other_host] -> outcome
+      outcome when outcome in [:not_ready, :unsupported] -> outcome
       _ -> :no_seed
     end
   end
 
-  defp host(%{compares_host: false}), do: :ok
+  defp host(%{compares_host: false}), do: {:ok, nil}
 
   defp host(%{state: state}) do
     # Not compared yet, or an appliance that cannot name the host of its disk.
-    with :unknown <- SeedDelivery.host(state), do: :not_ready
+    with {:unknown, nil} <- SeedDelivery.verification(state), do: {:not_ready, nil}
   end
 
-  defp report(state) do
-    case saw(state, IncusAccess.read(state.client, @timeout)) do
+  defp report(state, verification) do
+    case saw(state, IncusAccess.read(state.client, @timeout), verification) do
       {:ok, report} -> {:ok, report}
       :absent -> :unsupported
       # Stopped, starting or upgrading, or the VM does not answer.
@@ -235,21 +245,23 @@ defmodule Macus.ExOS.AccessDelivery do
     end
   end
 
-  defp bring_in_line(state, values, report, sent) do
+  defp bring_in_line(state, values, report, sent, verification) do
     # A host comparison can change while the report or a delivery is in flight.
-    with :ok <- host(state) do
-      reconcile(state, values, report, sent)
+    case host(state) do
+      {:ok, ^verification} -> reconcile(state, values, report, sent, verification)
+      {:ok, _} -> :not_ready
+      {outcome, _} -> outcome
     end
   end
 
-  defp reconcile(state, values, report, sent) do
+  defp reconcile(state, values, report, sent, verification) do
     case Store.run(state.state, fn -> ExOSAccess.next(report) end) do
       {:ok, %{in_force: true}} ->
         if sent == 0, do: :current, else: :delivered
 
       {:ok, %{list: list}} when sent < @most ->
         with {:ok, report} <- deliver(state.client, values, list, report["start"]),
-             do: bring_in_line(state, values, report, sent + 1)
+             do: bring_in_line(state, values, report, sent + 1, verification)
 
       # The VM has no seed yet, or its program does not answer.
       {:error, :no_report} when sent == 0 ->

@@ -206,6 +206,121 @@ defmodule Macus.ExOS.AccessDeliveryTest do
       assert_blocked(ctx, :other_host)
     end
 
+    for {word, unverified} <- [{"waiting", :unknown}, {"unavailable", :other_host}] do
+      @tag :capture_log
+      test "#{word} starts its minute again after an unverified host", ctx do
+        startup_warning(ctx, unquote(word), unquote(unverified))
+      end
+    end
+
+    defp startup_warning(ctx, word, unverified) do
+      {seed, pid} = start_checks!(ctx, word)
+      assert %{seen: {^word, _}} = AccessDelivery.registered(ctx.state)
+      age_warning!(ctx, pid)
+      check_disk!(ctx, seed, ctx.host)
+      AccessDelivery.kick(ctx.state)
+      :sys.get_state(pid)
+      show = fn -> run(ctx, fn -> IncusAccess.show(ctx.state) end) end
+      assert %{"problems" => [%{"code" => ^word}]} = show.()
+
+      if unverified == :unknown do
+        Agent.update(ctx.disk, fn _ -> %{"state" => "absent"} end)
+        SeedDelivery.kick(ctx.state)
+        :sys.get_state(seed)
+        AccessDelivery.kick(ctx.state)
+        :sys.get_state(pid)
+      else
+        # The gap can fall entirely between two delivery checks.
+        check_disk!(ctx, seed, @other)
+      end
+
+      assert SeedDelivery.host(ctx.state) == unverified
+      assert AccessDelivery.registered(ctx.state).seen == nil
+      check_disk!(ctx, seed, ctx.host)
+      assert %{"state" => ^word, "problems" => []} = show.()
+      AccessDelivery.kick(ctx.state)
+      :sys.get_state(pid)
+      assert %{seen: {^word, _}} = AccessDelivery.registered(ctx.state)
+      assert %{"state" => ^word, "problems" => []} = show.()
+    end
+
+    # Check only when asked. No clock or live appliance is needed.
+    defp start_checks!(ctx, word) do
+      disk!(ctx, ctx.host)
+      AccessProgram.change(ctx.vm, mode: %{state: word})
+
+      for module <- [SeedDelivery, AccessDelivery] do
+        env = Application.fetch_env!(:macus, module)
+        Application.put_env(:macus, module, Keyword.put(env, :interval_ms, 3_600_000))
+      end
+
+      seed = seed_delivery!(ctx)
+      :sys.get_state(seed)
+      pid = compare!(ctx)
+      :sys.get_state(pid)
+      {seed, pid}
+    end
+
+    defp check_disk!(ctx, seed, host) do
+      disk!(ctx, host)
+      SeedDelivery.kick(ctx.state)
+      :sys.get_state(seed)
+      assert SeedDelivery.host(ctx.state) == if(host == ctx.host, do: :ok, else: :other_host)
+    end
+
+    # A minute on the same verified disk should still give the warning.
+    defp age_warning!(ctx, pid) do
+      key = {AccessDelivery, Configuration.gateway_dir(ctx.state)}
+
+      :sys.replace_state(pid, fn state ->
+        Registry.update_value(Store.registry(), key, fn %{seen: {word, since}} = value ->
+          %{value | seen: {word, since - 61_000}}
+        end)
+
+        state
+      end)
+    end
+
+    @tag :capture_log
+    test "neither the owner nor delivery uses an answer across a gap in host verification", ctx do
+      {seed, pid} = start_checks!(ctx, "unavailable")
+      AccessProgram.change(ctx.vm, mode: :ready)
+      parent = self()
+
+      :sys.replace_state(ctx.fixture, fn fixture ->
+        handler = fn request ->
+          answer = fixture.handler.(request)
+
+          if request.target == "/exos/incus-access" do
+            send(parent, {:reading, self()})
+
+            receive do
+              :release -> :ok
+            after
+              3_000 -> flunk("the fixture did not release the report")
+            end
+          end
+
+          answer
+        end
+
+        %{fixture | handler: handler}
+      end)
+
+      status = Task.async(fn -> run(ctx, fn -> IncusAccess.show(ctx.state) end) end)
+      assert_receive {:reading, owner}, 2_000
+      AccessDelivery.kick(ctx.state)
+      assert_receive {:reading, delivery}, 2_000
+      check_disk!(ctx, seed, @other)
+      check_disk!(ctx, seed, ctx.host)
+      send(owner, :release)
+      send(delivery, :release)
+      assert %{"problems" => [%{"code" => "host_unverified"}]} = Task.await(status)
+      assert :sys.get_state(pid).outcome == :not_ready
+      assert sent(ctx) == []
+      assert run(ctx, &ExOSAccess.list/0) == nil
+    end
+
     test "an unverified disk cannot supply a report or trigger replacement", ctx do
       compare!(ctx)
       assert_blocked(ctx, :host_unverified)

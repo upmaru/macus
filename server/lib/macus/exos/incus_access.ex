@@ -68,7 +68,7 @@ defmodule Macus.ExOS.IncusAccess do
   # waited. Neither the old report nor its runtime status belongs to that check.
   defp checked(_state, %{host: :other_host}), do: :other_host
 
-  defp checked(state, %{pid: pid, host: host, client: client}) do
+  defp checked(state, %{pid: pid, host: host, client: client, verification: verification}) do
     result =
       case host do
         :ok -> read(client, @shown_ms)
@@ -77,7 +77,7 @@ defmodule Macus.ExOS.IncusAccess do
       end
 
     case AccessDelivery.registered(state) do
-      %{pid: ^pid, host: ^host} -> result
+      %{pid: ^pid, host: ^host, verification: ^verification} -> result
       %{host: :other_host} -> :other_host
       _ -> :host_unverified
     end

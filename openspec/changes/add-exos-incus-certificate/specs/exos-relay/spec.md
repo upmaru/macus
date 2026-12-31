@@ -110,6 +110,11 @@ The owner SHALL be able to close agent projects at any time with `macus mcp clie
 - **WHEN** a backup restores a lost certificate that Incus had previously removed, and the owner replaces it
 - **THEN** Macus waits for Incus to confirm a new list revoking that fingerprint, even if 64 other certificates were used since it was first made
 
+#### Scenario: A backup restores an already replaced certificate
+
+- **WHEN** a backup restores a certificate the owner replaced and its trust entry in Incus
+- **THEN** it stays replaced, its return counts once among the newest 64, and Macus waits for a new confirmed revocation even if Incus had confirmed an earlier one
+
 #### Scenario: Unverified running appliance
 
 - **WHEN** the host of the running appliance's data disk is unknown or differs from the store
@@ -167,6 +172,11 @@ The owner SHALL be able to close agent projects at any time with `macus mcp clie
 
 - **WHEN** a client with every scope asks the gateway for the private route, with `GET` or `PUT`
 - **THEN** it is refused, and the daemon gets no request
+
+#### Scenario: Host verification is interrupted
+
+- **WHEN** the host comparison fails and then succeeds while the server waits for an answer
+- **THEN** the earlier answer is discarded and any minute of waiting before a startup warning begins again with a fresh observation
 
 #### Scenario: Guest stops answering
 
