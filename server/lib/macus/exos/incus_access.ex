@@ -118,16 +118,17 @@ defmodule Macus.ExOS.IncusAccess do
       report = report(read)
       projects = AgentProjects.list()
       expires_at = expires_at(report)
+      covered = in_force(report, projects)
 
       %{
         "state" => word(read),
         "reason" => reason(report),
-        "projects" => in_force(report, projects),
+        "projects" => covered,
         "skipped" => skipped(report, projects),
         "certificate" => certificate(report, expires_at),
         "replacement_outstanding" => ExOSAccess.replacing?(),
         "problems" => problems(read, seen, projects, expires_at),
-        "notes" => notes(read, projects)
+        "notes" => notes(read, covered, projects)
       }
     end
   end
@@ -147,8 +148,14 @@ defmodule Macus.ExOS.IncusAccess do
   defp reason(%{"reason" => _}), do: "other"
   defp reason(_report), do: nil
 
-  defp in_force(%{"projects" => names}, projects) when is_list(names),
-    do: Enum.filter(projects, &(&1 in names))
+  # A later list can still be on its way. Count a project that remains open
+  # only if Macus named it on the list the VM has, and the VM did not skip it.
+  defp in_force(%{"projects" => names, "revision" => revision} = report, projects)
+       when is_list(names) do
+    listed = ExOSAccess.projects_at(revision)
+    left_out = for %{"project" => name} <- skipped(report, projects), do: name
+    Enum.filter(projects, &(&1 in listed and &1 in names and &1 not in left_out))
+  end
 
   defp in_force(_report, _projects), do: []
 
@@ -325,17 +332,16 @@ defmodule Macus.ExOS.IncusAccess do
 
   # What is good to know.
 
-  defp notes(problem, _projects) when problem in [:other_host, :host_unverified], do: []
+  defp notes(problem, _usable, _projects) when problem in [:other_host, :host_unverified], do: []
 
-  defp notes(read, projects) do
-    usable = in_force(report(read), projects)
-    List.flatten([usable(word(read), usable, projects), made_alone(ExOSAccess.made_alone())])
+  defp notes(read, usable, projects) do
+    List.flatten([usable(read, usable, projects), made_alone(ExOSAccess.made_alone())])
   end
 
-  defp usable("ready", [], []),
+  defp usable({:ok, %{"state" => "ready", "projects" => []}}, [], []),
     do: [entry("ready", "exOS can use no project in Incus, because you have named none.")]
 
-  defp usable("ready", [_ | _] = usable, _projects),
+  defp usable({:ok, %{"state" => "ready"}}, [_ | _] = usable, _projects),
     do: [entry("ready", "exOS can use Incus in: #{Enum.join(usable, ", ")}.")]
 
   defp usable(_word, _usable, _projects), do: []
@@ -382,16 +388,18 @@ defmodule Macus.ExOS.IncusAccess do
     covered = in_force(report, projects)
     left_out = for %{"project" => name} <- skipped(report, projects), do: name
     list = ExOSAccess.list()
-    current? = list != nil and report["revision"] == list.revision
+    current? = list != nil and report["revision"] === list.revision
 
     Map.new(projects, fn name ->
       state =
         case {word(read), reason(report)} do
-          {"ready", _} when current? ->
-            covered(name, covered, left_out, "unknown")
-
           {"ready", _} ->
-            covered(name, covered, left_out, "waiting")
+            cond do
+              name in left_out -> "refused"
+              name in covered -> "working"
+              current? and name in list.projects -> "unknown"
+              true -> "waiting"
+            end
 
           {"waiting", _} ->
             "waiting"
@@ -408,14 +416,6 @@ defmodule Macus.ExOS.IncusAccess do
 
       {name, state}
     end)
-  end
-
-  defp covered(name, covered, left_out, otherwise) do
-    cond do
-      name in covered -> "working"
-      name in left_out -> "refused"
-      true -> otherwise
-    end
   end
 
   # The first one that is true of a project counts.
@@ -452,19 +452,27 @@ defmodule Macus.ExOS.IncusAccess do
   """
   @spec missing(Configuration.t()) :: [:incus_connection | :incus_access]
   def missing(state) do
-    if AccessDelivery.registered(state) do
-      read = present(state)
+    case AccessDelivery.registered(state) do
+      nil ->
+        [:incus_connection]
 
-      with {:ok, %{} = coverage} <- Store.run(state, fn -> {:ok, coverage(read)} end),
-           true <- word(read) == "ready" and Enum.all?(Map.values(coverage), &(&1 == "working")) do
-        []
-      else
-        _ -> [:incus_access]
-      end
-    else
-      [:incus_connection]
+      delivery ->
+        read = checked(state, delivery)
+        if Store.run(state, fn -> ready?(read) end) == true, do: [], else: [:incus_access]
     end
   end
+
+  # A working subset is not enough to switch: an earlier list can still grant
+  # access to a closed project. Compare the whole report before filtering it.
+  defp ready?({:ok, %{"state" => "ready", "revision" => revision, "projects" => names} = report})
+       when is_list(names) do
+    projects = AgentProjects.list()
+
+    match?(%{revision: ^revision, projects: ^projects}, ExOSAccess.list()) and
+      Enum.sort(names) == projects and Map.get(report, "skipped", []) == []
+  end
+
+  defp ready?(_read), do: false
 
   # Another certificate.
 

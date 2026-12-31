@@ -115,6 +115,80 @@ defmodule Macus.ExOS.IncusAccessTest do
       refute inspect(shown) =~ "SECRET"
     end
 
+    test "a skipped project never counts as covered, even if named twice", ctx do
+      assert IncusAccess.missing(ctx.state) == []
+      report = %{report(ctx) | skipped: [%{project: "builds", reason: "missing"}]}
+      AccessProgram.change(ctx.vm, mode: report)
+      assert IncusAccess.missing(ctx.state) == [:incus_access]
+      assert reach(ctx) == %{"agents" => "working", "builds" => "refused"}
+      assert %{"projects" => ["agents"], "notes" => [note]} = shown = access(ctx)
+      assert codes(shown) == ["project_missing"]
+      assert note["message"] == "exOS can use Incus in: agents."
+    end
+
+    test "a ready report needs a known list and no extra projects for the switch", ctx do
+      current = report(ctx)
+
+      for report <- [
+            Map.delete(current, :revision),
+            %{current | revision: current.revision + 100}
+          ] do
+        AccessProgram.change(ctx.vm, mode: report)
+        assert IncusAccess.missing(ctx.state) == [:incus_access]
+        assert reach(ctx) == %{"agents" => "waiting", "builds" => "waiting"}
+        assert %{"projects" => [], "notes" => []} = access(ctx)
+      end
+
+      AccessProgram.change(ctx.vm, mode: %{current | projects: current.projects ++ ["other"]})
+      assert IncusAccess.missing(ctx.state) == [:incus_access]
+      refute inspect(access(ctx)) =~ "other"
+    end
+
+    test "the switch waits until the list without a closed project arrives", ctx do
+      before = report(ctx)
+      AccessProgram.change(ctx.vm, answer: :dropped)
+      assert {:ok, ["agents"]} = run(ctx, fn -> AgentProjects.set(ctx.uid, ["agents"]) end)
+      # Even before the delivery worker has prepared a new list.
+      assert IncusAccess.missing(ctx.state) == [:incus_access]
+      check!(ctx)
+      assert AccessProgram.covered(ctx.vm) == ["agents", "builds"]
+      assert IncusAccess.missing(ctx.state) == [:incus_access]
+      assert reach(ctx) == %{"agents" => "working"}
+
+      # Matching names are insufficient if the revision is still the old one.
+      AccessProgram.change(ctx.vm, mode: %{before | projects: ["agents"]})
+      assert IncusAccess.missing(ctx.state) == [:incus_access]
+      AccessProgram.change(ctx.vm, mode: :ready, answer: :given)
+      check!(ctx)
+      assert report(ctx).revision > before.revision
+      assert AccessProgram.covered(ctx.vm) == ["agents"]
+      assert IncusAccess.missing(ctx.state) == []
+    end
+
+    test "a newly named project waits without interrupting an earlier one", ctx do
+      AccessProgram.change(ctx.vm, answer: :dropped)
+      names = ["agents", "builds", "more"]
+      assert {:ok, ^names} = run(ctx, fn -> AgentProjects.set(ctx.uid, names) end)
+      check!(ctx)
+      assert IncusAccess.missing(ctx.state) == [:incus_access]
+      expected = %{"agents" => "working", "builds" => "working", "more" => "waiting"}
+      assert reach(ctx) == expected
+
+      # The VM cannot add a project to the earlier signed list by naming it.
+      AccessProgram.change(ctx.vm, mode: %{report(ctx) | projects: names})
+      assert reach(ctx) == expected
+      assert IncusAccess.missing(ctx.state) == [:incus_access]
+    end
+
+    test "no all-clear while the earlier list still grants the last project", ctx do
+      AccessProgram.change(ctx.vm, answer: :dropped)
+      assert {:ok, []} = run(ctx, fn -> AgentProjects.set(ctx.uid, []) end)
+      check!(ctx)
+      assert AccessProgram.covered(ctx.vm) == ["agents", "builds"]
+      assert %{"projects" => [], "notes" => []} = access(ctx)
+      assert IncusAccess.missing(ctx.state) == [:incus_access]
+    end
+
     test "no name, reason or field that only the VM knows", ctx do
       report =
         Map.merge(report(ctx), %{
@@ -545,6 +619,14 @@ defmodule Macus.ExOS.IncusAccessTest do
       limited = run(ctx, fn -> IncusAccess.limit(view, ctx.state) end)
       assert limited.answers and limited.reach.("p", "look") == %{"agents" => shown}
     end
+  end
+
+  defp reach(ctx) do
+    run(ctx, fn ->
+      working = Map.new(AgentProjects.list(), &{&1, "working"})
+      view = %{answers: true, reach: fn "p", "look" -> working end}
+      IncusAccess.limit(view, ctx.state).reach.("p", "look")
+    end)
   end
 
   defp delivered(ctx) do

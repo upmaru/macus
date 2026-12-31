@@ -89,6 +89,14 @@ defmodule Macus.Store.ExOSAccess do
   @spec list() :: ProjectList.t() | nil
   def list, do: Repo.one(from l in ProjectList, where: l.current_state in @counts)
 
+  @doc "The projects Macus named in this revision, including a list since superseded."
+  @spec projects_at(term()) :: [String.t()]
+  def projects_at(revision) when revision in 1..(@highest - 1)//1 do
+    Repo.one(from l in ProjectList, where: l.revision == ^revision, select: l.projects) || []
+  end
+
+  def projects_at(_revision), do: []
+
   @doc "The certificate that the VM uses, or nil if it has not named one."
   @spec certificate() :: ExOSCertificate.t() | nil
   def certificate, do: Repo.one(from c in ExOSCertificate, where: c.current_state in @in_use)
