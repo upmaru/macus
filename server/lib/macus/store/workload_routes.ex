@@ -46,19 +46,21 @@ defmodule Macus.Store.WorkloadRoutes do
 
   The store runs one write transaction at a time, so of two changes to the
   same route at once the later one is `:unchanged`. A switch needs the
-  projects that the owner named for agents (`Macus.Store.AgentProjects`). In
+  projects that the owner named for agents (`Macus.Store.AgentProjects`), and no
+  grant may have a project that is not its agent's own (`:own_projects`). In
   the same transaction, each agent's grants at exOS that a token from before
   the change can no longer use start to be withdrawn.
   """
   @spec change(non_neg_integer(), String.t()) ::
           {:ok, pos_integer()}
-          | {:error, :unchanged | :no_agent_projects | :no_owner_actor | term()}
+          | {:error, :unchanged | :no_agent_projects | :own_projects | :no_owner_actor | term()}
   def change(uid, route) when route in ["exos", "direct"] do
     Repo.transaction(fn ->
       with %Actor{} = owner <- Actor.owner(uid) || {:error, :no_owner_actor},
            true <- current() != route || {:error, :unchanged},
            true <-
              (route == "direct" or AgentProjects.list() != []) || {:error, :no_agent_projects},
+           true <- (route == "direct" or not AgentGrants.beyond?()) || {:error, :own_projects},
            {:ok, record} <- ensure(owner),
            {:ok, changed} <- Governed.transition(record, owner, event(route)) do
         AgentGrants.refresh!(owner, DateTime.utc_now())

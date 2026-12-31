@@ -160,6 +160,7 @@ defmodule Macus.ExOS.BaselineTest do
   test "the owner grants that Macus writes fit, for the owner and for one agent" do
     baseline = document(%{projects: ["agents", "builds"]})
     projects = ["agents", "builds"]
+    scope = %{open: projects, own: %{"agent:claude" => ["agents"], "agent:other" => ["builds"]}}
     policy = %{status: "active", baseline: baseline, document: nil, revision: 0}
 
     requested =
@@ -173,7 +174,7 @@ defmodule Macus.ExOS.BaselineTest do
       end
 
     assert {[look, changes] = entries, []} =
-             OwnerGrants.next(policy, requested, projects, "macus", "vz-1")
+             OwnerGrants.next(policy, requested, scope, "macus", "vz-1")
 
     assert {look["approval"], changes["approval"]} == {"restricted", "always"}
     assert changes["limits"] == grant(baseline, "creates")["limits"]

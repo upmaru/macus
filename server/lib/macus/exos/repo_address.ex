@@ -15,6 +15,8 @@ defmodule Macus.ExOS.RepoAddress do
   structs are equal.
   """
 
+  # A log, an error or a crash report prints records with `inspect`.
+  @derive {Inspect, except: [:address]}
   @enforce_keys [:kind, :address]
   defstruct [:kind, :address, :agent]
 

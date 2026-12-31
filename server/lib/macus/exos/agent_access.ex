@@ -15,11 +15,13 @@ defmodule Macus.ExOS.AgentAccess do
   ## Withdrawal
 
   The store records what an agent lost together with the end of its token.
-  A project that the owner closes is recorded in the same way
+  A project that an agent loses is recorded in the same way
   (`Macus.Store.AgentProjects`).
   This process then takes it out of exOS, at once after a request on the
   control socket (`kick/1`) and otherwise at intervals, longer ones after a
-  failure. It also asks for the instance reads of each connected agent.
+  failure. It also asks for the instance reads of each connected agent, and for
+  a project that the owner gave to an agent, in which the agent can then do what
+  it may do in its others. An agent without a project has nothing at exOS.
 
   ## One exchange
 
@@ -51,8 +53,8 @@ defmodule Macus.ExOS.AgentAccess do
     AgentClient,
     AgentClients,
     AgentGrants,
-    AgentProjects,
     PolicyChanges,
+    ProjectAccesses,
     WorkloadRoutes
   }
 
@@ -150,7 +152,7 @@ defmodule Macus.ExOS.AgentAccess do
 
   @typedoc """
   What exOS says when the owner asks what agents can do. `reach` takes a
-  principal and `look` or `changes`, and gives the state of each agent project.
+  principal and `look` or `changes`, and gives the state of each of its projects.
   """
   @type view :: %{
           optional(:problem) => :invalid_policy,
@@ -184,7 +186,8 @@ defmodule Macus.ExOS.AgentAccess do
   def exos_answers?(client \\ Application.get_env(:macus, Macus.MCP.ExOS, [])[:client]),
     do: view(client).answers
 
-  defp unknown(_principal, _access), do: Map.new(AgentProjects.list(), &{&1, "unknown"})
+  defp unknown(principal, _access),
+    do: Map.new(ProjectAccesses.projects(principal), &{&1, "unknown"})
 
   # Grants in a form that Macus does not know say nothing.
   defp reach(client, policy, principal, access) do
@@ -219,14 +222,15 @@ defmodule Macus.ExOS.AgentAccess do
     open = AgentGrants.open()
     kind = &{&1.principal, &1.access}
 
-    # The next comparison asks for the reads of a new agent.
+    # The next comparison asks for the reads of a new agent. One without a project
+    # does not get here.
     open =
       if wanted.access == "look" and kind.(wanted) not in Enum.map(open, kind),
         do: open ++ [wanted],
         else: open
 
-    projects = AgentProjects.list()
-    {entries, _unmet} = OwnerGrants.next(policy, open, projects, client.gateway, client.target)
+    scope = AgentGrants.scope()
+    {entries, _unmet} = OwnerGrants.next(policy, open, scope, client.gateway, client.target)
     first? = policy.status == "policy_incomplete" and is_nil(policy.document)
     status = if first?, do: "active", else: policy.status
 
@@ -237,7 +241,7 @@ defmodule Macus.ExOS.AgentAccess do
         PolicyChanges.next_revision(policy.revision),
         Policy.host(client)
       )
-      |> OwnerGrants.with_owner(policy.baseline, projects, client.target)
+      |> OwnerGrants.with_owner(policy.baseline, scope.open, client.target)
 
     # A locally rejected addition cannot become active on the next comparison.
     case Policy.checked(document) do
@@ -307,6 +311,15 @@ defmodule Macus.ExOS.AgentAccess do
     case transaction(state, fn -> AgentGrants.agree!(state.uid, principal) end) do
       {:ok, :active} ->
         :ok
+
+      # Its agreement is in force already, and only another project is new. So the
+      # answer does not matter here, unless it ended the agreement.
+      {:ok, :widened} ->
+        exchange(state, deadline)
+
+        if transaction(state, fn -> AgentGrants.agreed?(principal) end) or rounds == 0,
+          do: :ok,
+          else: agreed(state, principal, deadline, rounds - 1)
 
       {:ok, :requested} ->
         with :ok <- exchange(state, deadline),
@@ -409,7 +422,11 @@ defmodule Macus.ExOS.AgentAccess do
     PolicyChanges.abandon!()
     PolicyChanges.compare!(policy.revision, policy.digest)
 
+    scope = AgentGrants.scope()
+
+    # An agreement without a project has nothing at exOS.
     for %{current_state: "active"} = grant <- AgentGrants.open(),
+        grant.projects -- AgentGrants.closed(grant, scope) != [],
         not OwnerGrants.in_force?(policy, grant),
         do: AgentGrants.move!(grant, Actor.system(), "withdraw", "not_in_force")
 
@@ -418,16 +435,16 @@ defmodule Macus.ExOS.AgentAccess do
     unless PolicyChanges.open?(),
       do: settle!(policy.document, &OwnerGrants.taken?(policy, &1, client.gateway, client.target))
 
-    projects = AgentProjects.list()
     open = AgentGrants.open()
-    {entries, unmet} = OwnerGrants.next(policy, open, projects, client.gateway, client.target)
+    {entries, unmet} = OwnerGrants.next(policy, open, scope, client.gateway, client.target)
 
     revision = PolicyChanges.next_revision(policy.revision)
     base = OwnerGrants.document(policy, entries, revision, Policy.host(client))
-    document = OwnerGrants.with_owner(base, policy.baseline, projects, client.target)
+    document = OwnerGrants.with_owner(base, policy.baseline, scope.open, client.target)
 
-    # The owner is told now. The reads of an agent wait for another baseline.
-    for %{access: "changes"} = grant <- unmet,
+    # The owner is told now. The reads of an agent wait for another baseline, and so
+    # does another project of an agreement that is in force.
+    for %{access: "changes", current_state: "requested"} = grant <- unmet,
         do: AgentGrants.move!(grant, Actor.system(), "refuse", "policy_outside_baseline")
 
     # A refused request alone must not create a first document. An existing
@@ -437,9 +454,9 @@ defmodule Macus.ExOS.AgentAccess do
 
     cond do
       entries != OwnerGrants.grants(policy.document) or PolicyChanges.open?() or roles ->
-        plan_put!(client, policy, projects, document)
+        plan_put!(client, policy, scope, document)
 
-      Enum.any?(unmet, &(&1.access == "look")) ->
+      Enum.any?(unmet, &(&1.access == "look" or &1.current_state == "active")) ->
         settle!(policy.document)
         {:error, {:refused, "policy_outside_baseline"}}
 
@@ -452,7 +469,7 @@ defmodule Macus.ExOS.AgentAccess do
   # A new grant or a role repair must not prevent a withdrawal. Keep the
   # original error for the deferred work. Only record a revision and digest
   # for a document we can actually send and compare after a lost reply.
-  defp plan_put!(client, policy, projects, document) do
+  defp plan_put!(client, policy, scope, document) do
     case Policy.checked(document) do
       {:ok, _} ->
         stage!(document, :ok)
@@ -462,7 +479,7 @@ defmodule Macus.ExOS.AgentAccess do
 
         with true <- code in @limits and not is_nil(policy.document),
              open = AgentGrants.open(),
-             kept = OwnerGrants.withdrawals(policy, open, projects, client.gateway, client.target),
+             kept = OwnerGrants.withdrawals(policy, open, scope, client.gateway, client.target),
              true <- kept != OwnerGrants.grants(policy.document) or PolicyChanges.open?(),
              reduced = %{policy.document | "revision" => document["revision"], "grants" => kept},
              {:ok, _} <- Policy.checked(reduced) do
@@ -516,16 +533,16 @@ defmodule Macus.ExOS.AgentAccess do
 
   # Records what exOS has, once no other document can still arrive. A grant
   # that began to end meanwhile is still in the document, so it stays open. So
-  # does one with a project that the owner closed meanwhile. `taken?` says
+  # does one with a project that its agent lost meanwhile. `taken?` says
   # whether a requested grant is there. In a document that Macus has just
   # compared with what it wants, any entry of the grant shows that.
   defp settle!(document, taken? \\ nil) do
     taken? = taken? || (&OwnerGrants.has?(document, &1))
-    projects = AgentProjects.list()
+    scope = AgentGrants.scope()
 
     for grant <- AgentGrants.open() do
       has? = OwnerGrants.has?(document, grant)
-      beyond? = OwnerGrants.beyond?(document, grant, projects)
+      beyond? = OwnerGrants.beyond?(document, grant, scope)
 
       cond do
         grant.current_state in ["withdrawing", "unanswered"] ->
@@ -535,12 +552,37 @@ defmodule Macus.ExOS.AgentAccess do
           grant
 
         grant.current_state == "requested" and taken?.(grant) ->
-          grant |> AgentGrants.narrow!(projects) |> AgentGrants.move!(Actor.system(), "activate")
+          grant |> AgentGrants.narrow!(scope) |> AgentGrants.move!(Actor.system(), "activate")
 
         true ->
-          AgentGrants.narrow!(grant, projects)
+          grant = AgentGrants.narrow!(grant, scope)
+
+          AgentGrants.got!(
+            grant,
+            Enum.filter(grant.asked, &OwnerGrants.holds?(document, grant, &1))
+          )
       end
     end
+
+    accesses!(document)
+  end
+
+  # An agent has a project once all of its grants cover it. An access that ended is
+  # over once none of them has the project, and that is the case with this document.
+  defp accesses!(document) do
+    open = AgentGrants.open()
+
+    for %{principal: principal, agent_project: %{name: name}} = access <-
+          ProjectAccesses.granting(),
+        grants = Enum.filter(open, &(&1.principal == principal)),
+        grants != [],
+        Enum.all?(
+          grants,
+          &(&1.current_state == "active" and OwnerGrants.holds?(document, &1, name))
+        ),
+        do: ProjectAccesses.confirm!(access)
+
+    AgentGrants.confirm_ended!(document["revision"])
   end
 
   # Raises when the store does not answer, which ends the exchange.

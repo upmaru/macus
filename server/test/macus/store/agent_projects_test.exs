@@ -4,7 +4,7 @@ defmodule Macus.Store.AgentProjectsTest do
   import Ecto.Query
 
   alias Macus.{Configuration, Repo, Store}
-  alias Macus.Store.{AgentProject, AgentProjects, Governed, WorkloadRoutes}
+  alias Macus.Store.{AgentProject, AgentProjects, WorkloadRoutes}
   alias Macus.TestSupport.StoreFixtures
 
   setup do
@@ -87,7 +87,7 @@ defmodule Macus.Store.AgentProjectsTest do
             ["agents\n"],
             [1],
             ["agents", "agents"],
-            Enum.map(1..17, &"p#{&1}")
+            Enum.map(1..65, &"p#{&1}")
           ],
           do:
             assert(
@@ -99,9 +99,11 @@ defmodule Macus.Store.AgentProjectsTest do
     end)
   end
 
-  test "the graph is exactly remove from active" do
-    assert Governed.graph(AgentProject.Transitions) == [{"active", "removed", "remove"}]
-    assert [%{governs: :current_state, lock: :lock_version}] = AgentProject.governors()
+  test "64 of them can be open", ctx do
+    run(ctx, fn ->
+      names = Enum.sort(Enum.map(1..64, &"p#{&1}"))
+      assert AgentProjects.set(ctx.uid, names) == {:ok, names}
+    end)
   end
 
   defp events do

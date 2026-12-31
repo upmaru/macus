@@ -525,17 +525,22 @@ defmodule Macus.Control.Router do
   def describe(:invalid_projects),
     do:
       {400, "invalid_request",
-       "Give at most 16 distinct project names: letters, digits, '_', '.' or '-', not starting with '.' or '-'"}
+       "Give at most 64 distinct project names: letters, digits, '_', '.' or '-', not starting with '.' or '-'"}
 
   def describe(:projects_in_use),
     do:
       {409, "conflict",
        "Agents use exOS already, so you can close their projects but not open another one. Nothing was changed"}
 
-  def describe(:no_agent_projects),
+  def describe(:name_taken),
     do:
       {409, "conflict",
-       "No project is open to agents, so there is nothing this agent could change. No token was issued, and the agent keeps the access it had"}
+       "Macus made a project of one of these names for a repository or a folder. Nothing was changed"}
+
+  def describe(:too_many_projects),
+    do:
+      {409, "conflict",
+       "At most 64 projects can be open to agents. Close one first. Nothing was changed"}
 
   def describe(:no_incus_connection),
     do:

@@ -35,10 +35,12 @@ defmodule Macus.Store.PolicyChanges do
   be new too, so it is at least the time in seconds.
   """
   @spec next_revision(non_neg_integer()) :: pos_integer()
-  def next_revision(current) do
-    sent = Repo.aggregate(PolicyChange, :max, :revision) || 0
-    max(max(current, sent) + 1, System.os_time(:second))
-  end
+  def next_revision(current),
+    do: Enum.max([current + 1, after_sent(), System.os_time(:second)])
+
+  @doc "The number after the last document that Macus sent. Each later one has at least this."
+  @spec after_sent() :: pos_integer()
+  def after_sent, do: (Repo.aggregate(PolicyChange, :max, :revision) || 0) + 1
 
   @doc "Records a document that is about to be sent."
   @spec create!(pos_integer(), String.t()) :: PolicyChange.t()

@@ -37,6 +37,7 @@ defmodule Macus.Store.AgentClients do
     AgentProjects,
     BearerTokens,
     Governed,
+    ProjectAccesses,
     WorkloadRoutes
   }
 
@@ -138,7 +139,8 @@ defmodule Macus.Store.AgentClients do
 
   @doc """
   Revokes the client's tokens and moves its records to `removed`, in one
-  transaction. With `token_id`, only the record of that token.
+  transaction. With `token_id`, only the record of that token. Without a record
+  left the agent loses its projects too, so a later one of this name has none.
   `{:error, :not_found}` when there is none.
   """
   @spec remove(non_neg_integer(), term(), term()) :: {:ok, [AgentClient.t()]} | {:error, term()}
@@ -159,7 +161,9 @@ defmodule Macus.Store.AgentClients do
          {:ok, owner} <- owner(uid) do
       Repo.transaction(fn ->
         {kept, ended} = select.(active(name))
-        {kept, Enum.map(ended, &finish_one(&1, uid, owner, event))}
+        ended = Enum.map(ended, &finish_one(&1, uid, owner, event))
+        if active(name) == [], do: gone!("agent:" <> name, owner)
+        {kept, ended}
       end)
       |> tap(fn _ -> Macus.Auth.Bearer.invalidate() end)
       |> case do
@@ -167,6 +171,11 @@ defmodule Macus.Store.AgentClients do
         {:error, reason} -> {:error, reason}
       end
     end
+  end
+
+  defp gone!(principal, owner) do
+    AgentProjects.leave_all!(principal, owner)
+    AgentGrants.refresh!(owner, DateTime.utc_now())
   end
 
   defp finish_one(client, uid, owner, event) do
@@ -240,7 +249,8 @@ defmodule Macus.Store.AgentClients do
 
   While agents use exOS it also has:
 
-    * `projects`: the projects that the owner named, which is no access yet.
+    * `projects`: the open projects that the owner gave to this agent, which is no
+      access yet (`Macus.Store.ProjectAccesses`).
     * `project_access`: for each of them the state of `look`, and of `create` if
       changes are allowed (`t:Macus.ExOS.AgentAccess.reach/0`). Only `working`
       is access, and only where the certificate of exOS covers the project in
@@ -248,7 +258,7 @@ defmodule Macus.Store.AgentClients do
       outstanding all are `waiting`. It is empty for a token that is not valid
       any more.
     * `withdrawal_outstanding`: exOS still has to confirm the end of an earlier
-      access, or of the access to a project that the owner closed.
+      access, or of the access to a project that the agent lost.
     * `exos_answers`: whether exOS answered for this route generation.
     * `route_changed`: true only when a second change invalidated the retry.
       Then `exos_answers` is false even if exOS answered for an earlier route.
@@ -322,7 +332,7 @@ defmodule Macus.Store.AgentClients do
 
         shown
         |> Map.merge(%{
-          "projects" => AgentProjects.list(),
+          "projects" => ProjectAccesses.projects(token.principal),
           "project_access" => project_access(token, access, outstanding?, exos.reach),
           "withdrawal_outstanding" => outstanding?,
           "exos_answers" => exos.answers
@@ -372,15 +382,17 @@ defmodule Macus.Store.AgentClients do
   defp project_access(_token, %{valid: false}, _outstanding?, _reach), do: []
 
   # Macus signs nothing for the agent until then.
-  defp project_access(_token, access, true, _reach) do
+  defp project_access(token, access, true, _reach) do
     create = if access.changes, do: "waiting"
-    for name <- AgentProjects.list(), do: in_project(name, "waiting", create)
+    for name <- ProjectAccesses.projects(token.principal), do: in_project(name, "waiting", create)
   end
 
   defp project_access(token, access, false, reach) do
     look = reach.(token.principal, "look")
     create = if access.changes, do: reach.(token.principal, "changes"), else: %{}
-    for name <- AgentProjects.list(), do: in_project(name, look[name], create[name])
+
+    for name <- ProjectAccesses.projects(token.principal),
+        do: in_project(name, look[name], create[name])
   end
 
   defp in_project(name, look, create),

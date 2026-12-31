@@ -1,12 +1,13 @@
 defmodule Macus.Store.Expiry do
   @moduledoc """
   The periodic job that moves due records to `expired` as `system:macus`:
-  active bearer tokens and issued trust tokens whose `expires_at` has
-  passed.
+  active bearer tokens, issued trust tokens and waiting requests for a project
+  whose `expires_at` has passed.
 
   Verification never waits for it: `Macus.Auth.Bearer` and enrollment
   refuse a token from the moment its expiry passes, so a late job never
-  extends one. The interval is `config :macus, Macus.Store,
+  extends one. Neither does an answer of the owner to a request
+  (`Macus.Store.ProjectRequests`). The interval is `config :macus, Macus.Store,
   expiry_interval:` in milliseconds (default one minute), or `:manual`,
   where only `run/2` expires (tests).
   """
@@ -16,7 +17,7 @@ defmodule Macus.Store.Expiry do
   require Logger
 
   alias Macus.Store
-  alias Macus.Store.{BearerTokens, TrustTokens}
+  alias Macus.Store.{BearerTokens, ProjectRequests, TrustTokens}
 
   @default_interval 60_000
 
@@ -59,13 +60,19 @@ defmodule Macus.Store.Expiry do
 
   @doc "Expires every due record of the store at `now`. Returns the counts."
   @spec run(Store.t(), DateTime.t()) ::
-          {:ok, %{bearer_tokens: non_neg_integer(), trust_tokens: non_neg_integer()}}
+          {:ok,
+           %{
+             bearer_tokens: non_neg_integer(),
+             trust_tokens: non_neg_integer(),
+             project_requests: non_neg_integer()
+           }}
           | {:error, term()}
   def run(%Store{state: state}, now) do
     case Store.run(state, fn ->
            %{
              bearer_tokens: BearerTokens.expire_due(now),
-             trust_tokens: TrustTokens.expire_due(now)
+             trust_tokens: TrustTokens.expire_due(now),
+             project_requests: ProjectRequests.expire_due(now)
            }
          end) do
       %{} = counts -> {:ok, counts}
