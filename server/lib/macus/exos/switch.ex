@@ -24,7 +24,7 @@ defmodule Macus.ExOS.Switch do
 
   alias Macus.{Configuration, Store}
   alias Macus.ExOS.{AgentAccess, Client, Identity, IncusAccess}
-  alias Macus.Store.{AgentProjects, RouteGate}
+  alias Macus.Store.{AgentGrants, AgentProjects, RouteGate}
 
   # Codes of what does not exist yet, with the task that builds it.
   @not_built [
@@ -45,6 +45,7 @@ defmodule Macus.ExOS.Switch do
           | :exos_answers
           | :exos_policy
           | :agent_projects
+          | :own_projects
           | :incus_connection
           | :incus_access
           | :reader_key
@@ -85,8 +86,9 @@ defmodule Macus.ExOS.Switch do
   end
 
   defp projects(state) do
-    case Store.run(state, &AgentProjects.list/0) do
-      [_ | _] -> []
+    case Store.run(state, fn -> {AgentProjects.list(), AgentGrants.beyond?()} end) do
+      {[_ | _], false} -> []
+      {[_ | _], true} -> [:own_projects]
       _ -> [:agent_projects]
     end
   end
@@ -110,6 +112,9 @@ defmodule Macus.ExOS.Switch do
   def describe(:exos_answers), do: "exOS does not answer."
   def describe(:exos_policy), do: "Macus cannot read the policy that exOS returned."
   def describe(:agent_projects), do: "You have not named the projects that agents may use."
+
+  def describe(:own_projects),
+    do: "An agent would get a project at exOS that you did not give to it."
 
   def describe(:incus_connection), do: "This Macus does not let exOS use Incus yet."
 
@@ -215,6 +220,7 @@ defmodule Macus.ExOS.Switch do
       {:error, :unchanged} -> {:ok, unchanged(route)}
       # The last ones were removed meanwhile.
       {:error, :no_agent_projects} -> {:error, {:switch_refused, [:agent_projects]}}
+      {:error, :own_projects} -> {:error, {:switch_refused, [:own_projects]}}
       error -> error
     end
   end

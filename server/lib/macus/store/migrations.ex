@@ -19,7 +19,8 @@ defmodule Macus.Store.Migrations do
     {20_261_230_000_001, Macus.Store.Migrations.CreateExOSAccess},
     {20_261_230_000_002, Macus.Store.Migrations.CreateExOSReplacements},
     {20_261_230_000_003, Macus.Store.Migrations.CreateExOSIdentity},
-    {20_261_231_000_001, Macus.Store.Migrations.CreateExOSBaselines}
+    {20_261_231_000_001, Macus.Store.Migrations.CreateExOSBaselines},
+    {20_261_231_000_010, Macus.Store.Migrations.CreateProjectRecords}
   ]
 
   @doc "Every migration this build knows."

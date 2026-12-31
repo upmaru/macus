@@ -1776,6 +1776,7 @@ defmodule MacusWeb.MCPExOSTest do
     end
 
     test "an add still returns its issued token after both policy reads are invalidated", ctx do
+      StoreFixtures.had!(ctx.state, ctx.uid, "claude")
       reads = change_during_reads!(ctx, "exos")
       body = %{"name" => "claude", "allow_changes" => false}
 
@@ -2134,6 +2135,8 @@ defmodule MacusWeb.MCPExOSTest do
 
   # What `macus mcp client add` does. Returns the token and the client in both answers.
   defp connect!(ctx, name, changes) do
+    # As an agent that has every project from before.
+    StoreFixtures.had!(ctx.state, ctx.uid, name)
     body = %{"name" => name, "allow_changes" => changes}
 
     {201, %{"token" => token, "client" => added}} =
@@ -2364,6 +2367,38 @@ defmodule MacusWeb.MCPExOSTest do
       # The store checks it once more in the transaction of the change.
       built!()
       refused!(ctx, "You have not named the projects that agents may use.")
+    end
+
+    test "refuses the switch if an agent would get a project that is not its own", ctx do
+      put_env(Macus.ExOS.Switch, [])
+      refute "own_projects" in missing(ctx)
+
+      grant = fn state, projects ->
+        Store.run(ctx.state, fn ->
+          Macus.Repo.insert!(%Macus.Store.AgentGrant{
+            principal: "agent:claude",
+            access: "look",
+            operations: ["incus_instance_get"],
+            projects: projects,
+            route_count: 0,
+            current_state: state
+          })
+        end)
+      end
+
+      # What is withdrawn already is no access.
+      withdrawing = grant.("withdrawing", ["agents"])
+      refute "own_projects" in missing(ctx)
+
+      Store.run(ctx.state, fn ->
+        Macus.Store.AgentGrants.move!(withdrawing, Macus.Store.Actor.system(), "confirm")
+      end)
+
+      grant.("active", ["agents"])
+      assert ["own_projects" | _] = missing(ctx)
+      # The store checks it once more in the transaction of the change.
+      built!()
+      refused!(ctx, "An agent would get a project at exOS that you did not give to it.")
     end
 
     test "gives no token more than it had, at any change", ctx do
@@ -2729,8 +2764,10 @@ defmodule MacusWeb.MCPExOSTest do
   defp both!(ctx), do: token!(ctx, "ci", ["incus.read", "runtime.read"])
 
   defp agent!(ctx, name, changes) do
+    # Every agent has every project here.
     if changes and run(ctx, &WorkloadRoutes.current/0) == "exos",
-      do: StoreFixtures.agreed!(ctx.state, ctx.uid, name)
+      do: StoreFixtures.agreed!(ctx.state, ctx.uid, name),
+      else: StoreFixtures.had!(ctx.state, ctx.uid, name)
 
     {:ok, token, _} = run(ctx, fn -> AgentClients.add(ctx.uid, name, changes) end)
     token
@@ -2742,7 +2779,13 @@ defmodule MacusWeb.MCPExOSTest do
   end
 
   defp switch!(ctx, route) do
-    if route == "exos", do: StoreFixtures.projects!(ctx.state, ctx.uid)
+    if route == "exos" do
+      StoreFixtures.projects!(ctx.state, ctx.uid)
+
+      for client <- run(ctx, &AgentClients.list/0),
+          do: StoreFixtures.had!(ctx.state, ctx.uid, client.name)
+    end
+
     {:ok, _} = run(ctx, fn -> WorkloadRoutes.change(ctx.uid, route) end)
     :ok
   end

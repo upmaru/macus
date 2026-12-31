@@ -36,7 +36,8 @@ token. Later starts keep a valid credential unchanged.
 
 The server keeps its own records in `server/macus.db` (SQLite, owner-only):
 bearer tokens, agent clients, trust tokens, the Docker engine's state,
-finished setup runs, the lists of agent projects, the certificates of exOS in
+finished setup runs, the projects for agents, which agent has which one and what
+agents asked for, the lists of agent projects, the certificates of exOS in
 Incus (never a private key), the exOS host ID and the IDs of reader keys, each
 with an append-only history of who changed it.
 Policy, drafts, approvals and journals stay in exOS, and Incus objects stay

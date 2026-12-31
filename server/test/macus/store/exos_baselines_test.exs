@@ -271,7 +271,7 @@ defmodule Macus.Store.ExOSBaselinesTest do
       end
     end
 
-    test "an agreement in force keeps its state when the owner confirms more", ctx do
+    test "a grant that exOS has or may get keeps its state when it gets more", ctx do
       run(ctx, fn ->
         {:ok, _} = AgentProjects.set(ctx.uid, ["agents"])
         {:ok, 1} = WorkloadRoutes.change(ctx.uid, "exos")
@@ -282,8 +282,8 @@ defmodule Macus.Store.ExOSBaselinesTest do
           grant = Repo.insert!(%{wanted | principal: "agent:#{state}", current_state: state})
           answer = Governed.transition(grant, owner, "widen", %{images: ["debian/13"]})
 
-          if state == "active" do
-            assert {:ok, %{current_state: "active", images: ["debian/13"]}} = answer
+          if state in ["requested", "active"] do
+            assert {:ok, %{current_state: ^state, images: ["debian/13"]}} = answer
             assert Repo.get!(AgentGrant, grant.id).images == ["debian/13"]
           else
             assert answer == {:error, :invalid_transition}
@@ -291,7 +291,7 @@ defmodule Macus.Store.ExOSBaselinesTest do
           end
         end
 
-        assert steps(AgentGrant) == [{"widen", owner.key}]
+        assert steps(AgentGrant) == [{"widen", owner.key}, {"widen", owner.key}]
       end)
     end
 

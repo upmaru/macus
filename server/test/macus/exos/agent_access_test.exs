@@ -1481,33 +1481,42 @@ defmodule Macus.ExOS.AgentAccessTest do
       assert pairs(ctx, "claude") == pairs(["agents"], [@create | @reads])
     end
 
-    test "as the last one ends all grants, and nothing can be agreed to", ctx do
+    test "as the last one ends all reads and leaves an agreement without a project", ctx do
       {token, _} = add!(ctx, "claude", true)
       {look, _} = add!(ctx, "codex", false)
       settled!(ctx)
       down!(ctx)
       close!(ctx, [])
       owner = Macus.Auth.owner_key(ctx.uid)
-      assert last_event(ctx, "agent:claude", "changes") == {"withdraw", owner}
+
+      for name <- ["claude", "codex"],
+          do: assert(last_event(ctx, "agent:#{name}", "look") == {"withdraw", owner})
+
+      assert last_event(ctx, "agent:claude", "changes") == {"activate", "system:macus"}
       assert {access(ctx, token), access(ctx, look)} == {:none, :none}
       assert closing(ctx) == ["agents", "builds"]
 
       up!(ctx)
       settled!(ctx)
-      assert {closing(ctx), states(ctx)} == {[], []}
+      assert {closing(ctx), states(ctx)} == {[], [{"agent:claude", "changes", "active"}]}
+      assert [%{projects: [], asked: []}] = run(ctx, &AgentGrants.open/0)
       assert ExOSPolicy.document(ctx.policy)["grants"] == []
 
       # The agents stay connected, and nothing is asked for them.
-      assert %{"projects" => [], "project_access" => [], "withdrawal_outstanding" => false} =
-               shown(ctx)["codex"]
+      for name <- ["claude", "codex"] do
+        assert %{"projects" => [], "project_access" => [], "withdrawal_outstanding" => false} =
+                 shown(ctx)[name]
+      end
 
       sent = length(requests(ctx))
-      assert {:error, :no_agent_projects} = error = add(ctx, "claude", true)
-      assert {409, "conflict", message} = Router.describe(elem(error, 1))
-      assert message =~ "No project is open to agents"
+      down!(ctx)
+      assert {again, _} = add!(ctx, "claude", true)
+      assert access(ctx, again) == :changes
+      up!(ctx)
       assert {_, _} = add!(ctx, "later", false)
       settled!(ctx)
-      assert length(requests(ctx)) == sent
+      assert length(requests(ctx)) <= sent
+      assert ExOSPolicy.document(ctx.policy)["grants"] == []
     end
 
     test "leaves the owner's own entry too, which keeps everything else", ctx do
@@ -2221,12 +2230,14 @@ defmodule Macus.ExOS.AgentAccessTest do
 
   test "the graphs are exactly these" do
     assert Governed.graph(AgentGrant.Transitions) == [
+             {"active", "active", "activate"},
              {"active", "active", "narrow"},
              {"active", "active", "widen"},
              {"active", "withdrawing", "withdraw"},
              {"requested", "active", "activate"},
              {"requested", "refused", "refuse"},
              {"requested", "requested", "narrow"},
+             {"requested", "requested", "widen"},
              {"requested", "unanswered", "lose"},
              {"requested", "withdrawing", "withdraw"},
              {"unanswered", "withdrawing", "withdraw"},
@@ -2368,8 +2379,12 @@ defmodule Macus.ExOS.AgentAccessTest do
 
   defp token_count(ctx), do: length(run(ctx, &BearerTokens.list/0))
 
-  defp add(ctx, name, changes, opts \\ []),
-    do: run(ctx, fn -> AgentAccess.add(ctx.state, ctx.uid, name, changes, opts) end)
+  # Every agent has every project here. `own_projects_test.exs` has agents
+  # with different ones.
+  defp add(ctx, name, changes, opts \\ []) do
+    StoreFixtures.had!(ctx.state, ctx.uid, name)
+    run(ctx, fn -> AgentAccess.add(ctx.state, ctx.uid, name, changes, opts) end)
+  end
 
   defp add!(ctx, name, changes, opts \\ []) do
     assert {:ok, token, client} = add(ctx, name, changes, opts)
@@ -2390,8 +2405,12 @@ defmodule Macus.ExOS.AgentAccessTest do
          do: access
   end
 
-  defp switch!(ctx, route),
-    do: run(ctx, fn -> {:ok, _} = WorkloadRoutes.change(ctx.uid, route) end)
+  defp switch!(ctx, route) do
+    for client <- run(ctx, &AgentClients.list/0),
+        do: StoreFixtures.had!(ctx.state, ctx.uid, client.name)
+
+    run(ctx, fn -> {:ok, _} = WorkloadRoutes.change(ctx.uid, route) end)
+  end
 
   # One comparison with exOS, and what came of it.
   defp settle(ctx) do
