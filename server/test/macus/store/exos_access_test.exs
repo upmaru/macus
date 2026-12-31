@@ -1011,7 +1011,17 @@ defmodule Macus.Store.ExOSAccessTest do
 
   @tag store: [migrations: @before]
   test "an upgraded store keeps its projects and starts without a list", ctx do
-    StoreFixtures.projects!(ctx.state, ctx.uid, ["builds", "agents"])
+    # Written as the earlier version did. The records of today have more columns.
+    run(ctx, fn ->
+      for name <- ["builds", "agents"] do
+        Repo.query!(
+          "INSERT INTO agent_projects (name, current_state, inserted_at, updated_at) " <>
+            "VALUES (?, 'active', '2026-12-29T00:00:00.000000Z', '2026-12-29T00:00:00.000000Z')",
+          [name]
+        )
+      end
+    end)
+
     store = %Store{state: ctx.state, uid: ctx.uid, path: Store.path(ctx.state)}
     store = %{store | migrations: Migrations.all()}
 

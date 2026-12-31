@@ -1,23 +1,44 @@
 # From server, with a trusted exOS checkout:
 # MIX_ENV=test mix run --no-start ../Integration/scripts/check-exos-policy.exs /path/to/exos
 # Load just the policy code in this VM. Neither application starts.
-[source] = System.argv()
+#
+# A trusted checkout of upmaru/opsmaru-incus as a second argument replaces the
+# planner of the installed version, for example with one that is not released yet.
+# Its creates are planned over a private socket against a scripted Incus.
+{source, planner} =
+  case System.argv() do
+    [source] -> {source, nil}
+    [source, planner] -> {source, planner}
+  end
 
 for file <-
       ~w(canonical_json policy/request policy/grant policy/document policy/containment policy/approval policy) do
   Code.require_file(Path.join([source, "lib/exos", file <> ".ex"]))
 end
 
+if planner do
+  Code.put_compiler_option(:ignore_module_conflict, true)
+
+  files =
+    for file <- ~w(instance_plan instance_plan/effects),
+        do: Path.join([planner, "lib/opsmaru/incus/operations", file <> ".ex"])
+
+  {:ok, _, _} = Kernel.ParallelCompiler.compile(files, return_diagnostics: true)
+  Code.put_compiler_option(:ignore_module_conflict, false)
+end
+
+{:ok, _} = Application.ensure_all_started(:cowboy)
 ExUnit.start()
 
 defmodule Macus.PolicyCheck do
   use ExUnit.Case
 
   alias ExOS.Policy
-  alias ExOS.Policy.{Containment, Document, Request}
-  alias Macus.ExOS.{OwnerGrants, Permitted}
+  alias ExOS.Policy.{Approval, Containment, Document, Grant, Request}
+  alias Macus.ExOS.{Baseline, OwnerGrants, Permitted}
   alias Macus.Store.AgentGrant
-  alias Macus.TestSupport.{ExOSCore, ExOSPolicy}
+  alias Macus.TestSupport.{ExOSCore, ExOSPolicy, PlannedCreates}
+  alias Opsmaru.Incus.Operations.InstancePlan
 
   @reads ~w(incus_instance_get incus_instance_list incus_instance_state_get)
   @create "incus_instance_create"
@@ -107,6 +128,187 @@ defmodule Macus.PolicyCheck do
       {:ok, smaller} = Document.parse(JSON.encode!(narrow))
       assert Containment.excess(parsed, smaller) == [%{entry: section <> "/0", fields: fields}]
     end
+  end
+
+  test "exOS accepts the baseline that Macus writes, for no project, one and several" do
+    for projects <- [[], ["agents"], ["agents", "builds"], for(n <- 1..64, do: "p#{n}")],
+        images <- [[], [PlannedCreates.listed()]] do
+      baseline = written(projects, images)
+      assert {:ok, parsed} = Document.parse(baseline.bytes)
+      assert {parsed.kind, parsed.issuer, parsed.target} == {:baseline, "macus", "vz"}
+      # Exactly the bytes that exOS makes of it itself.
+      assert parsed.digest == baseline.digest
+      document = JSON.decode!(baseline.bytes)
+      assert {:ok, baseline.bytes} == ExOS.CanonicalJSON.encode(document)
+      assert Policy.open_namespaces(parsed, "vz-1", @create) == Enum.sort(projects)
+
+      owner =
+        %{ExOSCore.owner_grants() | "grants" => []}
+        |> Map.drop(["approvers", "operator_readers"])
+        |> OwnerGrants.with_owner(document, projects, "vz-1")
+
+      {:ok, owner} = Document.parse(OwnerGrants.encode(owner))
+      assert Containment.excess(owner, parsed) == []
+      {:ok, effective} = Policy.compose(:baseline, "fixture", [parsed, owner])
+
+      assert Policy.approver_namespaces(effective, "macus:owner", "vz-1") ==
+               if(projects == [], do: %{}, else: %{@create => Enum.sort(projects)})
+
+      assert Policy.operator_reader?(effective, "macus:owner", "vz-1")
+    end
+  end
+
+  test "the grants that Macus writes for an agent fit into its baseline" do
+    baseline = written(["agents", "builds"], [PlannedCreates.listed()])
+    check(JSON.decode!(baseline.bytes))
+  end
+
+  test "exOS refuses that baseline once it is broken" do
+    baseline = JSON.decode!(written(["agents"], [PlannedCreates.listed()]).bytes)
+    creates = &update_in(baseline, ["grants", Access.at(1)], &1)
+
+    for {name, broken} <- [
+          {"an old field",
+           creates.(&(&1 |> Map.delete("namespaces") |> Map.put("projects", ["agents"])))},
+          {"an unknown field", Map.put(baseline, "note", "x")},
+          {"a wildcard", creates.(&Map.put(&1, "namespaces", ["*"]))},
+          {"a short fingerprint", creates.(&Map.put(&1, "images", ["a1"]))},
+          {"a repeated value", creates.(&Map.put(&1, "device_types", ["disk", "disk"]))},
+          {"no owner", Map.delete(baseline, "owners")},
+          {"a limit of zero", creates.(&put_in(&1, ["limits", "cpu"], 0))},
+          {"an incomplete capacity",
+           update_in(baseline, ["capacity", Access.at(0)], &Map.delete(&1, "disk_bytes"))},
+          {"an owner that an agent could be",
+           creates.(&put_in(&1, ["new_principals", Access.at(0), "prefix"], "macus:"))},
+          {"`normal` without a capacity",
+           creates.(&Map.put(&1, "approval", "normal")) |> Map.delete("capacity")}
+        ] do
+      assert {name, {:error, :policy_malformed}} ==
+               {name, Document.parse(OwnerGrants.encode(broken))}
+    end
+  end
+
+  test "exOS decides about each planned create as design decision 2 names it" do
+    root = Path.join("/private/tmp", "macus-plan-#{System.unique_integer([:positive])}")
+    File.mkdir!(root)
+    File.chmod!(root, 0o700)
+    on_exit(fn -> File.rm_rf!(root) end)
+
+    baseline = written(["agents"], [PlannedCreates.listed()])
+    {:ok, bounds} = Document.parse(baseline.bytes)
+    document = JSON.decode!(baseline.bytes)
+    policy = %{status: "active", baseline: document, document: nil}
+
+    agreed = %AgentGrant{
+      principal: "agent:claude",
+      access: "changes",
+      operations: [@create],
+      projects: ["agents"],
+      current_state: "requested"
+    }
+
+    {[_] = entries, []} = OwnerGrants.next(policy, [agreed], ["agents"], "macus", "vz-1")
+
+    owner =
+      policy
+      |> OwnerGrants.document(entries, 1, "vz")
+      |> OwnerGrants.with_owner(document, ["agents"], "vz-1")
+
+    {:ok, owner} = Document.parse(OwnerGrants.encode(owner))
+    assert Containment.excess(owner, bounds) == []
+    {:ok, effective} = Policy.compose(:baseline, "fixture", [bounds, owner])
+
+    for {name, planned} <- PlannedCreates.cases() do
+      effects = effects!(root, planned)
+      states_disk? = PlannedCreates.states_disk?(effects)
+      refused = PlannedCreates.refused(planned, states_disk?)
+      request = create(effects)
+      creates = Enum.at(bounds.grants, 1)
+
+      assert {name, refused} == {name, Map.new(Grant.violations(creates, request))}
+      # The unit tests use this copy of exOS's rules.
+      assert refused == PlannedCreates.violations(effects, Enum.at(document["grants"], 1))
+
+      if refused == %{} do
+        # It fits, and still nothing runs before the owner has approved exactly it.
+        assert {:approval_required, %{settings: []}} = Policy.evaluate(effective, request, nil, 1)
+
+        approval = %Approval{
+          installation: "fixture",
+          approver: "macus:owner",
+          principal: request.principal,
+          target: request.target,
+          generation: nil,
+          operation: request.operation,
+          plan_digest: request.plan_digest,
+          expires_at: 2
+        }
+
+        assert {:allow, %{approver: "macus:owner"}} =
+                 Policy.evaluate(effective, request, approval, 1)
+      else
+        assert {:deny, %{reason: :not_granted, layer: :baseline}} =
+                 Policy.evaluate(effective, request, nil, 1)
+      end
+
+      IO.puts("  #{name}: #{if refused == %{}, do: "fits", else: inspect(refused)}")
+    end
+  end
+
+  defp effects!(root, planned) do
+    {input, opts} = PlannedCreates.start!(root, planned)
+    assert {:ok, %{"effects" => effects}} = InstancePlan.prepare(input, opts)
+    effects
+  end
+
+  defp written(projects, images) do
+    {:ok, baseline} =
+      Baseline.build(
+        %{
+          host: %{host: ExOSCore.host(), target: ExOSCore.target(), gateway: "macus"},
+          vm: %{cpus: 4, memory_bytes: 4_294_967_296, disk_bytes: 34_359_738_368},
+          projects: projects,
+          images: images
+        },
+        7
+      )
+
+    baseline
+  end
+
+  # As `ExOS.Providers.Writes` puts the effects of a plan into the policy's terms.
+  defp create(effects) do
+    plan = %{
+      plan_digest: "sha256:" <> String.duplicate("0", 64),
+      namespace: effects["project"],
+      image: %{
+        remote: effects["image"]["remote"],
+        fingerprint: effects["image"]["fingerprint"]
+      },
+      instance_type: effects["instance_type"],
+      profiles: effects["profiles"],
+      networks: effects["networks"],
+      config: for(c <- effects["config"], do: %{key: c["key"], restricted: c["restricted"]}),
+      devices:
+        for d <- effects["devices"] do
+          %{type: d["type"], host_path: d["host_path"], restricted: d["restricted"]}
+        end,
+      limits: effects["limits"]
+    }
+
+    assert Request.plan?(plan)
+
+    struct!(
+      Request,
+      Map.merge(plan, %{
+        gateway: "macus",
+        principal: "agent:claude",
+        scopes: ["incus.read", "incus.write"],
+        required_scopes: ["incus.write"],
+        target: "vz-1",
+        operation: @create
+      })
+    )
   end
 
   defp check(baseline) do

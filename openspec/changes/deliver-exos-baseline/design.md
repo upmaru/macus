@@ -1,6 +1,6 @@
 # Design
 
-**Status: proposed.** Merging this plan accepts the recommendations below. How an agent gets a project, and what it may do there without a question, is in [`add-agent-repo-projects`](../add-agent-repo-projects/design.md).
+**Status: accepted.** The owner accepted the five recommendations below on 2026-12-30 by merging [upmaru/macus#186](https://github.com/upmaru/macus/pull/186). How an agent gets a project, and what it may do there without a question, is in [`add-agent-repo-projects`](../add-agent-repo-projects/design.md).
 
 Facts are from upmaru/macus at [`35ff9e6`](https://github.com/upmaru/macus/tree/35ff9e6), upmaru/exos at [`3d76c74`](https://github.com/upmaru/exos/tree/3d76c7461fb823b17ed93aa04ce303e17852affa), upmaru/macus-appliance at [`c7553da`](https://github.com/upmaru/macus-appliance/tree/c7553da), the planner in opsmaru_incus and the source of [Incus 7.0.1](https://github.com/lxc/incus/tree/v7.0.1). They were read, not run.
 
@@ -121,7 +121,7 @@ What follows:
   incus profile device add default eth0 nic network=incusbr0 name=eth0 --project agents
   ```
 
-- **All three limits have to be known.** exOS refuses a create that does not say how much CPU, memory and disk it needs. The agent names them, or the profile has them. The size of the disk comes with a new release of opsmaru_incus.
+- **All three limits have to be known.** exOS refuses a create that does not say how much CPU, memory and disk it needs. The agent names them, or the profile has them. The size of the disk comes with a new release of opsmaru_incus. **Until exOS uses that release, it refuses every create.**
 - **A profile with other keys** makes every create in that project fail. The check names the key.
 - **The project has its own list of images,** unless `features.images=false`. So Macus adds each image to every agent project. The file is there once.
 - **A restricted project** allows managed disks and networks by default, which is what this profile has. Its owner can also limit image servers with `restricted.images.servers`. Then Macus says that the server is missing there.
