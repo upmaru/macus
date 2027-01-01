@@ -10,7 +10,19 @@ defmodule MacusWeb.MCPExOSTest do
   alias Macus.{Configuration, Store}
   alias Macus.ExOS.{Client, Executions, Identity, Key, ReaderKey, SeedDelivery}
   alias Macus.MCP.{CallLimit, IncusHost}
-  alias Macus.Store.{AgentClients, BearerTokens, DispatchSecret, ExOSAccess, WorkloadRoutes}
+
+  alias Macus.Store.{
+    AgentClients,
+    AgentProjects,
+    BearerTokens,
+    DispatchSecret,
+    ExOSAccess,
+    ProjectAccesses,
+    ProjectRequest,
+    ProjectRequests,
+    RouteGate,
+    WorkloadRoutes
+  }
 
   alias Macus.TestSupport.{
     AccessProgram,
@@ -28,6 +40,7 @@ defmodule MacusWeb.MCPExOSTest do
   @version "2026-07-28"
   @reads ~w(incus_instance_get incus_instance_list incus_instance_state_get)
   @create "incus_instance_create"
+  @request "macus_project_request"
   @unsent "Another call with this idempotency_key may have been. Repeat this call"
   @submit ~w(executions.read executions.submit incus.read)
 
@@ -109,6 +122,11 @@ defmodule MacusWeb.MCPExOSTest do
         assert Map.keys(found) == ["results", "truncated"]
         assert @reads -- ids(found) == []
         assert Enum.all?(found["results"], &(&1["summary"] != ""))
+
+        # What only an agent on exOS can ask for.
+        refute @request in ids(search(token, %{"query" => "project", "limit" => 20}))
+        answer = execute(token, @request, %{"repository" => "upmaru/macus"})
+        assert %{"error" => %{"kind" => "not_found", "dispatched" => false}} = answer
 
         for operation <- @reads do
           input = if operation == "incus_instance_list", do: %{}, else: %{"name" => "web"}
@@ -937,7 +955,7 @@ defmodule MacusWeb.MCPExOSTest do
       for changed <- [
             Map.put(ctx.keyed, "name", "db"),
             Map.put(ctx.keyed, "start", true),
-            Map.delete(ctx.keyed, "project")
+            Map.put(ctx.keyed, "project", "builds")
           ] do
         assert %{"error" => error} = execute(ctx.token, @create, changed)
         assert %{"kind" => "invalid_input", "dispatched" => false} = error
@@ -986,27 +1004,20 @@ defmodule MacusWeb.MCPExOSTest do
       assert %{"error" => %{"kind" => "not_found"}} = execute(ctx.token, @create, again)
     end
 
-    test "names the projects when it has none, and is taken with a new key", ctx do
-      ExOSIntake.set(ctx.intake, projects: ["agents", "lab"])
+    test "names the operation that asks for a project when it has none", ctx do
       input = Map.delete(ctx.keyed, "project")
-      assert %{"error" => error} = execute(ctx.token, @create, input)
-      assert %{"kind" => "invalid_input", "dispatched" => false, "details" => details} = error
 
-      assert details ==
-               %{"code" => "project_required", "projects" => ["agents", "lab"], "more" => false}
+      for without <- [input, Map.put(input, "project", nil), Map.put(input, "project", "")] do
+        assert %{"error" => error} = execute(ctx.token, @create, without)
+        assert %{"kind" => "invalid_input", "dispatched" => false} = error
+        assert error["details"] == %{"code" => "project_required"}
+        assert error["message"] =~ "needs a project, so this call was not sent. Run #{@request} "
+        assert byte_size(error["message"]) <= 256
+      end
 
-      assert error["message"] ==
-               "name one of the projects. This idempotency_key stays bound to this call, so use a new one for a changed call."
-
-      # The same call again gets the same answer, and with a project it needs
-      # the new key.
-      assert %{"error" => ^error} = execute(ctx.token, @create, input)
-      named = Map.put(input, "project", "lab")
-      assert %{"error" => %{"details" => used}} = execute(ctx.token, @create, named)
-      assert used == %{"code" => "idempotency_key_used"}
-
-      input = Map.merge(input, %{"project" => "lab", "idempotency_key" => "build-2"})
-      assert {_id, "awaiting_approval"} = stage(execute(ctx.token, @create, input))
+      # Nothing was asked, and the key is still free.
+      assert requests(ctx) == []
+      assert {_id, "awaiting_approval"} = stage(execute(ctx.token, @create, ctx.keyed))
     end
 
     test "claims neither an instance nor its absence at any other stage", ctx do
@@ -1431,6 +1442,423 @@ defmodule MacusWeb.MCPExOSTest do
       for file <- Path.wildcard(Path.join(Configuration.gateway_dir(ctx.state), "macus.db*")),
           do: refute(File.read!(file) =~ secret)
     end
+  end
+
+  describe "a request for a project" do
+    setup ctx do
+      exos(ctx)
+      %{token: agent!(ctx, "claude", true)}
+    end
+
+    test "is found only by an agent that may ask for changes", ctx do
+      found = search(ctx.token, %{"query" => "project repository", "limit" => 1})
+      assert [%{"cassette" => "macus", "source" => "macus"} = operation] = found["results"]
+      assert %{"operation_id" => @request, "destructive" => false} = operation
+      assert operation["scopes"] == ["incus.write"]
+      assert %{"repository" => _, "folder" => _} = operation["input_schema"]["properties"]
+      description = operation["description"]
+      assert String.length(description) <= 1024
+      assert description =~ "only the address or the name"
+      assert description =~ "Never send a link, a password or a token"
+      assert description =~ "At most 3 of your requests"
+
+      schema = Macus.MCP.DexTool.definition(:exos_search_tool).output_schema
+      {:ok, schema} = JSONSchex.compile(schema, draft: "draft2020_12")
+      assert :ok = JSONSchex.validate(schema, found)
+      {:ok, input} = JSONSchex.compile(operation["input_schema"], draft: "draft2020_12")
+      assert :ok = JSONSchex.validate(input, repository("upmaru/macus"))
+      assert {:error, _} = JSONSchex.validate(input, %{"repository" => "a/b", "folder" => "a"})
+
+      for query <- [@request, "Folder", "ask owner", "PROJ"] do
+        assert @request in ids(search(ctx.token, %{"query" => query, "source" => "macus"}))
+      end
+
+      # It takes one of the places that the caller gives to a source.
+      listed = search(ctx.token, %{"limit" => 2})
+      assert [@request, _host] = ids(listed)
+      assert listed["truncated"]
+      bare = search(ctx.token, %{"query" => @request, "include_schemas" => false})
+      refute Enum.any?(bare["results"], &is_map_key(&1, "input_schema"))
+
+      for arguments <- [
+            %{"query" => "project snapshot"},
+            %{"query" => @request, "cassette" => "opsmaru_incus"},
+            %{"query" => @request, "source" => "opsmaru_incus"},
+            %{"query" => @request, "tags" => ["runtime"]}
+          ],
+          do: refute(@request in ids(search(ctx.token, arguments)))
+
+      look = agent!(ctx, "look", false)
+
+      for token <- [look, token!(ctx, "ci", ["incus.read", "incus.write"])],
+          do: refute(@request in ids(search(token, %{"query" => "project"})))
+
+      # exOS has no part in it.
+      put_env(Macus.MCP.ExOS, [])
+      assert %{"unavailable" => _} = found = search(ctx.token, %{"query" => "project"})
+      assert @request in ids(found)
+      assert project(ctx.token, repository("upmaru/macus"))["state"] == "waiting"
+    end
+
+    test "waits until the agent can use the project, and then names it", ctx do
+      waiting = project(ctx.token, repository("upmaru/macus"))
+      assert %{"state" => "waiting", "message" => message} = waiting
+      assert message =~ "The owner has to agree first"
+      assert map_size(waiting) == 2
+
+      for same <- ["github.com/Upmaru/Macus.git", "UPMARU/macus"],
+          do: assert(project(ctx.token, repository(same)) == waiting)
+
+      assert [request] = run(ctx, &ProjectRequests.waiting/0)
+      assert %{principal: "agent:claude", address: "github.com/upmaru/macus"} = request
+      {:ok, made} = run(ctx, fn -> ProjectRequests.approve(ctx.uid, request.id, 1, "macus") end)
+
+      # Macus makes it, and exOS then has to confirm the access.
+      assert project(ctx.token, repository("upmaru/macus")) == waiting
+      {:ok, _} = run(ctx, fn -> AgentProjects.opened(made.id) end)
+      assert project(ctx.token, repository("upmaru/macus")) == waiting
+      confirmed!(ctx)
+
+      assert %{"state" => "active", "project" => "macus"} =
+               project(ctx.token, repository("upmaru/macus"))
+
+      # Also after its token was replaced.
+      token = agent!(ctx, "claude", true)
+      assert project(token, repository("upmaru/macus"))["project"] == "macus"
+      assert run(ctx, &ProjectRequests.waiting/0) == []
+
+      # A folder is another one.
+      assert project(token, %{"folder" => "macus"})["state"] == "waiting"
+      assert ExOSRouter.requests(ctx.router) == []
+    end
+
+    test "that the owner denied is not made again, whatever else is asked", ctx do
+      project(ctx.token, repository("upmaru/macus"))
+      [request] = run(ctx, &ProjectRequests.waiting/0)
+      {:ok, _} = run(ctx, fn -> ProjectRequests.deny(ctx.uid, request.id) end)
+
+      for same <- ["upmaru/macus", "github.com/upmaru/macus.git"] do
+        assert %{"state" => "denied", "message" => message} =
+                 project(ctx.token, repository(same))
+
+        assert message =~ "The owner denied this. For a day Macus does not ask again"
+      end
+
+      assert run(ctx, &ProjectRequests.waiting/0) == []
+      assert project(ctx.token, repository("other/macus"))["state"] == "waiting"
+      # It was denied to one agent.
+      assert project(agent!(ctx, "codex", true), repository("upmaru/macus"))["state"] == "waiting"
+    end
+
+    test "is one, however often and at the same time it is made", ctx do
+      answers =
+        1..12
+        |> Task.async_stream(fn _ -> project(ctx.token, repository("upmaru/macus")) end,
+          max_concurrency: 12,
+          timeout: 30_000
+        )
+        |> Enum.map(fn {:ok, answer} -> answer end)
+
+      assert [%{"state" => "waiting"}] = Enum.uniq(answers)
+      assert [%{revision: 1}] = run(ctx, fn -> Macus.Repo.all(ProjectRequest) end)
+      assert run(ctx, fn -> Macus.Repo.aggregate(ProjectRequest.Event, :count) end) == 1
+    end
+
+    test "is refused while three of the agent wait, also at the same time", ctx do
+      answers =
+        1..8
+        |> Task.async_stream(&execute(ctx.token, @request, %{"folder" => "f#{&1}"}),
+          max_concurrency: 8,
+          timeout: 30_000
+        )
+        |> Enum.map(fn {:ok, answer} -> answer end)
+
+      assert Enum.count(answers, &(&1["result"]["state"] == "waiting")) == 3
+      assert [%{"error" => error}] = answers |> Enum.filter(& &1["error"]) |> Enum.uniq()
+      assert %{"kind" => "not_ready", "dispatched" => false} = error
+      assert error["details"] == %{"code" => "too_many_requests"}
+      assert error["message"] =~ "3 of your requests wait for the owner already"
+      assert [first, _, _] = run(ctx, &ProjectRequests.waiting/0)
+
+      # Those that wait still answer, and another agent has places of its own.
+      assert project(ctx.token, %{"folder" => first.address})["state"] == "waiting"
+      assert project(agent!(ctx, "codex", true), %{"folder" => "f"})["state"] == "waiting"
+
+      {:ok, _} = run(ctx, fn -> ProjectRequests.deny(ctx.uid, first.id) end)
+      assert project(ctx.token, %{"folder" => first.address})["state"] == "denied"
+      assert project(ctx.token, %{"folder" => "next"})["state"] == "waiting"
+      assert %{"error" => ^error} = execute(ctx.token, @request, %{"folder" => "last"})
+    end
+
+    test "does not tell that another agent has the project", ctx do
+      project(ctx.token, repository("upmaru/macus"))
+      [request] = run(ctx, &ProjectRequests.waiting/0)
+      {:ok, made} = run(ctx, fn -> ProjectRequests.approve(ctx.uid, request.id, 1, "macus") end)
+      codex = agent!(ctx, "codex", true)
+      free = project(codex, repository("someone/free"))
+
+      # While it is made, open, and closed again.
+      assert project(codex, repository("upmaru/macus")) == free
+      {:ok, _} = run(ctx, fn -> AgentProjects.opened(made.id) end)
+      confirmed!(ctx)
+      assert project(ctx.token, repository("upmaru/macus"))["state"] == "active"
+      assert project(codex, repository("upmaru/macus")) == free
+      {:ok, _} = run(ctx, fn -> AgentProjects.close(ctx.uid, {made.id, 1}) end)
+      assert project(codex, repository("upmaru/macus")) == free
+
+      assert [_, %{kind: "open"}] = run(ctx, &ProjectRequests.waiting/0)
+    end
+
+    test "is not found without changes allowed now, and nothing is kept", ctx do
+      every = ~w(runtime.read runtime.write runtime.delete incus.read incus.write incus.exec
+                 incus.delete)
+      input = repository("upmaru/macus")
+      none = "No such operation is available to this caller."
+      earlier = ctx.token
+      look = agent!(ctx, "look", false)
+      ci = token!(ctx, "ci", every)
+      # The same agent with less. Its earlier token ends as soon as it has the new one.
+      {:ok, less, client} = run(ctx, fn -> AgentClients.add(ctx.uid, "claude", false) end)
+      id = client.bearer_token.token_id
+      {:ok, _, _} = run(ctx, fn -> AgentClients.complete(ctx.uid, "claude", id) end)
+      assert %{status: 401} = execute_any(earlier, input)
+
+      for token <- [look, ci, less],
+          sent <- [input, %{"repository" => "https://me:pw@h.example/a/b"}] do
+        assert %{"error" => error} = execute(token, @request, sent)
+        assert error == %{"kind" => "not_found", "dispatched" => false, "message" => none}
+      end
+
+      # From before a rollback, and connected on the direct route.
+      through = agent!(ctx, "through", true)
+      switch!(ctx, "direct")
+      direct = agent!(ctx, "direct", true)
+
+      for token <- [through, direct, ci] do
+        assert %{"error" => error} = execute(token, @request, input)
+        assert error == %{"kind" => "not_found", "dispatched" => false, "message" => none}
+
+        for arguments <- [%{"query" => "project"}, %{"cassette" => "macus", "limit" => 20}],
+            do: refute(@request in ids(search(token, arguments)))
+      end
+
+      # From before the next switch.
+      StoreFixtures.withdrawn!(ctx.state)
+      switch!(ctx, "exos")
+
+      for token <- [through, direct, ci] do
+        assert %{"error" => %{"kind" => "not_found"}} = execute(token, @request, input)
+        refute @request in ids(search(token, %{"query" => "project"}))
+      end
+
+      assert run(ctx, fn -> Macus.Repo.all(ProjectRequest) end) == []
+      refute_received :incus_reached
+    end
+
+    test "runs alone, and no call or token answers one", ctx do
+      input = repository("upmaru/macus")
+      step = %{"cassette" => "macus", "operation_id" => @request, "input" => input}
+      host = %{"cassette" => "macus", "operation_id" => "macus_runtime_status", "input" => %{}}
+
+      for steps <- [[step], [host, step], [step, step]] do
+        assert %{"error" => error} = tool("execute", %{"steps" => steps}, ctx.token)
+        assert %{"kind" => "not_batchable", "dispatched" => false} = error
+      end
+
+      assert run(ctx, &ProjectRequests.waiting/0) == []
+      project(ctx.token, input)
+      [request] = run(ctx, &ProjectRequests.waiting/0)
+      every = token!(ctx, "ci", Macus.Auth.Token.scopes())
+
+      for token <- [ctx.token, every] do
+        for word <- ~w(approve deny project), limit = 20 do
+          found = ids(search(token, %{"query" => word, "source" => "macus", "limit" => limit}))
+          assert found -- [@request] == []
+        end
+
+        for operation <- ~w(macus_project_approve macus_project_deny macus_project_open),
+            do: assert(%{"error" => %{"kind" => "not_found"}} = execute(token, operation, input))
+
+        for more <- [%{"approve" => true}, %{"id" => request.id, "state" => "approved"}],
+            do: assert(%{"error" => _} = execute(token, @request, Map.merge(input, more)))
+      end
+
+      assert run(ctx, &ProjectRequests.waiting/0) == [request]
+    end
+
+    test "says what it refuses, and nothing of an input with a password is anywhere", ctx do
+      secret = "MARKERpassword"
+      link = "https://me:#{secret}@h.example/a/b"
+
+      log =
+        logged(fn ->
+          for {input, code} <- [
+                {repository(link), "link"},
+                {repository("me:#{secret}@h.example/a/b"), "link"},
+                {repository("a/b?token=#{secret}"), "link"},
+                {repository("me:#{secret}/b"), "characters"},
+                {repository(secret), "parts"},
+                {repository(String.duplicate(secret, 20)), "too_long"},
+                {%{"folder" => link}, "link"},
+                {%{"folder" => "../#{secret}"}, "characters"},
+                {%{"repository" => [secret]}, "one_input"},
+                {%{link => 1}, "one_input"},
+                {Map.put(repository("a/b"), link, link), "one_input"},
+                {%{}, "one_input"}
+              ] do
+            assert %{"error" => error} = answer = execute(ctx.token, @request, input)
+            assert %{"kind" => "invalid_input", "dispatched" => false} = error
+            assert error["details"] == %{"code" => code}
+            assert error["message"] =~ "Nothing of it was kept."
+            assert byte_size(error["message"]) <= 256
+            hidden!(answer, secret)
+          end
+
+          # As the name of another argument of the tool it does not get this far. The
+          # MCP library refuses it, and names it to the caller alone.
+          call = Map.put(call(@request, repository("a/b")), link, link)
+          params = %{"name" => "execute", "arguments" => call}
+          assert %{status: 400} = rpc("tools/call", params, ctx.token, "execute")
+
+          steps = %{"steps" => [call(@request, repository(link))]}
+          hidden!(tool("execute", steps, ctx.token), secret)
+        end)
+
+      hidden!(log, secret)
+      assert run(ctx, fn -> Macus.Repo.all(ProjectRequest) end) == []
+
+      for file <- Path.wildcard(Path.join(Configuration.gateway_dir(ctx.state), "**")),
+          File.regular?(file),
+          do: hidden!(File.read!(file), secret)
+    end
+
+    test "that the store cannot take is not made, and its address is in no log or event", ctx do
+      secret = "MARKERaddress"
+
+      # What an agent may send, and still belongs in the record alone.
+      log =
+        logged(fn ->
+          assert project(ctx.token, %{"folder" => secret})["state"] == "waiting"
+
+          run(ctx, fn ->
+            Macus.Repo.query!("""
+            CREATE TRIGGER full_requests BEFORE INSERT ON project_request_events
+            BEGIN SELECT RAISE(ABORT, 'full'); END
+            """)
+          end)
+
+          assert %{status: 500} = failed = execute_any(ctx.token, repository("a/" <> secret))
+          hidden!(failed, secret)
+          assert [_] = run(ctx, &ProjectRequests.waiting/0)
+
+          run(ctx, fn ->
+            for table <- ~w(project_request_events actors),
+                do: hidden!(Macus.Repo.query!("SELECT * FROM #{table}").rows, secret)
+
+            Macus.Repo.query!("DROP TRIGGER full_requests")
+            # With SQL that has the address as its parameter.
+            Macus.Repo.query!("ALTER TABLE project_requests RENAME COLUMN kind TO other")
+          end)
+
+          assert %{status: 500} = failed = execute_any(ctx.token, %{"folder" => secret})
+          hidden!(failed, secret)
+        end)
+
+      hidden!(log, secret)
+    end
+
+    for {how, code} <- [limit: "timeout", rollback: "route_changing"] do
+      test "whose call ends by a #{how} is not claimed, and the next call finds out", ctx do
+        # Held after the request was made, before its transaction ends.
+        id = {__MODULE__, make_ref()}
+        held = {self(), :counters.new(1, [])}
+        event = [:macus, :repo, :query]
+        :ok = :telemetry.attach(id, event, &__MODULE__.on_request_query/4, held)
+        on_exit(fn -> :telemetry.detach(id) end)
+        input = repository("upmaru/macus")
+
+        answer =
+          if unquote(how) == :limit do
+            put_env(CallLimit, call_ms: 2_000)
+            execute(ctx.token, @request, input)
+          else
+            gate(wait_ms: 0, grace_ms: 3_600_000)
+            call = Task.async(fn -> execute(ctx.token, @request, input) end)
+            assert_receive :request_held, 60_000
+            assert {:ok, %{ended: 1}} = RouteGate.change(ctx.state, ctx.uid, "direct")
+            Task.await(call, 60_000)
+          end
+
+        assert %{"error" => error} = answer
+        assert %{"kind" => "dispatch_failed", "dispatched" => true} = error
+        assert error["details"] == %{"code" => unquote(code)}
+
+        assert error["message"] ==
+                 "It is not known whether the owner has this request. Repeat this call to see. It never makes a second request."
+
+        if unquote(how) == :limit do
+          put_env(CallLimit, call_ms: 30_000)
+          assert project(ctx.token, input)["state"] == "waiting"
+          assert length(run(ctx, fn -> Macus.Repo.all(ProjectRequest) end)) == 1
+        else
+          assert run(ctx, &ProjectRequests.waiting/0) == []
+        end
+      end
+    end
+  end
+
+  def on_request_query(_, _, %{source: "project_request_events"}, {test, once}) do
+    if :counters.get(once, 1) == 0 do
+      :counters.add(once, 1, 1)
+      send(test, :request_held)
+      Process.sleep(:infinity)
+    end
+  end
+
+  def on_request_query(_, _, _, _), do: :ok
+
+  defp repository(address), do: %{"repository" => address}
+
+  defp project(token, input) do
+    assert %{"cassette" => "macus", "source" => "macus", "operation_id" => @request} =
+             answer = execute(token, @request, input)
+
+    answer["result"]
+  end
+
+  # The answer or the error of the transport.
+  defp execute_any(token, input) do
+    params = %{"name" => "execute", "arguments" => call(@request, input)}
+    rpc("tools/call", params, token, "execute")
+  end
+
+  # As if exOS had confirmed every access.
+  defp confirmed!(ctx) do
+    {:ok, _} =
+      run(ctx, fn ->
+        Macus.Repo.transaction(fn ->
+          for access <- ProjectAccesses.granting(), do: ProjectAccesses.confirm!(access)
+        end)
+      end)
+  end
+
+  # At every level, whatever a test run usually logs.
+  defp logged(fun) do
+    level = Logger.level()
+    on_exit(fn -> Logger.configure(level: level) end)
+    Logger.configure(level: :debug)
+    log = ExUnit.CaptureLog.capture_log(fun)
+    Logger.configure(level: level)
+    log
+  end
+
+  defp hidden!(term, secret) do
+    text =
+      if is_binary(term),
+        do: term,
+        else: inspect(term, limit: :infinity, printable_limit: :infinity)
+
+    refute String.downcase(text, :ascii) =~ String.downcase(secret)
   end
 
   # As if every delivery so far had been made ten minutes ago.
@@ -2295,11 +2723,12 @@ defmodule MacusWeb.MCPExOSTest do
       Application.delete_env(:macus, Macus.ExOS.Switch)
       # exOS runs and answers, and the projects are named.
       codes =
-        ~w(incus_connection reader_key instance_reads owner_approvals journal_checkpoint live_data
-           app_texts)
+        ~w(incus_connection reader_key instance_reads owner_approvals project_requests
+           journal_checkpoint live_data app_texts)
 
       assert missing(ctx) == codes
       refused!(ctx, "This Macus does not let exOS use Incus yet.")
+      refused!(ctx, "Macus cannot make a project yet that an agent asks you for.")
       refused!(ctx, "Macus has not verified exOS's journal yet.")
       refused!(ctx, "The Macus app would still describe what agents could do before the switch.")
 
@@ -2865,6 +3294,9 @@ defmodule MacusWeb.MCPExOSTest do
   # The execution of a create and its stage.
   defp stage(%{"result" => %{"governance" => governance}}),
     do: {governance["execution_id"], governance["stage"]}
+
+  defp call("macus_" <> _ = operation, input),
+    do: %{"cassette" => "macus", "operation_id" => operation, "input" => input}
 
   defp call(operation, input),
     do: %{"cassette" => "opsmaru_incus", "operation_id" => operation, "input" => input}

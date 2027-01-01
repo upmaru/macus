@@ -43,11 +43,16 @@ agent ── macus_project_request ──► Macus ── "macus for upmaru/macu
 - **Only the address, no link.** Macus refuses `://`, `@`, a question mark and everything beyond ASCII letters, digits, `.`, `_` and `-` in a part. A link from a Git configuration can have a password in it. So a refused input appears in no answer, no log and no record. The description of the operation tells agents what to send.
 - At most 255 bytes. A `.git` at the end is dropped. Capital letters become small, so two repositories that differ only in that count as one.
 - **The answer** is `active` with the project's name, `waiting` or `denied`. The same call can be repeated at any time and never makes a second request. An agent finds its project this way after a restart too.
+- **It is `waiting` until the agent can use the project,** so also after the owner's yes, until exOS has confirmed the access. If the owner denied a request and then opens the project by themselves, the project counts.
+- **A fourth request is refused** with `too_many_requests` while three wait. Those that wait still answer.
 - **It never says that a project of another agent exists.** For the agent that is `waiting`, like any other.
 - **It is offered on the exOS route only,** to agents with changes allowed. The operation cannot approve, and no scope of a token can.
+- **So it is in no operation document.** Those hold for both routes, and what an agent may find there follows from the scopes of its token alone. `Macus.MCP.ExOS` adds it to a search and runs it, and both ask the store what the token may do now. It needs no answer from exOS.
+- **The switch waits for it.** Until Macus can open a project and the owner can answer (tasks 1.5 and 3.1), the switch to exOS is refused with `project_requests`. So no agent is offered what cannot work.
+- **A bare token looks like the name of a folder,** and Macus cannot tell. The description says never to send one. If an agent does, it is in the record of the request, and the owner sees it.
 - A request ends with the token of its agent. If the owner does not answer for a day, it expires.
 
-**A create without a project** is refused before anything is sent. The answer names the operation.
+**A create without a project** is refused before anything is sent, and its idempotency key stays free. The answer names the operation.
 
 ### 3. The address is a claim
 
@@ -210,7 +215,7 @@ All of them go over the control socket. None is a route of the gateway or an ope
 | Waiting requests of one agent | 3 | So that an agent cannot flood the owner |
 | Projects named in one refusal of the switch or in the status | 32, and the number of the others | Answers stay readable |
 
-When 64 are open, Macus says so at the request, and the owner has to close one first. Nothing is closed automatically.
+When 64 are open, Macus tells the owner so when they answer the request, and they have to close one first. The agent is only told that it waits, because the number would say something about other agents. Nothing is closed automatically.
 
 ## Alternatives considered
 

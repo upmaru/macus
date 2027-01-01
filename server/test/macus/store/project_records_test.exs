@@ -565,6 +565,115 @@ defmodule Macus.Store.ProjectRecordsTest do
       end)
     end
 
+    test "is not made a fourth time while three of its agent wait", ctx do
+      run(ctx, fn ->
+        now = now()
+        assert ProjectRequests.most() == 3
+        ask = fn folder, at -> ProjectRequests.ask("claude", %{"folder" => folder}, at) end
+        [first | _] = for folder <- ~w(a b c), do: elem(ask.(folder, now), 1)
+        assert ask.("d", now) == {:error, :too_many_requests}
+        assert {:ok, %{id: id}} = ask.("a", now)
+        assert id == first.id
+        assert {:ok, _} = ProjectRequests.ask("codex", %{"folder" => "d"}, now)
+
+        # Each end makes room, also that by time.
+        {:ok, _} = ProjectRequests.approve(ctx.uid, first.id, 1, "a")
+        assert {:ok, _} = ask.("d", now)
+        assert ask.("e", DateTime.add(now, 86_399)) == {:error, :too_many_requests}
+        assert {:ok, _} = ask.("e", DateTime.add(now, 86_400))
+        assert Enum.map(ProjectRequests.waiting(), & &1.address) == ["e"]
+      end)
+    end
+
+    test "that the owner denied is not made again for a day", ctx do
+      run(ctx, fn ->
+        {:ok, request} = ProjectRequests.ask("claude", @input)
+        {:ok, denied} = ProjectRequests.deny(ctx.uid, request.id)
+        at = &DateTime.add(denied.updated_at, &1)
+
+        for seconds <- [0, 1, 86_399] do
+          assert {:ok, %{id: id, current_state: "denied"}} =
+                   ProjectRequests.ask("claude", @input, at.(seconds))
+
+          assert id == request.id
+        end
+
+        assert steps(ProjectRequest) |> length() == 2
+
+        # Only this address, and only for this agent. A folder is another address.
+        for {name, input} <- [
+              {"claude", %{"repository" => "other/macus"}},
+              {"claude", %{"folder" => "macus"}},
+              {"codex", @input}
+            ],
+            do: assert({:ok, %{current_state: "waiting"}} = ProjectRequests.ask(name, input))
+
+        assert {:ok, %{current_state: "waiting"} = again} =
+                 ProjectRequests.ask("claude", @input, at.(86_400))
+
+        assert again.id != request.id
+      end)
+    end
+
+    test "that the owner denied does not hide the project that they open then", ctx do
+      run(ctx, fn ->
+        {:ok, request} = ProjectRequests.ask("claude", @input)
+        {:ok, _} = ProjectRequests.deny(ctx.uid, request.id)
+        {:ok, project} = AgentProjects.open(ctx.uid, @repository, "macus", @claude)
+        assert {:ok, %AgentProject{id: id}} = ProjectRequests.ask("claude", @input)
+        assert id == project.id
+
+        # One that expired or was withdrawn is asked again at once.
+        {:ok, other} = ProjectRequests.ask("codex", %{"folder" => "f"})
+        assert ProjectRequests.expire_due(other.expires_at) == 1
+
+        assert {:ok, %{current_state: "waiting"}} =
+                 ProjectRequests.ask("codex", %{"folder" => "f"})
+      end)
+    end
+
+    test "of a token is answered in the state that the agent may know", ctx do
+      run(ctx, fn ->
+        token = token!(ctx, "claude", true).bearer_token.token_id
+        request = fn -> ProjectRequests.request(token, @input) end
+        assert request.() == {:ok, :waiting}
+        [%{id: id}] = ProjectRequests.waiting()
+        {:ok, project} = ProjectRequests.approve(ctx.uid, id, 1, "macus")
+        assert request.() == {:ok, :waiting}
+        {:ok, _} = AgentProjects.opened(project.id)
+        assert request.() == {:ok, :waiting}
+        settled!(ctx)
+        assert request.() == {:ok, {:active, "macus"}}
+
+        # Each agent waits for its own access, and for the project.
+        {:ok, _} = AgentProjects.admit(ctx.uid, {project.id, 1}, @codex)
+        [codex] = for c <- AgentClients.list(), c.name == "codex", do: c.bearer_token.token_id
+        assert ProjectRequests.request(codex, @input) == {:ok, :waiting}
+        half = project!(name: "half", address: "github.com/a/half", current_state: "opening")
+        access!(@claude, half, "active")
+        assert ProjectRequests.request(token, %{"repository" => "a/half"}) == {:ok, :waiting}
+
+        # Taken out, it waits for exOS first and then asks to join again.
+        {:ok, _} = AgentProjects.dismiss(ctx.uid, {project.id, 2}, @claude)
+        settled!(ctx)
+        assert request.() == {:ok, :waiting}
+        assert [%{id: join, kind: "join"}] = ProjectRequests.waiting()
+        {:ok, _} = ProjectRequests.deny(ctx.uid, join)
+        assert request.() == {:ok, :denied}
+
+        # The token decides, and is asked before the input is read.
+        for {id, input} <- [
+              {"none", @input},
+              {token!(ctx, "look", false).bearer_token.token_id, %{}}
+            ],
+            do: assert(ProjectRequests.request(id, input) == {:error, :not_permitted})
+
+        assert ProjectRequests.request(token, %{}) == {:error, :one_input}
+        token!(ctx, "claude", true)
+        assert request.() == {:error, :not_permitted}
+      end)
+    end
+
     test "is only for an agent that may ask for changes through exOS now", ctx do
       run(ctx, fn ->
         token!(ctx, "look", false)
