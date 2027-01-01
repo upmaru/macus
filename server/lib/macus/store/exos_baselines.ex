@@ -3,8 +3,8 @@ defmodule Macus.Store.ExOSBaselines do
   The baselines that Macus made for exOS (`Macus.Store.ExOSBaseline`).
 
   The store is their only source: the agent projects
-  (`Macus.Store.AgentProjects`), and the versions of images
-  (`Macus.Store.AgentImageVersion`) that are `current` or `previous`. `next/3`
+  (`Macus.Access.Projects`), and the versions of images
+  (`Macus.Access.ImageVersion`) that are `current` or `previous`. `next/3`
   makes the document (`Macus.ExOS.Baseline`) and compares it with the last one.
   What the owner no longer wants can stay in it for a while, as follows.
 
@@ -59,13 +59,12 @@ defmodule Macus.Store.ExOSBaselines do
 
   import Ecto.Query
 
+  alias Macus.Access.{ImageVersion, Projects}
   alias Macus.ExOS.{Baseline, OwnerGrants}
   alias Macus.Repo
 
   alias Macus.Store.{
     Actor,
-    AgentImageVersion,
-    AgentProjects,
     ExOSBaseline,
     Governed,
     OwnerDocuments,
@@ -200,7 +199,7 @@ defmodule Macus.Store.ExOSBaselines do
   defp values(host, vm, used) do
     size = size!(vm)
     had = had()
-    open = AgentProjects.list()
+    open = Projects.list()
     closed = for name <- had.projects -- open, used?(used, "projects", name), do: name
     # Too many closed ones let new ones wait. The seed must not.
     {before, new} = Enum.split_with(open, &(&1 in had.projects))
@@ -367,7 +366,7 @@ defmodule Macus.Store.ExOSBaselines do
 
   defp listed do
     Repo.all(
-      from v in AgentImageVersion,
+      from v in ImageVersion,
         where: v.current_state in @listed,
         order_by: [desc: v.id],
         preload: :agent_image
@@ -429,7 +428,7 @@ defmodule Macus.Store.ExOSBaselines do
 
           %{
             baseline: Map.update!(baseline, "grants", within),
-            coming: AgentProjects.list() -- latest.projects,
+            coming: Projects.list() -- latest.projects,
             wanted: wanted
           }
         else
@@ -478,7 +477,7 @@ defmodule Macus.Store.ExOSBaselines do
     {wanted, others} = sorted_versions()
     prints = others |> Enum.map(& &1.fingerprint) |> Enum.uniq()
 
-    for(name <- had.projects -- AgentProjects.list(), do: {"projects", name}) ++
+    for(name <- had.projects -- Projects.list(), do: {"projects", name}) ++
       for(print <- prints -- Enum.map(wanted, & &1.fingerprint), do: {"images", print}) ++
       for {name, most} <- had.limits, now = size[name], most > now, do: {"limits", name}
   end

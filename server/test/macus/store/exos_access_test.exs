@@ -4,10 +4,10 @@ defmodule Macus.Store.ExOSAccessTest do
   import Ecto.Query
 
   alias Macus.{Configuration, Repo, Store}
+  alias Macus.Access.Projects
 
   alias Macus.Store.{
     Actor,
-    AgentProjects,
     ExOSAccess,
     ExOSCertificate,
     ExOSReplacement,
@@ -94,16 +94,16 @@ defmodule Macus.Store.ExOSAccessTest do
         next!(waiting())
         next!(ready(1))
 
-        {:ok, _} = AgentProjects.set(ctx.uid, ["builds", "agents"])
+        {:ok, _} = Projects.set(ctx.uid, ["builds", "agents"])
         assert %{list: list, in_force: false} = next!(ready(1))
         assert %{revision: 2, generation: 1, projects: ["agents", "builds"]} = list
 
         # The same projects again, named in another order.
-        {:ok, _} = AgentProjects.set(ctx.uid, ["agents", "builds"])
+        {:ok, _} = Projects.set(ctx.uid, ["agents", "builds"])
         assert %{list: %{revision: 2}} = next!(ready(1))
 
         # The next change comes before the VM has confirmed this one.
-        {:ok, _} = AgentProjects.set(ctx.uid, ["builds"])
+        {:ok, _} = Projects.set(ctx.uid, ["builds"])
         assert %{list: %{revision: 3, projects: ["builds"]}} = next!(ready(1))
         assert %{in_force: true} = next!(ready(3))
 
@@ -162,7 +162,7 @@ defmodule Macus.Store.ExOSAccessTest do
         assert everything() == before
 
         # The next list does not get the correction of the earlier one.
-        {:ok, _} = AgentProjects.set(ctx.uid, ["builds"])
+        {:ok, _} = Projects.set(ctx.uid, ["builds"])
         next!(corrected)
         in_force = %{corrected | "revision" => 2}
         assert %{list: %{revision: 2, corrected_at: nil}} = next!(in_force)
@@ -195,7 +195,7 @@ defmodule Macus.Store.ExOSAccessTest do
         # The owner can close a project meanwhile.
         next!(put_in(refused["corrected"]["at"], 1_800_000_000_001))
         assert ExOSAccess.list().current_state == "altered"
-        {:ok, _} = AgentProjects.set(ctx.uid, ["builds"])
+        {:ok, _} = Projects.set(ctx.uid, ["builds"])
         assert %{list: %{revision: 2, current_state: "sent"}} = next!(ready(1))
         assert {1, "supersede", @system} in events(ProjectList)
       end)
@@ -207,12 +207,12 @@ defmodule Macus.Store.ExOSAccessTest do
       run(ctx, fn ->
         # Nothing was ever sent, so exOS has no access to end.
         assert ExOSAccess.closing() == []
-        {:ok, _} = AgentProjects.set(ctx.uid, ["agents", "builds", "tests"])
+        {:ok, _} = Projects.set(ctx.uid, ["agents", "builds", "tests"])
         assert ExOSAccess.closing() == []
 
         # Sent and not confirmed: the VM can have it.
         next!(waiting())
-        {:ok, _} = AgentProjects.set(ctx.uid, ["agents", "builds"])
+        {:ok, _} = Projects.set(ctx.uid, ["agents", "builds"])
         assert ExOSAccess.closing() == ["tests"]
         next!(waiting())
         assert ExOSAccess.closing() == ["tests"]
@@ -221,7 +221,7 @@ defmodule Macus.Store.ExOSAccessTest do
         # lists count until the later one is in force.
         next!(ready(2))
         assert ExOSAccess.closing() == []
-        {:ok, _} = AgentProjects.set(ctx.uid, [])
+        {:ok, _} = Projects.set(ctx.uid, [])
         assert ExOSAccess.closing() == ["agents", "builds"]
         assert %{list: %{revision: 3, projects: []}} = next!(ready(2))
         assert ExOSAccess.closing() == ["agents", "builds"]
@@ -229,22 +229,22 @@ defmodule Macus.Store.ExOSAccessTest do
         assert ExOSAccess.closing() == []
 
         # A project that is open again is not closed.
-        {:ok, _} = AgentProjects.set(ctx.uid, ["builds"])
+        {:ok, _} = Projects.set(ctx.uid, ["builds"])
         next!(ready(3))
         next!(ready(4))
-        {:ok, _} = AgentProjects.set(ctx.uid, ["agents"])
+        {:ok, _} = Projects.set(ctx.uid, ["agents"])
         assert ExOSAccess.closing() == ["builds"]
-        {:ok, _} = AgentProjects.set(ctx.uid, ["builds", "agents"])
+        {:ok, _} = Projects.set(ctx.uid, ["builds", "agents"])
         assert ExOSAccess.closing() == []
       end)
     end
 
     test "is not confirmed by the number of the list alone", ctx do
       run(ctx, fn ->
-        {:ok, _} = AgentProjects.set(ctx.uid, ["agents", "builds"])
+        {:ok, _} = Projects.set(ctx.uid, ["agents", "builds"])
         next!(waiting())
         next!(%{ready(1) | "projects" => ["agents", "builds"]})
-        {:ok, _} = AgentProjects.set(ctx.uid, ["agents"])
+        {:ok, _} = Projects.set(ctx.uid, ["agents"])
         assert %{list: %{revision: 2}} = next!(ready(1))
         late = %{ready(2) | "state" => "refused", "projects" => ["agents", "builds"]}
 
@@ -779,7 +779,7 @@ defmodule Macus.Store.ExOSAccessTest do
     run(ctx, fn ->
       next!(waiting())
       next!(ready(1))
-      {:ok, _} = AgentProjects.set(ctx.uid, ["builds"])
+      {:ok, _} = Projects.set(ctx.uid, ["builds"])
       before = everything()
       good = ready(1, "b", 1)
 

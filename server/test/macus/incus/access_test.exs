@@ -11,8 +11,9 @@ defmodule Macus.Incus.AccessTest do
   @moduletag :capture_log
 
   alias Macus.{Configuration, Incus, Repo, Store}
+  alias Macus.Access.Projects
   alias Macus.ExOS.{AccessDelivery, Key}
-  alias Macus.Store.{AgentProjects, ExOSCertificate, ExOSReplacement}
+  alias Macus.Store.{ExOSCertificate, ExOSReplacement}
   alias Macus.TestSupport.{AccessProgram, HTTPFixture, StoreFixtures}
 
   @ends ~D[2036-12-26]
@@ -59,7 +60,7 @@ defmodule Macus.Incus.AccessTest do
       assert expires_at =~ Date.to_iso8601(@ends)
       assert text == "exOS can use Incus in: agents, builds."
 
-      {:ok, _} = run(ctx, fn -> AgentProjects.set(ctx.uid, []) end)
+      {:ok, _} = run(ctx, fn -> Projects.set(ctx.uid, []) end)
       AccessDelivery.kick(ctx.state)
       eventually(fn -> AccessProgram.covered(ctx.vm) == [] end)
       assert [%{"message" => text}] = access(ctx)["notes"]
@@ -147,7 +148,7 @@ defmodule Macus.Incus.AccessTest do
     test "the switch waits until the list without a closed project arrives", ctx do
       before = report(ctx)
       AccessProgram.change(ctx.vm, answer: :dropped)
-      assert {:ok, ["agents"]} = run(ctx, fn -> AgentProjects.set(ctx.uid, ["agents"]) end)
+      assert {:ok, ["agents"]} = run(ctx, fn -> Projects.set(ctx.uid, ["agents"]) end)
       # Even before the delivery worker has prepared a new list.
       assert Incus.Access.missing(ctx.state) == [:incus_access]
       check!(ctx)
@@ -168,7 +169,7 @@ defmodule Macus.Incus.AccessTest do
     test "a newly named project waits without interrupting an earlier one", ctx do
       AccessProgram.change(ctx.vm, answer: :dropped)
       names = ["agents", "builds", "more"]
-      assert {:ok, ^names} = run(ctx, fn -> AgentProjects.set(ctx.uid, names) end)
+      assert {:ok, ^names} = run(ctx, fn -> Projects.set(ctx.uid, names) end)
       check!(ctx)
       assert Incus.Access.missing(ctx.state) == [:incus_access]
       expected = %{"agents" => "working", "builds" => "working", "more" => "waiting"}
@@ -182,7 +183,7 @@ defmodule Macus.Incus.AccessTest do
 
     test "no all-clear while the earlier list still grants the last project", ctx do
       AccessProgram.change(ctx.vm, answer: :dropped)
-      assert {:ok, []} = run(ctx, fn -> AgentProjects.set(ctx.uid, []) end)
+      assert {:ok, []} = run(ctx, fn -> Projects.set(ctx.uid, []) end)
       check!(ctx)
       assert AccessProgram.covered(ctx.vm) == ["agents", "builds"]
       assert %{"projects" => [], "notes" => []} = access(ctx)
@@ -623,7 +624,7 @@ defmodule Macus.Incus.AccessTest do
 
   defp reach(ctx) do
     run(ctx, fn ->
-      working = Map.new(AgentProjects.list(), &{&1, "working"})
+      working = Map.new(Projects.list(), &{&1, "working"})
       view = %{answers: true, reach: fn "p", "look" -> working end}
       Incus.Access.limit(view, ctx.state).reach.("p", "look")
     end)

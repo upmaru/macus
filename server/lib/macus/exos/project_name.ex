@@ -16,7 +16,7 @@ defmodule Macus.ExOS.ProjectName do
   repository. So the caller has to know every earlier name.
   """
 
-  alias Macus.ExOS.RepoAddress
+  alias Macus.Access.Source
 
   @longest 63
 
@@ -31,9 +31,9 @@ defmodule Macus.ExOS.ProjectName do
   in it keeps its name. `present` has the names of all projects that Incus has now,
   whoever made them.
   """
-  @spec choose(RepoAddress.t(), %{String.t() => RepoAddress.t() | nil}, [String.t()]) ::
+  @spec choose(Source.t(), %{String.t() => Source.t() | nil}, [String.t()]) ::
           String.t()
-  def choose(%RepoAddress{} = address, given, present) do
+  def choose(%Source{} = address, given, present) do
     case Enum.find(given, fn {_name, known} -> known == address end) do
       {name, _address} -> name
       nil -> free(address, taken(given, present))

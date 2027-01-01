@@ -4,11 +4,10 @@ defmodule Macus.Store.WorkloadRoutesTest do
   import Ecto.Query
 
   alias Macus.{Configuration, Repo, Store}
+  alias Macus.Access.{Agents, Projects}
 
   alias Macus.Store.{
     Actor,
-    AgentClients,
-    AgentProjects,
     BearerTokens,
     Governed,
     Migrations,
@@ -197,7 +196,7 @@ defmodule Macus.Store.WorkloadRoutesTest do
           expires_at, current_state, lock_version, inserted_at, updated_at)
         VALUES (1, ?, ?, 'agent:claude', ?, ?, ?, 'active', 0, ?, ?)
         """,
-        [id, String.duplicate("a", 64), Jason.encode!(AgentClients.scopes(true))] ++
+        [id, String.duplicate("a", 64), Jason.encode!(Agents.scopes(true))] ++
           [now, DateTime.add(now, 86_400), now, now]
       )
 
@@ -214,7 +213,7 @@ defmodule Macus.Store.WorkloadRoutesTest do
                Migrator.migrate(%{store | migrations: Migrations.all()}, now)
 
       assert BearerTokens.get(id).route_count == nil
-      assert {:ok, ["agents"]} = AgentProjects.set(ctx.uid, ["agents"])
+      assert {:ok, ["agents"]} = Projects.set(ctx.uid, ["agents"])
       assert {:ok, 1} = WorkloadRoutes.change(ctx.uid, "exos")
       assert access(id) == :look_only
     end)
@@ -227,7 +226,7 @@ defmodule Macus.Store.WorkloadRoutesTest do
       assert {:ok, %{applied: [@governed | _later]}} = migrate(store)
       assert {WorkloadRoutes.current(), WorkloadRoutes.count()} == {"direct", 0}
       assert {Repo.all(WorkloadRoute), history()} == {[], []}
-      assert {:ok, ["agents"]} = AgentProjects.set(ctx.uid, ["agents"])
+      assert {:ok, ["agents"]} = Projects.set(ctx.uid, ["agents"])
       assert WorkloadRoutes.change(ctx.uid, "exos") == {:ok, 1}
     end)
   end
@@ -255,16 +254,16 @@ defmodule Macus.Store.WorkloadRoutesTest do
     run(ctx, fn ->
       id = agent!(ctx, "claude")
       assert BearerTokens.get(id).route_count == 0
-      [client] = AgentClients.list()
+      [client] = Agents.list()
 
-      for record <- [BearerTokens.to_map(BearerTokens.get(id)), AgentClients.to_map(client)],
+      for record <- [BearerTokens.to_map(BearerTokens.get(id)), Agents.to_map(client)],
           do: refute(inspect(record) =~ "route")
     end)
   end
 
   defp agent!(ctx, name) do
     if WorkloadRoutes.current() == "exos", do: StoreFixtures.agreed!(ctx.state, ctx.uid, name)
-    {:ok, _token, client} = AgentClients.add(ctx.uid, name, true)
+    {:ok, _token, client} = Agents.add(ctx.uid, name, true)
     client.bearer_token.token_id
   end
 

@@ -19,17 +19,9 @@ defmodule Macus.Store.WorkloadRoutes do
 
   import Ecto.Query
 
+  alias Macus.Access.{Grants, Projects}
   alias Macus.Repo
-
-  alias Macus.Store.{
-    Actor,
-    AgentClient,
-    AgentGrants,
-    AgentProjects,
-    BearerToken,
-    Governed,
-    WorkloadRoute
-  }
+  alias Macus.Store.{Actor, BearerToken, Governed, WorkloadRoute}
 
   @type access :: :look_only | :changes
 
@@ -46,7 +38,7 @@ defmodule Macus.Store.WorkloadRoutes do
 
   The store runs one write transaction at a time, so of two changes to the
   same route at once the later one is `:unchanged`. A switch needs the
-  projects that the owner named for agents (`Macus.Store.AgentProjects`), and no
+  projects that the owner named for agents (`Macus.Access.Projects`), and no
   grant may have a project that is not its agent's own (`:own_projects`). In
   the same transaction, each agent's grants at exOS that a token from before
   the change can no longer use start to be withdrawn.
@@ -59,11 +51,11 @@ defmodule Macus.Store.WorkloadRoutes do
       with %Actor{} = owner <- Actor.owner(uid) || {:error, :no_owner_actor},
            true <- current() != route || {:error, :unchanged},
            true <-
-             (route == "direct" or AgentProjects.list() != []) || {:error, :no_agent_projects},
-           true <- (route == "direct" or not AgentGrants.beyond?()) || {:error, :own_projects},
+             (route == "direct" or Projects.list() != []) || {:error, :no_agent_projects},
+           true <- (route == "direct" or not Grants.beyond?()) || {:error, :own_projects},
            {:ok, record} <- ensure(owner),
            {:ok, changed} <- Governed.transition(record, owner, event(route)) do
-        AgentGrants.refresh!(owner, DateTime.utc_now())
+        Grants.refresh!(owner, DateTime.utc_now())
         changed.lock_version
       else
         {:error, reason} -> Repo.rollback(reason)
@@ -131,7 +123,7 @@ defmodule Macus.Store.WorkloadRoutes do
   expired, for one without `incus.read`, and for an agent whose earlier access
   exOS has not confirmed as ended. Changes need all of these: the scope
   `incus.write`, an active agent client, the current count, and that exOS has
-  what the owner agreed to in force (`Macus.Store.AgentGrants`). A token
+  what the owner agreed to in force (`Macus.Access.Grants`). A token
   without a count is from before the first switch.
   """
   @spec access(String.t(), DateTime.t()) :: {:ok, String.t(), access()} | :none
@@ -142,7 +134,7 @@ defmodule Macus.Store.WorkloadRoutes do
              %BearerToken{} = token <- Repo.get_by(BearerToken, token_id: token_id),
              true <- valid?(token, now),
              true <- "incus.read" in token.scopes,
-             false <- AgentGrants.outstanding?(token.principal) do
+             false <- Grants.outstanding?(token.principal) do
           {:ok, token.principal, if(changes?(token), do: :changes, else: :look_only)}
         else
           _ -> :none
@@ -190,8 +182,8 @@ defmodule Macus.Store.WorkloadRoutes do
   defp changes?(token) do
     "incus.write" in token.scopes and token.route_count == count() and
       Repo.exists?(
-        from c in AgentClient,
+        from c in Macus.Access.Agent,
           where: c.bearer_token_id == ^token.id and c.current_state == "active"
-      ) and AgentGrants.agreed?(token.principal)
+      ) and Grants.agreed?(token.principal)
   end
 end

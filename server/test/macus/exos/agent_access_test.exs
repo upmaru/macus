@@ -6,18 +6,15 @@ defmodule Macus.ExOS.AgentAccessTest do
   import Ecto.Query
 
   alias Macus.{Configuration, Repo, Store}
+  alias Macus.Access.{Agents, Grant, Grants, Projects}
   alias Macus.Control.Router
   alias Macus.ExOS.{AgentAccess, Client, Key, Owner, OwnerGrants, Permitted, Policy}
 
   alias Macus.Store.{
-    AgentClients,
-    AgentGrant,
-    AgentGrants,
-    AgentProjects,
     BearerTokens,
+    ExOSBaseline,
     Expiry,
     Governed,
-    ExOSBaseline,
     PolicyChange,
     PolicyChanges,
     WorkloadRoutes
@@ -1389,7 +1386,7 @@ defmodule Macus.ExOS.AgentAccessTest do
       # The entries are the same but for the project, and so are the records.
       assert entries(ctx, "claude") == Enum.map(before, &%{&1 | "namespaces" => ["agents"]})
       assert grant_ids(ctx) == ids
-      assert Enum.all?(run(ctx, &AgentGrants.open/0), &(&1.projects == ["agents"]))
+      assert Enum.all?(run(ctx, &Grants.open/0), &(&1.projects == ["agents"]))
       assert last_event(ctx, "agent:claude", "changes") == {"narrow", "system:macus"}
 
       # Nothing more is sent, and the next token needs no agreement of exOS.
@@ -1535,7 +1532,7 @@ defmodule Macus.ExOS.AgentAccessTest do
       up!(ctx)
       settled!(ctx)
       assert {closing(ctx), states(ctx)} == {[], [{"agent:claude", "changes", "active"}]}
-      assert [%{projects: [], asked: []}] = run(ctx, &AgentGrants.open/0)
+      assert [%{projects: [], asked: []}] = run(ctx, &Grants.open/0)
       assert ExOSPolicy.document(ctx.policy)["grants"] == []
 
       # The agents stay connected, and nothing is asked for them.
@@ -1665,7 +1662,7 @@ defmodule Macus.ExOS.AgentAccessTest do
       assert closing(ctx) == ["builds"]
       assert {:error, {:refused, "policy_outside_baseline"}} = settle(ctx)
       assert closing(ctx) == []
-      assert [%{projects: ["agents"], current_state: "requested"}] = run(ctx, &AgentGrants.open/0)
+      assert [%{projects: ["agents"], current_state: "requested"}] = run(ctx, &Grants.open/0)
     end
 
     test "stays closed after a rollback, which ends the rest", ctx do
@@ -1724,14 +1721,14 @@ defmodule Macus.ExOS.AgentAccessTest do
       new = %{"workload_route" => "direct", "agreement_needed" => false}
 
       # The client is configured and not asked.
-      for client <- run(ctx, &AgentClients.list/0) do
+      for client <- run(ctx, &Agents.list/0) do
         assert [shown] =
-                 run(ctx, fn -> AgentClients.shown([client], fn -> flunk("asked") end) end)
+                 run(ctx, fn -> Agents.shown([client], fn -> flunk("asked") end) end)
 
         # The owner waits for no comparison with exOS.
         assert run(ctx, fn -> AgentAccess.settle(ctx.state) end) == :ok
 
-        assert shown == Map.merge(AgentClients.to_map(client), new)
+        assert shown == Map.merge(Agents.to_map(client), new)
         assert shown["allow_changes"] == (client.name == "change")
       end
     end
@@ -1774,7 +1771,7 @@ defmodule Macus.ExOS.AgentAccessTest do
         past = DateTime.utc_now() |> DateTime.add(-60) |> DateTime.truncate(:second)
 
         run(ctx, fn ->
-          [client] = Enum.filter(AgentClients.list(), &(&1.name == name))
+          [client] = Enum.filter(Agents.list(), &(&1.name == name))
           Repo.update!(Ecto.Changeset.change(client.bearer_token, expires_at: past))
           assert client.bearer_token.current_state == "active"
         end)
@@ -2171,7 +2168,7 @@ defmodule Macus.ExOS.AgentAccessTest do
         view
       end
 
-      [client] = run(ctx, fn -> AgentClients.shown(AgentClients.list(), late) end)
+      [client] = run(ctx, fn -> Agents.shown(Agents.list(), late) end)
       assert client["withdrawal_outstanding"]
       assert Enum.map(client["project_access"], & &1["look"]) == ["waiting", "waiting"]
       assert reach(ctx, "claude") == %{"agents" => "working", "builds" => "working"}
@@ -2242,13 +2239,13 @@ defmodule Macus.ExOS.AgentAccessTest do
 
   test "on the direct route nothing is recorded or sent", ctx do
     {_, client} = add!(ctx, "claude", true)
-    assert client.bearer_token.scopes == AgentClients.scopes(true)
+    assert client.bearer_token.scopes == Agents.scopes(true)
     assert "incus.exec" in client.bearer_token.scopes
     complete!(ctx, "claude", client)
     remove!(ctx, "claude")
     settled!(ctx)
     assert {requests(ctx), changes(ctx)} == {[], []}
-    assert run(ctx, fn -> Repo.all(AgentGrant) end) == []
+    assert run(ctx, fn -> Repo.all(Grant) end) == []
   end
 
   test "without a configured client nothing starts, and changes cannot be agreed to", ctx do
@@ -2261,13 +2258,13 @@ defmodule Macus.ExOS.AgentAccessTest do
     assert {:error, {:agreement, {:not_sent, "exos_unavailable"}}} = add(ctx, "claude", true)
 
     assert {:error, :agreement_needed} =
-             run(ctx, fn -> AgentClients.add(ctx.uid, "claude", true) end)
+             run(ctx, fn -> Agents.add(ctx.uid, "claude", true) end)
 
     assert {_, _} = add!(ctx, "claude", false)
   end
 
   test "the graphs are exactly these" do
-    assert Governed.graph(AgentGrant.Transitions) == [
+    assert Governed.graph(Grant.Transitions) == [
              {"active", "active", "activate"},
              {"active", "active", "narrow"},
              {"active", "active", "widen"},
@@ -2291,7 +2288,7 @@ defmodule Macus.ExOS.AgentAccessTest do
              {"unanswered", "superseded", "supersede"}
            ]
 
-    for schema <- [AgentGrant, PolicyChange],
+    for schema <- [Grant, PolicyChange],
         do: assert([%{governs: :current_state, lock: :lock_version}] = schema.governors())
   end
 
@@ -2301,9 +2298,9 @@ defmodule Macus.ExOS.AgentAccessTest do
   end
 
   defp close!(ctx, names),
-    do: run(ctx, fn -> {:ok, ^names} = AgentProjects.set(ctx.uid, names) end)
+    do: run(ctx, fn -> {:ok, ^names} = Projects.set(ctx.uid, names) end)
 
-  defp closing(ctx), do: run(ctx, &AgentGrants.closing/0)
+  defp closing(ctx), do: run(ctx, &Grants.closing/0)
   defp document(ctx), do: ExOSPolicy.document(ctx.policy)["grants"]
   defp pairs(ctx, name) when is_map(ctx), do: allowed(ctx, name)
 
@@ -2311,13 +2308,13 @@ defmodule Macus.ExOS.AgentAccessTest do
     do: Enum.sort(for operation <- operations, project <- projects, do: {operation, project})
 
   defp projects(ctx, name), do: ctx |> entries(name) |> Enum.flat_map(& &1["namespaces"])
-  defp grant_ids(ctx), do: Enum.map(run(ctx, &AgentGrants.open/0), & &1.id)
+  defp grant_ids(ctx), do: Enum.map(run(ctx, &Grants.open/0), & &1.id)
 
   # The last event of the last grant of this kind, and who caused it.
   defp last_event(ctx, principal, access) do
     run(ctx, fn ->
       Repo.one!(
-        from e in AgentGrant.Event,
+        from e in Grant.Event,
           join: g in assoc(e, :agent_grant),
           join: a in assoc(e, :actor),
           where: g.principal == ^principal and g.access == ^access,
@@ -2332,7 +2329,7 @@ defmodule Macus.ExOS.AgentAccessTest do
 
   defp shown_list(ctx) do
     view = fn -> AgentAccess.view({__MODULE__, :client, [ctx.client]}) end
-    run(ctx, fn -> AgentClients.shown(AgentClients.list(), view) end)
+    run(ctx, fn -> Agents.shown(Agents.list(), view) end)
   end
 
   # The state of `look` and `create` in each agent project.
@@ -2377,10 +2374,10 @@ defmodule Macus.ExOS.AgentAccessTest do
 
     assert [{^state, "system:macus"}] =
              run(ctx, fn ->
-               for grant <- Repo.all(from g in AgentGrant, where: g.access == "changes") do
+               for grant <- Repo.all(from g in Grant, where: g.access == "changes") do
                  event =
                    Repo.one!(
-                     from e in AgentGrant.Event,
+                     from e in Grant.Event,
                        where: e.agent_grant_id == ^grant.id,
                        order_by: [desc: e.id],
                        limit: 1,
@@ -2406,7 +2403,7 @@ defmodule Macus.ExOS.AgentAccessTest do
 
   defp states(ctx) do
     ctx
-    |> run(&AgentGrants.open/0)
+    |> run(&Grants.open/0)
     |> Enum.map(&{&1.principal, &1.access, &1.current_state})
     |> Enum.sort()
   end
@@ -2432,11 +2429,11 @@ defmodule Macus.ExOS.AgentAccessTest do
 
   defp complete!(ctx, name, client) do
     id = client.bearer_token.token_id
-    run(ctx, fn -> {:ok, _, _} = AgentClients.complete(ctx.uid, name, id) end)
+    run(ctx, fn -> {:ok, _, _} = Agents.complete(ctx.uid, name, id) end)
   end
 
   defp remove!(ctx, name, id \\ nil),
-    do: run(ctx, fn -> {:ok, _} = AgentClients.remove(ctx.uid, name, id) end)
+    do: run(ctx, fn -> {:ok, _} = Agents.remove(ctx.uid, name, id) end)
 
   defp access(ctx, id) do
     with {:ok, _, access} <- run(ctx, fn -> WorkloadRoutes.access(id, DateTime.utc_now()) end),
@@ -2444,7 +2441,7 @@ defmodule Macus.ExOS.AgentAccessTest do
   end
 
   defp switch!(ctx, route) do
-    for client <- run(ctx, &AgentClients.list/0),
+    for client <- run(ctx, &Agents.list/0),
         do: StoreFixtures.had!(ctx.state, ctx.uid, client.name)
 
     run(ctx, fn -> {:ok, _} = WorkloadRoutes.change(ctx.uid, route) end)
@@ -2462,7 +2459,7 @@ defmodule Macus.ExOS.AgentAccessTest do
 
   defp settled!(ctx) do
     assert settle(ctx) == :ok
-    refute run(ctx, &AgentGrants.unsettled?/0)
+    refute run(ctx, &Grants.unsettled?/0)
   end
 
   defp access!(ctx, opts \\ []) do

@@ -1,8 +1,8 @@
-defmodule Macus.ExOS.Closing do
+defmodule Macus.Access.Closing do
   @moduledoc """
   Closes projects to agents and says who has confirmed it.
 
-  The owner's change is recorded at once (`Macus.Store.AgentProjects`). After
+  The owner's change is recorded at once (`Macus.Access.Projects`). After
   that two sides have to confirm it, and neither waits for the other:
 
     * `incus`: the certificate of exOS does not cover the project any more
@@ -17,14 +17,15 @@ defmodule Macus.ExOS.Closing do
   certificate covers no project before the VM has the new list.
 
   Every function runs in the caller's `Macus.Store.run/2`.
-  `config :macus, Macus.ExOS.Closing, wait_ms: ...` changes how long the owner's
-  command waits.
+  `config :macus, Macus.Access.Closing, wait_ms: ...` changes how long the
+  owner's command waits.
   """
 
   alias Macus.{Configuration, Repo, Runtime}
+  alias Macus.Access.{Grants, Projects}
   alias Macus.ExOS.{AccessDelivery, AgentAccess}
   alias Macus.Runtime.{Client, Response}
-  alias Macus.Store.{AgentGrants, AgentProjects, ExOSAccess, WorkloadRoutes}
+  alias Macus.Store.{ExOSAccess, WorkloadRoutes}
 
   @wait_ms 10_000
   @poll_ms 50
@@ -35,7 +36,7 @@ defmodule Macus.ExOS.Closing do
   @type waiting :: %{required(String.t()) => String.t() | [String.t(), ...]}
 
   @doc """
-  Makes `names` the agent projects (`Macus.Store.AgentProjects.set/2`) and waits
+  Makes `names` the agent projects (`Macus.Access.Projects.set/2`) and waits
   up to `:wait_ms` (10 seconds) for both sides. `closed` are the projects that
   this change or an earlier one closed and that are confirmed now. `closing` is
   what is still outstanding, as in `waiting/2`. `projects` are those that are open
@@ -50,9 +51,9 @@ defmodule Macus.ExOS.Closing do
   def change(state, uid, names, opts \\ []) do
     env = Application.get_env(:macus, __MODULE__, [])
     wait_ms = opts[:wait_ms] || env[:wait_ms] || @wait_ms
-    before = AgentProjects.list() ++ names(waiting(state, uid))
+    before = Projects.list() ++ names(waiting(state, uid))
 
-    with {:ok, _projects} <- AgentProjects.set(uid, names) do
+    with {:ok, _projects} <- Projects.set(uid, names) do
       {projects, closing} = state |> settle(uid, wait_ms) |> present()
       {:ok, %{projects: projects, closed: closed(before, projects, closing), closing: closing}}
     end
@@ -77,7 +78,7 @@ defmodule Macus.ExOS.Closing do
 
   # Both of one moment, so no project is open and closing.
   defp present(sides) do
-    {:ok, present} = Repo.transaction(fn -> {AgentProjects.list(), outstanding(sides)} end)
+    {:ok, present} = Repo.transaction(fn -> {Projects.list(), outstanding(sides)} end)
     present
   end
 
@@ -112,7 +113,7 @@ defmodule Macus.ExOS.Closing do
   end
 
   defp closing("incus"), do: ExOSAccess.closing()
-  defp closing("exos"), do: AgentGrants.closing()
+  defp closing("exos"), do: Grants.closing()
 
   defp names(waiting), do: Enum.map(waiting, & &1["project"])
 

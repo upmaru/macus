@@ -1,7 +1,7 @@
-defmodule Macus.Store.AgentGrants do
+defmodule Macus.Access.Grants do
   @moduledoc """
   What each agent may do at exOS, and what of it exOS has confirmed
-  (`Macus.Store.AgentGrant`). `Macus.ExOS.AgentAccess` brings exOS's owner
+  (`Macus.Access.Grant`). `Macus.ExOS.AgentAccess` brings exOS's owner
   grants in line with it.
 
   An agent has up to two grants: `look`, the instance reads, and `changes`,
@@ -16,7 +16,7 @@ defmodule Macus.Store.AgentGrants do
   ## Projects
 
   Each grant has only the projects of its own agent
-  (`Macus.Store.ProjectAccesses`), never those of another one. `scope/0` reads
+  (`Macus.Access.Members`), never those of another one. `scope/0` reads
   both kinds, and every function here and in `Macus.ExOS.OwnerGrants` that
   writes or compares projects uses it.
 
@@ -37,19 +37,9 @@ defmodule Macus.Store.AgentGrants do
 
   import Ecto.Query
 
+  alias Macus.Access.{Grant, Members, Projects, Requests}
   alias Macus.Repo
-
-  alias Macus.Store.{
-    Actor,
-    AgentClient,
-    AgentGrant,
-    AgentProjects,
-    Governed,
-    PolicyChanges,
-    ProjectAccesses,
-    ProjectRequests,
-    WorkloadRoutes
-  }
+  alias Macus.Store.{Actor, Governed, PolicyChanges, WorkloadRoutes}
 
   @operations %{
     "look" => ~w(incus_instance_get incus_instance_list incus_instance_state_get),
@@ -58,16 +48,16 @@ defmodule Macus.Store.AgentGrants do
   @closed ["refused", "withdrawn"]
 
   @doc "The grants that exOS has or may have, oldest first."
-  @spec open() :: [AgentGrant.t()]
+  @spec open() :: [Grant.t()]
   def open,
-    do: Repo.all(from g in AgentGrant, where: g.current_state not in @closed, order_by: g.id)
+    do: Repo.all(from g in Grant, where: g.current_state not in @closed, order_by: g.id)
 
   @typedoc "The open projects of all agents, and those of each agent by its principal."
   @type scope :: %{open: [String.t()], own: %{String.t() => [String.t()]}}
 
   @doc "Which projects agents may use now."
   @spec scope() :: scope()
-  def scope, do: %{open: AgentProjects.list(), own: ProjectAccesses.agents()}
+  def scope, do: %{open: Projects.list(), own: Members.agents()}
 
   defp own(scope, principal), do: Map.get(scope.own, principal, [])
 
@@ -86,7 +76,7 @@ defmodule Macus.Store.AgentGrants do
   def outstanding?(principal) do
     open =
       Repo.all(
-        from g in AgentGrant,
+        from g in Grant,
           where: g.principal == ^principal and g.current_state not in @closed
       )
 
@@ -102,7 +92,7 @@ defmodule Macus.Store.AgentGrants do
   end
 
   @doc "What `grant` has or asks for beyond the projects of its agent."
-  @spec closed(AgentGrant.t(), scope()) :: [String.t()]
+  @spec closed(Grant.t(), scope()) :: [String.t()]
   def closed(grant, scope), do: (grant.projects ++ grant.asked) -- own(scope, grant.principal)
 
   @doc "Whether a grant that agents could use has a project that is not its agent's own."
@@ -117,7 +107,7 @@ defmodule Macus.Store.AgentGrants do
   @spec closing() :: [String.t()]
   def closing do
     held = Enum.flat_map(open(), &(&1.projects ++ &1.asked))
-    held |> Enum.uniq() |> Kernel.--(AgentProjects.list()) |> Enum.sort()
+    held |> Enum.uniq() |> Kernel.--(Projects.list()) |> Enum.sort()
   end
 
   @doc "Whether exOS has in force what the owner agreed to for `principal` on this route."
@@ -126,7 +116,7 @@ defmodule Macus.Store.AgentGrants do
     count = WorkloadRoutes.count()
 
     Repo.exists?(
-      from g in AgentGrant,
+      from g in Grant,
         where:
           g.principal == ^principal and g.access == "changes" and g.current_state == "active" and
             g.route_count == ^count
@@ -134,9 +124,7 @@ defmodule Macus.Store.AgentGrants do
   end
 
   defp in_state?(principal, states) do
-    Repo.exists?(
-      from g in AgentGrant, where: g.principal == ^principal and g.current_state in ^states
-    )
+    Repo.exists?(from g in Grant, where: g.principal == ^principal and g.current_state in ^states)
   end
 
   @doc """
@@ -148,7 +136,7 @@ defmodule Macus.Store.AgentGrants do
   """
   @spec refresh!(Actor.t(), DateTime.t()) :: :ok
   def refresh!(actor, now) do
-    ProjectRequests.refresh!(actor, now)
+    Requests.refresh!(actor, now)
 
     # No agent has a grant before the first switch.
     with [_ | _] = open <- open() do
@@ -199,13 +187,13 @@ defmodule Macus.Store.AgentGrants do
   """
   @spec confirm_ended!(pos_integer() | nil) :: :ok
   def confirm_ended!(revision \\ nil) do
-    with [_ | _] = ending <- ProjectAccesses.ending() do
+    with [_ | _] = ending <- Members.ending() do
       held =
         for grant <- open(), name <- grant.projects ++ grant.asked, do: {grant.principal, name}
 
       for %{principal: principal, agent_project: %{name: name}} = access <- ending,
           {principal, name} not in held,
-          do: ProjectAccesses.confirm!(access, revision || PolicyChanges.after_sent())
+          do: Members.confirm!(access, revision || PolicyChanges.after_sent())
     end
 
     :ok
@@ -230,7 +218,7 @@ defmodule Macus.Store.AgentGrants do
     tokens =
       if WorkloadRoutes.current() == "exos" do
         Repo.all(
-          from c in AgentClient,
+          from c in Macus.Access.Agent,
             join: t in assoc(c, :bearer_token),
             where: c.current_state == "active" and t.current_state == "active",
             where: is_nil(t.expires_at) or t.expires_at > ^now,
@@ -290,7 +278,7 @@ defmodule Macus.Store.AgentGrants do
     with %Actor{} = owner <- Actor.owner(uid) || {:error, :no_owner_actor},
          "exos" <- WorkloadRoutes.current(),
          false <- outstanding?(principal) or in_state?(principal, ["unanswered"]) do
-      if ProjectAccesses.projects(principal) != [],
+      if Members.projects(principal) != [],
         do: ensure!(principal, "look", Actor.system())
 
       grant = ensure!(principal, "changes", owner)
@@ -325,7 +313,7 @@ defmodule Macus.Store.AgentGrants do
   @spec agreement(String.t()) :: :ok | {:error, :state_changed | {:refused, String.t()}}
   def agreement(principal) do
     last =
-      from g in AgentGrant,
+      from g in Grant,
         where: g.principal == ^principal and g.access == "changes",
         order_by: [desc: g.id],
         limit: 1
@@ -343,7 +331,7 @@ defmodule Macus.Store.AgentGrants do
   defp refusal(grant) do
     event =
       Repo.one!(
-        from e in AgentGrant.Event, where: e.agent_grant_id == ^grant.id and e.name == "refuse"
+        from e in Grant.Event, where: e.agent_grant_id == ^grant.id and e.name == "refuse"
       )
 
     event.metadata.comment
@@ -353,13 +341,13 @@ defmodule Macus.Store.AgentGrants do
   The grant that Macus asks exOS for when `principal` gets this access, in its own
   projects. It is not stored.
   """
-  @spec wanted(String.t(), String.t()) :: AgentGrant.t()
+  @spec wanted(String.t(), String.t()) :: Grant.t()
   def wanted(principal, access) do
-    %AgentGrant{
+    %Grant{
       principal: principal,
       access: access,
       operations: @operations[access],
-      projects: ProjectAccesses.projects(principal),
+      projects: Members.projects(principal),
       route_count: WorkloadRoutes.count()
     }
   end
@@ -367,7 +355,7 @@ defmodule Macus.Store.AgentGrants do
   # The open grant of this kind, or a new one.
   defp ensure!(principal, access, actor) do
     open =
-      from g in AgentGrant,
+      from g in Grant,
         where: g.principal == ^principal and g.access == ^access,
         where: g.current_state not in @closed
 
@@ -375,14 +363,14 @@ defmodule Macus.Store.AgentGrants do
       grant = Repo.insert!(wanted(principal, access))
 
       {:ok, _} =
-        Governed.created(AgentGrant.Event, grant, actor, "request")
+        Governed.created(Grant.Event, grant, actor, "request")
 
       grant
     end
   end
 
   @doc "Moves `grant` by `event`, with exOS's code as the comment if there is one."
-  @spec move!(AgentGrant.t(), Actor.t(), String.t(), String.t() | nil) :: AgentGrant.t()
+  @spec move!(Grant.t(), Actor.t(), String.t(), String.t() | nil) :: Grant.t()
   def move!(grant, actor, event, code \\ nil) do
     {:ok, grant} = Governed.transition(grant, actor, event, %{}, comment: code)
     grant
@@ -392,7 +380,7 @@ defmodule Macus.Store.AgentGrants do
   Takes the projects that the agent lost out of `grant`, now that exOS has none of
   them for it. It keeps its state.
   """
-  @spec narrow!(AgentGrant.t(), scope()) :: AgentGrant.t()
+  @spec narrow!(Grant.t(), scope()) :: Grant.t()
   def narrow!(grant, scope) do
     case closed(grant, scope) do
       [] ->
@@ -405,7 +393,7 @@ defmodule Macus.Store.AgentGrants do
   end
 
   @doc "Records that exOS has the active `grant` in `names` too, which Macus asked for."
-  @spec got!(AgentGrant.t(), [String.t()]) :: AgentGrant.t()
+  @spec got!(Grant.t(), [String.t()]) :: Grant.t()
   def got!(grant, []), do: grant
 
   def got!(grant, names) do
@@ -414,8 +402,8 @@ defmodule Macus.Store.AgentGrants do
   end
 
   @doc "The record as the control socket shows it."
-  @spec to_map(AgentGrant.t()) :: map()
-  def to_map(%AgentGrant{} = grant) do
+  @spec to_map(Grant.t()) :: map()
+  def to_map(%Grant{} = grant) do
     %{
       "id" => grant.id,
       "principal" => grant.principal,

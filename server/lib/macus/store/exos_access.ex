@@ -5,7 +5,7 @@ defmodule Macus.Store.ExOSAccess do
   (`Macus.Store.ExOSCertificate`), and the owner's requests for another one
   while the VM has named none (`Macus.Store.ExOSReplacement`).
 
-  The projects that the owner named for agents (`Macus.Store.AgentProjects`)
+  The projects that the owner named for agents (`Macus.Access.Projects`)
   are the only source of a list. `next/1` compares them and the certificates
   with the full report of the VM, and returns the list that the VM should have.
 
@@ -42,16 +42,9 @@ defmodule Macus.Store.ExOSAccess do
 
   import Ecto.Query
 
+  alias Macus.Access.Projects
   alias Macus.Repo
-
-  alias Macus.Store.{
-    Actor,
-    AgentProjects,
-    ExOSCertificate,
-    ExOSReplacement,
-    Governed,
-    ProjectList
-  }
+  alias Macus.Store.{Actor, ExOSCertificate, ExOSReplacement, Governed, ProjectList}
 
   @most_revoked 64
   @highest 9_007_199_254_740_991
@@ -121,7 +114,7 @@ defmodule Macus.Store.ExOSAccess do
 
     since = Repo.one(confirmed) || 0
     lists = Repo.all(from l in ProjectList, where: l.revision >= ^since, select: l.projects)
-    lists |> Enum.concat() |> Enum.uniq() |> Kernel.--(AgentProjects.list()) |> Enum.sort()
+    lists |> Enum.concat() |> Enum.uniq() |> Kernel.--(Projects.list()) |> Enum.sort()
   end
 
   @doc """
@@ -372,7 +365,7 @@ defmodule Macus.Store.ExOSAccess do
     generation = generation(last, report)
 
     wanted = %{
-      projects: AgentProjects.list(),
+      projects: Projects.list(),
       generation: asked!(replacement(), generation, last, report, system),
       revoked: revoked(present, report)
     }

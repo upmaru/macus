@@ -7,11 +7,12 @@ defmodule MacusWeb.ActivityChannelTest do
   @moduletag capture_log: true
   @endpoint MacusWeb.Endpoint
 
+  alias Macus.Access.Agents
   alias Macus.Auth.Bearer
   alias Macus.{Configuration, Store}
   alias Macus.ExOS.{Client, Key}
   alias Macus.Live.{Activity, Observers}
-  alias Macus.Store.{AgentClients, BearerTokens, WorkloadRoutes}
+  alias Macus.Store.{BearerTokens, WorkloadRoutes}
   alias Macus.TestSupport.{AuthFixtures, ExOSChannels, StoreFixtures}
   alias Macus.TestSupport.ExOSChannels.Hub
 
@@ -629,7 +630,7 @@ defmodule MacusWeb.ActivityChannelTest do
       new = agent!(ctx, "claude")
       # Connecting again keeps the earlier token until the owner completes it.
       {:ok, id, _} = Macus.Auth.Token.parse(new)
-      {:ok, _, [_]} = run(ctx, fn -> AgentClients.complete(ctx.uid, "claude", id) end)
+      {:ok, _, [_]} = run(ctx, fn -> Agents.complete(ctx.uid, "claude", id) end)
 
       assert {:error, _} = Bearer.verify(old)
       assert refused(new, @topic) == "unauthorized"
@@ -764,14 +765,14 @@ defmodule MacusWeb.ActivityChannelTest do
   end
 
   defp agent!(ctx, name) do
-    {:ok, token, _} = run(ctx, fn -> AgentClients.add(ctx.uid, name, false) end)
+    {:ok, token, _} = run(ctx, fn -> Agents.add(ctx.uid, name, false) end)
     token
   end
 
   # An agent whose changes the owner agreed to, and exOS has in force.
   defp changing!(ctx, name) do
     StoreFixtures.agreed!(ctx.state, ctx.uid, name)
-    {:ok, token, _} = run(ctx, fn -> AgentClients.add(ctx.uid, name, true) end)
+    {:ok, token, _} = run(ctx, fn -> Agents.add(ctx.uid, name, true) end)
     token
   end
 

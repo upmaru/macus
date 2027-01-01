@@ -15,13 +15,12 @@ defmodule Macus.ExOS.BaselineDeliveryTest do
   @moduletag :capture_log
 
   alias Macus.{Configuration, Repo, Store}
-  alias Macus.ExOS.{BaselineDelivery, Identity, RepoAddress, SeedDelivery}
+  alias Macus.Access.{Agents, Projects, Source}
+  alias Macus.ExOS.{BaselineDelivery, Identity, SeedDelivery}
   alias Macus.Runtime.Client
 
   alias Macus.Store.{
     Actor,
-    AgentClients,
-    AgentProjects,
     ExOSBaseline,
     ExOSIdentity,
     OwnerDocuments,
@@ -577,7 +576,7 @@ defmodule Macus.ExOS.BaselineDeliveryTest do
       assert deliver(ctx) == :active
 
       # Less. Nobody has read the owner grants yet.
-      {:ok, _} = run(ctx, fn -> AgentProjects.set(ctx.uid, ["agents"]) end)
+      {:ok, _} = run(ctx, fn -> Projects.set(ctx.uid, ["agents"]) end)
       before = events(ctx)
       for _ <- 1..2, do: assert(deliver(ctx) == :active)
       BaselineAppliance.new_root!(ctx.vm)
@@ -585,12 +584,12 @@ defmodule Macus.ExOS.BaselineDeliveryTest do
       assert {baselines(ctx), events(ctx)} == {[bytes, bytes, bytes], before}
 
       # More, together with what is still closing.
-      later = %RepoAddress{kind: :repository, address: "example.com/fixture/later"}
+      later = %Source{kind: :repository, address: "example.com/fixture/later"}
 
       run(ctx, fn ->
-        {:ok, _, _} = AgentClients.add(ctx.uid, "claude", false, [])
-        {:ok, project} = AgentProjects.open(ctx.uid, later, "later", "agent:claude")
-        {:ok, _} = AgentProjects.opened(project.id)
+        {:ok, _, _} = Agents.add(ctx.uid, "claude", false, [])
+        {:ok, project} = Projects.open(ctx.uid, later, "later", "agent:claude")
+        {:ok, _} = Projects.opened(project.id)
       end)
 
       BaselineAppliance.run!(ctx.vm, @host)

@@ -1,4 +1,4 @@
-defmodule Macus.ExOS.RepoAddress do
+defmodule Macus.Access.Source do
   @moduledoc """
   The repository or the folder for which an agent asks for a project, as in design
   decision 2 of `add-agent-repo-projects`.

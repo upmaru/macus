@@ -3,8 +3,9 @@ defmodule Macus.ExOS.SnapshotTest do
   use ExUnit.Case, async: true
 
   alias Macus.{Configuration, Store}
+  alias Macus.Access.Agents
   alias Macus.ExOS.{Client, Executions, Key}
-  alias Macus.Store.{AgentClients, WorkloadRoutes}
+  alias Macus.Store.WorkloadRoutes
   alias Macus.TestSupport.{ExOSRouter, StoreFixtures}
 
   setup do
@@ -26,7 +27,7 @@ defmodule Macus.ExOS.SnapshotTest do
 
     token_id =
       Store.run(state, fn ->
-        {:ok, _token, agent} = AgentClients.add(uid, "claude", true)
+        {:ok, _token, agent} = Agents.add(uid, "claude", true)
         agent.bearer_token.token_id
       end)
 

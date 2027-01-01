@@ -1,18 +1,18 @@
-defmodule Macus.ExOS.RepoAddressTest do
+defmodule Macus.Access.SourceTest do
   use ExUnit.Case, async: true
 
   import ExUnit.CaptureLog
 
-  alias Macus.ExOS.RepoAddress
+  alias Macus.Access.Source
 
   @refusals [:one_input, :too_long, :link, :characters, :parts]
   @secret "hunter2-ghp-5Tq"
 
-  defp repository(text), do: RepoAddress.read(%{"repository" => text}, "claude")
-  defp folder(text, agent \\ "claude"), do: RepoAddress.read(%{"folder" => text}, agent)
+  defp repository(text), do: Source.read(%{"repository" => text}, "claude")
+  defp folder(text, agent \\ "claude"), do: Source.read(%{"folder" => text}, agent)
 
   defp address(text) do
-    assert {:ok, %RepoAddress{kind: :repository, agent: nil, address: address}} = repository(text)
+    assert {:ok, %Source{kind: :repository, agent: nil, address: address}} = repository(text)
     address
   end
 
@@ -42,7 +42,7 @@ defmodule Macus.ExOS.RepoAddressTest do
 
   test "a folder is its own name and belongs to its agent" do
     assert folder("Notes") ==
-             {:ok, %RepoAddress{kind: :folder, address: "notes", agent: "claude"}}
+             {:ok, %Source{kind: :folder, address: "notes", agent: "claude"}}
 
     assert folder("notes", "claude") == folder("notes.git", "claude")
     assert folder("notes", "claude") != folder("notes", "codex")
@@ -126,7 +126,7 @@ defmodule Macus.ExOS.RepoAddressTest do
           "a/b",
           nil
         ],
-        do: assert(RepoAddress.read(input, "claude") == {:error, :one_input})
+        do: assert(Source.read(input, "claude") == {:error, :one_input})
   end
 
   # What an agent could send from its Git configuration.
@@ -161,7 +161,7 @@ defmodule Macus.ExOS.RepoAddressTest do
     log =
       capture_log(fn ->
         for input <- with_password() do
-          assert {:error, refusal} = RepoAddress.read(input, "claude")
+          assert {:error, refusal} = Source.read(input, "claude")
           assert refusal in @refusals
         end
       end)
@@ -176,7 +176,7 @@ defmodule Macus.ExOS.RepoAddressTest do
       log =
         capture_log(fn ->
           # A caller that is wrong about the input, so that the refusal crashes it.
-          {:ok, pid} = Task.start_link(fn -> {:ok, _} = RepoAddress.read(input, "claude") end)
+          {:ok, pid} = Task.start_link(fn -> {:ok, _} = Source.read(input, "claude") end)
 
           receive do
             {:EXIT, ^pid, reason} ->

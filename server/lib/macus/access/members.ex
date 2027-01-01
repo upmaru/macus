@@ -1,12 +1,12 @@
-defmodule Macus.Store.ProjectAccesses do
+defmodule Macus.Access.Members do
   @moduledoc """
-  Which agent has which project (`Macus.Store.ProjectAccess`). Only the owner
-  gives one and takes it back, through `Macus.Store.AgentProjects`, which also
+  Which agent has which project (`Macus.Access.Member`). Only the owner
+  gives one and takes it back, through `Macus.Access.Projects`, which also
   counts it in the revision of the project. An agent whose client the owner
   removes loses all of them, so one that is added later under the same name
   starts without a project.
 
-  The grants of an agent follow from this (`Macus.Store.AgentGrants`).
+  The grants of an agent follow from this (`Macus.Access.Grants`).
 
   Every function runs against the repo the caller selected with
   `Macus.Store.run/2`. All but `agents/0`, `projects/1` and `active?/2` run inside
@@ -15,13 +15,14 @@ defmodule Macus.Store.ProjectAccesses do
 
   import Ecto.Query
 
+  alias Macus.Access.{Member, Project}
   alias Macus.Repo
-  alias Macus.Store.{Actor, AgentClient, AgentProject, Governed, ProjectAccess}
+  alias Macus.Store.{Actor, Governed}
 
   @doc "The names of the open projects of each agent, by its principal, sorted."
   @spec agents() :: %{String.t() => [String.t()]}
   def agents do
-    from(a in ProjectAccess,
+    from(a in Member,
       join: p in assoc(a, :agent_project),
       where: a.current_state != "ended" and p.current_state == "active",
       order_by: p.name,
@@ -36,10 +37,10 @@ defmodule Macus.Store.ProjectAccesses do
   def projects(principal), do: Map.get(agents(), principal, [])
 
   @doc "The projects of `principal`, also those that Macus still has to make."
-  @spec of(String.t()) :: [AgentProject.t()]
+  @spec of(String.t()) :: [Project.t()]
   def of(principal) do
     Repo.all(
-      from a in ProjectAccess,
+      from a in Member,
         join: p in assoc(a, :agent_project),
         where: a.principal == ^principal and a.current_state != "ended",
         order_by: p.id,
@@ -48,7 +49,7 @@ defmodule Macus.Store.ProjectAccesses do
   end
 
   @doc "Whether `project` is open and exOS has confirmed the access of `principal` to it."
-  @spec active?(AgentProject.t(), String.t()) :: boolean()
+  @spec active?(Project.t(), String.t()) :: boolean()
   def active?(project, principal) do
     project.current_state == "active" and
       Repo.exists?(
@@ -63,12 +64,12 @@ defmodule Macus.Store.ProjectAccesses do
   this name, it is `{:error, :access_ending}`. A create from before that end could
   not be told from a later one otherwise.
   """
-  @spec give(AgentProject.t(), String.t(), Actor.t()) ::
-          {:ok, ProjectAccess.t()} | {:error, :unknown_agent | :has_access | :access_ending}
+  @spec give(Project.t(), String.t(), Actor.t()) ::
+          {:ok, Member.t()} | {:error, :unknown_agent | :has_access | :access_ending}
   def give(project, principal, owner) do
     earlier =
       Repo.all(
-        from a in ProjectAccess,
+        from a in Member,
           join: p in assoc(a, :agent_project),
           where:
             a.principal == ^principal and p.name == ^project.name and is_nil(a.ended_revision),
@@ -85,18 +86,20 @@ defmodule Macus.Store.ProjectAccesses do
 
   defp client?("agent:" <> name),
     do:
-      Repo.exists?(from c in AgentClient, where: c.name == ^name and c.current_state == "active")
+      Repo.exists?(
+        from c in Macus.Access.Agent, where: c.name == ^name and c.current_state == "active"
+      )
 
   defp client?(_principal), do: false
 
   defp insert!(project, principal, owner) do
-    access = Repo.insert!(%ProjectAccess{principal: principal, agent_project_id: project.id})
-    {:ok, _event} = Governed.created(ProjectAccess.Event, access, owner, "give")
+    access = Repo.insert!(%Member{principal: principal, agent_project_id: project.id})
+    {:ok, _event} = Governed.created(Member.Event, access, owner, "give")
     access
   end
 
   @doc "Ends the access of `principal` to `project`."
-  @spec end_one!(AgentProject.t(), String.t(), Actor.t()) :: :ok | {:error, :not_found}
+  @spec end_one!(Project.t(), String.t(), Actor.t()) :: :ok | {:error, :not_found}
   def end_one!(project, principal, actor) do
     case Repo.one(from a in open(project), where: a.principal == ^principal) do
       nil -> {:error, :not_found}
@@ -105,20 +108,20 @@ defmodule Macus.Store.ProjectAccesses do
   end
 
   @doc "Ends every access to `project`."
-  @spec end_all!(AgentProject.t(), Actor.t()) :: :ok
+  @spec end_all!(Project.t(), Actor.t()) :: :ok
   def end_all!(project, actor), do: Enum.each(Repo.all(open(project)), &move!(&1, actor, "end"))
 
   defp open(project),
     do:
-      from(a in ProjectAccess,
+      from(a in Member,
         where: a.agent_project_id == ^project.id and a.current_state != "ended"
       )
 
   @doc "The accesses in an open project that exOS has not confirmed yet, each with its project."
-  @spec granting() :: [ProjectAccess.t()]
+  @spec granting() :: [Member.t()]
   def granting do
     Repo.all(
-      from a in ProjectAccess,
+      from a in Member,
         join: p in assoc(a, :agent_project),
         where: a.current_state == "granting" and p.current_state == "active",
         preload: [agent_project: p]
@@ -126,17 +129,17 @@ defmodule Macus.Store.ProjectAccesses do
   end
 
   @doc "The ended accesses of which exOS may still have something, each with its project."
-  @spec ending() :: [ProjectAccess.t()]
+  @spec ending() :: [Member.t()]
   def ending do
     Repo.all(
-      from a in ProjectAccess,
+      from a in Member,
         where: a.current_state == "ended" and is_nil(a.ended_revision),
         preload: :agent_project
     )
   end
 
   @doc "Records that exOS confirmed `access`, or its end with the owner grants of `revision`."
-  @spec confirm!(ProjectAccess.t(), pos_integer() | nil) :: ProjectAccess.t()
+  @spec confirm!(Member.t(), pos_integer() | nil) :: Member.t()
   def confirm!(access, revision \\ nil)
 
   def confirm!(%{current_state: "granting"} = access, nil),

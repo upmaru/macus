@@ -1,6 +1,6 @@
-defmodule Macus.Store.AgentImages do
+defmodule Macus.Access.Images do
   @moduledoc """
-  The images that the owner allowed for agents (`Macus.Store.AgentImage`).
+  The images that the owner allowed for agents (`Macus.Access.Image`).
 
   Every function runs against the repo the caller selected with
   `Macus.Store.run/2`.
@@ -8,8 +8,8 @@ defmodule Macus.Store.AgentImages do
 
   import Ecto.Query
 
+  alias Macus.Access.ImageVersion
   alias Macus.Repo
-  alias Macus.Store.AgentImageVersion
 
   @doc """
   The name of each allowed image with the fingerprint of the version that the name
@@ -19,7 +19,7 @@ defmodule Macus.Store.AgentImages do
   @spec allowed() :: [{String.t(), String.t()}]
   def allowed do
     Repo.all(
-      from v in AgentImageVersion,
+      from v in ImageVersion,
         join: i in assoc(v, :agent_image),
         where: v.current_state == "current" and i.current_state == "active",
         order_by: i.name,

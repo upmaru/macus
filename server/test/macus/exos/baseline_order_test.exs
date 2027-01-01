@@ -18,25 +18,11 @@ defmodule Macus.ExOS.BaselineOrderTest do
   import ExUnit.CaptureLog
 
   alias Macus.{Configuration, Repo, Store}
-
-  alias Macus.ExOS.{
-    AgentAccess,
-    BaselineDelivery,
-    Client,
-    Key,
-    RepoAddress,
-    SeedDelivery
-  }
+  alias Macus.Access.{Agents, Grant, Grants, Image, ImageVersion, Project, Projects, Source}
+  alias Macus.ExOS.{AgentAccess, BaselineDelivery, Client, Key, SeedDelivery}
 
   alias Macus.Store.{
     Actor,
-    AgentClients,
-    AgentGrant,
-    AgentGrants,
-    AgentImage,
-    AgentImageVersion,
-    AgentProject,
-    AgentProjects,
     BearerToken,
     ExOSBaseline,
     ExOSBaselines,
@@ -172,7 +158,7 @@ defmodule Macus.ExOS.BaselineOrderTest do
 
       assert run(ctx, fn ->
                Repo.all(
-                 from v in AgentImageVersion,
+                 from v in ImageVersion,
                    order_by: v.id,
                    select: {v.fingerprint, v.current_state}
                )
@@ -529,9 +515,9 @@ defmodule Macus.ExOS.BaselineOrderTest do
 
     test "a read that exOS has stays, although another document can still arrive", ctx do
       run(ctx, fn ->
-        {:ok, _, _} = AgentClients.add(ctx.uid, "third", false, [])
-        project = Repo.get_by!(AgentProject, name: "agents", current_state: "active")
-        {:ok, _} = AgentProjects.admit(ctx.uid, {project.id, project.revision}, "agent:third")
+        {:ok, _, _} = Agents.add(ctx.uid, "third", false, [])
+        project = Repo.get_by!(Project, name: "agents", current_state: "active")
+        {:ok, _} = Projects.admit(ctx.uid, {project.id, project.revision}, "agent:third")
       end)
 
       ExOSPolicy.set(ctx.policy, put: :held)
@@ -567,7 +553,7 @@ defmodule Macus.ExOS.BaselineOrderTest do
       command = Task.async(fn -> agree(ctx, "third") end)
       assert eventually(fn -> agreements(ctx, "third") == ["requested"] end)
       assert [_ | _] = ExOSPolicy.allowed(ctx.policy, "agent:codex")
-      run(ctx, fn -> {:ok, _} = AgentClients.remove(ctx.uid, "codex") end)
+      run(ctx, fn -> {:ok, _} = Agents.remove(ctx.uid, "codex") end)
       assert eventually(fn -> ExOSPolicy.allowed(ctx.policy, "agent:codex") == [] end)
       assert agreements(ctx, "third") == ["requested"]
       assert Task.yield(command, 0) == nil
@@ -612,7 +598,7 @@ defmodule Macus.ExOS.BaselineOrderTest do
     test "is not stopped by the late read of another agent", ctx do
       access!(ctx)
       # exOS has nothing of `codex` any more, and no document is needed for its end.
-      run(ctx, fn -> {:ok, _} = AgentClients.remove(ctx.uid, "codex") end)
+      run(ctx, fn -> {:ok, _} = Agents.remove(ctx.uid, "codex") end)
       gone = &Enum.reject(&1, fn grant -> "agent:codex" in grant["principals"] end)
       reader!(ctx, "fourth")
       write!(ctx, &update_in(&1["grants"], gone))
@@ -697,7 +683,7 @@ defmodule Macus.ExOS.BaselineOrderTest do
     assert deliver(ctx) == :delivered
 
     run(ctx, fn ->
-      for n <- ["claude", "codex"], do: {:ok, _} = AgentClients.remove(ctx.uid, n)
+      for n <- ["claude", "codex"], do: {:ok, _} = Agents.remove(ctx.uid, n)
     end)
 
     ExOSPolicy.set(ctx.policy, current: nil)
@@ -737,11 +723,11 @@ defmodule Macus.ExOS.BaselineOrderTest do
       refuse!(ctx)
       assert deliver(ctx) == {:refused, "policy_malformed"}
       # No baseline has this one yet, and it is not of that agent.
-      other = %RepoAddress{kind: :repository, address: "example.com/fixture/next"}
+      other = %Source{kind: :repository, address: "example.com/fixture/next"}
 
       run(ctx, fn ->
-        {:ok, project} = AgentProjects.open(ctx.uid, other, "next", "agent:claude")
-        {:ok, _} = AgentProjects.opened(project.id)
+        {:ok, project} = Projects.open(ctx.uid, other, "next", "agent:claude")
+        {:ok, _} = Projects.opened(project.id)
       end)
 
       access!(ctx)
@@ -800,9 +786,7 @@ defmodule Macus.ExOS.BaselineOrderTest do
   defp ready!(ctx, change) when change in [:update, :replace] do
     run(ctx, fn ->
       grant =
-        Repo.one!(
-          from g in AgentGrant, where: g.access == "changes" and g.current_state == "active"
-        )
+        Repo.one!(from g in Grant, where: g.access == "changes" and g.current_state == "active")
 
       owner = Actor.owner(ctx.uid)
 
@@ -816,11 +800,11 @@ defmodule Macus.ExOS.BaselineOrderTest do
   defp change!(ctx, {:resize, config}), do: BaselineAppliance.set!(ctx.vm, config: config)
 
   defp change!(ctx, :open) do
-    address = %RepoAddress{kind: :repository, address: "example.com/fixture/later"}
+    address = %Source{kind: :repository, address: "example.com/fixture/later"}
 
     run(ctx, fn ->
-      {:ok, project} = AgentProjects.open(ctx.uid, address, "later", "agent:claude")
-      {:ok, _} = AgentProjects.opened(project.id)
+      {:ok, project} = Projects.open(ctx.uid, address, "later", "agent:claude")
+      {:ok, _} = Projects.opened(project.id)
     end)
   end
 
@@ -838,15 +822,15 @@ defmodule Macus.ExOS.BaselineOrderTest do
 
   defp change!(ctx, :remove) do
     run(ctx, fn ->
-      image = Repo.get_by!(AgentImage, name: "alpine/3.23")
+      image = Repo.get_by!(Image, name: "alpine/3.23")
       {:ok, _} = Governed.transition(image, Actor.owner(ctx.uid), "remove")
     end)
   end
 
   defp close!(ctx, name) do
     run(ctx, fn ->
-      project = Repo.get_by!(AgentProject, name: name, current_state: "active")
-      {:ok, _} = AgentProjects.close(ctx.uid, {project.id, project.revision})
+      project = Repo.get_by!(Project, name: name, current_state: "active")
+      {:ok, _} = Projects.close(ctx.uid, {project.id, project.revision})
     end)
   end
 
@@ -875,7 +859,7 @@ defmodule Macus.ExOS.BaselineOrderTest do
         step!(ctx, step, thing)
       end
 
-    refute run(ctx, &AgentGrants.unsettled?/0)
+    refute run(ctx, &Grants.unsettled?/0)
     refute run(ctx, &ExOSBaselines.shorter?/0)
     assert deliver(ctx) == :active
     assert outcome(ctx) == :ok
@@ -899,8 +883,8 @@ defmodule Macus.ExOS.BaselineOrderTest do
     assert ExOSPolicy.beyond(ctx.policy) == []
     # Nor did Macus ever try it.
     assert "policy_outside_baseline" not in answers(ctx)
-    assert run(ctx, fn -> AgentGrants.agreed?("agent:claude") end)
-    assert run(ctx, fn -> AgentGrants.may_change?("agent:claude", DateTime.utc_now()) end)
+    assert run(ctx, fn -> Grants.agreed?("agent:claude") end)
+    assert run(ctx, fn -> Grants.may_change?("agent:claude", DateTime.utc_now()) end)
     assert ExOSPolicy.writes?(ctx.policy, claims("claude"), @create, "agents")
 
     assert Enum.any?(document(ctx)["approvers"], &("agents" in &1["namespaces"]))
@@ -1040,14 +1024,14 @@ defmodule Macus.ExOS.BaselineOrderTest do
 
   # An agent with reads in `agents` alone.
   defp reader!(ctx, name) do
-    run(ctx, fn -> {:ok, _, _} = AgentClients.add(ctx.uid, name, false, []) end)
+    run(ctx, fn -> {:ok, _, _} = Agents.add(ctx.uid, name, false, []) end)
     admit!(ctx, name, "agents")
   end
 
   defp admit!(ctx, name, project) do
     run(ctx, fn ->
-      project = Repo.get_by!(AgentProject, name: project, current_state: "active")
-      {:ok, _} = AgentProjects.admit(ctx.uid, {project.id, project.revision}, "agent:" <> name)
+      project = Repo.get_by!(Project, name: project, current_state: "active")
+      {:ok, _} = Projects.admit(ctx.uid, {project.id, project.revision}, "agent:" <> name)
     end)
   end
 
@@ -1064,7 +1048,7 @@ defmodule Macus.ExOS.BaselineOrderTest do
   defp agreements(ctx, name) do
     run(ctx, fn ->
       Repo.all(
-        from g in AgentGrant,
+        from g in Grant,
           where: g.principal == ^("agent:" <> name) and g.access == "changes",
           order_by: g.id,
           select: g.current_state
@@ -1077,7 +1061,7 @@ defmodule Macus.ExOS.BaselineOrderTest do
     run(ctx, fn ->
       for event <-
             Repo.all(
-              from e in AgentGrant.Event,
+              from e in Grant.Event,
                 join: g in assoc(e, :agent_grant),
                 where: g.principal == ^("agent:" <> name) and g.access == "changes",
                 where: e.name == "refuse"
@@ -1105,7 +1089,7 @@ defmodule Macus.ExOS.BaselineOrderTest do
   defp connect!(ctx, name, changes) do
     run(ctx, fn ->
       {:ok, _token, client} = AgentAccess.add(ctx.state, ctx.uid, name, changes, [])
-      {:ok, _, _} = AgentClients.complete(ctx.uid, name, client.bearer_token.token_id)
+      {:ok, _, _} = Agents.complete(ctx.uid, name, client.bearer_token.token_id)
     end)
   end
 
@@ -1113,9 +1097,9 @@ defmodule Macus.ExOS.BaselineOrderTest do
   defp connect_later!(ctx) do
     run(ctx, fn ->
       name = "more-#{System.unique_integer([:positive])}"
-      {:ok, _, _} = AgentClients.add(ctx.uid, name, false, [])
-      project = Repo.get_by!(AgentProject, name: "agents", current_state: "active")
-      {:ok, _} = AgentProjects.admit(ctx.uid, {project.id, project.revision}, "agent:" <> name)
+      {:ok, _, _} = Agents.add(ctx.uid, name, false, [])
+      project = Repo.get_by!(Project, name: "agents", current_state: "active")
+      {:ok, _} = Projects.admit(ctx.uid, {project.id, project.revision}, "agent:" <> name)
     end)
   end
 
@@ -1151,10 +1135,10 @@ defmodule Macus.ExOS.BaselineOrderTest do
     end
   end
 
-  defp image!(name), do: created!(%AgentImage{name: name}, "add")
+  defp image!(name), do: created!(%Image{name: name}, "add")
 
   defp version!(image, letter) do
-    %AgentImageVersion{
+    %ImageVersion{
       agent_image_id: image.id,
       fingerprint: print(letter),
       released_at: ~U[2026-12-29 05:24:00.000000Z]
@@ -1165,9 +1149,9 @@ defmodule Macus.ExOS.BaselineOrderTest do
 
   # As the command for images will do it.
   defp take!(name, letter) do
-    image = Repo.get_by!(AgentImage, name: name)
+    image = Repo.get_by!(Image, name: name)
 
-    AgentImageVersion
+    ImageVersion
     |> Repo.get_by!(agent_image_id: image.id, current_state: "current")
     |> move!("replace")
 

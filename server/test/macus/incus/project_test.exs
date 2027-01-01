@@ -2,25 +2,15 @@ defmodule Macus.Incus.ProjectTest do
   use ExUnit.Case, async: true
 
   alias Macus.{Configuration, Incus, Repo, Store}
-  alias Macus.ExOS.{Baseline, RepoAddress}
-
-  alias Macus.Store.{
-    Actor,
-    AgentClients,
-    AgentImage,
-    AgentImages,
-    AgentImageVersion,
-    AgentProject,
-    AgentProjects,
-    Governed
-  }
-
+  alias Macus.Access.{Agents, Image, Images, ImageVersion, Projects, Source}
+  alias Macus.ExOS.Baseline
+  alias Macus.Store.{Actor, Governed}
   alias Macus.TestSupport.{PlannedCreates, ProjectIncus, StoreFixtures}
   alias Opsmaru.Incus.Operations.InstancePlan
 
   @claude "agent:claude"
   @address "github.com/secret-owner/macus"
-  @repository %RepoAddress{kind: :repository, address: @address}
+  @repository %Source{kind: :repository, address: @address}
   @mark "user.macus.agent-project"
   @made "Made by Macus for agents"
   @gib 1_073_741_824
@@ -82,8 +72,8 @@ defmodule Macus.Incus.ProjectTest do
 
     id =
       run(ctx, fn ->
-        {:ok, _token, added} = AgentClients.add(uid, "claude", true)
-        {:ok, _, _} = AgentClients.complete(uid, "claude", added.bearer_token.token_id)
+        {:ok, _token, added} = Agents.add(uid, "claude", true)
+        {:ok, _, _} = Agents.complete(uid, "claude", added.bearer_token.token_id)
         image!("debian/13", @image)
         open!(ctx)
       end)
@@ -113,8 +103,8 @@ defmodule Macus.Incus.ProjectTest do
 
     test "needs no image", ctx do
       run(ctx, fn ->
-        AgentImage |> Repo.one!() |> move!("remove")
-        assert AgentImages.allowed() == []
+        Image |> Repo.one!() |> move!("remove")
+        assert Images.allowed() == []
       end)
 
       assert make(ctx) == :ok
@@ -127,13 +117,13 @@ defmodule Macus.Incus.ProjectTest do
       run(ctx, fn ->
         # In the order of the names and not in the order in which they were allowed.
         alpine = image!("alpine/3.23", print("a1"))
-        current = Repo.get_by!(AgentImageVersion, agent_image_id: alpine.id)
+        current = Repo.get_by!(ImageVersion, agent_image_id: alpine.id)
         move!(current, "replace")
         version!(alpine, print("a2"), "take")
         version!(alpine, print("a3"), nil)
         version!(alpine, print("a4"), "fail")
         "gone/1" |> image!(print("a5")) |> move!("remove")
-        assert AgentImages.allowed() == [{"alpine/3.23", print("a2")}, {"debian/13", @image}]
+        assert Images.allowed() == [{"alpine/3.23", print("a2")}, {"debian/13", @image}]
       end)
 
       for text <- ~w(a1 a2 a3 a4 a5), do: known!(ctx, print(text))
@@ -502,11 +492,11 @@ defmodule Macus.Incus.ProjectTest do
       assert ProjectIncus.projects(ctx.incus)["macus"] == own
 
       again(ctx)
-      run(ctx, fn -> {:ok, _} = AgentProjects.opened(ctx.id) end)
+      run(ctx, fn -> {:ok, _} = Projects.opened(ctx.id) end)
       assert unmake(ctx) == refused
       assert make(ctx) == {:error, :not_opening}
       cancel!(ctx)
-      assert run(ctx, &AgentProjects.cancelled/0) == []
+      assert run(ctx, &Projects.cancelled/0) == []
       assert unmake(ctx) == refused
       assert ProjectIncus.log(ctx.incus) == []
     end
@@ -652,23 +642,23 @@ defmodule Macus.Incus.ProjectTest do
   defp unmake(ctx), do: run(ctx, fn -> Incus.Project.unmake(ctx.client, ctx.id) end)
   defp result(:ok), do: :ok
   defp result({:error, {_step, reason}}), do: reason
-  defp record(ctx), do: run(ctx, fn -> Repo.get!(AgentProject, ctx.id) end)
+  defp record(ctx), do: run(ctx, fn -> Repo.get!(Macus.Access.Project, ctx.id) end)
 
   defp open!(ctx) do
-    {:ok, project} = AgentProjects.open(ctx.uid, @repository, "macus", @claude)
+    {:ok, project} = Projects.open(ctx.uid, @repository, "macus", @claude)
     project.id
   end
 
   # Cancels an opening, and closes an open one.
   defp cancel!(ctx) do
     run(ctx, fn ->
-      %{revision: revision} = Repo.get!(AgentProject, ctx.id)
-      {:ok, _} = AgentProjects.close(ctx.uid, {ctx.id, revision})
+      %{revision: revision} = Repo.get!(Macus.Access.Project, ctx.id)
+      {:ok, _} = Projects.close(ctx.uid, {ctx.id, revision})
     end)
   end
 
   defp image!(name, fingerprint) do
-    image = created!(%AgentImage{name: name}, "add")
+    image = created!(%Image{name: name}, "add")
     version!(image, fingerprint, "take")
     image
   end
@@ -676,7 +666,7 @@ defmodule Macus.Incus.ProjectTest do
   defp version!(image, fingerprint, event) do
     version =
       created!(
-        %AgentImageVersion{
+        %ImageVersion{
           agent_image_id: image.id,
           fingerprint: fingerprint,
           released_at: ~U[2026-12-29 05:24:00.000000Z]

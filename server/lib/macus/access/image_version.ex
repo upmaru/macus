@@ -1,7 +1,7 @@
-defmodule Macus.Store.AgentImageVersion do
+defmodule Macus.Access.ImageVersion do
   @moduledoc """
   One exact version of an image that the owner allowed for agents
-  (`Macus.Store.AgentImage`): its full fingerprint, the date of the version on the
+  (`Macus.Access.Image`): its full fingerprint, the date of the version on the
   image server, and whether Macus copied it into Incus. Macus deletes only
   versions that it copied.
 
@@ -32,7 +32,7 @@ defmodule Macus.Store.AgentImageVersion do
   |> governs(:current_state, on: Event, lock: :lock_version)
 
   schema "agent_image_versions" do
-    belongs_to :agent_image, Macus.Store.AgentImage
+    belongs_to :agent_image, Macus.Access.Image
     field :fingerprint, :string
     field :released_at, :utc_datetime_usec
     field :copied, :boolean, default: false
@@ -45,11 +45,12 @@ defmodule Macus.Store.AgentImageVersion do
 
   defmodule Event do
     @moduledoc "Append-only events of a version of an image."
-    alias Macus.Store.{Actor, AgentImageVersion}
+    alias Macus.Access.ImageVersion
+    alias Macus.Store.Actor
 
-    use Eventful, parent: {:agent_image_version, AgentImageVersion}, actor: {:actor, Actor}
+    use Eventful, parent: {:agent_image_version, ImageVersion}, actor: {:actor, Actor}
 
-    handle(:transitions, using: AgentImageVersion.Transitions)
+    handle(:transitions, using: ImageVersion.Transitions)
   end
 
   defmodule Transitions do
@@ -58,24 +59,24 @@ defmodule Macus.Store.AgentImageVersion do
 
     @behaviour Eventful.Handler
 
-    alias Macus.Store.AgentImageVersion
+    alias Macus.Access.ImageVersion
 
-    AgentImageVersion
+    ImageVersion
     |> transition([from: "copying", to: "current", via: "take"], fn changes ->
       transit(changes)
     end)
 
-    AgentImageVersion
+    ImageVersion
     |> transition([from: "copying", to: "failed", via: "fail"], fn changes ->
       transit(changes)
     end)
 
-    AgentImageVersion
+    ImageVersion
     |> transition([from: "current", to: "previous", via: "replace"], fn changes ->
       transit(changes)
     end)
 
-    AgentImageVersion
+    ImageVersion
     |> transition([from: "previous", to: "dropped", via: "drop"], fn changes ->
       transit(changes)
     end)
@@ -85,7 +86,7 @@ defmodule Macus.Store.AgentImageVersion do
     def perform(record, actor, event_name, opts \\ []),
       do:
         Macus.Store.Governed.perform(
-          Macus.Store.AgentImageVersion.Event,
+          Macus.Access.ImageVersion.Event,
           record,
           actor,
           event_name,

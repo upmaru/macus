@@ -51,16 +51,13 @@ defmodule Macus.Control.Router do
 
   import Ecto.Query
 
+  alias Macus.Access.{Agents, Closing, Grant, Grants}
   alias Macus.Auth.Token
   alias Macus.Docker.State
-  alias Macus.ExOS.{AgentAccess, Closing, Identity, Switch}
+  alias Macus.ExOS.{AgentAccess, Identity, Switch}
   alias Macus.{Incus, Repo, Store}
 
   alias Macus.Store.{
-    AgentClient,
-    AgentClients,
-    AgentGrant,
-    AgentGrants,
     BearerToken,
     BearerTokens,
     DockerEngine,
@@ -171,7 +168,7 @@ defmodule Macus.Control.Router do
 
   get "/control/agent-clients" do
     run(conn, fn store ->
-      {route, clients} = AgentClients.listing(fn -> view(store) end)
+      {route, clients} = Agents.listing(fn -> view(store) end)
 
       {:ok, 200,
        %{
@@ -200,7 +197,7 @@ defmodule Macus.Control.Router do
   post "/control/agent-clients/:name/complete" do
     run(conn, fn store ->
       with {:ok, client, replaced} <-
-             AgentClients.complete(store.uid, name, conn.body_params["token_id"]) do
+             Agents.complete(store.uid, name, conn.body_params["token_id"]) do
         # The end of the earlier token can end access that the new one lacks.
         :ok = AgentAccess.settle(store.state)
         [shown] = shown([client], store)
@@ -208,7 +205,7 @@ defmodule Macus.Control.Router do
         {:ok, 200,
          %{
            "client" => shown,
-           "replaced" => Enum.map(replaced, &AgentClients.to_map/1)
+           "replaced" => Enum.map(replaced, &Agents.to_map/1)
          }}
       end
     end)
@@ -216,8 +213,8 @@ defmodule Macus.Control.Router do
 
   post "/control/agent-clients/:name/remove" do
     run(conn, fn store ->
-      with {:ok, removed} <- AgentClients.remove(store.uid, name, conn.body_params["token_id"]) do
-        {:ok, 200, %{"removed" => Enum.map(removed, &AgentClients.to_map/1)}}
+      with {:ok, removed} <- Agents.remove(store.uid, name, conn.body_params["token_id"]) do
+        {:ok, 200, %{"removed" => Enum.map(removed, &Agents.to_map/1)}}
       end
     end)
   end
@@ -298,7 +295,7 @@ defmodule Macus.Control.Router do
 
   get "/control/agent-grants" do
     run(conn, fn _store ->
-      {:ok, 200, %{"grants" => Enum.map(AgentGrants.open(), &AgentGrants.to_map/1)}}
+      {:ok, 200, %{"grants" => Enum.map(Grants.open(), &Grants.to_map/1)}}
     end)
   end
 
@@ -400,12 +397,12 @@ defmodule Macus.Control.Router do
 
   defp agent_client(token_id) do
     with %BearerToken{id: token} <- BearerTokens.get(token_id) || {:error, :not_found},
-         do: parent(AgentClient, :bearer_token_id, token, :agent_client_id)
+         do: parent(Macus.Access.Agent, :bearer_token_id, token, :agent_client_id)
   end
 
   defp agent_grant(id) do
     case Integer.parse(id) do
-      {number, ""} -> parent(AgentGrant, :id, number, :agent_grant_id)
+      {number, ""} -> parent(Grant, :id, number, :agent_grant_id)
       _ -> {:error, :not_found}
     end
   end
@@ -464,13 +461,13 @@ defmodule Macus.Control.Router do
   end
 
   defp shown(clients, store) do
-    clients |> AgentClients.shown(fn -> view(store) end) |> local_access(store)
+    clients |> Agents.shown(fn -> view(store) end) |> local_access(store)
   end
 
   defp view(store), do: Incus.Access.limit(AgentAccess.view(), store.state)
 
   defp local_access(clients, store) do
-    AgentClients.local_access(clients, fn -> Identity.readable(store.state, store.uid) end)
+    Agents.local_access(clients, fn -> Identity.readable(store.state, store.uid) end)
   end
 
   @doc false

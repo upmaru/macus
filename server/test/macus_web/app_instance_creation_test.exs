@@ -9,8 +9,8 @@ defmodule MacusWeb.AppInstanceCreationTest do
 
   @moduletag capture_log: true
 
+  alias Macus.Access.Agents
   alias Macus.Proxy.Trust
-  alias Macus.Store.AgentClients
   alias Macus.TestSupport.{AuthFixtures, DexFixtures, IncusBackend, TLSIdentity}
   alias Opsmaru.Incus.Operations.Composite
 
@@ -47,7 +47,7 @@ defmodule MacusWeb.AppInstanceCreationTest do
 
     # An agent whose owner allowed changes.
     {token, record} =
-      AuthFixtures.token!(AgentClients.scopes(true), principal: "agent:claude", agent: true)
+      AuthFixtures.token!(Agents.scopes(true), principal: "agent:claude", agent: true)
 
     AuthFixtures.store!(state_dir, [record])
 

@@ -4,7 +4,7 @@ defmodule Macus.ExOS.AgentTest do
   alias Macus.{Configuration, Store}
   alias Macus.ExOS.{Agent, Client, Error, Key}
   alias Macus.ExOS.Client.Response
-  alias Macus.Store.{AgentClients, BearerTokens, WorkloadRoutes}
+  alias Macus.Store.{BearerTokens, WorkloadRoutes}
   alias Macus.TestSupport.{ExOSIntake, ExOSRouter, StoreFixtures}
 
   # Every scope Macus knows, and every one exOS keeps from agents.
@@ -208,8 +208,8 @@ defmodule Macus.ExOS.AgentTest do
 
       run(ctx, fn ->
         {:ok, _, false} = BearerTokens.revoke(ctx.uid, revoked)
-        {:ok, _, [_]} = AgentClients.complete(ctx.uid, "claude", current)
-        {:ok, [_]} = AgentClients.remove(ctx.uid, "codex")
+        {:ok, _, [_]} = Macus.Access.Agents.complete(ctx.uid, "claude", current)
+        {:ok, [_]} = Macus.Access.Agents.remove(ctx.uid, "codex")
       end)
 
       for token <- [revoked, replaced, removed, expired, "unknown"] do
@@ -392,7 +392,7 @@ defmodule Macus.ExOS.AgentTest do
       do: StoreFixtures.agreed!(ctx.state, ctx.uid, name)
 
     run(ctx, fn ->
-      {:ok, _token, client} = AgentClients.add(ctx.uid, name, changes, opts)
+      {:ok, _token, client} = Macus.Access.Agents.add(ctx.uid, name, changes, opts)
       client.bearer_token.token_id
     end)
   end

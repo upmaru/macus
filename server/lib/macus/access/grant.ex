@@ -1,7 +1,7 @@
-defmodule Macus.Store.AgentGrant do
+defmodule Macus.Access.Grant do
   @moduledoc """
   What one agent may do at exOS, as Macus wrote it there or is about to
-  (`Macus.Store.AgentGrants`).
+  (`Macus.Access.Grants`).
 
   `principal` is the agent's, `agent:NAME`. `access` is `look` for the reads
   or `changes` for what the owner agreed that the agent may ask for.
@@ -60,11 +60,12 @@ defmodule Macus.Store.AgentGrant do
 
   defmodule Event do
     @moduledoc "Append-only events of an agent grant."
-    alias Macus.Store.{Actor, AgentGrant}
+    alias Macus.Access.Grant
+    alias Macus.Store.Actor
 
-    use Eventful, parent: {:agent_grant, AgentGrant}, actor: {:actor, Actor}
+    use Eventful, parent: {:agent_grant, Grant}, actor: {:actor, Actor}
 
-    handle(:transitions, using: AgentGrant.Transitions)
+    handle(:transitions, using: Grant.Transitions)
   end
 
   defmodule Transitions do
@@ -73,69 +74,69 @@ defmodule Macus.Store.AgentGrant do
 
     @behaviour Eventful.Handler
 
-    alias Macus.Store.AgentGrant
+    alias Macus.Access.Grant
 
-    AgentGrant
+    Grant
     |> transition([from: "requested", to: "active", via: "activate"], fn changes ->
       transit(changes)
     end)
 
-    AgentGrant
+    Grant
     |> transition([from: "active", to: "active", via: "activate"], fn changes ->
       transit(changes)
     end)
 
-    AgentGrant
+    Grant
     |> transition([from: "requested", to: "requested", via: "narrow"], fn changes ->
       transit(changes)
     end)
 
-    AgentGrant
+    Grant
     |> transition([from: "requested", to: "requested", via: "widen"], fn changes ->
       transit(changes)
     end)
 
-    AgentGrant
+    Grant
     |> transition([from: "active", to: "active", via: "narrow"], fn changes ->
       transit(changes)
     end)
 
-    AgentGrant
+    Grant
     |> transition([from: "active", to: "active", via: "widen"], fn changes ->
       transit(changes)
     end)
 
-    AgentGrant
+    Grant
     |> transition([from: "requested", to: "refused", via: "refuse"], fn changes ->
       transit(changes)
     end)
 
-    AgentGrant
+    Grant
     |> transition([from: "requested", to: "unanswered", via: "lose"], fn changes ->
       transit(changes)
     end)
 
-    AgentGrant
+    Grant
     |> transition([from: "requested", to: "withdrawing", via: "withdraw"], fn changes ->
       transit(changes)
     end)
 
-    AgentGrant
+    Grant
     |> transition([from: "active", to: "withdrawing", via: "withdraw"], fn changes ->
       transit(changes)
     end)
 
-    AgentGrant
+    Grant
     |> transition([from: "unanswered", to: "withdrawing", via: "withdraw"], fn changes ->
       transit(changes)
     end)
 
-    AgentGrant
+    Grant
     |> transition([from: "unanswered", to: "withdrawn", via: "confirm"], fn changes ->
       transit(changes)
     end)
 
-    AgentGrant
+    Grant
     |> transition([from: "withdrawing", to: "withdrawn", via: "confirm"], fn changes ->
       transit(changes)
     end)
@@ -145,7 +146,7 @@ defmodule Macus.Store.AgentGrant do
     def perform(record, actor, event_name, opts \\ []),
       do:
         Macus.Store.Governed.perform(
-          Macus.Store.AgentGrant.Event,
+          Macus.Access.Grant.Event,
           record,
           actor,
           event_name,

@@ -23,8 +23,9 @@ defmodule Macus.ExOS.Switch do
   """
 
   alias Macus.{Configuration, Incus, Store}
+  alias Macus.Access.{Grants, Projects}
   alias Macus.ExOS.{AgentAccess, Client, Identity}
-  alias Macus.Store.{AgentGrants, AgentProjects, RouteGate}
+  alias Macus.Store.RouteGate
 
   # Codes of what does not exist yet, with the task that builds it.
   @not_built [
@@ -90,7 +91,7 @@ defmodule Macus.ExOS.Switch do
   end
 
   defp projects(state) do
-    case Store.run(state, fn -> {AgentProjects.list(), AgentGrants.beyond?()} end) do
+    case Store.run(state, fn -> {Projects.list(), Grants.beyond?()} end) do
       {[_ | _], false} -> []
       {[_ | _], true} -> [:own_projects]
       _ -> [:agent_projects]

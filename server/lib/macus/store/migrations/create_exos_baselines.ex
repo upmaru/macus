@@ -1,9 +1,9 @@
 defmodule Macus.Store.Migrations.CreateExOSBaselines do
   @moduledoc false
   # The baselines that Macus made for exOS (`Macus.Store.ExOSBaseline`), the
-  # images that the owner allowed for agents (`Macus.Store.AgentImage`) with their
-  # exact versions (`Macus.Store.AgentImageVersion`), and the names of images in
-  # an agent's agreement (`Macus.Store.AgentGrant`). An agreement from before this
+  # images that the owner allowed for agents (`Macus.Access.Image`) with their
+  # exact versions (`Macus.Access.ImageVersion`), and the names of images in
+  # an agent's agreement (`Macus.Access.Grant`). An agreement from before this
   # has none, because there were none to agree to.
   use Ecto.Migration
 

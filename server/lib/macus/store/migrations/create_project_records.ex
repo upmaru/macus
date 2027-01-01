@@ -1,9 +1,9 @@
 defmodule Macus.Store.Migrations.CreateProjectRecords do
   @moduledoc false
   # Projects of each agent: which agent has which project
-  # (`Macus.Store.ProjectAccess`), what agents asked for
-  # (`Macus.Store.ProjectRequest`), and the address and revision of a project
-  # (`Macus.Store.AgentProject`).
+  # (`Macus.Access.Member`), what agents asked for
+  # (`Macus.Access.Request`), and the address and revision of a project
+  # (`Macus.Access.Project`).
   #
   # The projects of an earlier store stay. The owner named them, so they have no
   # address, and no agent gets one of them here.

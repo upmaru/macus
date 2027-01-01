@@ -12,9 +12,10 @@ defmodule Macus.Store.BearerTokens do
 
   import Ecto.Query
 
+  alias Macus.Access.Grants
   alias Macus.Auth.Token
   alias Macus.Repo
-  alias Macus.Store.{Actor, AgentGrants, BearerToken, Governed, WorkloadRoutes}
+  alias Macus.Store.{Actor, BearerToken, Governed, WorkloadRoutes}
 
   @max_active 4_096
   @local_principal "macus-local-cli"
@@ -42,7 +43,7 @@ defmodule Macus.Store.BearerTokens do
   end
 
   @doc """
-  Issues the token of the agent client `name` (`Macus.Store.AgentClients`),
+  Issues the token of the agent client `name` (`Macus.Access.Agents`),
   with principal `agent:NAME`. `issue/4` accepts no such principal, so every
   agent token has a client record.
   """
@@ -131,7 +132,7 @@ defmodule Macus.Store.BearerTokens do
       Repo.transaction(fn ->
         case Governed.transition(token, actor, "revoke", fields, Keyword.take(opts, [:comment])) do
           {:ok, revoked} ->
-            AgentGrants.refresh!(actor, now)
+            Grants.refresh!(actor, now)
             revoked
 
           {:error, reason} ->
@@ -215,7 +216,7 @@ defmodule Macus.Store.BearerTokens do
   defp expire(token, system, now) do
     Repo.transaction(fn ->
       case Governed.transition(token, system, "expire") do
-        {:ok, _expired} -> AgentGrants.refresh!(system, now)
+        {:ok, _expired} -> Grants.refresh!(system, now)
         {:error, reason} -> Repo.rollback(reason)
       end
     end)

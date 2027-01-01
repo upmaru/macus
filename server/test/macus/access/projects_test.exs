@@ -1,10 +1,11 @@
-defmodule Macus.Store.AgentProjectsTest do
+defmodule Macus.Access.ProjectsTest do
   use ExUnit.Case, async: true
 
   import Ecto.Query
 
   alias Macus.{Configuration, Repo, Store}
-  alias Macus.Store.{AgentProject, AgentProjects, WorkloadRoutes}
+  alias Macus.Access.{Project, Projects}
+  alias Macus.Store.WorkloadRoutes
   alias Macus.TestSupport.StoreFixtures
 
   setup do
@@ -21,13 +22,13 @@ defmodule Macus.Store.AgentProjectsTest do
 
   test "the owner names them before a switch, which needs them", ctx do
     run(ctx, fn ->
-      assert AgentProjects.list() == []
+      assert Projects.list() == []
       assert WorkloadRoutes.change(ctx.uid, "exos") == {:error, :no_agent_projects}
       assert {WorkloadRoutes.current(), WorkloadRoutes.count()} == {"direct", 0}
 
-      assert AgentProjects.set(ctx.uid, ["builds", "agents"]) == {:ok, ["agents", "builds"]}
-      assert AgentProjects.set(ctx.uid, ["agents"]) == {:ok, ["agents"]}
-      assert AgentProjects.set(ctx.uid, ["agents"]) == {:ok, ["agents"]}
+      assert Projects.set(ctx.uid, ["builds", "agents"]) == {:ok, ["agents", "builds"]}
+      assert Projects.set(ctx.uid, ["agents"]) == {:ok, ["agents"]}
+      assert Projects.set(ctx.uid, ["agents"]) == {:ok, ["agents"]}
 
       owner = Macus.Auth.owner_key(ctx.uid)
 
@@ -38,30 +39,30 @@ defmodule Macus.Store.AgentProjectsTest do
              ]
 
       assert WorkloadRoutes.change(ctx.uid, "exos") == {:ok, 1}
-      assert AgentProjects.set(ctx.uid, ["builds"]) == {:error, :projects_in_use}
-      assert AgentProjects.list() == ["agents"]
+      assert Projects.set(ctx.uid, ["builds"]) == {:error, :projects_in_use}
+      assert Projects.list() == ["agents"]
 
       assert WorkloadRoutes.change(ctx.uid, "direct") == {:ok, 2}
-      assert AgentProjects.set(ctx.uid, ["builds"]) == {:ok, ["builds"]}
+      assert Projects.set(ctx.uid, ["builds"]) == {:ok, ["builds"]}
     end)
   end
 
   test "while agents use exOS the owner closes projects, also the last, and opens none", ctx do
     run(ctx, fn ->
-      {:ok, _} = AgentProjects.set(ctx.uid, ["agents", "builds", "tests"])
+      {:ok, _} = Projects.set(ctx.uid, ["agents", "builds", "tests"])
       {:ok, 1} = WorkloadRoutes.change(ctx.uid, "exos")
       before = events()
 
       # Also when others are closed by the same command.
       for names <- [["agents", "new"], ["new"], ["agents", "builds", "tests", "new"]] do
-        assert AgentProjects.set(ctx.uid, names) == {:error, :projects_in_use}
-        assert {AgentProjects.list(), events()} == {["agents", "builds", "tests"], before}
+        assert Projects.set(ctx.uid, names) == {:error, :projects_in_use}
+        assert {Projects.list(), events()} == {["agents", "builds", "tests"], before}
       end
 
-      assert AgentProjects.set(ctx.uid, ["builds", "agents"]) == {:ok, ["agents", "builds"]}
-      assert AgentProjects.set(ctx.uid, []) == {:ok, []}
+      assert Projects.set(ctx.uid, ["builds", "agents"]) == {:ok, ["agents", "builds"]}
+      assert Projects.set(ctx.uid, []) == {:ok, []}
       # A closed one is a new one.
-      assert AgentProjects.set(ctx.uid, ["agents"]) == {:error, :projects_in_use}
+      assert Projects.set(ctx.uid, ["agents"]) == {:error, :projects_in_use}
 
       owner = Macus.Auth.owner_key(ctx.uid)
 
@@ -69,8 +70,8 @@ defmodule Macus.Store.AgentProjectsTest do
       assert Enum.sort(rest) == [{"agents", "remove", owner}, {"builds", "remove", owner}]
 
       assert WorkloadRoutes.change(ctx.uid, "direct") == {:ok, 2}
-      assert AgentProjects.set(ctx.uid, ["agents"]) == {:ok, ["agents"]}
-      assert AgentProjects.set(ctx.uid, []) == {:ok, []}
+      assert Projects.set(ctx.uid, ["agents"]) == {:ok, ["agents"]}
+      assert Projects.set(ctx.uid, []) == {:ok, []}
       assert WorkloadRoutes.change(ctx.uid, "exos") == {:error, :no_agent_projects}
     end)
   end
@@ -90,25 +91,23 @@ defmodule Macus.Store.AgentProjectsTest do
             Enum.map(1..65, &"p#{&1}")
           ],
           do:
-            assert(
-              {names, AgentProjects.set(ctx.uid, names)} == {names, {:error, :invalid_projects}}
-            )
+            assert({names, Projects.set(ctx.uid, names)} == {names, {:error, :invalid_projects}})
 
-      assert AgentProjects.set(ctx.uid + 1, ["agents"]) == {:error, :no_owner_actor}
-      assert {AgentProjects.list(), events()} == {[], []}
+      assert Projects.set(ctx.uid + 1, ["agents"]) == {:error, :no_owner_actor}
+      assert {Projects.list(), events()} == {[], []}
     end)
   end
 
   test "64 of them can be open", ctx do
     run(ctx, fn ->
       names = Enum.sort(Enum.map(1..64, &"p#{&1}"))
-      assert AgentProjects.set(ctx.uid, names) == {:ok, names}
+      assert Projects.set(ctx.uid, names) == {:ok, names}
     end)
   end
 
   defp events do
     Repo.all(
-      from e in AgentProject.Event,
+      from e in Project.Event,
         join: p in assoc(e, :agent_project),
         join: a in assoc(e, :actor),
         order_by: e.id,

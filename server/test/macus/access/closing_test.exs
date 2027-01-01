@@ -1,4 +1,4 @@
-defmodule Macus.ExOS.ClosingTest do
+defmodule Macus.Access.ClosingTest do
   @moduledoc """
   Closing a project with both sides that confirm it: `AccessProgram` stands for
   the VM and `ExOSPolicy` for exOS. Neither is evidence for the real one.
@@ -9,19 +9,9 @@ defmodule Macus.ExOS.ClosingTest do
   @moduletag :capture_log
 
   alias Macus.{Configuration, Repo, Store}
-
-  alias Macus.ExOS.{
-    AccessDelivery,
-    AgentAccess,
-    Client,
-    Closing,
-    Identity,
-    Key,
-    OwnerGrants,
-    SeedDelivery
-  }
-
-  alias Macus.Store.{AgentProjects, ExOSAccess, WorkloadRoutes}
+  alias Macus.Access.{Closing, Projects}
+  alias Macus.ExOS.{AccessDelivery, AgentAccess, Client, Identity, Key, OwnerGrants, SeedDelivery}
+  alias Macus.Store.{ExOSAccess, WorkloadRoutes}
 
   alias Macus.TestSupport.{
     AccessProgram,
@@ -425,7 +415,7 @@ defmodule Macus.ExOS.ClosingTest do
       for table <- ~w(agent_project_events agent_grant_events project_list_events
                       policy_change_events),
           do: Repo.query!("SELECT count(*) FROM " <> table).rows
-    end) ++ [run(ctx, &AgentProjects.list/0)]
+    end) ++ [run(ctx, &Projects.list/0)]
   end
 
   defp switch!(ctx, route),

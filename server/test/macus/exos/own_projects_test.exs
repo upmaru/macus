@@ -7,20 +7,9 @@ defmodule Macus.ExOS.OwnProjectsTest do
   import Ecto.Query
 
   alias Macus.{Configuration, Repo, Store}
+  alias Macus.Access.{Agents, Grant, Grants, Member, Project, Projects}
   alias Macus.ExOS.{AgentAccess, Client, Key, OwnerGrants, Policy}
-
-  alias Macus.Store.{
-    AgentClients,
-    AgentGrant,
-    AgentGrants,
-    AgentProject,
-    AgentProjects,
-    BearerTokens,
-    PolicyChange,
-    ProjectAccess,
-    WorkloadRoutes
-  }
-
+  alias Macus.Store.{BearerTokens, PolicyChange, WorkloadRoutes}
   alias Macus.TestSupport.{ExOSPolicy, ExOSRouter, StoreFixtures}
 
   @reads ~w(incus_instance_get incus_instance_list incus_instance_state_get)
@@ -283,7 +272,7 @@ defmodule Macus.ExOS.OwnProjectsTest do
       assert {@create, "builds"} in allowed(ctx, "claude")
       dismiss!(ctx, "claude", {"builds", revision})
       assert access(ctx, ctx.token) == :none
-      assert run(ctx, &AgentGrants.closing/0) == []
+      assert run(ctx, &Grants.closing/0) == []
       assert shown(ctx, "claude")["withdrawal_outstanding"]
       settled!(ctx)
       assert access(ctx, ctx.token) == :changes
@@ -306,7 +295,7 @@ defmodule Macus.ExOS.OwnProjectsTest do
       end)
 
       connect!(ctx, "third", true)
-      assert_received %AgentProject{}
+      assert_received %Project{}
       settled!(ctx)
 
       own!(ctx, %{"third" => {:changes, ["agents", "builds"]}, "claude" => {:changes, ["agents"]}})
@@ -350,7 +339,7 @@ defmodule Macus.ExOS.OwnProjectsTest do
     assert access(ctx, token) == :none
     {id, revision} = project(ctx, "agents")
 
-    assert run(ctx, fn -> AgentProjects.admit(ctx.uid, {id, revision}, "agent:claude") end) ==
+    assert run(ctx, fn -> Projects.admit(ctx.uid, {id, revision}, "agent:claude") end) ==
              {:error, :access_ending}
 
     # The next document gets no answer, and a later one is confirmed.
@@ -414,10 +403,10 @@ defmodule Macus.ExOS.OwnProjectsTest do
     other = entries(ctx, "codex")
     dismiss!(ctx, "claude", {"builds", revision})
     # The owner closed nothing, and only this agent waits.
-    assert run(ctx, &AgentGrants.closing/0) == []
+    assert run(ctx, &Grants.closing/0) == []
 
     assert run(ctx, fn ->
-             Enum.map(["claude", "codex"], &AgentGrants.outstanding?("agent:" <> &1))
+             Enum.map(["claude", "codex"], &Grants.outstanding?("agent:" <> &1))
            end) == [true, false]
 
     settled!(ctx)
@@ -470,7 +459,7 @@ defmodule Macus.ExOS.OwnProjectsTest do
            ]
 
     # Closed for all, it goes from the entry itself.
-    run(ctx, fn -> {:ok, _} = AgentProjects.set(ctx.uid, ["agents"]) end)
+    run(ctx, fn -> {:ok, _} = Projects.set(ctx.uid, ["agents"]) end)
     settled!(ctx)
     left = for %{"id" => id} = entry <- document(ctx)["grants"], id in ["both", "one"], do: entry
     assert [%{"id" => "one"} | _] = Enum.reverse(left)
@@ -480,7 +469,7 @@ defmodule Macus.ExOS.OwnProjectsTest do
   test "what exOS has for a project that an agent does not have goes at once", ctx do
     # As a store of the release before has it: every agent in every project.
     run(ctx, fn ->
-      for grant <- Repo.all(AgentGrant),
+      for grant <- Repo.all(Grant),
           do: Repo.update!(Ecto.Changeset.change(grant, projects: ["agents", "builds"]))
     end)
 
@@ -490,9 +479,9 @@ defmodule Macus.ExOS.OwnProjectsTest do
       end)
 
     ExOSPolicy.set(ctx.policy, current: wide, used: {wide["revision"], ExOSPolicy.digest(wide)})
-    assert run(ctx, &AgentGrants.beyond?/0)
+    assert run(ctx, &Grants.beyond?/0)
     settled!(ctx)
-    refute run(ctx, &AgentGrants.beyond?/0)
+    refute run(ctx, &Grants.beyond?/0)
     own!(ctx, %{"claude" => {:look, ["agents"]}, "codex" => {:look, ["builds"]}})
   end
 
@@ -505,7 +494,7 @@ defmodule Macus.ExOS.OwnProjectsTest do
       grants =
         run(ctx, fn ->
           Repo.all(
-            from g in AgentGrant,
+            from g in Grant,
               where: g.principal == ^("agent:" <> name) and g.current_state == "active"
           )
         end)
@@ -543,7 +532,7 @@ defmodule Macus.ExOS.OwnProjectsTest do
   defp shown(ctx, name) do
     run(ctx, fn ->
       view = fn -> AgentAccess.view({__MODULE__, :client, [ctx.client]}) end
-      {_route, rows} = AgentClients.listing(view)
+      {_route, rows} = Agents.listing(view)
       Enum.find(rows, &(&1["name"] == name))
     end)
   end
@@ -558,7 +547,7 @@ defmodule Macus.ExOS.OwnProjectsTest do
   defp granting(ctx) do
     run(ctx, fn ->
       Repo.all(
-        from a in ProjectAccess,
+        from a in Member,
           join: p in assoc(a, :agent_project),
           where: a.current_state == "granting",
           select: {fragment("substr(?, 7)", a.principal), p.name}
@@ -569,7 +558,7 @@ defmodule Macus.ExOS.OwnProjectsTest do
   defp ended(ctx, name) do
     run(ctx, fn ->
       Repo.all(
-        from a in ProjectAccess,
+        from a in Member,
           where: a.current_state == "ended" and a.principal == ^("agent:" <> name),
           select: a.ended_revision
       )
@@ -580,7 +569,7 @@ defmodule Macus.ExOS.OwnProjectsTest do
   defp steps(ctx, name, access) do
     run(ctx, fn ->
       Repo.all(
-        from e in AgentGrant.Event,
+        from e in Grant.Event,
           join: g in assoc(e, :agent_grant),
           join: a in assoc(e, :actor),
           where: g.principal == ^("agent:" <> name) and g.access == ^access,
@@ -602,18 +591,18 @@ defmodule Macus.ExOS.OwnProjectsTest do
     run(ctx, fn ->
       {:ok, _token, client} = AgentAccess.add(ctx.state, ctx.uid, name, changes, [])
       id = client.bearer_token.token_id
-      {:ok, _, _} = AgentClients.complete(ctx.uid, name, id)
+      {:ok, _, _} = Agents.complete(ctx.uid, name, id)
       id
     end)
   end
 
   defp remove!(ctx, name),
-    do: run(ctx, fn -> {:ok, _} = AgentClients.remove(ctx.uid, name) end)
+    do: run(ctx, fn -> {:ok, _} = Agents.remove(ctx.uid, name) end)
 
   defp project(ctx, name) do
     run(ctx, fn ->
       Repo.one!(
-        from p in AgentProject,
+        from p in Project,
           where: p.name == ^name and p.current_state == "active",
           select: {p.id, p.revision}
       )
@@ -622,7 +611,7 @@ defmodule Macus.ExOS.OwnProjectsTest do
 
   defp admit!(ctx, name, project) do
     seen = project(ctx, project)
-    {:ok, project} = run(ctx, fn -> AgentProjects.admit(ctx.uid, seen, "agent:" <> name) end)
+    {:ok, project} = run(ctx, fn -> Projects.admit(ctx.uid, seen, "agent:" <> name) end)
     project
   end
 
@@ -630,7 +619,7 @@ defmodule Macus.ExOS.OwnProjectsTest do
     {id, ^revision} = project(ctx, project)
 
     {:ok, _} =
-      run(ctx, fn -> AgentProjects.dismiss(ctx.uid, {id, revision}, "agent:" <> name) end)
+      run(ctx, fn -> Projects.dismiss(ctx.uid, {id, revision}, "agent:" <> name) end)
   end
 
   defp access(ctx, id) do
@@ -652,7 +641,7 @@ defmodule Macus.ExOS.OwnProjectsTest do
 
   defp settled!(ctx) do
     assert settle(ctx) == :ok
-    refute run(ctx, &AgentGrants.unsettled?/0)
+    refute run(ctx, &Grants.unsettled?/0)
   end
 
   defp access!(ctx) do

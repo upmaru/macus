@@ -1,15 +1,16 @@
 defmodule Macus.ExOS.ProjectNameTest do
   use ExUnit.Case, async: true
 
-  alias Macus.ExOS.{ProjectName, RepoAddress}
+  alias Macus.Access.Source
+  alias Macus.ExOS.ProjectName
 
   defp repository(text) do
-    {:ok, address} = RepoAddress.read(%{"repository" => text}, "claude")
+    {:ok, address} = Source.read(%{"repository" => text}, "claude")
     address
   end
 
   defp folder(text, agent) do
-    {:ok, address} = RepoAddress.read(%{"folder" => text}, agent)
+    {:ok, address} = Source.read(%{"folder" => text}, agent)
     address
   end
 
@@ -188,7 +189,7 @@ defmodule Macus.ExOS.ProjectNameTest do
   test "Incus takes every name of random addresses" do
     {names, _} =
       Enum.flat_map_reduce(1..5_000, %{}, fn _, given ->
-        case RepoAddress.read(random(), "claude-#{:rand.uniform(3)}") do
+        case Source.read(random(), "claude-#{:rand.uniform(3)}") do
           {:ok, address} ->
             name = ProjectName.choose(address, given, ["macus"])
             assert {name, incus(name)} == {name, :ok}

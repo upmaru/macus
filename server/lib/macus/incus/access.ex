@@ -25,9 +25,10 @@ defmodule Macus.Incus.Access do
   """
 
   alias Macus.{Configuration, Runtime, Store}
+  alias Macus.Access.Projects
   alias Macus.ExOS.{AccessDelivery, AgentAccess, Identity}
   alias Macus.Runtime.{Client, Response}
-  alias Macus.Store.{AgentProjects, ExOSAccess}
+  alias Macus.Store.ExOSAccess
 
   @wait_ms 60_000
   @poll_ms 100
@@ -116,7 +117,7 @@ defmodule Macus.Incus.Access do
     with %{seen: seen} = delivery <- AccessDelivery.registered(state) do
       read = checked(state, delivery)
       report = report(read)
-      projects = AgentProjects.list()
+      projects = Projects.list()
       expires_at = expires_at(report)
       covered = in_force(report, projects)
 
@@ -383,7 +384,7 @@ defmodule Macus.Incus.Access do
   """
   @spec coverage(read()) :: %{String.t() => AgentAccess.reach()}
   def coverage(read) do
-    projects = AgentProjects.list()
+    projects = Projects.list()
     report = report(read)
     covered = in_force(report, projects)
     left_out = for %{"project" => name} <- skipped(report, projects), do: name
@@ -466,7 +467,7 @@ defmodule Macus.Incus.Access do
   # access to a closed project. Compare the whole report before filtering it.
   defp ready?({:ok, %{"state" => "ready", "revision" => revision, "projects" => names} = report})
        when is_list(names) do
-    projects = AgentProjects.list()
+    projects = Projects.list()
 
     match?(%{revision: ^revision, projects: ^projects}, ExOSAccess.list()) and
       Enum.sort(names) == projects and Map.get(report, "skipped", []) == []

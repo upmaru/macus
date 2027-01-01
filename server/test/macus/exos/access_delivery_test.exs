@@ -6,18 +6,10 @@ defmodule Macus.ExOS.AccessDeliveryTest do
   import ExUnit.CaptureLog
 
   alias Macus.{Configuration, Incus, Repo, Store}
+  alias Macus.Access.Projects
   alias Macus.ExOS.{AccessDelivery, Identity, Key, SeedDelivery}
   alias Macus.Runtime.Client
-
-  alias Macus.Store.{
-    AgentProjects,
-    ExOSAccess,
-    ExOSCertificate,
-    ExOSIdentity,
-    ProjectList,
-    WorkloadRoutes
-  }
-
+  alias Macus.Store.{ExOSAccess, ExOSCertificate, ExOSIdentity, ProjectList, WorkloadRoutes}
   alias Macus.TestSupport.{AccessProgram, HTTPFixture, StoreFixtures}
 
   @interval 20
@@ -83,7 +75,7 @@ defmodule Macus.ExOS.AccessDeliveryTest do
     test "the projects are covered before the switch, and no agent changes its path", ctx do
       start!(ctx)
       eventually(fn -> in_force?(ctx) end)
-      {:ok, _} = run(ctx, fn -> AgentProjects.set(ctx.uid, ["builds", "agents"]) end)
+      {:ok, _} = run(ctx, fn -> Projects.set(ctx.uid, ["builds", "agents"]) end)
       eventually(fn -> covered(ctx) == ["agents", "builds"] end)
       assert List.last(sent(ctx))["revision"] == 2
       assert run(ctx, &WorkloadRoutes.current/0) == "direct"
@@ -94,7 +86,7 @@ defmodule Macus.ExOS.AccessDeliveryTest do
       start!(ctx)
       first_certificate!(ctx)
       stop_supervised!(:delivery)
-      {:ok, _} = run(ctx, fn -> AgentProjects.set(ctx.uid, []) end)
+      {:ok, _} = run(ctx, fn -> Projects.set(ctx.uid, []) end)
 
       # The source of the seed runs between the successful GET and the PUT.
       start!(ctx, {__MODULE__, :outage_after_report, [ctx.vm, ctx.seed]})
@@ -133,7 +125,7 @@ defmodule Macus.ExOS.AccessDeliveryTest do
 
       # This one did not arrive, so it is sent again, with the same number.
       AccessProgram.change(ctx.vm, answer: :dropped)
-      {:ok, _} = run(ctx, fn -> AgentProjects.set(ctx.uid, ["builds"]) end)
+      {:ok, _} = run(ctx, fn -> Projects.set(ctx.uid, ["builds"]) end)
       eventually(fn -> length(sent(ctx)) == 2 end)
       AccessProgram.change(ctx.vm, answer: :given)
       eventually(fn -> covered(ctx) == ["builds"] end)
@@ -441,7 +433,7 @@ defmodule Macus.ExOS.AccessDeliveryTest do
       test "of this host: with a #{name} reader key a closed project leaves the VM, and no seed goes",
            ctx do
         disk!(ctx, ctx.host)
-        {:ok, _} = run(ctx, fn -> AgentProjects.set(ctx.uid, ["agents", "builds"]) end)
+        {:ok, _} = run(ctx, fn -> Projects.set(ctx.uid, ["agents", "builds"]) end)
         [file] = Path.wildcard(Path.join(ctx.state.state_dir, "server/exos-reader/*.key"))
         if unquote(reason) == :missing, do: File.rm!(file), else: File.write!(file, "damaged")
 
@@ -450,7 +442,7 @@ defmodule Macus.ExOS.AccessDeliveryTest do
         eventually(fn -> in_force?(ctx) end)
         assert covered(ctx) == ["agents", "builds"]
 
-        {:ok, _} = run(ctx, fn -> AgentProjects.set(ctx.uid, ["agents"]) end)
+        {:ok, _} = run(ctx, fn -> Projects.set(ctx.uid, ["agents"]) end)
         eventually(fn -> covered(ctx) == ["agents"] end)
         eventually(fn -> lists(ctx) == [{1, "superseded"}, {2, "confirmed"}] end)
 

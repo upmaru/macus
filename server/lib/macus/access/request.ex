@@ -1,9 +1,9 @@
-defmodule Macus.Store.ProjectRequest do
+defmodule Macus.Access.Request do
   @moduledoc """
   What an agent asked the owner for: the project of a repository or a folder
-  (`Macus.Store.ProjectRequests`).
+  (`Macus.Access.Requests`).
 
-  `address` and `folder_of` are as in `Macus.Store.AgentProject`, and a claim of
+  `address` and `folder_of` are as in `Macus.Access.Project`, and a claim of
   the agent. Nothing prints them. `kind` is `open`, or `join` if the project of
   that address is open for another agent. `agent_project_id` is its record, if
   there is one. Both can change while the request waits, and `revision` counts
@@ -30,7 +30,7 @@ defmodule Macus.Store.ProjectRequest do
     field :address, :string, redact: true
     field :folder_of, :string
     field :kind, :string
-    belongs_to :agent_project, Macus.Store.AgentProject
+    belongs_to :agent_project, Macus.Access.Project
     field :revision, :integer, default: 1
     field :expires_at, :utc_datetime_usec
     field :current_state, :string, default: "waiting"
@@ -42,11 +42,12 @@ defmodule Macus.Store.ProjectRequest do
 
   defmodule Event do
     @moduledoc "Append-only events of a request for a project."
-    alias Macus.Store.{Actor, ProjectRequest}
+    alias Macus.Access.Request
+    alias Macus.Store.Actor
 
-    use Eventful, parent: {:project_request, ProjectRequest}, actor: {:actor, Actor}
+    use Eventful, parent: {:project_request, Request}, actor: {:actor, Actor}
 
-    handle(:transitions, using: ProjectRequest.Transitions)
+    handle(:transitions, using: Request.Transitions)
   end
 
   defmodule Transitions do
@@ -55,24 +56,24 @@ defmodule Macus.Store.ProjectRequest do
 
     @behaviour Eventful.Handler
 
-    alias Macus.Store.ProjectRequest
+    alias Macus.Access.Request
 
-    ProjectRequest
+    Request
     |> transition([from: "waiting", to: "approved", via: "approve"], fn changes ->
       transit(changes)
     end)
 
-    ProjectRequest
+    Request
     |> transition([from: "waiting", to: "denied", via: "deny"], fn changes ->
       transit(changes)
     end)
 
-    ProjectRequest
+    Request
     |> transition([from: "waiting", to: "expired", via: "expire"], fn changes ->
       transit(changes)
     end)
 
-    ProjectRequest
+    Request
     |> transition([from: "waiting", to: "withdrawn", via: "withdraw"], fn changes ->
       transit(changes)
     end)
@@ -82,7 +83,7 @@ defmodule Macus.Store.ProjectRequest do
     def perform(record, actor, event_name, opts \\ []),
       do:
         Macus.Store.Governed.perform(
-          Macus.Store.ProjectRequest.Event,
+          Macus.Access.Request.Event,
           record,
           actor,
           event_name,

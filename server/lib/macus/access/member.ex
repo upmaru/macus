@@ -1,6 +1,6 @@
-defmodule Macus.Store.ProjectAccess do
+defmodule Macus.Access.Member do
   @moduledoc """
-  One agent in one agent project (`Macus.Store.ProjectAccesses`), as the owner
+  One agent in one agent project (`Macus.Access.Members`), as the owner
   gave it. `principal` is the agent's, `agent:NAME`.
 
   | State | Meaning |
@@ -31,7 +31,7 @@ defmodule Macus.Store.ProjectAccess do
 
   schema "project_accesses" do
     field :principal, :string
-    belongs_to :agent_project, Macus.Store.AgentProject
+    belongs_to :agent_project, Macus.Access.Project
     field :ended_revision, :integer
     field :current_state, :string, default: "granting"
     field :lock_version, :integer, default: 0
@@ -42,11 +42,12 @@ defmodule Macus.Store.ProjectAccess do
 
   defmodule Event do
     @moduledoc "Append-only events of an agent's access to a project."
-    alias Macus.Store.{Actor, ProjectAccess}
+    alias Macus.Access.Member
+    alias Macus.Store.Actor
 
-    use Eventful, parent: {:project_access, ProjectAccess}, actor: {:actor, Actor}
+    use Eventful, parent: {:project_access, Member}, actor: {:actor, Actor}
 
-    handle(:transitions, using: ProjectAccess.Transitions)
+    handle(:transitions, using: Member.Transitions)
   end
 
   defmodule Transitions do
@@ -55,24 +56,24 @@ defmodule Macus.Store.ProjectAccess do
 
     @behaviour Eventful.Handler
 
-    alias Macus.Store.ProjectAccess
+    alias Macus.Access.Member
 
-    ProjectAccess
+    Member
     |> transition([from: "granting", to: "active", via: "activate"], fn changes ->
       transit(changes)
     end)
 
-    ProjectAccess
+    Member
     |> transition([from: "granting", to: "ended", via: "end"], fn changes ->
       transit(changes)
     end)
 
-    ProjectAccess
+    Member
     |> transition([from: "active", to: "ended", via: "end"], fn changes ->
       transit(changes)
     end)
 
-    ProjectAccess
+    Member
     |> transition([from: "ended", to: "ended", via: "confirm"], fn changes ->
       transit(changes)
     end)
@@ -82,7 +83,7 @@ defmodule Macus.Store.ProjectAccess do
     def perform(record, actor, event_name, opts \\ []),
       do:
         Macus.Store.Governed.perform(
-          Macus.Store.ProjectAccess.Event,
+          Macus.Access.Member.Event,
           record,
           actor,
           event_name,

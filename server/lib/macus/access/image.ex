@@ -1,7 +1,7 @@
-defmodule Macus.Store.AgentImage do
+defmodule Macus.Access.Image do
   @moduledoc """
   An image that the owner allowed for agents, by its name on the image server,
-  such as `debian/13`. Its exact versions are `Macus.Store.AgentImageVersion`.
+  such as `debian/13`. Its exact versions are `Macus.Access.ImageVersion`.
 
   Graph (`Transitions`): `active` → `removed` (remove). A name that the owner
   gives again is a new record. The versions of a removed image have states of
@@ -31,11 +31,12 @@ defmodule Macus.Store.AgentImage do
 
   defmodule Event do
     @moduledoc "Append-only events of an image for agents."
-    alias Macus.Store.{Actor, AgentImage}
+    alias Macus.Access.Image
+    alias Macus.Store.Actor
 
-    use Eventful, parent: {:agent_image, AgentImage}, actor: {:actor, Actor}
+    use Eventful, parent: {:agent_image, Image}, actor: {:actor, Actor}
 
-    handle(:transitions, using: AgentImage.Transitions)
+    handle(:transitions, using: Image.Transitions)
   end
 
   defmodule Transitions do
@@ -44,9 +45,9 @@ defmodule Macus.Store.AgentImage do
 
     @behaviour Eventful.Handler
 
-    alias Macus.Store.AgentImage
+    alias Macus.Access.Image
 
-    AgentImage
+    Image
     |> transition([from: "active", to: "removed", via: "remove"], fn changes ->
       transit(changes)
     end)
@@ -56,7 +57,7 @@ defmodule Macus.Store.AgentImage do
     def perform(record, actor, event_name, opts \\ []),
       do:
         Macus.Store.Governed.perform(
-          Macus.Store.AgentImage.Event,
+          Macus.Access.Image.Event,
           record,
           actor,
           event_name,

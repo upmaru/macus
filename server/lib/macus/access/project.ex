@@ -1,9 +1,9 @@
-defmodule Macus.Store.AgentProject do
+defmodule Macus.Access.Project do
   @moduledoc """
-  An Incus project for agents (`Macus.Store.AgentProjects`).
+  An Incus project for agents (`Macus.Access.Projects`).
 
   The owner named it, or Macus makes it for a repository or a folder. Then it has
-  an `address` as `Macus.ExOS.RepoAddress` reads it, and `folder_of` has the name
+  an `address` as `Macus.Access.Source` reads it, and `folder_of` has the name
   of the agent whose folder it is. The address is a claim of an agent, so nothing
   prints it.
 
@@ -48,11 +48,12 @@ defmodule Macus.Store.AgentProject do
 
   defmodule Event do
     @moduledoc "Append-only events of an agent project."
-    alias Macus.Store.{Actor, AgentProject}
+    alias Macus.Access.Project
+    alias Macus.Store.Actor
 
-    use Eventful, parent: {:agent_project, AgentProject}, actor: {:actor, Actor}
+    use Eventful, parent: {:agent_project, Project}, actor: {:actor, Actor}
 
-    handle(:transitions, using: AgentProject.Transitions)
+    handle(:transitions, using: Project.Transitions)
   end
 
   defmodule Transitions do
@@ -61,29 +62,29 @@ defmodule Macus.Store.AgentProject do
 
     @behaviour Eventful.Handler
 
-    alias Macus.Store.AgentProject
+    alias Macus.Access.Project
 
-    AgentProject
+    Project
     |> transition([from: "opening", to: "active", via: "activate"], fn changes ->
       transit(changes)
     end)
 
-    AgentProject
+    Project
     |> transition([from: "opening", to: "removed", via: "cancel"], fn changes ->
       transit(changes)
     end)
 
-    AgentProject
+    Project
     |> transition([from: "active", to: "removed", via: "remove"], fn changes ->
       transit(changes)
     end)
 
-    AgentProject
+    Project
     |> transition([from: "active", to: "active", via: "move"], fn changes ->
       transit(changes)
     end)
 
-    AgentProject
+    Project
     |> transition([from: "removed", to: "opening", via: "open"], fn changes ->
       transit(changes)
     end)
@@ -93,7 +94,7 @@ defmodule Macus.Store.AgentProject do
     def perform(record, actor, event_name, opts \\ []),
       do:
         Macus.Store.Governed.perform(
-          Macus.Store.AgentProject.Event,
+          Macus.Access.Project.Event,
           record,
           actor,
           event_name,

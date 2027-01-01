@@ -7,7 +7,7 @@ defmodule Macus.Store.Expiry do
   Verification never waits for it: `Macus.Auth.Bearer` and enrollment
   refuse a token from the moment its expiry passes, so a late job never
   extends one. Neither does an answer of the owner to a request
-  (`Macus.Store.ProjectRequests`). The interval is `config :macus, Macus.Store,
+  (`Macus.Access.Requests`). The interval is `config :macus, Macus.Store,
   expiry_interval:` in milliseconds (default one minute), or `:manual`,
   where only `run/2` expires (tests).
   """
@@ -16,8 +16,9 @@ defmodule Macus.Store.Expiry do
 
   require Logger
 
+  alias Macus.Access.Requests
   alias Macus.Store
-  alias Macus.Store.{BearerTokens, ProjectRequests, TrustTokens}
+  alias Macus.Store.{BearerTokens, TrustTokens}
 
   @default_interval 60_000
 
@@ -72,7 +73,7 @@ defmodule Macus.Store.Expiry do
            %{
              bearer_tokens: BearerTokens.expire_due(now),
              trust_tokens: TrustTokens.expire_due(now),
-             project_requests: ProjectRequests.expire_due(now)
+             project_requests: Requests.expire_due(now)
            }
          end) do
       %{} = counts -> {:ok, counts}

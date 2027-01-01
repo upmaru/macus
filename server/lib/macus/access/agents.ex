@@ -1,6 +1,6 @@
-defmodule Macus.Store.AgentClients do
+defmodule Macus.Access.Agents do
   @moduledoc """
-  The owner's agent clients (`Macus.Store.AgentClient`) and their tokens.
+  The owner's agent clients (`Macus.Access.Agent`) and their tokens.
 
   A client's token carries one of two fixed sets of scopes, chosen here and
   never by the caller: look only, or, when the owner allows changes, those
@@ -27,19 +27,10 @@ defmodule Macus.Store.AgentClients do
 
   import Ecto.Query
 
+  alias Macus.Access.{Grants, Members, Projects}
   alias Macus.ExOS.AgentAccess
   alias Macus.Repo
-
-  alias Macus.Store.{
-    Actor,
-    AgentClient,
-    AgentGrants,
-    AgentProjects,
-    BearerTokens,
-    Governed,
-    ProjectAccesses,
-    WorkloadRoutes
-  }
+  alias Macus.Store.{Actor, BearerTokens, Governed, WorkloadRoutes}
 
   @look_only ~w(runtime.read incus.read)
   @changes @look_only ++ ~w(incus.write incus.exec)
@@ -65,7 +56,7 @@ defmodule Macus.Store.AgentClients do
   `{:error, :agreement_needed}`.
   """
   @spec add(non_neg_integer(), term(), term(), keyword()) ::
-          {:ok, String.t(), AgentClient.t()} | {:error, term()}
+          {:ok, String.t(), Macus.Access.Agent.t()} | {:error, term()}
   def add(uid, name, allow_changes, opts \\ []) do
     now = Keyword.get(opts, :now, DateTime.utc_now())
     expires_at = Keyword.get(opts, :expires_at) || DateTime.add(now, @lifetime)
@@ -77,7 +68,7 @@ defmodule Macus.Store.AgentClients do
         route = WorkloadRoutes.current()
 
         with true <-
-               (not allow_changes or route == "direct" or AgentGrants.agreed?("agent:" <> name)) ||
+               (not allow_changes or route == "direct" or Grants.agreed?("agent:" <> name)) ||
                  {:error, :agreement_needed},
              {:ok, token, record} <-
                BearerTokens.issue_agent(uid, name, scopes(allow_changes, route),
@@ -86,10 +77,10 @@ defmodule Macus.Store.AgentClients do
                ),
              {:ok, client} <-
                %{name: name, allow_changes: allow_changes, bearer_token_id: record.id}
-               |> AgentClient.changeset()
+               |> Macus.Access.Agent.changeset()
                |> Repo.insert(),
              {:ok, _event} <-
-               Governed.created(AgentClient.Event, client, owner, "add",
+               Governed.created(Macus.Access.Agent.Event, client, owner, "add",
                  parameters: %{
                    "name" => name,
                    "allow_changes" => allow_changes,
@@ -97,7 +88,7 @@ defmodule Macus.Store.AgentClients do
                  }
                ) do
           # The client's earlier token may have expired a moment ago.
-          AgentGrants.refresh!(owner, now)
+          Grants.refresh!(owner, now)
           {token, %{client | bearer_token: record}}
         else
           {:error, reason} -> Repo.rollback(reason)
@@ -119,7 +110,7 @@ defmodule Macus.Store.AgentClients do
   replaced.
   """
   @spec complete(non_neg_integer(), term(), term(), keyword()) ::
-          {:ok, AgentClient.t(), [AgentClient.t()]} | {:error, term()}
+          {:ok, Macus.Access.Agent.t(), [Macus.Access.Agent.t()]} | {:error, term()}
   def complete(uid, name, token_id, opts \\ []) do
     now = Keyword.get(opts, :now, DateTime.utc_now())
 
@@ -143,7 +134,8 @@ defmodule Macus.Store.AgentClients do
   left the agent loses its projects too, so a later one of this name has none.
   `{:error, :not_found}` when there is none.
   """
-  @spec remove(non_neg_integer(), term(), term()) :: {:ok, [AgentClient.t()]} | {:error, term()}
+  @spec remove(non_neg_integer(), term(), term()) ::
+          {:ok, [Macus.Access.Agent.t()]} | {:error, term()}
   def remove(uid, name, token_id \\ nil) do
     with {:ok, nil, removed} <-
            finish(uid, name, "remove", fn active ->
@@ -174,8 +166,8 @@ defmodule Macus.Store.AgentClients do
   end
 
   defp gone!(principal, owner) do
-    AgentProjects.leave_all!(principal, owner)
-    AgentGrants.refresh!(owner, DateTime.utc_now())
+    Projects.leave_all!(principal, owner)
+    Grants.refresh!(owner, DateTime.utc_now())
   end
 
   defp finish_one(client, uid, owner, event) do
@@ -201,10 +193,10 @@ defmodule Macus.Store.AgentClients do
   The active records, by name and then oldest first. A client has more than
   one only while a new token is not completed.
   """
-  @spec list() :: [AgentClient.t()]
+  @spec list() :: [Macus.Access.Agent.t()]
   def list do
     Repo.all(
-      from c in AgentClient,
+      from c in Macus.Access.Agent,
         where: c.current_state == "active",
         order_by: [asc: c.name, asc: c.id],
         preload: :bearer_token
@@ -213,7 +205,7 @@ defmodule Macus.Store.AgentClients do
 
   defp active(name) do
     Repo.all(
-      from c in AgentClient,
+      from c in Macus.Access.Agent,
         where: c.name == ^name and c.current_state == "active",
         order_by: c.id,
         preload: :bearer_token
@@ -221,8 +213,8 @@ defmodule Macus.Store.AgentClients do
   end
 
   @doc "The record as the control socket shows it, with its token's scopes, times and state."
-  @spec to_map(AgentClient.t()) :: map()
-  def to_map(%AgentClient{bearer_token: token} = client) do
+  @spec to_map(Macus.Access.Agent.t()) :: map()
+  def to_map(%Macus.Access.Agent{bearer_token: token} = client) do
     token = BearerTokens.to_map(token)
 
     %{
@@ -250,7 +242,7 @@ defmodule Macus.Store.AgentClients do
   While agents use exOS it also has:
 
     * `projects`: the open projects that the owner gave to this agent, which is no
-      access yet (`Macus.Store.ProjectAccesses`).
+      access yet (`Macus.Access.Members`).
     * `project_access`: for each of them the state of `look`, and of `create` if
       changes are allowed (`t:Macus.ExOS.AgentAccess.reach/0`). Only `working`
       is access, and only where the certificate of exOS covers the project in
@@ -266,7 +258,7 @@ defmodule Macus.Store.AgentClients do
   `view` asks exOS (`Macus.ExOS.AgentAccess.view/1`), and only then.
   Apply `local_access/2` to the final rows before returning them to the owner.
   """
-  @spec shown([AgentClient.t()], (-> Macus.ExOS.AgentAccess.view())) :: [map()]
+  @spec shown([Macus.Access.Agent.t()], (-> Macus.ExOS.AgentAccess.view())) :: [map()]
   def shown(clients, view), do: listing(fn -> clients end, view, 1) |> elem(1)
 
   # The generation changes even for a rollback followed by a switch back.
@@ -308,7 +300,7 @@ defmodule Macus.Store.AgentClients do
     # Before exOS is asked. What it confirms later can be missing in its answer.
     outstanding =
       for %{bearer_token: %{principal: principal}} <- clients,
-          route == "exos" and AgentGrants.outstanding?(principal),
+          route == "exos" and Grants.outstanding?(principal),
           do: principal
 
     {WorkloadRoutes.count(), route, clients, outstanding}
@@ -332,7 +324,7 @@ defmodule Macus.Store.AgentClients do
 
         shown
         |> Map.merge(%{
-          "projects" => ProjectAccesses.projects(token.principal),
+          "projects" => Members.projects(token.principal),
           "project_access" => project_access(token, access, outstanding?, exos.reach),
           "withdrawal_outstanding" => outstanding?,
           "exos_answers" => exos.answers
@@ -384,14 +376,14 @@ defmodule Macus.Store.AgentClients do
   # Macus signs nothing for the agent until then.
   defp project_access(token, access, true, _reach) do
     create = if access.changes, do: "waiting"
-    for name <- ProjectAccesses.projects(token.principal), do: in_project(name, "waiting", create)
+    for name <- Members.projects(token.principal), do: in_project(name, "waiting", create)
   end
 
   defp project_access(token, access, false, reach) do
     look = reach.(token.principal, "look")
     create = if access.changes, do: reach.(token.principal, "changes"), else: %{}
 
-    for name <- ProjectAccesses.projects(token.principal),
+    for name <- Members.projects(token.principal),
         do: in_project(name, look[name], create[name])
   end
 

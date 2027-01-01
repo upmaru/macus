@@ -1,8 +1,8 @@
-defmodule Macus.Store.AgentProjects do
+defmodule Macus.Access.Projects do
   @moduledoc """
-  The Incus projects for agents (`Macus.Store.AgentProject`). An open project is
+  The Incus projects for agents (`Macus.Access.Project`). An open project is
   no access yet: each agent has only those that the owner gave to it
-  (`Macus.Store.ProjectAccesses`).
+  (`Macus.Access.Members`).
 
   There are two kinds. The owner names projects of their own with `set/2`, and
   before the first switch only those. While agents use exOS, that can only close
@@ -11,8 +11,8 @@ defmodule Macus.Store.AgentProjects do
 
   Closing one is recorded here at once. From then on Macus signs nothing for an
   agent whose grants at exOS still have the project
-  (`Macus.Store.AgentGrants`), and the next list for the VM leaves it out
-  (`Macus.Store.ExOSAccess`). `Macus.ExOS.Closing` says who has confirmed it.
+  (`Macus.Access.Grants`), and the next list for the VM leaves it out
+  (`Macus.Store.ExOSAccess`). `Macus.Access.Closing` says who has confirmed it.
 
   A change of one project takes its `t:seen/0`, the number and the revision that
   the owner saw. If the project has another revision by now, it changes nothing
@@ -24,18 +24,9 @@ defmodule Macus.Store.AgentProjects do
 
   import Ecto.Query
 
-  alias Macus.ExOS.RepoAddress
+  alias Macus.Access.{Grants, Members, Project, Requests, Source}
   alias Macus.Repo
-
-  alias Macus.Store.{
-    Actor,
-    AgentGrants,
-    AgentProject,
-    Governed,
-    ProjectAccesses,
-    ProjectRequests,
-    WorkloadRoutes
-  }
+  alias Macus.Store.{Actor, Governed, WorkloadRoutes}
 
   # As exOS's policy accepts them. It has no wildcards.
   @name ~r/\A[A-Za-z0-9_][A-Za-z0-9._-]{0,254}\z/
@@ -53,14 +44,14 @@ defmodule Macus.Store.AgentProjects do
   Every name that was ever given, with its address, for
   `Macus.ExOS.ProjectName.choose/3`. It is nil for a project of the owner.
   """
-  @spec given() :: %{String.t() => RepoAddress.t() | nil}
-  def given, do: Map.new(Repo.all(AgentProject), &{&1.name, address(&1)})
+  @spec given() :: %{String.t() => Source.t() | nil}
+  def given, do: Map.new(Repo.all(Project), &{&1.name, address(&1)})
 
   @doc "The project of `address`, also a closed one, or nil."
-  @spec of(RepoAddress.t()) :: AgentProject.t() | nil
-  def of(%RepoAddress{address: address, agent: agent}) do
+  @spec of(Source.t()) :: Project.t() | nil
+  def of(%Source{address: address, agent: agent}) do
     Repo.one(
-      from p in AgentProject,
+      from p in Project,
         where: p.address == ^address and fragment("? IS ?", p.folder_of, ^agent)
     )
   end
@@ -68,10 +59,10 @@ defmodule Macus.Store.AgentProjects do
   defp address(%{address: nil}), do: nil
 
   defp address(%{address: address, folder_of: nil}),
-    do: %RepoAddress{kind: :repository, address: address}
+    do: %Source{kind: :repository, address: address}
 
   defp address(%{address: address, folder_of: agent}),
-    do: %RepoAddress{kind: :folder, address: address, agent: agent}
+    do: %Source{kind: :folder, address: address, agent: agent}
 
   @doc """
   Makes `names` the agent projects, as the owner of `uid`, and closes every
@@ -111,17 +102,17 @@ defmodule Macus.Store.AgentProjects do
   end
 
   defp taken?(names) do
-    Repo.exists?(from p in AgentProject, where: p.name in ^names and not is_nil(p.address))
+    Repo.exists?(from p in Project, where: p.name in ^names and not is_nil(p.address))
   end
 
-  defp active, do: Repo.all(from p in AgentProject, where: p.current_state == "active")
+  defp active, do: Repo.all(from p in Project, where: p.current_state == "active")
 
   defp count,
-    do: Repo.aggregate(from(p in AgentProject, where: p.current_state != "removed"), :count)
+    do: Repo.aggregate(from(p in Project, where: p.current_state != "removed"), :count)
 
   defp name(name, owner) do
-    with {:ok, project} <- Repo.insert(%AgentProject{name: name}),
-         do: Governed.created(AgentProject.Event, project, owner, "name")
+    with {:ok, project} <- Repo.insert(%Project{name: name}),
+         do: Governed.created(Project.Event, project, owner, "name")
   end
 
   @doc """
@@ -133,19 +124,19 @@ defmodule Macus.Store.AgentProjects do
   It is `{:error, :changed}` if the address has an open project or another name,
   or if the name is not free any more.
   """
-  @spec open(non_neg_integer(), RepoAddress.t(), String.t(), String.t()) ::
-          {:ok, AgentProject.t()} | {:error, term()}
+  @spec open(non_neg_integer(), Source.t(), String.t(), String.t()) ::
+          {:ok, Project.t()} | {:error, term()}
   def open(uid, address, name, principal),
     do: change(uid, &open!(address, name, principal, &1))
 
   @doc false
-  @spec open!(RepoAddress.t(), String.t(), String.t(), Actor.t()) ::
-          {:ok, AgentProject.t()} | {:error, term()}
+  @spec open!(Source.t(), String.t(), String.t(), Actor.t()) ::
+          {:ok, Project.t()} | {:error, term()}
   def open!(address, name, principal, owner) do
     with true <- count() < @most || {:error, :too_many_projects},
          {:ok, project} <- opening(of(address), address, name, owner),
-         {:ok, _access} <- ProjectAccesses.give(project, principal, owner) do
-      ProjectRequests.follow!(project)
+         {:ok, _access} <- Members.give(project, principal, owner) do
+      Requests.follow!(project)
       {:ok, project}
     end
   end
@@ -156,14 +147,14 @@ defmodule Macus.Store.AgentProjects do
          taken = Enum.map(Map.keys(given()), &String.downcase/1),
          false <- String.downcase(name) in taken && {:error, :changed} do
       project =
-        Repo.insert!(%AgentProject{
+        Repo.insert!(%Project{
           name: name,
           address: address.address,
           folder_of: address.agent,
           current_state: "opening"
         })
 
-      {:ok, _event} = Governed.created(AgentProject.Event, project, owner, "open")
+      {:ok, _event} = Governed.created(Project.Event, project, owner, "open")
       {:ok, project}
     end
   end
@@ -177,10 +168,10 @@ defmodule Macus.Store.AgentProjects do
   Records that Macus made the project of the number `id`, so its agents can use
   it. That is no change for the owner, so its revision stays.
   """
-  @spec opened(pos_integer()) :: {:ok, AgentProject.t()} | {:error, term()}
+  @spec opened(pos_integer()) :: {:ok, Project.t()} | {:error, term()}
   def opened(id) do
     transaction(Actor.system(), fn system ->
-      with %AgentProject{} = project <- Repo.get(AgentProject, id) || {:error, :not_found},
+      with %Project{} = project <- Repo.get(Project, id) || {:error, :not_found},
            do: Governed.transition(project, system, "activate")
     end)
   end
@@ -190,13 +181,13 @@ defmodule Macus.Store.AgentProjects do
   still have what Macus made for them (`Macus.Incus.Project.unmake/2`). One that
   the owner closed after it was open is not there: what is in it stays.
   """
-  @spec cancelled() :: [AgentProject.t()]
+  @spec cancelled() :: [Project.t()]
   def cancelled do
-    last = from e in AgentProject.Event, group_by: e.agent_project_id, select: max(e.id)
+    last = from e in Project.Event, group_by: e.agent_project_id, select: max(e.id)
 
     Repo.all(
-      from p in AgentProject,
-        join: e in AgentProject.Event,
+      from p in Project,
+        join: e in Project.Event,
         on: e.agent_project_id == p.id,
         where: e.id in subquery(last) and e.name == "cancel",
         order_by: p.id
@@ -204,22 +195,22 @@ defmodule Macus.Store.AgentProjects do
   end
 
   @doc "Closes the project for all agents, or cancels its opening. Nothing in it is changed."
-  @spec close(non_neg_integer(), seen()) :: {:ok, AgentProject.t()} | {:error, term()}
+  @spec close(non_neg_integer(), seen()) :: {:ok, Project.t()} | {:error, term()}
   def close(uid, seen), do: change(uid, seen, &close!/2)
 
   defp close!(project, owner) do
     event = if project.current_state == "opening", do: "cancel", else: "remove"
 
     with {:ok, project} <- counted(project, owner, event) do
-      ProjectAccesses.end_all!(project, owner)
-      ProjectRequests.follow!(project)
+      Members.end_all!(project, owner)
+      Requests.follow!(project)
       {:ok, project}
     end
   end
 
   @doc "Gives the open project that Macus made another address. Its name stays."
-  @spec move(non_neg_integer(), seen(), RepoAddress.t()) ::
-          {:ok, AgentProject.t()} | {:error, term()}
+  @spec move(non_neg_integer(), seen(), Source.t()) ::
+          {:ok, Project.t()} | {:error, term()}
   def move(uid, seen, address) do
     change(uid, seen, fn project, owner ->
       fields = %{address: address.address, folder_of: address.agent}
@@ -227,10 +218,10 @@ defmodule Macus.Store.AgentProjects do
       with true <- project.address != nil || {:error, :no_address},
            nil <- of(address),
            {:ok, moved} <- counted(project, owner, "move", fields) do
-        ProjectRequests.follow!(moved)
+        Requests.follow!(moved)
         {:ok, moved}
       else
-        %AgentProject{} -> {:error, :address_taken}
+        %Project{} -> {:error, :address_taken}
         error -> error
       end
     end)
@@ -241,23 +232,23 @@ defmodule Macus.Store.AgentProjects do
   `{:error, :access_ending}`: exOS has not confirmed yet that an earlier access of
   this agent to a project of this name ended.
   """
-  @spec admit(non_neg_integer(), seen(), String.t()) :: {:ok, AgentProject.t()} | {:error, term()}
+  @spec admit(non_neg_integer(), seen(), String.t()) :: {:ok, Project.t()} | {:error, term()}
   def admit(uid, seen, principal), do: change(uid, seen, &admit!(&1, principal, &2))
 
   @doc false
-  @spec admit!(AgentProject.t(), String.t(), Actor.t()) ::
-          {:ok, AgentProject.t()} | {:error, term()}
+  @spec admit!(Project.t(), String.t(), Actor.t()) ::
+          {:ok, Project.t()} | {:error, term()}
   def admit!(project, principal, owner) do
-    with {:ok, _access} <- ProjectAccesses.give(project, principal, owner),
+    with {:ok, _access} <- Members.give(project, principal, owner),
          do: {:ok, count!(project)}
   end
 
   @doc "Takes the agent `principal` out of the project."
   @spec dismiss(non_neg_integer(), seen(), String.t()) ::
-          {:ok, AgentProject.t()} | {:error, term()}
+          {:ok, Project.t()} | {:error, term()}
   def dismiss(uid, seen, principal) do
     change(uid, seen, fn project, owner ->
-      with :ok <- ProjectAccesses.end_one!(project, principal, owner),
+      with :ok <- Members.end_one!(project, principal, owner),
            do: {:ok, count!(project)}
     end)
   end
@@ -265,8 +256,8 @@ defmodule Macus.Store.AgentProjects do
   @doc "Takes `principal`, whose agent client the owner removed, out of all its projects."
   @spec leave_all!(String.t(), Actor.t()) :: :ok
   def leave_all!(principal, owner) do
-    for project <- ProjectAccesses.of(principal) do
-      :ok = ProjectAccesses.end_one!(project, principal, owner)
+    for project <- Members.of(principal) do
+      :ok = Members.end_one!(project, principal, owner)
       count!(project)
     end
 
@@ -276,7 +267,7 @@ defmodule Macus.Store.AgentProjects do
   # An agent came or went.
   defp count!(project) do
     project = Repo.update!(Ecto.Changeset.change(project, revision: project.revision + 1))
-    ProjectRequests.follow!(project)
+    Requests.follow!(project)
     project
   end
 
@@ -286,7 +277,7 @@ defmodule Macus.Store.AgentProjects do
 
   defp change(uid, {id, revision}, fun) do
     change(uid, fn owner ->
-      case Repo.get(AgentProject, id) do
+      case Repo.get(Project, id) do
         nil -> {:error, :not_found}
         %{revision: ^revision, current_state: state} = p when state != "removed" -> fun.(p, owner)
         _ -> {:error, :changed}
@@ -303,7 +294,7 @@ defmodule Macus.Store.AgentProjects do
     Repo.transaction(fn ->
       case fun.(actor) do
         {:ok, result} ->
-          AgentGrants.refresh!(actor, DateTime.utc_now())
+          Grants.refresh!(actor, DateTime.utc_now())
           result
 
         {:error, reason} ->

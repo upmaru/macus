@@ -1,7 +1,7 @@
 defmodule Macus.ExOS.AgentAccess do
   @moduledoc """
   Keeps exOS's owner grants in line with what each agent may do
-  (`Macus.Store.AgentGrants`). One process per state makes every change, so no
+  (`Macus.Access.Grants`). One process per state makes every change, so no
   two of them meet.
 
   ## Agreement
@@ -20,12 +20,12 @@ defmodule Macus.ExOS.AgentAccess do
 
   The store records what an agent lost together with the end of its token.
   A project that an agent loses is recorded in the same way
-  (`Macus.Store.AgentProjects`).
-  This process then takes it out of exOS, at once after a request on the
-  control socket (`kick/1`) and otherwise at intervals, longer ones after a
-  failure. It also asks for the instance reads of each connected agent, and for
-  a project that the owner gave to an agent, in which the agent can then do what
-  it may do in its others. An agent without a project has nothing at exOS.
+  (`Macus.Access.Projects`). This process then takes it out of exOS, at once
+  after a request on the control socket (`kick/1`) and otherwise at intervals,
+  longer ones after a failure. It also asks for the instance reads of each
+  connected agent, and for a project that the owner gave to an agent, in which
+  the agent can then do what it may do in its others. An agent without a project
+  has nothing at exOS.
 
   ## One exchange
 
@@ -66,19 +66,9 @@ defmodule Macus.ExOS.AgentAccess do
   require Logger
 
   alias Macus.{Configuration, Repo, Store}
+  alias Macus.Access.{Agents, Grants, Members}
   alias Macus.ExOS.{Client, OwnerGrants, Permitted, Policy, SeedDelivery}
-
-  alias Macus.Store.{
-    Actor,
-    AgentClient,
-    AgentClients,
-    AgentGrants,
-    ExOSBaselines,
-    OwnerDocuments,
-    PolicyChanges,
-    ProjectAccesses,
-    WorkloadRoutes
-  }
+  alias Macus.Store.{Actor, ExOSBaselines, OwnerDocuments, PolicyChanges, WorkloadRoutes}
 
   @interval 30_000
   @longest 300_000
@@ -122,17 +112,17 @@ defmodule Macus.ExOS.AgentAccess do
     do: {:via, Registry, {Store.registry(), {__MODULE__, Configuration.gateway_dir(state)}}}
 
   @doc """
-  Adds an agent client as `Macus.Store.AgentClients.add/4` does, for changes
+  Adds an agent client as `Macus.Access.Agents.add/4` does, for changes
   on the exOS route after exOS has the grants. Runs in the caller's
   `Macus.Store.run/2`.
   """
   @spec add(Configuration.t(), non_neg_integer(), term(), term(), keyword()) ::
-          {:ok, String.t(), AgentClient.t()} | {:error, term()}
+          {:ok, String.t(), Macus.Access.Agent.t()} | {:error, term()}
   def add(state, uid, name, allow_changes, opts) do
     if allow_changes == true and WorkloadRoutes.current() == "exos" do
-      with :ok <- AgentClients.valid_name(name), do: agree(state, name, opts)
+      with :ok <- Agents.valid_name(name), do: agree(state, name, opts)
     else
-      AgentClients.add(uid, name, allow_changes, opts)
+      Agents.add(uid, name, allow_changes, opts)
     end
   end
 
@@ -217,7 +207,7 @@ defmodule Macus.ExOS.AgentAccess do
     do: view(client).answers
 
   defp unknown(principal, _access),
-    do: Map.new(ProjectAccesses.projects(principal), &{&1, "unknown"})
+    do: Map.new(Members.projects(principal), &{&1, "unknown"})
 
   # Grants in a form that Macus does not know say nothing.
   defp reach(client, policy, principal, access) do
@@ -227,7 +217,7 @@ defmodule Macus.ExOS.AgentAccess do
   end
 
   defp states(client, policy, principal, access) do
-    wanted = AgentGrants.wanted(principal, access)
+    wanted = Grants.wanted(principal, access)
     caller = %{gateway: client.gateway, principal: principal, target: client.target}
     allowed = &Permitted.projects(&1, access, caller, wanted.operations)
     working = allowed.(policy)
@@ -251,7 +241,7 @@ defmodule Macus.ExOS.AgentAccess do
   # The policy that exOS has once it took the next document. Without owner
   # grants it has none in force yet.
   defp expected(policy, wanted, client) do
-    open = AgentGrants.open()
+    open = Grants.open()
     kind = &{&1.principal, &1.access}
 
     # The next comparison asks for the reads of a new agent. One without a project
@@ -261,7 +251,7 @@ defmodule Macus.ExOS.AgentAccess do
         do: open ++ [wanted],
         else: open
 
-    next = next(client, policy, open, AgentGrants.scope())
+    next = next(client, policy, open, Grants.scope())
     first? = policy.status == "policy_incomplete" and is_nil(policy.document)
     status = if first?, do: "active", else: policy.status
     document = next.document
@@ -358,16 +348,16 @@ defmodule Macus.ExOS.AgentAccess do
   end
 
   defp agreement(state, name, opts, deadline) do
-    transaction(state, fn -> AgentGrants.prepare!(DateTime.utc_now()) end)
+    transaction(state, fn -> Grants.prepare!(DateTime.utc_now()) end)
 
     # The token is issued here, so that no check finds the grants without it.
     with :ok <- agreed(state, "agent:" <> name, deadline, 2),
-         do: Store.run(state.state, fn -> AgentClients.add(state.uid, name, true, opts) end)
+         do: Store.run(state.state, fn -> Agents.add(state.uid, name, true, opts) end)
   end
 
   # What is left of an earlier access has to be gone first.
   defp agreed(state, principal, deadline, rounds) do
-    case transaction(state, fn -> AgentGrants.agree!(state.uid, principal) end) do
+    case transaction(state, fn -> Grants.agree!(state.uid, principal) end) do
       {:ok, :active} ->
         :ok
 
@@ -376,13 +366,13 @@ defmodule Macus.ExOS.AgentAccess do
       {:ok, :widened} ->
         exchange(state, deadline)
 
-        if transaction(state, fn -> AgentGrants.agreed?(principal) end) or rounds == 0,
+        if transaction(state, fn -> Grants.agreed?(principal) end) or rounds == 0,
           do: :ok,
           else: agreed(state, principal, deadline, rounds - 1)
 
       {:ok, :requested} ->
         with :ok <- confirmed(state, deadline),
-             do: transaction(state, fn -> AgentGrants.agreement(principal) end)
+             do: transaction(state, fn -> Grants.agreement(principal) end)
 
       # What waits for a baseline then is of others, and no reason to stop.
       {:ok, :outstanding} when rounds > 0 ->
@@ -454,9 +444,9 @@ defmodule Macus.ExOS.AgentAccess do
   defp bring_in_line(state, deadline, rounds, verify?, first? \\ true) do
     unsettled? =
       transaction(state, fn ->
-        AgentGrants.prepare!(DateTime.utc_now())
+        Grants.prepare!(DateTime.utc_now())
 
-        AgentGrants.unsettled?() or PolicyChanges.open?() or
+        Grants.unsettled?() or PolicyChanges.open?() or
           (verify? and WorkloadRoutes.current() == "exos") or
           (first? and ExOSBaselines.leaving?())
       end)
@@ -506,14 +496,14 @@ defmodule Macus.ExOS.AgentAccess do
   end
 
   defp end_agreements!(event, code) do
-    for grant <- agreements(), do: AgentGrants.move!(grant, Actor.system(), event, code)
+    for grant <- agreements(), do: Grants.move!(grant, Actor.system(), event, code)
   end
 
   # Those that a command is still asking for.
   defp agreements,
     do:
       Enum.filter(
-        AgentGrants.open(),
+        Grants.open(),
         &(&1.access == "changes" and &1.current_state == "requested")
       )
 
@@ -523,20 +513,20 @@ defmodule Macus.ExOS.AgentAccess do
     PolicyChanges.compare!(policy.revision, policy.digest)
     seen!(client, policy)
 
-    scope = AgentGrants.scope()
+    scope = Grants.scope()
 
     # An agreement without a project has nothing at exOS.
-    for %{current_state: "active"} = grant <- AgentGrants.open(),
-        grant.projects -- AgentGrants.closed(grant, scope) != [],
+    for %{current_state: "active"} = grant <- Grants.open(),
+        grant.projects -- Grants.closed(grant, scope) != [],
         not OwnerGrants.in_force?(policy, grant),
-        do: AgentGrants.move!(grant, Actor.system(), "withdraw", "not_in_force")
+        do: Grants.move!(grant, Actor.system(), "withdraw", "not_in_force")
 
     # Record what this policy shows before anything new is sent. Later it can be
     # too late: the next answer can be lost, or the next document may not fit.
     unless PolicyChanges.open?(),
       do: settle!(policy.document, &OwnerGrants.taken?(policy, &1, client.gateway, client.target))
 
-    open = AgentGrants.open()
+    open = Grants.open()
     next = next(client, policy, open, scope)
     %{entries: entries, unmet: unmet, late: late, document: document} = next
 
@@ -544,7 +534,7 @@ defmodule Macus.ExOS.AgentAccess do
     # does another project of an agreement that is in force. An agreement that is
     # `late` stays for its command, which waits or ends it (`confirmed/3`).
     for %{access: "changes", current_state: "requested"} = grant <- unmet,
-        do: AgentGrants.move!(grant, Actor.system(), "refuse", "policy_outside_baseline")
+        do: Grants.move!(grant, Actor.system(), "refuse", "policy_outside_baseline")
 
     # A refused request alone must not create a first document. An existing
     # document still needs its owner roles. After repair the requested read
@@ -605,7 +595,7 @@ defmodule Macus.ExOS.AgentAccess do
     %{gateway: gateway, target: target} = client
     bounds = ExOSBaselines.bounds(policy.baseline)
     policy = Map.put(policy, :wanted, bounds.wanted)
-    kept = OwnerGrants.withdrawals(policy, AgentGrants.open(), scope, gateway, target)
+    kept = OwnerGrants.withdrawals(policy, Grants.open(), scope, gateway, target)
     own = PolicyChanges.approvers(policy.revision, policy.digest)
     # Without a baseline no approver is added.
     OwnerGrants.with_owner(%{policy.document | "grants" => kept}, %{}, scope.open, target, own)
@@ -665,26 +655,26 @@ defmodule Macus.ExOS.AgentAccess do
   # compared with what it wants, any entry of the grant shows that.
   defp settle!(document, taken? \\ nil) do
     taken? = taken? || (&OwnerGrants.has?(document, &1))
-    scope = AgentGrants.scope()
+    scope = Grants.scope()
 
-    for grant <- AgentGrants.open() do
+    for grant <- Grants.open() do
       has? = OwnerGrants.has?(document, grant)
       beyond? = OwnerGrants.beyond?(document, grant, scope)
 
       cond do
         grant.current_state in ["withdrawing", "unanswered"] ->
-          unless has?, do: AgentGrants.move!(grant, Actor.system(), "confirm")
+          unless has?, do: Grants.move!(grant, Actor.system(), "confirm")
 
         beyond? ->
           grant
 
         grant.current_state == "requested" and taken?.(grant) ->
-          grant |> AgentGrants.narrow!(scope) |> AgentGrants.move!(Actor.system(), "activate")
+          grant |> Grants.narrow!(scope) |> Grants.move!(Actor.system(), "activate")
 
         true ->
-          grant = AgentGrants.narrow!(grant, scope)
+          grant = Grants.narrow!(grant, scope)
 
-          AgentGrants.got!(
+          Grants.got!(
             grant,
             Enum.filter(grant.asked, &OwnerGrants.holds?(document, grant, &1))
           )
@@ -697,19 +687,19 @@ defmodule Macus.ExOS.AgentAccess do
   # An agent has a project once all of its grants cover it. An access that ended is
   # over once none of them has the project, and that is the case with this document.
   defp accesses!(document) do
-    open = AgentGrants.open()
+    open = Grants.open()
 
     for %{principal: principal, agent_project: %{name: name}} = access <-
-          ProjectAccesses.granting(),
+          Members.granting(),
         grants = Enum.filter(open, &(&1.principal == principal)),
         grants != [],
         Enum.all?(
           grants,
           &(&1.current_state == "active" and OwnerGrants.holds?(document, &1, name))
         ),
-        do: ProjectAccesses.confirm!(access)
+        do: Members.confirm!(access)
 
-    AgentGrants.confirm_ended!(document["revision"])
+    Grants.confirm_ended!(document["revision"])
   end
 
   # Raises when the store does not answer, which ends the exchange.

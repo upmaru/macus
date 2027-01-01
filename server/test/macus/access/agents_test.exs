@@ -1,18 +1,11 @@
-defmodule Macus.Store.AgentClientsTest do
+defmodule Macus.Access.AgentsTest do
   use ExUnit.Case, async: true
 
   import Ecto.Query
 
   alias Macus.{Configuration, Repo, Store}
-
-  alias Macus.Store.{
-    AgentClient,
-    AgentClients,
-    BearerToken,
-    BearerTokens,
-    Governed
-  }
-
+  alias Macus.Access.Agents
+  alias Macus.Store.{BearerToken, BearerTokens, Governed}
   alias Macus.TestSupport.StoreFixtures
 
   @look_only ["runtime.read", "incus.read"]
@@ -34,7 +27,7 @@ defmodule Macus.Store.AgentClientsTest do
 
   # The issued client, by the ID of its token.
   defp add!(context, name, allow_changes, opts \\ []) do
-    {:ok, _token, client} = AgentClients.add(context.uid, name, allow_changes, opts)
+    {:ok, _token, client} = Agents.add(context.uid, name, allow_changes, opts)
     client.bearer_token.token_id
   end
 
@@ -42,7 +35,7 @@ defmodule Macus.Store.AgentClientsTest do
 
   defp client(token_id) do
     Repo.one!(
-      from c in AgentClient,
+      from c in Macus.Access.Agent,
         join: t in assoc(c, :bearer_token),
         where: t.token_id == ^token_id
     )
@@ -52,7 +45,7 @@ defmodule Macus.Store.AgentClientsTest do
     id = client(token_id).id
 
     Repo.all(
-      from e in AgentClient.Event,
+      from e in Macus.Access.Agent.Event,
         where: e.agent_client_id == ^id,
         order_by: e.id,
         preload: :actor
@@ -68,28 +61,28 @@ defmodule Macus.Store.AgentClientsTest do
           select: t.token_id
       )
 
-    recorded = Enum.map(AgentClients.list(), & &1.bearer_token.token_id)
+    recorded = Enum.map(Agents.list(), & &1.bearer_token.token_id)
     assert valid -- recorded == []
   end
 
   test "the graph is exactly rotate and remove from active" do
-    assert Governed.graph(AgentClient.Transitions) == [
+    assert Governed.graph(Macus.Access.Agent.Transitions) == [
              {"active", "removed", "remove"},
              {"active", "rotated", "rotate"}
            ]
 
-    assert [%{governs: :current_state, lock: :lock_version}] = AgentClient.governors()
+    assert [%{governs: :current_state, lock: :lock_version}] = Macus.Access.Agent.governors()
   end
 
   test "neither access has a scope that deletes, changes the runtime or is native" do
-    assert AgentClients.scopes(false) == @look_only
-    assert AgentClients.scopes(true) == @changes
+    assert Agents.scopes(false) == @look_only
+    assert Agents.scopes(true) == @changes
   end
 
   test "adding issues a token for agent:NAME, 90 days, with one event and no secret", context do
     run(context, fn ->
       now = ~U[2026-12-26 10:00:00Z]
-      assert {:ok, token, client} = AgentClients.add(context.uid, "claude", false, now: now)
+      assert {:ok, token, client} = Agents.add(context.uid, "claude", false, now: now)
       assert {:ok, id, secret} = Macus.Auth.Token.parse(token)
 
       record = BearerTokens.get(id)
@@ -108,11 +101,11 @@ defmodule Macus.Store.AgentClientsTest do
                "token_id" => id
              }
 
-      for value <- [client, client(id), event, AgentClients.to_map(client)] do
+      for value <- [client, client(id), event, Agents.to_map(client)] do
         refute inspect(value, limit: :infinity) =~ secret
       end
 
-      map = AgentClients.to_map(client)
+      map = Agents.to_map(client)
       assert %{"name" => "claude", "state" => "active", "token_id" => ^id} = map
       assert map["allow_changes"] == false and map["scopes"] == @look_only
       refute inspect(map) =~ record.verifier
@@ -123,10 +116,10 @@ defmodule Macus.Store.AgentClientsTest do
     run(context, fn ->
       for {allow, scopes} <- [{true, @changes}, {false, @look_only}, {true, @changes}] do
         id = add!(context, "claude", allow)
-        assert {:ok, current, _} = AgentClients.complete(context.uid, "claude", id)
+        assert {:ok, current, _} = Agents.complete(context.uid, "claude", id)
         assert current.allow_changes == allow
         assert BearerTokens.get(id).scopes == scopes
-        assert [%{allow_changes: ^allow}] = AgentClients.list()
+        assert [%{allow_changes: ^allow}] = Agents.list()
       end
     end)
   end
@@ -135,14 +128,14 @@ defmodule Macus.Store.AgentClientsTest do
     run(context, fn ->
       old = add!(context, "claude", true)
       other = add!(context, "codex", false)
-      assert {:ok, _, []} = AgentClients.complete(context.uid, "claude", old)
+      assert {:ok, _, []} = Agents.complete(context.uid, "claude", old)
 
       new = add!(context, "claude", false)
       assert {token_state(old), token_state(new)} == {"active", "active"}
-      assert length(AgentClients.list()) == 3
+      assert length(Agents.list()) == 3
       assert_revocable()
 
-      assert {:ok, _, [replaced]} = AgentClients.complete(context.uid, "claude", new)
+      assert {:ok, _, [replaced]} = Agents.complete(context.uid, "claude", new)
       assert replaced.bearer_token.token_id == old
       assert {token_state(old), token_state(new)} == {"revoked", "active"}
       assert client(old).current_state == "rotated"
@@ -156,7 +149,7 @@ defmodule Macus.Store.AgentClientsTest do
       assert [%{name: "add"}] = events(new)
 
       # Completing again changes nothing.
-      assert {:ok, _, []} = AgentClients.complete(context.uid, "claude", new)
+      assert {:ok, _, []} = Agents.complete(context.uid, "claude", new)
       assert length(events(old)) == 2
       assert length(events(new)) == 1
     end)
@@ -169,15 +162,15 @@ defmodule Macus.Store.AgentClientsTest do
       assert_revocable()
 
       kept = add!(context, "claude", false)
-      assert {:ok, _, replaced} = AgentClients.complete(context.uid, "claude", kept)
+      assert {:ok, _, replaced} = Agents.complete(context.uid, "claude", kept)
       assert Enum.map(replaced, & &1.bearer_token.token_id) == lost
       assert Enum.all?(lost, &(token_state(&1) == "revoked"))
 
       again = add!(context, "claude", true)
-      assert {:ok, removed} = AgentClients.remove(context.uid, "claude")
+      assert {:ok, removed} = Agents.remove(context.uid, "claude")
       assert Enum.map(removed, & &1.bearer_token.token_id) == [kept, again]
       assert {token_state(kept), token_state(again)} == {"revoked", "revoked"}
-      assert AgentClients.list() == []
+      assert Agents.list() == []
     end)
   end
 
@@ -190,7 +183,7 @@ defmodule Macus.Store.AgentClientsTest do
       {:ok, _, free} = BearerTokens.issue(context.uid, "ci", ["incus.read"])
 
       for id <- [codex, dead, free.token_id, "0123456789abcdef", nil, 1] do
-        assert AgentClients.complete(context.uid, "claude", id) == {:error, :not_found}
+        assert Agents.complete(context.uid, "claude", id) == {:error, :not_found}
       end
 
       assert token_state(claude) == "active"
@@ -208,13 +201,13 @@ defmodule Macus.Store.AgentClientsTest do
       assert token_state(new) == "active"
 
       assert {:error, :token_expired} =
-               AgentClients.complete(context.uid, "claude", new, now: DateTime.add(now, 60))
+               Agents.complete(context.uid, "claude", new, now: DateTime.add(now, 60))
 
       assert token_state(old) == "active"
       assert client(old).current_state == "active"
 
       assert {:ok, _, [_]} =
-               AgentClients.complete(context.uid, "claude", new, now: DateTime.add(now, 59))
+               Agents.complete(context.uid, "claude", new, now: DateTime.add(now, 59))
 
       assert token_state(old) == "revoked"
     end)
@@ -223,18 +216,18 @@ defmodule Macus.Store.AgentClientsTest do
   test "removing revokes the token with one event each", context do
     run(context, fn ->
       id = add!(context, "codex", true)
-      assert {:ok, [removed]} = AgentClients.remove(context.uid, "codex")
+      assert {:ok, [removed]} = Agents.remove(context.uid, "codex")
       assert removed.current_state == "removed"
       assert token_state(id) == "revoked"
       assert Enum.map(events(id), & &1.name) == ["add", "remove"]
-      assert AgentClients.remove(context.uid, "codex") == {:error, :not_found}
+      assert Agents.remove(context.uid, "codex") == {:error, :not_found}
 
       # Only the named token, when its file could not be written.
       kept = add!(context, "claude", false)
       unwritten = add!(context, "claude", false)
-      assert {:ok, [_]} = AgentClients.remove(context.uid, "claude", unwritten)
+      assert {:ok, [_]} = Agents.remove(context.uid, "claude", unwritten)
       assert {token_state(kept), token_state(unwritten)} == {"active", "revoked"}
-      assert AgentClients.remove(context.uid, "claude", unwritten) == {:error, :not_found}
+      assert Agents.remove(context.uid, "claude", unwritten) == {:error, :not_found}
     end)
   end
 
@@ -246,13 +239,13 @@ defmodule Macus.Store.AgentClientsTest do
       revoked = add!(context, "codex", false)
       {:ok, _, false} = BearerTokens.revoke(context.uid, revoked)
 
-      states = Enum.map(AgentClients.list(), &AgentClients.to_map(&1)["token_state"])
+      states = Enum.map(Agents.list(), &Agents.to_map(&1)["token_state"])
       assert states == ["expired", "revoked"]
 
       new = add!(context, "claude", false)
-      assert {:ok, _, [_]} = AgentClients.complete(context.uid, "claude", new)
+      assert {:ok, _, [_]} = Agents.complete(context.uid, "claude", new)
       assert token_state(expired) == "expired"
-      assert {:ok, [_]} = AgentClients.remove(context.uid, "codex")
+      assert {:ok, [_]} = Agents.remove(context.uid, "codex")
     end)
   end
 
@@ -261,17 +254,17 @@ defmodule Macus.Store.AgentClientsTest do
       for name <-
             ["", "Claude", "../x", "a.b", "-a", "a b", "agent:a", nil, 1] ++
               [String.duplicate("a", 64), "claude\n"] do
-        assert AgentClients.add(context.uid, name, false) == {:error, :invalid_client_name}
-        assert AgentClients.remove(context.uid, name) == {:error, :invalid_client_name}
+        assert Agents.add(context.uid, name, false) == {:error, :invalid_client_name}
+        assert Agents.remove(context.uid, name) == {:error, :invalid_client_name}
       end
 
       for access <- [nil, "true", ["incus.delete"]] do
-        assert AgentClients.add(context.uid, "claude", access) == {:error, :invalid_access}
+        assert Agents.add(context.uid, "claude", access) == {:error, :invalid_access}
       end
 
       past = DateTime.add(DateTime.utc_now(), -1)
 
-      assert AgentClients.add(context.uid, "claude", false, expires_at: past) ==
+      assert Agents.add(context.uid, "claude", false, expires_at: past) ==
                {:error, :invalid_expiry}
 
       # An agent's principal always comes with a client record.
@@ -279,7 +272,7 @@ defmodule Macus.Store.AgentClientsTest do
                {:error, :invalid_principal}
 
       assert BearerTokens.list() == []
-      assert Repo.aggregate(AgentClient.Event, :count) == 0
+      assert Repo.aggregate(Macus.Access.Agent.Event, :count) == 0
     end)
   end
 
@@ -295,10 +288,10 @@ defmodule Macus.Store.AgentClientsTest do
       """)
 
       for change <- [
-            fn -> AgentClients.complete(context.uid, "claude", new) end,
-            fn -> AgentClients.remove(context.uid, "claude") end,
+            fn -> Agents.complete(context.uid, "claude", new) end,
+            fn -> Agents.remove(context.uid, "claude") end,
             # Neither a token without a record nor a record without a token.
-            fn -> AgentClients.add(context.uid, "codex", false) end
+            fn -> Agents.add(context.uid, "codex", false) end
           ] do
         assert_raise Exqlite.Error, fn -> change.() end
       end

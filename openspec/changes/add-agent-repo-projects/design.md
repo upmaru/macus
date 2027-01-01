@@ -166,14 +166,14 @@ Every state changes only through Eventful, each kind with its own table of event
 - **A project also has a `revision`.** It counts what the owner agrees to: opening, closing, the address, and which agents are in it. [Decision 8 of `allow-app-agent-requests`](../allow-app-agent-requests/design.md#8-which-project-is-meant) says what it is for, and why the number alone does not tell a project from the same one after closing and opening.
 - **An ended access keeps the revision of the owner grants** with which exOS confirmed its end. The same agent gets a new access to a project of this name only after that. So a create from before the closing is told from a later one ([the same decision 8](../allow-app-agent-requests/design.md#8-which-project-is-meant)).
 - **An access says what the owner gave.** It becomes `active` when exOS has confirmed it for the first time. It ends when the owner takes the agent out, closes the project or removes the agent. An agent that is added later under the same name starts without a project.
-- **The grant** (exists, `Macus.Store.AgentGrant`) says what exOS was asked for and has now.
+- **The grant** (exists, `Macus.Access.Grant`) says what exOS was asked for and has now.
 - **The agreement of an agent stays what it was:** which operations it may ask for. Where it may ask comes from its accesses. So a new project needs no new token.
 
 **The code was built for one set of projects for all agents.** Task 1.1 turned it around:
 
 | Before | Since task 1.1 |
 | --- | --- |
-| `AgentGrants.wanted/2` gives each new grant **all** agent projects | It gives the projects of this agent's own accesses |
+| `Macus.Access.Grants.wanted/2` gives each new grant **all** agent projects | It gives the projects of this agent's own accesses |
 | So an agent would get the projects of all others when it is connected again, gets a new token, or has its reads written again (`ensure!/3`, `prepare!/1`) | In each of these cases it gets its own projects and no other |
 | A grant keeps the projects with which it was made, and can only be narrowed | An agent with active access can get another project. The grant is widened with the event `widen`, only from an access that the owner gave. The new project is in the field `asked` until exOS has it, and then `activate` moves it to `projects`. The earlier projects keep working meanwhile |
 | `agree!/2` compares the operations, and answers `:active` if only the projects differ | It compares the projects too, and asks exOS for the missing ones |

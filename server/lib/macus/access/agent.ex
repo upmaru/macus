@@ -1,4 +1,4 @@
-defmodule Macus.Store.AgentClient do
+defmodule Macus.Access.Agent do
   @moduledoc """
   One issuance of an agent's credential by `macus mcp client add`: the
   client's name, whether it may make changes, and the bearer token it was
@@ -42,11 +42,11 @@ defmodule Macus.Store.AgentClient do
 
   defmodule Event do
     @moduledoc "Append-only events of an agent client."
-    alias Macus.Store.{Actor, AgentClient}
+    alias Macus.Store.Actor
 
-    use Eventful, parent: {:agent_client, AgentClient}, actor: {:actor, Actor}
+    use Eventful, parent: {:agent_client, Macus.Access.Agent}, actor: {:actor, Actor}
 
-    handle(:transitions, using: AgentClient.Transitions)
+    handle(:transitions, using: Macus.Access.Agent.Transitions)
   end
 
   defmodule Transitions do
@@ -55,14 +55,12 @@ defmodule Macus.Store.AgentClient do
 
     @behaviour Eventful.Handler
 
-    alias Macus.Store.AgentClient
-
-    AgentClient
+    Macus.Access.Agent
     |> transition([from: "active", to: "rotated", via: "rotate"], fn changes ->
       transit(changes)
     end)
 
-    AgentClient
+    Macus.Access.Agent
     |> transition([from: "active", to: "removed", via: "remove"], fn changes ->
       transit(changes)
     end)
@@ -72,7 +70,7 @@ defmodule Macus.Store.AgentClient do
     def perform(client, actor, event_name, opts \\ []),
       do:
         Macus.Store.Governed.perform(
-          Macus.Store.AgentClient.Event,
+          Macus.Access.Agent.Event,
           client,
           actor,
           event_name,
