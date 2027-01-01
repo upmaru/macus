@@ -25,8 +25,8 @@ defmodule Macus.Store.ProjectRecordsTest do
     Governed,
     Migrations,
     Migrator,
-    PolicyChange,
-    PolicyChanges,
+    SentOwnerGrant,
+    SentOwnerGrants,
     WorkloadRoutes
   }
 
@@ -457,11 +457,11 @@ defmodule Macus.Store.ProjectRecordsTest do
     test "that exOS never had ends at once, before the next document", ctx do
       run(ctx, fn ->
         {:ok, _} = WorkloadRoutes.change(ctx.uid, "direct")
-        Repo.insert!(%PolicyChange{revision: 41, digest: "x", current_state: "refused"})
+        Repo.insert!(%SentOwnerGrant{revision: 41, digest: "x", current_state: "refused"})
         {:ok, _} = Projects.admit(ctx.uid, {agents(), 1}, @claude)
         {:ok, _} = Projects.dismiss(ctx.uid, {agents(), 2}, @claude)
         assert [%{ended_revision: 42}] = Repo.all(Member)
-        assert PolicyChanges.next_revision(0) >= 42
+        assert SentOwnerGrants.next_revision(0) >= 42
       end)
     end
 

@@ -7,7 +7,8 @@ defmodule Macus.Access.Closing do
 
     * `incus`: the certificate of exOS does not cover the project any more
       (`Macus.Incus.Access.Delivery`).
-    * `exos`: no agent has a grant there any more (`Macus.ExOS.AgentAccess`).
+    * `exos`: no agent has a grant there any more
+      (`Macus.ExOS.OwnerGrantsDelivery`).
 
   A project is closed only once no side is left. Both processes keep trying,
   whether somebody waits or not. Nothing here or there asks for the end of a
@@ -23,7 +24,7 @@ defmodule Macus.Access.Closing do
 
   alias Macus.{Configuration, Incus, Repo, Runtime}
   alias Macus.Access.{Grants, Projects}
-  alias Macus.ExOS.AgentAccess
+  alias Macus.ExOS.OwnerGrantsDelivery
   alias Macus.Runtime.{Client, Response}
   alias Macus.Store.{ExOSAccess, WorkloadRoutes}
 
@@ -88,7 +89,7 @@ defmodule Macus.Access.Closing do
       @sides
     else
       Incus.Access.Delivery.kick(state)
-      AgentAccess.kick(state)
+      OwnerGrantsDelivery.kick(state)
       # While the VM is off, exOS cannot answer either.
       if off?(state, uid), do: ["exos"], else: poll(now() + wait_ms)
     end

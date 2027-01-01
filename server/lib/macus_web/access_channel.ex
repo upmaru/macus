@@ -1,7 +1,7 @@
 defmodule MacusWeb.AccessChannel do
   @moduledoc """
   The `access` topic on `/live` (`MacusWeb.LiveSocket`): the gateway access
-  records as they are written (`Macus.Live.Access`), read-only.
+  records as they are written (`Macus.Live.AccessLog`), read-only.
 
   Joining needs the owner-local credential: the bearer credential whose
   principal is `#{"macus-local-cli"}`, which `macus start` writes to the
@@ -17,14 +17,14 @@ defmodule MacusWeb.AccessChannel do
   `Macus.Proxy.AccessLog.line/5`), and pushes repeat no record of the join
   reply. A record the log dropped is a gap in `SEQ` and `dropped_before` on
   the next record. A subscriber that falls behind has its channel closed
-  and can rejoin, as do subscribers when `Macus.Live.Access` restarts.
+  and can rejoin, as do subscribers when `Macus.Live.AccessLog` restarts.
 
   Client events other than join, leave and heartbeat are refused.
   """
 
   use Phoenix.Channel
 
-  alias Macus.Live.Access
+  alias Macus.Live.AccessLog
 
   @local_principal "macus-local-cli"
 
@@ -35,7 +35,7 @@ defmodule MacusWeb.AccessChannel do
   def join("access", _payload, socket) do
     case socket.assigns[:bearer] do
       %{principal: @local_principal} ->
-        case Access.subscribe(socket.transport_pid, MacusWeb.LiveSocket.subscriber(socket)) do
+        case AccessLog.subscribe(socket.transport_pid, MacusWeb.LiveSocket.subscriber(socket)) do
           {:ok, lines, ref} -> {:ok, payload(lines), assign(socket, :access, ref)}
           {:error, _} -> {:error, %{reason: "unavailable"}}
         end
@@ -50,12 +50,12 @@ defmodule MacusWeb.AccessChannel do
     do: {:reply, {:error, %{reason: "not_allowed"}}, socket}
 
   @impl true
-  def handle_info({Access, :records, lines}, socket) do
+  def handle_info({AccessLog, :records, lines}, socket) do
     push(socket, "records", payload(lines))
     {:noreply, socket}
   end
 
-  def handle_info({Access, :overrun}, socket),
+  def handle_info({AccessLog, :overrun}, socket),
     do: {:stop, {:shutdown, :overrun}, socket}
 
   # The records process restarted and no longer knows this subscriber:

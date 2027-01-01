@@ -28,7 +28,7 @@ defmodule Macus.Access.Agents do
   import Ecto.Query
 
   alias Macus.Access.{Grants, Members, Projects}
-  alias Macus.ExOS.AgentAccess
+  alias Macus.ExOS.OwnerGrantsDelivery
   alias Macus.Repo
   alias Macus.Store.{Actor, BearerTokens, Governed, WorkloadRoutes}
 
@@ -51,8 +51,8 @@ defmodule Macus.Access.Agents do
   before. Options: `:expires_at` (default 90 days from now), `:now`. Returns
   the token, once, and the record.
 
-  While agents use exOS, `Macus.ExOS.AgentAccess.add/5` calls this once exOS
-  has the grants for changes in force. Without them it is
+  While agents use exOS, `Macus.ExOS.OwnerGrantsDelivery.add/5` calls this
+  once exOS has the grants for changes in force. Without them it is
   `{:error, :agreement_needed}`.
   """
   @spec add(non_neg_integer(), term(), term(), keyword()) ::
@@ -231,7 +231,7 @@ defmodule Macus.Access.Agents do
   end
 
   @doc "The route and its agent rows from one generation, also for an empty list."
-  @spec listing((-> Macus.ExOS.AgentAccess.view())) :: {String.t(), [map()]}
+  @spec listing((-> Macus.ExOS.OwnerGrantsDelivery.view())) :: {String.t(), [map()]}
   def listing(view), do: listing(&list/0, view, 1)
 
   @doc """
@@ -244,9 +244,9 @@ defmodule Macus.Access.Agents do
     * `projects`: the open projects that the owner gave to this agent, which is no
       access yet (`Macus.Access.Members`).
     * `project_access`: for each of them the state of `look`, and of `create` if
-      changes are allowed (`t:Macus.ExOS.AgentAccess.reach/0`). Only `working`
-      is access, and only where the certificate of exOS covers the project in
-      Incus too (`Macus.Incus.Access.limit/2`). While a withdrawal is
+      changes are allowed (`t:Macus.ExOS.OwnerGrantsDelivery.reach/0`). Only
+      `working` is access, and only where the certificate of exOS covers the
+      project in Incus too (`Macus.Incus.Access.limit/2`). While a withdrawal is
       outstanding all are `waiting`. It is empty for a token that is not valid
       any more.
     * `withdrawal_outstanding`: exOS still has to confirm the end of an earlier
@@ -255,10 +255,10 @@ defmodule Macus.Access.Agents do
     * `route_changed`: true only when a second change invalidated the retry.
       Then `exos_answers` is false even if exOS answered for an earlier route.
 
-  `view` asks exOS (`Macus.ExOS.AgentAccess.view/1`), and only then.
+  `view` asks exOS (`Macus.ExOS.OwnerGrantsDelivery.view/1`), and only then.
   Apply `local_access/2` to the final rows before returning them to the owner.
   """
-  @spec shown([Macus.Access.Agent.t()], (-> Macus.ExOS.AgentAccess.view())) :: [map()]
+  @spec shown([Macus.Access.Agent.t()], (-> Macus.ExOS.OwnerGrantsDelivery.view())) :: [map()]
   def shown(clients, view), do: listing(fn -> clients end, view, 1) |> elem(1)
 
   # The generation changes even for a rollback followed by a switch back.
@@ -282,7 +282,7 @@ defmodule Macus.Access.Agents do
             {_, current, clients, outstanding} = snapshot(load)
 
             if current == "exos" do
-              local = rows(clients, outstanding, AgentAccess.view(nil))
+              local = rows(clients, outstanding, OwnerGrantsDelivery.view(nil))
               {current, Enum.map(local, &Map.put(&1, "route_changed", true))}
             else
               {current, rows(clients, outstanding, nil)}

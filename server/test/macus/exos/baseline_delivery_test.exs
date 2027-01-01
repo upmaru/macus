@@ -23,8 +23,8 @@ defmodule Macus.ExOS.BaselineDeliveryTest do
     Actor,
     ExOSBaseline,
     ExOSIdentity,
-    OwnerDocuments,
-    PolicyChanges,
+    SeenOwnerGrants,
+    SentOwnerGrants,
     WorkloadRoutes
   }
 
@@ -601,7 +601,7 @@ defmodule Macus.ExOS.BaselineDeliveryTest do
       active!(ctx)
 
       {:ok, change} =
-        run(ctx, fn -> Repo.transaction(fn -> PolicyChanges.create!(7, "sha256:x") end) end)
+        run(ctx, fn -> Repo.transaction(fn -> SentOwnerGrants.create!(7, "sha256:x") end) end)
 
       :ok = StoreFixtures.projects!(ctx.state, ctx.uid)
       assert deliver(ctx) == :active
@@ -609,7 +609,7 @@ defmodule Macus.ExOS.BaselineDeliveryTest do
       # Known, but the document of Macus can still arrive.
       seen = fn names ->
         {:ok, _} =
-          run(ctx, fn -> Repo.transaction(fn -> OwnerDocuments.seen!(0, nil, names) end) end)
+          run(ctx, fn -> Repo.transaction(fn -> SeenOwnerGrants.seen!(0, nil, names) end) end)
       end
 
       seen.(%{})
@@ -617,7 +617,7 @@ defmodule Macus.ExOS.BaselineDeliveryTest do
 
       {:ok, _} =
         run(ctx, fn ->
-          Repo.transaction(fn -> PolicyChanges.answer!(change, "refuse", "x") end)
+          Repo.transaction(fn -> SentOwnerGrants.answer!(change, "refuse", "x") end)
         end)
 
       assert projects(active!(ctx)) == ["agents"]

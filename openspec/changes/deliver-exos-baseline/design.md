@@ -201,7 +201,7 @@ The server reads the state at intervals, as for the list of the certificate, and
 
 exOS keeps owner grants that go beyond a narrower baseline. It ignores what is too much and lists those entries under `not_permitted`. It also refuses every new document in which one entry is too much, with `policy_outside_baseline`. That holds for each kind of entry, also for `approvers`.
 
-Today Macus ends the **whole** access of an agent whose entry is listed there, in every project (`Macus.ExOS.AgentAccess`). The owner would have to agree to changes again. So one rule decides about every project and image version:
+Today Macus ends the **whole** access of an agent whose entry is listed there, in every project (`Macus.ExOS.OwnerGrantsDelivery`). The owner would have to agree to changes again. So one rule decides about every project and image version:
 
 > Something gets into the baseline only because the owner chose it. It leaves the baseline only when the owner no longer wants it **and** exOS has confirmed owner grants without it.
 

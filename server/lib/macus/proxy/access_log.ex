@@ -49,7 +49,7 @@ defmodule Macus.Proxy.AccessLog do
 
   ## Live records
 
-  Each line written is also handed to `Macus.Live.Access` for the live
+  Each line written is also handed to `Macus.Live.AccessLog` for the live
   channel's `access` topic, after it is logged, as a message that waits for
   nothing. A dropped record is not formatted, so it is not published
   either.
@@ -395,7 +395,7 @@ defmodule Macus.Proxy.AccessLog do
       try do
         line = line(id, measurements, metadata, DateTime.utc_now(), dropped)
         # The live topic is given exactly the lines written.
-        if log(line), do: Macus.Live.Access.publish(line)
+        if log(line), do: Macus.Live.AccessLog.publish(line)
       rescue
         error ->
           # The marker belongs to the next line that is written.

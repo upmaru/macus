@@ -1963,7 +1963,7 @@ defmodule MacusWeb.MCPExOSTest do
 
       client = Application.get_env(:macus, Macus.MCP.ExOS)[:client]
       options = [state: ctx.state, uid: ctx.uid, client: client, interval_ms: 3_600_000]
-      start_supervised!({Macus.ExOS.AgentAccess, options})
+      start_supervised!({Macus.ExOS.OwnerGrantsDelivery, options})
       ctx = with_router(ctx, handler)
       vm = vm!(ctx, 50)
       until(fn -> AccessProgram.covered(vm) == ["agents", "builds"] end)
@@ -2052,7 +2052,7 @@ defmodule MacusWeb.MCPExOSTest do
         assert looks(before) == both("working")
         # The only remaining policy reader is the owner's listing, not
         # reconciliation kicked by the preceding add or complete.
-        :ok = stop_supervised(Macus.ExOS.AgentAccess)
+        :ok = stop_supervised(Macus.ExOS.OwnerGrantsDelivery)
         test = self()
         once = :atomics.new(1, [])
 
@@ -2312,10 +2312,10 @@ defmodule MacusWeb.MCPExOSTest do
     test "waits for exOS only a while", ctx do
       {:ok, agents} = agents_process(ctx)
       :sys.suspend(agents)
-      assert run(ctx, fn -> Macus.ExOS.AgentAccess.settle(ctx.state, 10) end) == :ok
+      assert run(ctx, fn -> Macus.ExOS.OwnerGrantsDelivery.settle(ctx.state, 10) end) == :ok
       :sys.resume(agents)
-      :ok = stop_supervised(Macus.ExOS.AgentAccess)
-      assert run(ctx, fn -> Macus.ExOS.AgentAccess.settle(ctx.state) end) == :ok
+      :ok = stop_supervised(Macus.ExOS.OwnerGrantsDelivery)
+      assert run(ctx, fn -> Macus.ExOS.OwnerGrantsDelivery.settle(ctx.state) end) == :ok
       {_, _, completed} = connect!(ctx, "claude", false)
       assert looks(completed) == both("waiting")
     end
@@ -2344,7 +2344,7 @@ defmodule MacusWeb.MCPExOSTest do
 
       client = Application.get_env(:macus, Macus.MCP.ExOS)[:client]
       options = [state: ctx.state, uid: ctx.uid, client: client, interval_ms: 3_600_000]
-      start_supervised!({Macus.ExOS.AgentAccess, options})
+      start_supervised!({Macus.ExOS.OwnerGrantsDelivery, options})
       ctx = with_router(ctx, handler)
 
       until(fn ->
@@ -2426,7 +2426,7 @@ defmodule MacusWeb.MCPExOSTest do
 
       # The background check can finish the close before another command arrives.
       ExOSPolicy.set(ctx.policy, put: :answered)
-      run(ctx, fn -> Macus.ExOS.AgentAccess.settle(ctx.state) end)
+      run(ctx, fn -> Macus.ExOS.OwnerGrantsDelivery.settle(ctx.state) end)
       until(fn -> closing(ctx) == [] end)
       refute {@create, "builds"} in ExOSPolicy.allowed(ctx.policy, "agent:claude")
       assert %{"closed" => [], "closing" => []} = close!(ctx, ["agents"])
@@ -2582,7 +2582,7 @@ defmodule MacusWeb.MCPExOSTest do
   # Keep the two GETs specific to the owner request. A look-only add can
   # issue its token without running the background grant reconciler.
   defp change_during_reads!(ctx, final, damage \\ nil) do
-    :ok = stop_supervised(Macus.ExOS.AgentAccess)
+    :ok = stop_supervised(Macus.ExOS.OwnerGrantsDelivery)
     reads = :atomics.new(1, [])
 
     replace_router!(ctx, fn req ->
@@ -2609,7 +2609,7 @@ defmodule MacusWeb.MCPExOSTest do
   end
 
   defp agents_process(ctx) do
-    key = {Macus.ExOS.AgentAccess, Configuration.gateway_dir(ctx.state)}
+    key = {Macus.ExOS.OwnerGrantsDelivery, Configuration.gateway_dir(ctx.state)}
     [{pid, _}] = Registry.lookup(Store.registry(), key)
     {:ok, pid}
   end
@@ -3056,7 +3056,7 @@ defmodule MacusWeb.MCPExOSTest do
 
   test "the client that forwards requests also brings the grants in line", ctx do
     gateway = struct(Macus.Gateway, state: ctx.state, uid: ctx.uid)
-    assert [spec] = Macus.ExOS.AgentAccess.child_specs(gateway)
+    assert [spec] = Macus.ExOS.OwnerGrantsDelivery.child_specs(gateway)
     # It has nothing to do on the direct route.
     start_supervised!(spec)
     assert ExOSRouter.requests(ctx.router) == []

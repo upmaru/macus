@@ -32,7 +32,7 @@ defmodule Macus.Live do
   """
   @spec child_specs() :: [Supervisor.child_spec()]
   def child_specs do
-    [Macus.Live.Sockets, Macus.Live.Revocation, Macus.Live.Access] ++
+    [Macus.Live.Sockets, Macus.Live.Revocation, Macus.Live.AccessLog] ++
       Observers.child_specs() ++ [{Task.Supervisor, name: Macus.Live.Tasks}]
   end
 

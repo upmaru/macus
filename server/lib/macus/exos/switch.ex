@@ -16,7 +16,8 @@ defmodule Macus.ExOS.Switch do
   It needs nothing, because it is for a stage that failed. It works without
   exOS. It gives no agent its earlier access back: a token from before it
   reaches no instance until the owner connects that agent again. What exOS
-  still has of the agents' grants is withdrawn (`Macus.ExOS.AgentAccess`).
+  still has of the agents' grants is withdrawn
+  (`Macus.ExOS.OwnerGrantsDelivery`).
 
   Tests replace what is missing with `config :macus, Macus.ExOS.Switch,
   missing: {module, function, args}`. No release sets it.
@@ -24,7 +25,7 @@ defmodule Macus.ExOS.Switch do
 
   alias Macus.{Configuration, Incus, Store}
   alias Macus.Access.{Grants, Projects}
-  alias Macus.ExOS.{AgentAccess, Client, Identity}
+  alias Macus.ExOS.{Client, Identity, OwnerGrantsDelivery}
   alias Macus.Store.RouteGate
 
   # Codes of what does not exist yet, with the task that builds it.
@@ -79,7 +80,7 @@ defmodule Macus.ExOS.Switch do
   defp connection do
     case Macus.MCP.ExOS.client() do
       {:ok, %Client{}} ->
-        case AgentAccess.view() do
+        case OwnerGrantsDelivery.view() do
           %{problem: :invalid_policy} -> [:exos_policy]
           %{answers: true} -> []
           _ -> [:exos_answers]

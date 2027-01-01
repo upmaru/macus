@@ -10,7 +10,7 @@ defmodule Macus.Access.ClosingTest do
 
   alias Macus.{Configuration, Incus, Repo, Store}
   alias Macus.Access.{Closing, Projects}
-  alias Macus.ExOS.{AgentAccess, Client, Identity, Key, OwnerGrants, SeedDelivery}
+  alias Macus.ExOS.{Client, Identity, Key, OwnerGrants, OwnerGrantsDelivery, SeedDelivery}
   alias Macus.Store.{ExOSAccess, WorkloadRoutes}
 
   alias Macus.TestSupport.{
@@ -413,7 +413,7 @@ defmodule Macus.Access.ClosingTest do
   defp records(ctx) do
     run(ctx, fn ->
       for table <- ~w(agent_project_events agent_grant_events project_list_events
-                      policy_change_events),
+                      sent_owner_grant_events),
           do: Repo.query!("SELECT count(*) FROM " <> table).rows
     end) ++ [run(ctx, &Projects.list/0)]
   end
@@ -424,11 +424,11 @@ defmodule Macus.Access.ClosingTest do
   # With changes in every agent project.
   defp agent!(ctx, name) do
     {:ok, token, _} =
-      run(ctx, fn -> AgentAccess.add(ctx.state, ctx.uid, name, true, []) end)
+      run(ctx, fn -> OwnerGrantsDelivery.add(ctx.state, ctx.uid, name, true, []) end)
 
     {:ok, id, _} = Macus.Auth.Token.parse(token)
     StoreFixtures.access!(ctx.state, ctx.uid, name)
-    :ok = run(ctx, fn -> AgentAccess.settle(ctx.state) end)
+    :ok = run(ctx, fn -> OwnerGrantsDelivery.settle(ctx.state) end)
     allowed = ExOSPolicy.allowed(ctx.policy, "agent:" <> name)
     assert {@create, "builds"} in allowed and {@create, "agents"} in allowed
     id
@@ -437,7 +437,7 @@ defmodule Macus.Access.ClosingTest do
   defp agents!(ctx, interval \\ 50) do
     client = {__MODULE__, :client, [ctx.client]}
     opts = [state: ctx.state, uid: ctx.uid, client: client, interval_ms: interval]
-    start_supervised!({AgentAccess, opts})
+    start_supervised!({OwnerGrantsDelivery, opts})
   end
 
   defp deliver!(ctx, interval \\ 50) do

@@ -1,4 +1,4 @@
-defmodule Macus.Live.Access do
+defmodule Macus.Live.AccessLog do
   @moduledoc """
   The live records of the `access` topic (`MacusWeb.AccessChannel`): the
   most recent access records, and batches of new ones for the channels

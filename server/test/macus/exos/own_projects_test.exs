@@ -8,8 +8,8 @@ defmodule Macus.ExOS.OwnProjectsTest do
 
   alias Macus.{Configuration, Repo, Store}
   alias Macus.Access.{Agents, Grant, Grants, Member, Project, Projects}
-  alias Macus.ExOS.{AgentAccess, Client, Key, OwnerGrants, Policy}
-  alias Macus.Store.{BearerTokens, PolicyChange, WorkloadRoutes}
+  alias Macus.ExOS.{Client, Key, OwnerGrants, OwnerGrantsDelivery, Policy}
+  alias Macus.Store.{BearerTokens, SentOwnerGrant, WorkloadRoutes}
   alias Macus.TestSupport.{ExOSPolicy, ExOSRouter, StoreFixtures}
 
   @reads ~w(incus_instance_get incus_instance_list incus_instance_state_get)
@@ -365,7 +365,9 @@ defmodule Macus.ExOS.OwnProjectsTest do
     down!(ctx)
 
     # Of the other's projects it does not even say that nobody knows.
-    unknown = run(ctx, fn -> AgentAccess.view({__MODULE__, :client, [ctx.client]}).reach end)
+    unknown =
+      run(ctx, fn -> OwnerGrantsDelivery.view({__MODULE__, :client, [ctx.client]}).reach end)
+
     assert run(ctx, fn -> unknown.("agent:claude", "look") end) == %{"agents" => "unknown"}
 
     before = sent(ctx)
@@ -515,13 +517,13 @@ defmodule Macus.ExOS.OwnProjectsTest do
   defp pairs(projects, operations), do: Enum.sort(for o <- operations, p <- projects, do: {o, p})
   defp allowed(ctx, name), do: ctx.policy |> ExOSPolicy.allowed("agent:" <> name) |> Enum.sort()
   defp document(ctx), do: ExOSPolicy.document(ctx.policy)
-  defp sent(ctx), do: run(ctx, fn -> Repo.aggregate(PolicyChange, :count) end)
+  defp sent(ctx), do: run(ctx, fn -> Repo.aggregate(SentOwnerGrant, :count) end)
 
   # The revisions that Macus sent, but for the last one, newest first.
   defp before_last(ctx),
     do:
       run(ctx, fn ->
-        Repo.all(from c in PolicyChange, order_by: [desc: c.id], select: c.revision)
+        Repo.all(from c in SentOwnerGrant, order_by: [desc: c.id], select: c.revision)
       end)
       |> Enum.drop(2)
 
@@ -531,7 +533,7 @@ defmodule Macus.ExOS.OwnProjectsTest do
 
   defp shown(ctx, name) do
     run(ctx, fn ->
-      view = fn -> AgentAccess.view({__MODULE__, :client, [ctx.client]}) end
+      view = fn -> OwnerGrantsDelivery.view({__MODULE__, :client, [ctx.client]}) end
       {_route, rows} = Agents.listing(view)
       Enum.find(rows, &(&1["name"] == name))
     end)
@@ -589,7 +591,7 @@ defmodule Macus.ExOS.OwnProjectsTest do
   # A new token, and the earlier one ends. As `macus mcp client add` does it.
   defp connect!(ctx, name, changes) do
     run(ctx, fn ->
-      {:ok, _token, client} = AgentAccess.add(ctx.state, ctx.uid, name, changes, [])
+      {:ok, _token, client} = OwnerGrantsDelivery.add(ctx.state, ctx.uid, name, changes, [])
       id = client.bearer_token.token_id
       {:ok, _, _} = Agents.complete(ctx.uid, name, id)
       id
@@ -631,10 +633,13 @@ defmodule Macus.ExOS.OwnProjectsTest do
     do: run(ctx, fn -> {:ok, _} = WorkloadRoutes.change(ctx.uid, route) end)
 
   defp settle(ctx) do
-    AgentAccess.kick(ctx.state)
+    OwnerGrantsDelivery.kick(ctx.state)
 
     [{pid, _}] =
-      Registry.lookup(Store.registry(), {AgentAccess, Configuration.gateway_dir(ctx.state)})
+      Registry.lookup(
+        Store.registry(),
+        {OwnerGrantsDelivery, Configuration.gateway_dir(ctx.state)}
+      )
 
     :sys.get_state(pid).outcome
   end
@@ -647,13 +652,13 @@ defmodule Macus.ExOS.OwnProjectsTest do
   defp access!(ctx) do
     client = {__MODULE__, :client, [ctx.client]}
     opts = [state: ctx.state, uid: ctx.uid, client: client, interval_ms: 3_600_000]
-    {AgentAccess, opts} |> start_supervised!() |> :sys.get_state()
+    {OwnerGrantsDelivery, opts} |> start_supervised!() |> :sys.get_state()
   end
 
   # exOS has no policy any more. The server compares when it starts.
   defp forgotten!(ctx) do
     ExOSPolicy.set(ctx.policy, current: nil)
-    :ok = stop_supervised(AgentAccess)
+    :ok = stop_supervised(OwnerGrantsDelivery)
     assert %{outcome: :ok} = access!(ctx)
     settled!(ctx)
   end

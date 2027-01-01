@@ -26,7 +26,7 @@ defmodule Macus.Incus.Access do
 
   alias Macus.{Configuration, Incus, Runtime, Store}
   alias Macus.Access.Projects
-  alias Macus.ExOS.{AgentAccess, Identity}
+  alias Macus.ExOS.{Identity, OwnerGrantsDelivery}
   alias Macus.Runtime.{Client, Response}
   alias Macus.Store.ExOSAccess
 
@@ -374,7 +374,7 @@ defmodule Macus.Incus.Access do
 
   @doc """
   What the certificate allows in each agent project, in the words of
-  `t:Macus.ExOS.AgentAccess.reach/0`.
+  `t:Macus.ExOS.OwnerGrantsDelivery.reach/0`.
 
     * `working`: the certificate covers it.
     * `waiting`: the VM does not have the present list yet.
@@ -382,7 +382,7 @@ defmodule Macus.Incus.Access do
     * `unknown`: there is no report, it says nothing about the project, or Incus
       does not answer exOS.
   """
-  @spec coverage(read()) :: %{String.t() => AgentAccess.reach()}
+  @spec coverage(read()) :: %{String.t() => OwnerGrantsDelivery.reach()}
   def coverage(read) do
     projects = Projects.list()
     report = report(read)
@@ -426,7 +426,7 @@ defmodule Macus.Incus.Access do
   `view`, what exOS's policy allows, limited to what its certificate for Incus
   covers. An agent can do something only where both agree.
   """
-  @spec limit(AgentAccess.view(), Configuration.t()) :: AgentAccess.view()
+  @spec limit(OwnerGrantsDelivery.view(), Configuration.t()) :: OwnerGrantsDelivery.view()
   def limit(view, state) do
     coverage = coverage(present(state))
 

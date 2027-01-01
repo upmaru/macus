@@ -1,8 +1,8 @@
-defmodule Macus.Store.OwnerDocument do
+defmodule Macus.Store.SeenOwnerGrant do
   @moduledoc """
   What the owner grants document in exOS names, by its revision and digest
-  (`Macus.Store.OwnerDocuments`). It can be one that Macus did not send. Without a
-  document the revision is 0 and there is no digest.
+  (`Macus.Store.SeenOwnerGrants`). It can be one that Macus did not send.
+  Without a document the revision is 0 and there is no digest.
 
   `names` is what `Macus.ExOS.OwnerGrants.names/3` found in it.
 
@@ -25,7 +25,7 @@ defmodule Macus.Store.OwnerDocument do
   Transitions
   |> governs(:current_state, on: Event, lock: :lock_version)
 
-  schema "owner_documents" do
+  schema "seen_owner_grants" do
     field :revision, :integer
     field :digest, :string
     field :names, :map
@@ -38,11 +38,11 @@ defmodule Macus.Store.OwnerDocument do
 
   defmodule Event do
     @moduledoc "Append-only events of an owner grants document in exOS."
-    alias Macus.Store.{Actor, OwnerDocument}
+    alias Macus.Store.{Actor, SeenOwnerGrant}
 
-    use Eventful, parent: {:owner_document, OwnerDocument}, actor: {:actor, Actor}
+    use Eventful, parent: {:seen_owner_grant, SeenOwnerGrant}, actor: {:actor, Actor}
 
-    handle(:transitions, using: OwnerDocument.Transitions)
+    handle(:transitions, using: SeenOwnerGrant.Transitions)
   end
 
   defmodule Transitions do
@@ -51,9 +51,9 @@ defmodule Macus.Store.OwnerDocument do
 
     @behaviour Eventful.Handler
 
-    alias Macus.Store.OwnerDocument
+    alias Macus.Store.SeenOwnerGrant
 
-    OwnerDocument
+    SeenOwnerGrant
     |> transition([from: "present", to: "replaced", via: "replace"], fn changes ->
       transit(changes)
     end)
@@ -63,7 +63,7 @@ defmodule Macus.Store.OwnerDocument do
     def perform(record, actor, event_name, opts \\ []),
       do:
         Macus.Store.Governed.perform(
-          Macus.Store.OwnerDocument.Event,
+          Macus.Store.SeenOwnerGrant.Event,
           record,
           actor,
           event_name,

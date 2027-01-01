@@ -1,4 +1,4 @@
-defmodule Macus.ExOS.AgentAccessTest do
+defmodule Macus.ExOS.OwnerGrantsDeliveryTest do
   use ExUnit.Case, async: true
 
   @moduletag :capture_log
@@ -8,15 +8,15 @@ defmodule Macus.ExOS.AgentAccessTest do
   alias Macus.{Configuration, Repo, Store}
   alias Macus.Access.{Agents, Grant, Grants, Projects}
   alias Macus.Control.Router
-  alias Macus.ExOS.{AgentAccess, Client, Key, Owner, OwnerGrants, Permitted, Policy}
+  alias Macus.ExOS.{Client, Key, Owner, OwnerGrants, OwnerGrantsDelivery, Permitted, Policy}
 
   alias Macus.Store.{
     BearerTokens,
     ExOSBaseline,
     Expiry,
     Governed,
-    PolicyChange,
-    PolicyChanges,
+    SentOwnerGrant,
+    SentOwnerGrants,
     WorkloadRoutes
   }
 
@@ -204,7 +204,7 @@ defmodule Macus.ExOS.AgentAccessTest do
 
     test "a verification restores only missing owner roles, even without agents", ctx do
       switch!(ctx, "exos")
-      :ok = stop_supervised(AgentAccess)
+      :ok = stop_supervised(OwnerGrantsDelivery)
       access!(ctx, verify_ms: 0)
       settled!(ctx)
       assert methods(ctx) == ["GET", "PUT", "GET"]
@@ -709,7 +709,7 @@ defmodule Macus.ExOS.AgentAccessTest do
     test "is taken back by a server that starts again, which reads first", ctx do
       ExOSPolicy.set(ctx.policy, put: :held)
       assert {:error, {:agreement, {:unknown, _}}} = add(ctx, "claude", true)
-      :ok = stop_supervised(AgentAccess)
+      :ok = stop_supervised(OwnerGrantsDelivery)
       [{200, _}] = ExOSPolicy.arrive(ctx.policy)
       assert {@create, "agents"} in allowed(ctx, "claude")
 
@@ -909,7 +909,7 @@ defmodule Macus.ExOS.AgentAccessTest do
       settled!(ctx)
       assert length(requests(ctx)) == before
 
-      :ok = stop_supervised(AgentAccess)
+      :ok = stop_supervised(OwnerGrantsDelivery)
       access!(ctx, verify_ms: 0)
       settled!(ctx)
       ExOSPolicy.set(ctx.policy, current: nil)
@@ -926,7 +926,7 @@ defmodule Macus.ExOS.AgentAccessTest do
 
     test "that exOS forgot is not given back without the owner", ctx do
       ExOSPolicy.set(ctx.policy, current: nil)
-      :ok = stop_supervised(AgentAccess)
+      :ok = stop_supervised(OwnerGrantsDelivery)
       access!(ctx)
       settled!(ctx)
 
@@ -962,8 +962,8 @@ defmodule Macus.ExOS.AgentAccessTest do
         if unquote(author) == :macus do
           run(ctx, fn ->
             full["revision"]
-            |> PolicyChanges.create!(ExOSPolicy.digest(full), ["agents", "builds"])
-            |> PolicyChanges.answer!("activate")
+            |> SentOwnerGrants.create!(ExOSPolicy.digest(full), ["agents", "builds"])
+            |> SentOwnerGrants.answer!("activate")
           end)
         end
 
@@ -1219,7 +1219,7 @@ defmodule Macus.ExOS.AgentAccessTest do
 
       # The next verification asks for the rest.
       ExOSPolicy.set(ctx.policy, put: :answered)
-      :ok = stop_supervised(AgentAccess)
+      :ok = stop_supervised(OwnerGrantsDelivery)
       access!(ctx, verify_ms: 0)
       settled!(ctx)
       assert pairs(ctx, "one") == pairs(["agents", "builds"], @reads)
@@ -1411,7 +1411,7 @@ defmodule Macus.ExOS.AgentAccessTest do
       assert access(ctx, other) == :look_only
 
       # A new process does the same from the store.
-      :ok = stop_supervised(AgentAccess)
+      :ok = stop_supervised(OwnerGrantsDelivery)
       access!(ctx)
       assert access(ctx, token) == :none
       up!(ctx)
@@ -1459,10 +1459,10 @@ defmodule Macus.ExOS.AgentAccessTest do
 
       # The document for a new agent is on its way.
       add!(ctx, "codex", false)
-      AgentAccess.kick(ctx.state)
+      OwnerGrantsDelivery.kick(ctx.state)
       assert_receive {:put, router}, 5_000
       close!(ctx, ["agents"])
-      AgentAccess.kick(ctx.state)
+      OwnerGrantsDelivery.kick(ctx.state)
       send(router, :go)
 
       # The next one leaves the project out. Until it is there, nothing is confirmed.
@@ -1497,7 +1497,7 @@ defmodule Macus.ExOS.AgentAccessTest do
       assert Task.await(adding) == {:error, :state_changed}
       assert access(ctx, token) == :none
 
-      AgentAccess.kick(ctx.state)
+      OwnerGrantsDelivery.kick(ctx.state)
       assert_receive {:put, router}, 5_000
       send(router, :go)
       settled!(ctx)
@@ -1637,10 +1637,10 @@ defmodule Macus.ExOS.AgentAccessTest do
 
       # Without codex, but still with the project.
       remove!(ctx, "codex")
-      AgentAccess.kick(ctx.state)
+      OwnerGrantsDelivery.kick(ctx.state)
       assert_receive {:put, router}, 5_000
       close!(ctx, ["agents"])
-      AgentAccess.kick(ctx.state)
+      OwnerGrantsDelivery.kick(ctx.state)
       send(router, :go)
 
       assert_receive {:put, router}, 5_000
@@ -1726,7 +1726,7 @@ defmodule Macus.ExOS.AgentAccessTest do
                  run(ctx, fn -> Agents.shown([client], fn -> flunk("asked") end) end)
 
         # The owner waits for no comparison with exOS.
-        assert run(ctx, fn -> AgentAccess.settle(ctx.state) end) == :ok
+        assert run(ctx, fn -> OwnerGrantsDelivery.settle(ctx.state) end) == :ok
 
         assert shown == Map.merge(Agents.to_map(client), new)
         assert shown["allow_changes"] == (client.name == "change")
@@ -1813,14 +1813,14 @@ defmodule Macus.ExOS.AgentAccessTest do
     end
 
     test "counts a refusal as an answer, and no client or a crash as none", ctx do
-      answers? = fn -> AgentAccess.exos_answers?({__MODULE__, :client, [ctx.client]}) end
+      answers? = fn -> OwnerGrantsDelivery.exos_answers?({__MODULE__, :client, [ctx.client]}) end
       assert answers?.()
       ExOSPolicy.set(ctx.policy, get: :lost)
       refute answers?.()
       replace_router!(ctx, fn _ -> {403, [], ~s({"error":{"code":"policy_forbidden"}})} end)
       assert answers?.()
-      refute AgentAccess.exos_answers?(nil)
-      refute AgentAccess.exos_answers?({__MODULE__, :missing, []})
+      refute OwnerGrantsDelivery.exos_answers?(nil)
+      refute OwnerGrantsDelivery.exos_answers?({__MODULE__, :missing, []})
     end
   end
 
@@ -1983,7 +1983,7 @@ defmodule Macus.ExOS.AgentAccessTest do
 
       ExOSPolicy.set(ctx.policy, baseline: ExOSPolicy.baseline())
       assert reach(ctx, "look") == %{"agents" => "working", "builds" => "waiting"}
-      :ok = stop_supervised(AgentAccess)
+      :ok = stop_supervised(OwnerGrantsDelivery)
       access!(ctx)
       settled!(ctx)
       assert reach(ctx, "look") == %{"agents" => "working", "builds" => "working"}
@@ -1991,7 +1991,7 @@ defmodule Macus.ExOS.AgentAccessTest do
 
       # Nothing is written again without a reason.
       before = ExOSPolicy.revision(ctx.policy)
-      :ok = stop_supervised(AgentAccess)
+      :ok = stop_supervised(OwnerGrantsDelivery)
       access!(ctx)
       settled!(ctx)
       assert ExOSPolicy.revision(ctx.policy) == before
@@ -2006,7 +2006,7 @@ defmodule Macus.ExOS.AgentAccessTest do
       bounds = [{@reads, ["agents", "builds"], "restricted"}, {@reads, ["agents"], "always"}]
       ExOSPolicy.set(ctx.policy, baseline: baseline(bounds))
       assert reach(ctx, "look") == %{"agents" => "refused", "builds" => "waiting"}
-      :ok = stop_supervised(AgentAccess)
+      :ok = stop_supervised(OwnerGrantsDelivery)
       access!(ctx)
       settled!(ctx)
       assert reach(ctx, "look") == %{"agents" => "refused", "builds" => "working"}
@@ -2163,7 +2163,7 @@ defmodule Macus.ExOS.AgentAccessTest do
 
       # Also when exOS confirms the end right after it said what it has.
       late = fn ->
-        view = AgentAccess.view({__MODULE__, :client, [ctx.client]})
+        view = OwnerGrantsDelivery.view({__MODULE__, :client, [ctx.client]})
         settled!(ctx)
         view
       end
@@ -2250,10 +2250,10 @@ defmodule Macus.ExOS.AgentAccessTest do
 
   test "without a configured client nothing starts, and changes cannot be agreed to", ctx do
     gateway = struct(Macus.Gateway, state: ctx.state, uid: ctx.uid)
-    assert AgentAccess.child_specs(gateway) == []
-    assert AgentAccess.child_specs(nil) == []
+    assert OwnerGrantsDelivery.child_specs(gateway) == []
+    assert OwnerGrantsDelivery.child_specs(nil) == []
 
-    :ok = stop_supervised(AgentAccess)
+    :ok = stop_supervised(OwnerGrantsDelivery)
     switch!(ctx, "exos")
     assert {:error, {:agreement, {:not_sent, "exos_unavailable"}}} = add(ctx, "claude", true)
 
@@ -2280,7 +2280,7 @@ defmodule Macus.ExOS.AgentAccessTest do
              {"withdrawing", "withdrawn", "confirm"}
            ]
 
-    assert Governed.graph(PolicyChange.Transitions) == [
+    assert Governed.graph(SentOwnerGrant.Transitions) == [
              {"sent", "activated", "activate"},
              {"sent", "refused", "refuse"},
              {"sent", "unanswered", "lose"},
@@ -2288,12 +2288,12 @@ defmodule Macus.ExOS.AgentAccessTest do
              {"unanswered", "superseded", "supersede"}
            ]
 
-    for schema <- [Grant, PolicyChange],
+    for schema <- [Grant, SentOwnerGrant],
         do: assert([%{governs: :current_state, lock: :lock_version}] = schema.governors())
   end
 
   test "failures wait longer, up to five minutes" do
-    assert Enum.map([0, 1, 2, 3, 4, 50], &AgentAccess.delay(30_000, &1)) ==
+    assert Enum.map([0, 1, 2, 3, 4, 50], &OwnerGrantsDelivery.delay(30_000, &1)) ==
              [30_000, 60_000, 120_000, 240_000, 300_000, 300_000]
   end
 
@@ -2328,7 +2328,7 @@ defmodule Macus.ExOS.AgentAccessTest do
   defp shown(ctx), do: Map.new(shown_list(ctx), &{&1["name"], &1})
 
   defp shown_list(ctx) do
-    view = fn -> AgentAccess.view({__MODULE__, :client, [ctx.client]}) end
+    view = fn -> OwnerGrantsDelivery.view({__MODULE__, :client, [ctx.client]}) end
     run(ctx, fn -> Agents.shown(Agents.list(), view) end)
   end
 
@@ -2410,7 +2410,7 @@ defmodule Macus.ExOS.AgentAccessTest do
 
   # Newest first.
   defp changes(ctx),
-    do: run(ctx, fn -> Repo.all(from c in PolicyChange, order_by: [desc: c.id]) end)
+    do: run(ctx, fn -> Repo.all(from c in SentOwnerGrant, order_by: [desc: c.id]) end)
 
   defp token_count(ctx), do: length(run(ctx, &BearerTokens.list/0))
 
@@ -2418,7 +2418,7 @@ defmodule Macus.ExOS.AgentAccessTest do
   # with different ones.
   defp add(ctx, name, changes, opts \\ []) do
     StoreFixtures.had!(ctx.state, ctx.uid, name)
-    run(ctx, fn -> AgentAccess.add(ctx.state, ctx.uid, name, changes, opts) end)
+    run(ctx, fn -> OwnerGrantsDelivery.add(ctx.state, ctx.uid, name, changes, opts) end)
   end
 
   defp add!(ctx, name, changes, opts \\ []) do
@@ -2449,10 +2449,13 @@ defmodule Macus.ExOS.AgentAccessTest do
 
   # One comparison with exOS, and what came of it.
   defp settle(ctx) do
-    AgentAccess.kick(ctx.state)
+    OwnerGrantsDelivery.kick(ctx.state)
 
     [{pid, _}] =
-      Registry.lookup(Store.registry(), {AgentAccess, Configuration.gateway_dir(ctx.state)})
+      Registry.lookup(
+        Store.registry(),
+        {OwnerGrantsDelivery, Configuration.gateway_dir(ctx.state)}
+      )
 
     :sys.get_state(pid).outcome
   end
@@ -2470,7 +2473,7 @@ defmodule Macus.ExOS.AgentAccessTest do
       interval_ms: 3_600_000
     ]
 
-    start_supervised!({AgentAccess, Keyword.merge(defaults, opts)})
+    start_supervised!({OwnerGrantsDelivery, Keyword.merge(defaults, opts)})
   end
 
   # An entry for reads as an earlier store could have left it in exOS.

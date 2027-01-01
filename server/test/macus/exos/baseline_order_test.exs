@@ -19,7 +19,7 @@ defmodule Macus.ExOS.BaselineOrderTest do
 
   alias Macus.{Configuration, Repo, Store}
   alias Macus.Access.{Agents, Grant, Grants, Image, ImageVersion, Project, Projects, Source}
-  alias Macus.ExOS.{AgentAccess, BaselineDelivery, Client, Key, SeedDelivery}
+  alias Macus.ExOS.{BaselineDelivery, Client, Key, OwnerGrantsDelivery, SeedDelivery}
 
   alias Macus.Store.{
     Actor,
@@ -28,8 +28,8 @@ defmodule Macus.ExOS.BaselineOrderTest do
     ExOSBaselines,
     ExOSIdentity,
     Governed,
-    OwnerDocument,
-    PolicyChange,
+    SeenOwnerGrant,
+    SentOwnerGrant,
     WorkloadRoutes
   }
 
@@ -466,7 +466,7 @@ defmodule Macus.ExOS.BaselineOrderTest do
     access!(ctx)
 
     change!(ctx, :close)
-    AgentAccess.kick(ctx.state)
+    OwnerGrantsDelivery.kick(ctx.state)
     assert eventually(fn -> has(ctx, {:project, "builds"}) == {false, false} end)
 
     change!(ctx, :open)
@@ -564,7 +564,7 @@ defmodule Macus.ExOS.BaselineOrderTest do
       assert agreements(ctx, "third") == ["active"]
       assert allowed(ctx, "third") == ["agents"]
       safe!(ctx)
-      :ok = stop_supervised(AgentAccess)
+      :ok = stop_supervised(OwnerGrantsDelivery)
       finish!(ctx)
       assert allowed(ctx, "third") == ["agents"]
     end
@@ -583,7 +583,7 @@ defmodule Macus.ExOS.BaselineOrderTest do
 
       assert {agreements(ctx, "third"), tokens(ctx, "third")} == {["refused"], ctx.tokens}
       assert codes(ctx, "third") == ["policy_baseline_pending"]
-      :ok = stop_supervised(AgentAccess)
+      :ok = stop_supervised(OwnerGrantsDelivery)
       look(ctx)
       finish!(ctx)
       assert agreements(ctx, "third") == ["refused"]
@@ -647,7 +647,7 @@ defmodule Macus.ExOS.BaselineOrderTest do
       log =
         capture_log(fn ->
           assert %{outcome: @pending, failures: 0} = access!(ctx)
-          :ok = stop_supervised(AgentAccess)
+          :ok = stop_supervised(OwnerGrantsDelivery)
         end)
 
       # Tests that run at the same time write to this log too.
@@ -695,8 +695,8 @@ defmodule Macus.ExOS.BaselineOrderTest do
   test "a running process reads what exOS has when something has to go", ctx do
     access!(ctx)
     change!(ctx, :remove)
-    AgentAccess.kick(ctx.state)
-    [{pid, _}] = Registry.lookup(Store.registry(), {AgentAccess, gateway(ctx)})
+    OwnerGrantsDelivery.kick(ctx.state)
+    [{pid, _}] = Registry.lookup(Store.registry(), {OwnerGrantsDelivery, gateway(ctx)})
     assert :sys.get_state(pid).outcome == :ok
     assert images(ctx) == prints(~w(a))
   end
@@ -960,15 +960,15 @@ defmodule Macus.ExOS.BaselineOrderTest do
 
   # The codes with which documents of Macus were refused or lost.
   defp answers(ctx) do
-    run(ctx, fn -> for e <- Repo.all(PolicyChange.Event), do: e.metadata.comment end)
+    run(ctx, fn -> for e <- Repo.all(SentOwnerGrant.Event), do: e.metadata.comment end)
   end
 
   defp counts(ctx) do
     run(ctx, fn ->
       %{
-        documents: Repo.aggregate(PolicyChange, :count),
+        documents: Repo.aggregate(SentOwnerGrant, :count),
         baselines: Repo.aggregate(ExOSBaseline, :count),
-        seen: Repo.aggregate(OwnerDocument, :count)
+        seen: Repo.aggregate(SeenOwnerGrant, :count)
       }
     end)
   end
@@ -1005,21 +1005,21 @@ defmodule Macus.ExOS.BaselineOrderTest do
 
   defp outcome(ctx) do
     %{outcome: outcome} = access!(ctx)
-    :ok = stop_supervised(AgentAccess)
+    :ok = stop_supervised(OwnerGrantsDelivery)
     outcome
   end
 
   defp with_access(ctx, fun) do
     access!(ctx)
     result = fun.()
-    :ok = stop_supervised(AgentAccess)
+    :ok = stop_supervised(OwnerGrantsDelivery)
     result
   end
 
   defp access!(ctx) do
     client = {__MODULE__, :client, [ctx.client]}
     opts = [state: ctx.state, uid: ctx.uid, client: client, interval_ms: 3_600_000]
-    {AgentAccess, opts} |> start_supervised!() |> :sys.get_state()
+    {OwnerGrantsDelivery, opts} |> start_supervised!() |> :sys.get_state()
   end
 
   # An agent with reads in `agents` alone.
@@ -1036,11 +1036,11 @@ defmodule Macus.ExOS.BaselineOrderTest do
   end
 
   defp agree(ctx, name),
-    do: run(ctx, fn -> AgentAccess.add(ctx.state, ctx.uid, name, true, []) end)
+    do: run(ctx, fn -> OwnerGrantsDelivery.add(ctx.state, ctx.uid, name, true, []) end)
 
   # As `agree/2` with less time.
   defp agree_within(ctx, name, ms) do
-    [{pid, _}] = Registry.lookup(Store.registry(), {AgentAccess, gateway(ctx)})
+    [{pid, _}] = Registry.lookup(Store.registry(), {OwnerGrantsDelivery, gateway(ctx)})
     GenServer.call(pid, {:agree, name, [], System.monotonic_time(:millisecond) + ms}, 15_000)
   end
 
@@ -1078,7 +1078,10 @@ defmodule Macus.ExOS.BaselineOrderTest do
 
   defp reach(ctx, name, access) do
     run(ctx, fn ->
-      AgentAccess.view({__MODULE__, :client, [ctx.client]}).reach.("agent:" <> name, access)
+      OwnerGrantsDelivery.view({__MODULE__, :client, [ctx.client]}).reach.(
+        "agent:" <> name,
+        access
+      )
     end)
   end
 
@@ -1088,7 +1091,7 @@ defmodule Macus.ExOS.BaselineOrderTest do
 
   defp connect!(ctx, name, changes) do
     run(ctx, fn ->
-      {:ok, _token, client} = AgentAccess.add(ctx.state, ctx.uid, name, changes, [])
+      {:ok, _token, client} = OwnerGrantsDelivery.add(ctx.state, ctx.uid, name, changes, [])
       {:ok, _, _} = Agents.complete(ctx.uid, name, client.bearer_token.token_id)
     end)
   end

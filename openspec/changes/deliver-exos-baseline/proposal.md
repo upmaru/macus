@@ -33,7 +33,7 @@ The baseline also needs values that nobody has chosen yet: which images agents m
 ## Impact
 
 - The server's store gets records for the baseline and the images. The agreement of each agent also names the images.
-- `Macus.ExOS.AgentAccess` no longer ends an access that it can narrow. It builds on closing a project in `add-exos-incus-certificate`.
+- `Macus.ExOS.OwnerGrantsDelivery` no longer ends an access that it can narrow. It builds on closing a project in `add-exos-incus-certificate`.
 - One private route of the daemon and one more request to the guest helper.
 - One new command, `macus mcp client images`. It is published with the switch.
 - The limit for the disk needs a release of opsmaru_incus that reports its size.

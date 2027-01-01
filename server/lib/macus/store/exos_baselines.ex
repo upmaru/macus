@@ -42,16 +42,16 @@ defmodule Macus.Store.ExOSBaselines do
 
   A closed project, a version of an image that is not wanted any more and a limit
   of a larger VM stay in the baseline while the owner's document in exOS names
-  them (`Macus.Store.OwnerDocuments`), whoever wrote the entry. They also stay
-  while a document of Macus can still arrive (`Macus.Store.PolicyChanges`), and
-  while Macus has not seen the document. Before agents have ever used exOS there
-  is none, and nothing has to stay.
+  them (`Macus.Store.SeenOwnerGrants`), whoever wrote the entry. They also stay
+  while a document of Macus can still arrive (`Macus.Store.SentOwnerGrants`),
+  and while Macus has not seen the document. Before agents have ever used exOS
+  there is none, and nothing has to stay.
 
   Only what the last baseline had can stay. A name in the owner's document puts
   nothing into a baseline.
 
-  `Macus.ExOS.AgentAccess` writes the owner grants. `bounds/1` tells it what may be
-  in them now.
+  `Macus.ExOS.OwnerGrantsDelivery` writes the owner grants. `bounds/1` tells
+  it what may be in them now.
 
   Every function runs against the repo the caller selected with
   `Macus.Store.run/2`.
@@ -67,9 +67,9 @@ defmodule Macus.Store.ExOSBaselines do
     Actor,
     ExOSBaseline,
     Governed,
-    OwnerDocuments,
-    PolicyChange,
-    PolicyChanges,
+    SeenOwnerGrants,
+    SentOwnerGrant,
+    SentOwnerGrants,
     WorkloadRoutes
   }
 
@@ -240,14 +240,14 @@ defmodule Macus.Store.ExOSBaselines do
   # What may still be named at exOS: `:all` if that is not known, otherwise what
   # the owner's document there names.
   defp used do
-    case OwnerDocuments.present() do
+    case SeenOwnerGrants.present() do
       nil -> if agents_use_exos?(), do: :all, else: %{}
-      document -> if PolicyChanges.open?(), do: :all, else: document.names
+      document -> if SentOwnerGrants.open?(), do: :all, else: document.names
     end
   end
 
   defp agents_use_exos?,
-    do: WorkloadRoutes.current() != "direct" or Repo.exists?(PolicyChange)
+    do: WorkloadRoutes.current() != "direct" or Repo.exists?(SentOwnerGrant)
 
   defp used?(:all, _kind, _value), do: true
   defp used?(used, kind, value), do: Map.has_key?(used[kind] || %{}, value)
@@ -513,7 +513,7 @@ defmodule Macus.Store.ExOSBaselines do
   """
   @spec waiting() :: [waiting()]
   def waiting do
-    names = with %{names: names} <- OwnerDocuments.present(), do: names
+    names = with %{names: names} <- SeenOwnerGrants.present(), do: names
 
     for {kind, value} <- unwanted(),
         entries = names && others(names[kind][value], kind, value),

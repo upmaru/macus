@@ -54,7 +54,7 @@ defmodule Macus.Control.Router do
   alias Macus.Access.{Agents, Closing, Grant, Grants}
   alias Macus.Auth.Token
   alias Macus.Docker.State
-  alias Macus.ExOS.{AgentAccess, Identity, Switch}
+  alias Macus.ExOS.{Identity, OwnerGrantsDelivery, Switch}
   alias Macus.{Incus, Repo, Store}
 
   alias Macus.Store.{
@@ -185,7 +185,11 @@ defmodule Macus.Control.Router do
     run(conn, fn store ->
       with {:ok, expires_at} <- optional_time(params["expires_at"]),
            {:ok, token, client} <-
-             AgentAccess.add(store.state, store.uid, params["name"], params["allow_changes"],
+             OwnerGrantsDelivery.add(
+               store.state,
+               store.uid,
+               params["name"],
+               params["allow_changes"],
                expires_at: expires_at
              ) do
         [shown] = shown([client], store)
@@ -199,7 +203,7 @@ defmodule Macus.Control.Router do
       with {:ok, client, replaced} <-
              Agents.complete(store.uid, name, conn.body_params["token_id"]) do
         # The end of the earlier token can end access that the new one lacks.
-        :ok = AgentAccess.settle(store.state)
+        :ok = OwnerGrantsDelivery.settle(store.state)
         [shown] = shown([client], store)
 
         {:ok, 200,
@@ -447,7 +451,7 @@ defmodule Macus.Control.Router do
       end
 
     # What it changed can end an agent's access, which exOS then has to know.
-    if conn.method == "POST", do: AgentAccess.kick(store.state)
+    if conn.method == "POST", do: OwnerGrantsDelivery.kick(store.state)
 
     case result do
       {:ok, status, body} -> reply(conn, status, body)
@@ -464,7 +468,7 @@ defmodule Macus.Control.Router do
     clients |> Agents.shown(fn -> view(store) end) |> local_access(store)
   end
 
-  defp view(store), do: Incus.Access.limit(AgentAccess.view(), store.state)
+  defp view(store), do: Incus.Access.limit(OwnerGrantsDelivery.view(), store.state)
 
   defp local_access(clients, store) do
     Agents.local_access(clients, fn -> Identity.readable(store.state, store.uid) end)

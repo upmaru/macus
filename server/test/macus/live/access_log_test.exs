@@ -1,10 +1,10 @@
-defmodule Macus.Live.AccessTest do
-  # Macus.Live.Access is the application's named process.
+defmodule Macus.Live.AccessLogTest do
+  # Macus.Live.AccessLog is the application's named process.
   use ExUnit.Case, async: false
 
   import ExUnit.CaptureLog
 
-  alias Macus.Live.Access
+  alias Macus.Live.AccessLog
   alias Macus.TestSupport.AccessCollector, as: Collector
 
   setup do
@@ -14,13 +14,13 @@ defmodule Macus.Live.AccessTest do
   end
 
   # Every record published before this call has been handled.
-  defp sync, do: :sys.get_state(Access)
+  defp sync, do: :sys.get_state(AccessLog)
 
   # Lines as the access log writes them: JSON objects, which the channel
   # sends as they are, so later joins in the run stay valid JSON.
   defp publish(prefix, range) do
     lines = for n <- range, do: ~s({"v":1,"id":"#{prefix}#{n}"})
-    Enum.each(lines, &Access.publish/1)
+    Enum.each(lines, &AccessLog.publish/1)
     lines
   end
 
@@ -29,7 +29,7 @@ defmodule Macus.Live.AccessTest do
     sync()
     collector = Collector.start!()
     assert Collector.initial(collector) == Enum.drop(lines, 50)
-    assert Access.ring_size() == 200
+    assert AccessLog.ring_size() == 200
   end
 
   test "new records are pushed in batches of at most 200, the first at once when full",
@@ -49,8 +49,8 @@ defmodule Macus.Live.AccessTest do
     # order it does both: how long a record waits is the timer the first
     # record of its batch arms, whatever a loaded host then does to the
     # scheduling of this test.
-    access = Process.whereis(Access)
-    patterns = [{Access, :handle_info, 2}, {:erlang, :send_after, :_}]
+    access = Process.whereis(AccessLog)
+    patterns = [{AccessLog, :handle_info, 2}, {:erlang, :send_after, :_}]
     for pattern <- patterns, do: :erlang.trace_pattern(pattern, true, [:local])
     :erlang.trace(access, true, [:call])
 
@@ -63,7 +63,7 @@ defmodule Macus.Live.AccessTest do
     [first | rest] = lines = publish(context.prefix, 1..30)
     Collector.await(collector, &(&1 != []))
     waited = System.monotonic_time() - started
-    batch_ms = Access.batch_ms()
+    batch_ms = AccessLog.batch_ms()
 
     # The first record arms one flush of batch_ms, and the rest of the
     # burst neither arms another nor defers it.
@@ -79,10 +79,10 @@ defmodule Macus.Live.AccessTest do
   # What `access` handled and armed before it handled a flush.
   defp traced_until_flush(access, events \\ []) do
     receive do
-      {:trace, ^access, :call, {Access, :handle_info, [:flush, _]}} ->
+      {:trace, ^access, :call, {AccessLog, :handle_info, [:flush, _]}} ->
         Enum.reverse(events)
 
-      {:trace, ^access, :call, {Access, :handle_info, [message, _]}} ->
+      {:trace, ^access, :call, {AccessLog, :handle_info, [message, _]}} ->
         traced_until_flush(access, [{:handled, message} | events])
 
       {:trace, ^access, :call, {:erlang, :send_after, args}} ->
@@ -105,7 +105,7 @@ defmodule Macus.Live.AccessTest do
     [next] = publish(context.prefix, [2])
     Collector.await(second, &(&1 == [next]))
     Collector.await(first, &(&1 == [pending, next]))
-    Process.sleep(Access.batch_ms() + 50)
+    Process.sleep(AccessLog.batch_ms() + 50)
     assert Collector.lines(second) == [next]
   end
 
@@ -121,7 +121,7 @@ defmodule Macus.Live.AccessTest do
     # A socket process stuck in a write: messages queue and are not read.
     stalled = spawn(fn -> receive do: (:never -> :ok) end)
     on_exit(fn -> Process.exit(stalled, :kill) end)
-    for n <- 1..Access.max_queued(), do: send(stalled, {:push, n})
+    for n <- 1..AccessLog.max_queued(), do: send(stalled, {:push, n})
 
     slow = Collector.start!(stalled)
     healthy = Collector.start!()

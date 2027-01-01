@@ -1,7 +1,7 @@
 defmodule Macus.Access.Grants do
   @moduledoc """
   What each agent may do at exOS, and what of it exOS has confirmed
-  (`Macus.Access.Grant`). `Macus.ExOS.AgentAccess` brings exOS's owner
+  (`Macus.Access.Grant`). `Macus.ExOS.OwnerGrantsDelivery` brings exOS's owner
   grants in line with it.
 
   An agent has up to two grants: `look`, the instance reads, and `changes`,
@@ -39,7 +39,7 @@ defmodule Macus.Access.Grants do
 
   alias Macus.Access.{Grant, Members, Projects, Requests}
   alias Macus.Repo
-  alias Macus.Store.{Actor, Governed, PolicyChanges, WorkloadRoutes}
+  alias Macus.Store.{Actor, Governed, SentOwnerGrants, WorkloadRoutes}
 
   @operations %{
     "look" => ~w(incus_instance_get incus_instance_list incus_instance_state_get),
@@ -193,7 +193,7 @@ defmodule Macus.Access.Grants do
 
       for %{principal: principal, agent_project: %{name: name}} = access <- ending,
           {principal, name} not in held,
-          do: Members.confirm!(access, revision || PolicyChanges.after_sent())
+          do: Members.confirm!(access, revision || SentOwnerGrants.after_sent())
     end
 
     :ok

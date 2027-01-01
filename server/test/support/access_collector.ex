@@ -1,10 +1,10 @@
 defmodule Macus.TestSupport.AccessCollector do
   @moduledoc false
-  # A subscriber of Macus.Live.Access in its own process, as a channel is,
+  # A subscriber of Macus.Live.AccessLog in its own process, as a channel is,
   # with itself as its socket: it keeps the join reply and every batch in
   # the order they came.
 
-  alias Macus.Live.Access
+  alias Macus.Live.AccessLog
 
   @doc "Starts and subscribes a collector, linked to the caller."
   def start!(transport \\ nil) do
@@ -12,7 +12,7 @@ defmodule Macus.TestSupport.AccessCollector do
 
     pid =
       spawn_link(fn ->
-        {:ok, initial, _ref} = Access.subscribe(transport || self(), "collector")
+        {:ok, initial, _ref} = AccessLog.subscribe(transport || self(), "collector")
         send(test, {:collector, self(), :subscribed})
         loop(%{initial: initial, batches: [], overrun: false})
       end)
@@ -72,10 +72,10 @@ defmodule Macus.TestSupport.AccessCollector do
 
   defp loop(state) do
     receive do
-      {Access, :records, lines} ->
+      {AccessLog, :records, lines} ->
         loop(%{state | batches: [lines | state.batches]})
 
-      {Access, :overrun} ->
+      {AccessLog, :overrun} ->
         loop(%{state | overrun: true})
 
       {:DOWN, _ref, :process, _pid, _reason} ->

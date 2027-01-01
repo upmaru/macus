@@ -136,10 +136,10 @@ defmodule Macus.ExOS.OwnerGrants do
 
   @doc """
   What `document` names, by `projects`, `images` and `limits`, for
-  `Macus.Store.OwnerDocuments`. With each name are the first entries that Macus did
-  not write, as exOS calls them: `grants/ID` or `approvers/N`. A limit has the
-  highest value (`most`) and the highest that is not from Macus (`others`), 0 if
-  there is none. `own` are the projects with an approver entry of Macus.
+  `Macus.Store.SeenOwnerGrants`. With each name are the first entries that Macus
+  did not write, as exOS calls them: `grants/ID` or `approvers/N`. A limit has
+  the highest value (`most`) and the highest that is not from Macus (`others`),
+  0 if there is none. `own` are the projects with an approver entry of Macus.
   """
   @spec names(map() | nil, [String.t()], String.t()) :: map()
   def names(document, own, target) do
@@ -478,9 +478,10 @@ defmodule Macus.ExOS.OwnerGrants do
 
   Existing selectors have no IDs, and the owner may have written the same. `own`
   are the projects for which Macus wrote one in this document
-  (`Macus.Store.PolicyChanges.approvers/2`), one for each project. Only these can
-  go, each once, when the project is not in `projects` any more. All others stay
-  intact. Returns the document and its own projects, to be recorded with it.
+  (`Macus.Store.SentOwnerGrants.approvers/2`), one for each project. Only these
+  can go, each once, when the project is not in `projects` any more. All others
+  stay intact. Returns the document and its own projects, to be recorded with
+  it.
   """
   @spec with_owner(map(), map(), [String.t()], String.t(), [String.t()]) ::
           {map(), [String.t()]}
