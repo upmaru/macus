@@ -8,9 +8,9 @@ defmodule Macus.Access.ClosingTest do
 
   @moduletag :capture_log
 
-  alias Macus.{Configuration, Repo, Store}
+  alias Macus.{Configuration, Incus, Repo, Store}
   alias Macus.Access.{Closing, Projects}
-  alias Macus.ExOS.{AccessDelivery, AgentAccess, Client, Identity, Key, OwnerGrants, SeedDelivery}
+  alias Macus.ExOS.{AgentAccess, Client, Identity, Key, OwnerGrants, SeedDelivery}
   alias Macus.Store.{ExOSAccess, WorkloadRoutes}
 
   alias Macus.TestSupport.{
@@ -444,7 +444,7 @@ defmodule Macus.Access.ClosingTest do
     {:ok, client} = Macus.Runtime.Client.new(ctx.state, ctx.uid)
     seed = {__MODULE__, :seed, [ctx.key]}
     opts = [state: ctx.state, client: client, seed: seed, interval_ms: interval]
-    start_supervised!({AccessDelivery, opts})
+    start_supervised!({Incus.Access.Delivery, opts})
   end
 
   # Both deliveries with the identity of this Mac, as a release starts them.
@@ -459,7 +459,7 @@ defmodule Macus.Access.ClosingTest do
     start_supervised!({SeedDelivery, [client: client, name: name, interval_ms: 50] ++ source})
 
     opts = [state: ctx.state, client: client, seed: {Identity, :signer, args}, interval_ms: 50]
-    start_supervised!({AccessDelivery, [compares_host: true] ++ opts})
+    start_supervised!({Incus.Access.Delivery, [compares_host: true] ++ opts})
   end
 
   defp exos!(ctx, handler \\ nil) do

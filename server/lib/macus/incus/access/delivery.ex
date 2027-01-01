@@ -1,13 +1,13 @@
-defmodule Macus.ExOS.AccessDelivery do
+defmodule Macus.Incus.Access.Delivery do
   @moduledoc """
   Keeps the list of agent projects in the VM equal to the one of this Mac.
 
   At intervals this process asks the daemon for the full report of the VM and
   gives it to `Macus.Store.ExOSAccess`, which records it and says which list the
   VM should have. If that one is not in force, the process signs it for the
-  present start of the VM (`Macus.ExOS.AccessList`) and sends it. The answer is
-  a report too, and is treated the same way. `kick/1` asks for a check at once,
-  for example because the owner closed a project.
+  present start of the VM (`Macus.Incus.Access.List`) and sends it. The answer
+  is a report too, and is treated the same way. `kick/1` asks for a check at
+  once, for example because the owner closed a project.
 
   The report always comes from the daemon's private route and never from
   runtime health, which can be a minute old and has only two words. Without a
@@ -29,8 +29,8 @@ defmodule Macus.ExOS.AccessDelivery do
   that returns the host, the gateway and the keys as the seed names them. Without
   one it uses the source of the seed. The first key signs. Without a source of
   the seed this process does not start.
-  `config :macus, Macus.ExOS.AccessDelivery, interval_ms: ...` changes how often
-  the report is read.
+  `config :macus, Macus.Incus.Access.Delivery, interval_ms: ...` changes how
+  often the report is read.
 
   No list, project or key is logged or kept in this process.
   """
@@ -39,7 +39,7 @@ defmodule Macus.ExOS.AccessDelivery do
 
   require Logger
 
-  alias Macus.ExOS.{AccessList, SeedDelivery}
+  alias Macus.ExOS.SeedDelivery
   alias Macus.{Configuration, Incus, Runtime, Store}
   alias Macus.Runtime.{Client, Response}
   alias Macus.Store.ExOSAccess
@@ -284,7 +284,7 @@ defmodule Macus.ExOS.AccessDelivery do
       revoked: list.revoked
     }
 
-    with {:ok, text} <- AccessList.sign(hd(values.keys).signer, claims),
+    with {:ok, text} <- Incus.Access.List.sign(hd(values.keys).signer, claims),
          {:ok, %Response{status: 200, body: body}} <-
            Runtime.deliver_incus_access(client, text, timeout()),
          {:ok, %{} = report} <- Jason.decode(body) do

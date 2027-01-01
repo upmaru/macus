@@ -1,4 +1,4 @@
-defmodule Macus.ExOS.AccessDeliveryTest do
+defmodule Macus.Incus.Access.DeliveryTest do
   # Not async: the log is captured.
   use ExUnit.Case, async: false
 
@@ -7,7 +7,7 @@ defmodule Macus.ExOS.AccessDeliveryTest do
 
   alias Macus.{Configuration, Incus, Repo, Store}
   alias Macus.Access.Projects
-  alias Macus.ExOS.{AccessDelivery, Identity, Key, SeedDelivery}
+  alias Macus.ExOS.{Identity, Key, SeedDelivery}
   alias Macus.Runtime.Client
   alias Macus.Store.{ExOSAccess, ExOSCertificate, ExOSIdentity, ProjectList, WorkloadRoutes}
   alias Macus.TestSupport.{AccessProgram, HTTPFixture, StoreFixtures}
@@ -192,10 +192,10 @@ defmodule Macus.ExOS.AccessDeliveryTest do
       args = [ctx.state, ctx.uid]
       source = for name <- [:seed, :compare, :settle, :signer], do: {name, {Identity, name, args}}
       Application.put_env(:macus, SeedDelivery, source ++ [interval_ms: @interval])
-      Application.put_env(:macus, AccessDelivery, interval_ms: @interval)
+      Application.put_env(:macus, Incus.Access.Delivery, interval_ms: @interval)
 
       on_exit(fn ->
-        for m <- [SeedDelivery, AccessDelivery], do: Application.delete_env(:macus, m)
+        for m <- [SeedDelivery, Incus.Access.Delivery], do: Application.delete_env(:macus, m)
       end)
 
       %{host: host}
@@ -224,10 +224,10 @@ defmodule Macus.ExOS.AccessDeliveryTest do
 
     defp startup_warning(ctx, word, unverified) do
       {seed, pid} = start_checks!(ctx, word)
-      assert %{seen: {^word, _}} = AccessDelivery.registered(ctx.state)
+      assert %{seen: {^word, _}} = Incus.Access.Delivery.registered(ctx.state)
       age_warning!(ctx, pid)
       check_disk!(ctx, seed, ctx.host)
-      AccessDelivery.kick(ctx.state)
+      Incus.Access.Delivery.kick(ctx.state)
       :sys.get_state(pid)
       show = fn -> run(ctx, fn -> Incus.Access.show(ctx.state) end) end
       assert %{"problems" => [%{"code" => ^word}]} = show.()
@@ -236,7 +236,7 @@ defmodule Macus.ExOS.AccessDeliveryTest do
         Agent.update(ctx.disk, fn _ -> %{"state" => "absent"} end)
         SeedDelivery.kick(ctx.state)
         :sys.get_state(seed)
-        AccessDelivery.kick(ctx.state)
+        Incus.Access.Delivery.kick(ctx.state)
         :sys.get_state(pid)
       else
         # The gap can fall entirely between two delivery checks.
@@ -244,12 +244,12 @@ defmodule Macus.ExOS.AccessDeliveryTest do
       end
 
       assert SeedDelivery.host(ctx.state) == unverified
-      assert AccessDelivery.registered(ctx.state).seen == nil
+      assert Incus.Access.Delivery.registered(ctx.state).seen == nil
       check_disk!(ctx, seed, ctx.host)
       assert %{"state" => ^word, "problems" => []} = show.()
-      AccessDelivery.kick(ctx.state)
+      Incus.Access.Delivery.kick(ctx.state)
       :sys.get_state(pid)
-      assert %{seen: {^word, _}} = AccessDelivery.registered(ctx.state)
+      assert %{seen: {^word, _}} = Incus.Access.Delivery.registered(ctx.state)
       assert %{"state" => ^word, "problems" => []} = show.()
     end
 
@@ -258,7 +258,7 @@ defmodule Macus.ExOS.AccessDeliveryTest do
       disk!(ctx, ctx.host)
       AccessProgram.change(ctx.vm, mode: %{state: word})
 
-      for module <- [SeedDelivery, AccessDelivery] do
+      for module <- [SeedDelivery, Incus.Access.Delivery] do
         env = Application.fetch_env!(:macus, module)
         Application.put_env(:macus, module, Keyword.put(env, :interval_ms, 3_600_000))
       end
@@ -279,7 +279,7 @@ defmodule Macus.ExOS.AccessDeliveryTest do
 
     # A minute on the same verified disk should still give the warning.
     defp age_warning!(ctx, pid) do
-      key = {AccessDelivery, Configuration.gateway_dir(ctx.state)}
+      key = {Incus.Access.Delivery, Configuration.gateway_dir(ctx.state)}
 
       :sys.replace_state(pid, fn state ->
         Registry.update_value(Store.registry(), key, fn %{seen: {word, since}} = value ->
@@ -318,7 +318,7 @@ defmodule Macus.ExOS.AccessDeliveryTest do
 
       status = Task.async(fn -> run(ctx, fn -> Incus.Access.show(ctx.state) end) end)
       assert_receive {:reading, owner}, 2_000
-      AccessDelivery.kick(ctx.state)
+      Incus.Access.Delivery.kick(ctx.state)
       assert_receive {:reading, delivery}, 2_000
       check_disk!(ctx, seed, @other)
       check_disk!(ctx, seed, ctx.host)
@@ -489,7 +489,7 @@ defmodule Macus.ExOS.AccessDeliveryTest do
 
     # Both as a serving gateway starts them.
     defp seed_delivery!(ctx), do: serve!(ctx, SeedDelivery)
-    defp compare!(ctx), do: serve!(ctx, AccessDelivery)
+    defp compare!(ctx), do: serve!(ctx, Incus.Access.Delivery)
 
     defp serve!(ctx, module) do
       [spec] = module.child_specs(struct(Macus.Gateway, state: ctx.state, uid: ctx.uid))
@@ -648,23 +648,23 @@ defmodule Macus.ExOS.AccessDeliveryTest do
     # The same list each time, and still not confirmed.
     assert lists(ctx) == [{1, "sent"}]
 
-    assert Enum.map(0..6, &AccessDelivery.delay(30_000, &1)) ==
+    assert Enum.map(0..6, &Incus.Access.Delivery.delay(30_000, &1)) ==
              [30_000, 30_000, 60_000, 120_000, 240_000, 300_000, 300_000]
   end
 
   test "is asked for at once, also while it waits after failures, and keeps one timer", ctx do
-    assert AccessDelivery.kick(ctx.state) == :ok
+    assert Incus.Access.Delivery.kick(ctx.state) == :ok
     AccessProgram.change(ctx.vm, answer: 503)
 
     capture_log(fn ->
       pid = start!(ctx, nil, 60_000)
       assert %{failures: 1, timer: first} = :sys.get_state(pid)
-      AccessDelivery.kick(ctx.state)
+      Incus.Access.Delivery.kick(ctx.state)
       assert %{failures: 2, timer: second} = :sys.get_state(pid)
       assert Process.read_timer(first) == false
 
       AccessProgram.change(ctx.vm, answer: :given)
-      AccessDelivery.kick(ctx.state)
+      Incus.Access.Delivery.kick(ctx.state)
       assert %{failures: 0, timer: third} = :sys.get_state(pid)
       assert in_force?(ctx)
       assert Process.read_timer(second) == false
@@ -697,24 +697,24 @@ defmodule Macus.ExOS.AccessDeliveryTest do
 
   test "starts only for a serving gateway with a configured seed", ctx do
     gateway = struct(Macus.Gateway, state: ctx.state, uid: ctx.uid)
-    assert AccessDelivery.child_specs(nil) == []
-    assert AccessDelivery.child_specs(gateway) == []
+    assert Incus.Access.Delivery.child_specs(nil) == []
+    assert Incus.Access.Delivery.child_specs(gateway) == []
 
     Application.put_env(:macus, SeedDelivery, seed: {Function, :identity, [:error]})
     on_exit(fn -> Application.delete_env(:macus, SeedDelivery) end)
-    assert AccessDelivery.child_specs(nil) == []
-    assert [{AccessDelivery, opts}] = AccessDelivery.child_specs(gateway)
+    assert Incus.Access.Delivery.child_specs(nil) == []
+    assert [{Incus.Access.Delivery, opts}] = Incus.Access.Delivery.child_specs(gateway)
     assert {opts[:client], opts[:state]} == {ctx.client, ctx.state}
     refute opts[:compares_host]
 
     source = [seed: {Function, :identity, [:error]}, settle: {Function, :identity, []}]
     Application.put_env(:macus, SeedDelivery, source)
-    assert [{AccessDelivery, opts}] = AccessDelivery.child_specs(gateway)
+    assert [{Incus.Access.Delivery, opts}] = Incus.Access.Delivery.child_specs(gateway)
     assert opts[:compares_host]
   end
 
   test "a release compares the host" do
-    config = Config.Reader.read!(Path.expand("../../../config/prod.exs", __DIR__), env: :prod)
+    config = Config.Reader.read!(Path.expand("../../../../config/prod.exs", __DIR__), env: :prod)
     source = config[:macus][SeedDelivery]
 
     for name <- [:seed, :compare, :settle, :signer],
@@ -729,7 +729,7 @@ defmodule Macus.ExOS.AccessDeliveryTest do
   defp start!(ctx, seed \\ nil, interval \\ @interval) do
     seed = seed || {Function, :identity, [ctx.seed]}
     opts = [state: ctx.state, client: ctx.client, seed: seed, interval_ms: interval]
-    start_supervised!({AccessDelivery, opts}, id: :delivery)
+    start_supervised!({Incus.Access.Delivery, opts}, id: :delivery)
   end
 
   defp answer(_vm, disk, %{target: "/runtime/health"}),

@@ -1,8 +1,8 @@
-defmodule Macus.ExOS.ProjectNameTest do
+defmodule Macus.Incus.Project.NameTest do
   use ExUnit.Case, async: true
 
   alias Macus.Access.Source
-  alias Macus.ExOS.ProjectName
+  alias Macus.Incus
 
   defp repository(text) do
     {:ok, address} = Source.read(%{"repository" => text}, "claude")
@@ -18,7 +18,7 @@ defmodule Macus.ExOS.ProjectNameTest do
   defp names(addresses, present \\ []) do
     {names, _given} =
       Enum.map_reduce(addresses, %{}, fn address, given ->
-        name = ProjectName.choose(address, given, present)
+        name = Incus.Project.Name.choose(address, given, present)
         {name, Map.put(given, name, address)}
       end)
 
@@ -102,25 +102,25 @@ defmodule Macus.ExOS.ProjectNameTest do
       given = %{"macus" => address}
 
       # Its project is still in Incus, or somebody deleted it.
-      assert ProjectName.choose(address, given, ["default", "macus"]) == "macus"
-      assert ProjectName.choose(address, given, ["default"]) == "macus"
+      assert Incus.Project.Name.choose(address, given, ["default", "macus"]) == "macus"
+      assert Incus.Project.Name.choose(address, given, ["default"]) == "macus"
     end
 
     test "a repository that was renamed" do
       given = %{"macus" => repository("upmaru/macus")}
       renamed = repository("upmaru/macus-server")
-      assert ProjectName.choose(renamed, given, ["macus"]) == "macus-server"
+      assert Incus.Project.Name.choose(renamed, given, ["macus"]) == "macus-server"
 
       # The owner gave the project the new address. The old one gets another name.
       given = %{"macus" => renamed}
-      assert ProjectName.choose(renamed, given, ["macus"]) == "macus"
-      assert ProjectName.choose(repository("upmaru/macus"), given, []) == "upmaru-macus"
+      assert Incus.Project.Name.choose(renamed, given, ["macus"]) == "macus"
+      assert Incus.Project.Name.choose(repository("upmaru/macus"), given, []) == "upmaru-macus"
     end
 
     test "a name is never given to another address, also if Incus has no such project" do
       given = %{"macus" => repository("upmaru/macus"), "notes" => nil}
-      assert ProjectName.choose(repository("other/macus"), given, []) == "other-macus"
-      assert ProjectName.choose(folder("notes", "claude"), given, []) == "claude-notes"
+      assert Incus.Project.Name.choose(repository("other/macus"), given, []) == "other-macus"
+      assert Incus.Project.Name.choose(folder("notes", "claude"), given, []) == "claude-notes"
     end
   end
 
@@ -172,7 +172,7 @@ defmodule Macus.ExOS.ProjectNameTest do
 
     # Each address keeps its name.
     given = Map.new(Enum.zip(names, addresses))
-    assert Enum.map(addresses, &ProjectName.choose(&1, given, [])) == names
+    assert Enum.map(addresses, &Incus.Project.Name.choose(&1, given, [])) == names
   end
 
   # The test below says nothing if this copy of the rules takes everything.
@@ -191,7 +191,7 @@ defmodule Macus.ExOS.ProjectNameTest do
       Enum.flat_map_reduce(1..5_000, %{}, fn _, given ->
         case Source.read(random(), "claude-#{:rand.uniform(3)}") do
           {:ok, address} ->
-            name = ProjectName.choose(address, given, ["macus"])
+            name = Incus.Project.Name.choose(address, given, ["macus"])
             assert {name, incus(name)} == {name, :ok}
             assert name =~ ~r/\A[a-z0-9]+(-[a-z0-9]+)*\z/ and byte_size(name) <= 63
             assert Map.get(given, name, address) == address

@@ -1,4 +1,4 @@
-defmodule Macus.ExOS.AccessList do
+defmodule Macus.Incus.Access.List do
   @moduledoc """
   Signs the list of the projects that exOS may use in Incus, in exOS's format
   `exos-incus-access/1`:

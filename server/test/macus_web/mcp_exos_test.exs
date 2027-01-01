@@ -2512,7 +2512,7 @@ defmodule MacusWeb.MCPExOSTest do
     {:ok, client} = Macus.Runtime.Client.new(ctx.state, ctx.uid)
     seed = {__MODULE__, :seed, [key]}
     opts = [state: ctx.state, client: client, seed: seed, interval_ms: interval]
-    start_supervised!({Macus.ExOS.AccessDelivery, opts})
+    start_supervised!({Macus.Incus.Access.Delivery, opts})
     vm
   end
 

@@ -65,7 +65,7 @@ defmodule Macus.Runtime do
 
   @doc """
   Gives the appliance the signed list of agent projects, as signed by
-  `Macus.ExOS.AccessList`. It answers with the full report.
+  `Macus.Incus.Access.List`. It answers with the full report.
   """
   def deliver_incus_access(client, list, opts \\ []) when is_binary(list),
     do: Client.request(client, "PUT", "/exos/incus-access", list, opts)

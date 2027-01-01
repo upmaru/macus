@@ -1,4 +1,4 @@
-defmodule Macus.ExOS.ProjectName do
+defmodule Macus.Incus.Project.Name do
   @moduledoc """
   The name in Incus of the project for a repository or a folder, as in design decision
   5 of `add-agent-repo-projects`.

@@ -25,7 +25,7 @@ defmodule Macus.ExOS.SeedDelivery do
   policy (`Macus.ExOS.BaselineDelivery`), because exOS starts with the seed and
   reads the baseline then. The seed waits as long as another try can still bring
   the baseline there first. A release sets all of them
-  (`Macus.ExOS.Identity`), and `signer` for `Macus.ExOS.AccessDelivery`.
+  (`Macus.ExOS.Identity`), and `signer` for `Macus.Incus.Access.Delivery`.
   `interval_ms` changes how often health is read.
 
   Neither the seed nor the baseline nor a part of them is logged or kept in this

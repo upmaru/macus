@@ -1,12 +1,12 @@
-defmodule Macus.ExOS.AccessListRealExOSTest do
+defmodule Macus.Incus.Access.ListRealExOSTest do
   @moduledoc false
   # exOS's own check of lists that Macus signed, with a seed that Macus built.
   # It runs in a BEAM of its own, from the compiled checkout that
   # Integration/scripts/check-exos-access-list.sh names.
   use ExUnit.Case, async: true
 
-  alias Macus.Configuration
-  alias Macus.ExOS.{AccessList, Key, Seed}
+  alias Macus.{Configuration, Incus}
+  alias Macus.ExOS.{Key, Seed}
 
   @source System.get_env("EXOS_ACCESS_SOURCE", "")
   if @source == "", do: @moduletag(skip: "needs a checkout of upmaru/exos")
@@ -88,7 +88,7 @@ defmodule Macus.ExOS.AccessListRealExOSTest do
 
     lists =
       for {{start, signer, claims, _expected}, n} <- Enum.with_index(steps) do
-        {:ok, text} = AccessList.sign(signer, claims)
+        {:ok, text} = Incus.Access.List.sign(signer, claims)
         file = Path.join(ctx.tmp_dir, "list-#{n}")
         File.write!(file, text)
         "#{start}:#{file}"

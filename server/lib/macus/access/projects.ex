@@ -42,7 +42,7 @@ defmodule Macus.Access.Projects do
 
   @doc """
   Every name that was ever given, with its address, for
-  `Macus.ExOS.ProjectName.choose/3`. It is nil for a project of the owner.
+  `Macus.Incus.Project.Name.choose/3`. It is nil for a project of the owner.
   """
   @spec given() :: %{String.t() => Source.t() | nil}
   def given, do: Map.new(Repo.all(Project), &{&1.name, address(&1)})
@@ -118,8 +118,8 @@ defmodule Macus.Access.Projects do
   @doc """
   Records that the owner of `uid` opens the project of `address` to the agent
   `principal`. `name` is what the owner was told
-  (`Macus.ExOS.ProjectName.choose/3`). Macus still has to make it (`opened/1`).
-  A closed one of this address keeps its number and its name.
+  (`Macus.Incus.Project.Name.choose/3`). Macus still has to make it
+  (`opened/1`). A closed one of this address keeps its number and its name.
 
   It is `{:error, :changed}` if the address has an open project or another name,
   or if the name is not free any more.

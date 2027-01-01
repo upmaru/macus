@@ -605,7 +605,7 @@ defmodule Macus.GatewayTest do
         |> Macus.Application.children(store)
         |> Enum.map(&Supervisor.child_spec(&1, []).id)
 
-      deliveries = [Macus.ExOS.SeedDelivery, Macus.ExOS.AccessDelivery]
+      deliveries = [Macus.ExOS.SeedDelivery, Macus.Incus.Access.Delivery]
 
       assert [{Macus.Repo, _} | ^deliveries] =
                Enum.filter(ids, &(match?({Macus.Repo, _}, &1) or &1 in deliveries))

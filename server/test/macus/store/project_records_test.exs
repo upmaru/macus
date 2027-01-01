@@ -3,7 +3,7 @@ defmodule Macus.Store.ProjectRecordsTest do
 
   import Ecto.Query
 
-  alias Macus.{Configuration, Repo, Store}
+  alias Macus.{Configuration, Incus, Repo, Store}
 
   alias Macus.Access.{
     Agents,
@@ -17,8 +17,6 @@ defmodule Macus.Store.ProjectRecordsTest do
     Requests,
     Source
   }
-
-  alias Macus.ExOS.ProjectName
 
   alias Macus.Store.{
     Actor,
@@ -288,8 +286,8 @@ defmodule Macus.Store.ProjectRecordsTest do
             do: assert(Projects.open(ctx.uid, @other, name, @claude) == {:error, :changed})
 
         assert Projects.given() == %{"agents" => nil, "macus" => @repository}
-        assert ProjectName.choose(@other, Projects.given(), []) == "other-macus"
-        assert ProjectName.choose(@repository, Projects.given(), []) == "macus"
+        assert Incus.Project.Name.choose(@other, Projects.given(), []) == "other-macus"
+        assert Incus.Project.Name.choose(@repository, Projects.given(), []) == "macus"
 
         # And the owner cannot take it for a project of their own.
         {:ok, _} = WorkloadRoutes.change(ctx.uid, "direct")

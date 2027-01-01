@@ -1,14 +1,14 @@
-defmodule Macus.ExOS.AccessListTest do
+defmodule Macus.Incus.Access.ListTest do
   use ExUnit.Case, async: true
 
-  alias Macus.ExOS.AccessList
+  alias Macus.Incus
   alias Teals.MLDSA65
 
   @prefix "exos-incus-access/1" <> <<0>>
 
   # Exact copy of providers/exos-incus-access/test/fixtures/access-list-v1.json in
   # upmaru/exos at 954729571a7bc09e77f8b473e28228a9f1ae13d2. Public test key only.
-  @vector Path.expand("../../fixtures/access-list-v1.json", __DIR__)
+  @vector Path.expand("../../../fixtures/access-list-v1.json", __DIR__)
 
   setup do
     vector = @vector |> File.read!() |> Jason.decode!()
@@ -23,7 +23,7 @@ defmodule Macus.ExOS.AccessListTest do
     assert length(ctx.vector["accepted"]) == 3
 
     for %{"canonical_payload" => payload, "list" => list} <- ctx.vector["accepted"] do
-      assert {:ok, signed} = AccessList.sign(ctx.key, claims(payload))
+      assert {:ok, signed} = Incus.Access.List.sign(ctx.key, claims(payload))
 
       # Signatures can be randomized. Everything before them is the same.
       assert start(signed) == start(list)
@@ -44,8 +44,8 @@ defmodule Macus.ExOS.AccessListTest do
   test "another start of the VM changes the signature and not the number", ctx do
     %{"accepted" => [%{"canonical_payload" => payload} | _], "refused" => refused} = ctx.vector
     before = claims(payload)
-    {:ok, first} = AccessList.sign(ctx.key, before)
-    {:ok, second} = AccessList.sign(ctx.key, %{before | start: String.duplicate("0", 32)})
+    {:ok, first} = Incus.Access.List.sign(ctx.key, before)
+    {:ok, second} = Incus.Access.List.sign(ctx.key, %{before | start: String.duplicate("0", 32)})
 
     assert [%{"revision" => 12} = one, %{"revision" => 12} = two] =
              for(text <- [first, second], do: text |> payload_of() |> Jason.decode!())
@@ -60,7 +60,7 @@ defmodule Macus.ExOS.AccessListTest do
 
     # What exOS calls `wrong_start` differs from the good list in the start alone.
     %{"list" => other} = Enum.find(refused, &(&1["reason"] == "wrong_start"))
-    assert {:ok, signed} = AccessList.sign(ctx.key, claims(payload_of(other)))
+    assert {:ok, signed} = Incus.Access.List.sign(ctx.key, claims(payload_of(other)))
     assert start(signed) == start(other)
   end
 
@@ -71,10 +71,10 @@ defmodule Macus.ExOS.AccessListTest do
         revoked: [String.duplicate("b", 64), String.duplicate("a", 64)]
     }
 
-    {:ok, one} = AccessList.sign(ctx.key, claims)
+    {:ok, one} = Incus.Access.List.sign(ctx.key, claims)
 
     {:ok, two} =
-      AccessList.sign(ctx.key, %{
+      Incus.Access.List.sign(ctx.key, %{
         claims
         | projects: Enum.reverse(claims.projects),
           revoked: Enum.reverse(claims.revoked)
@@ -118,12 +118,15 @@ defmodule Macus.ExOS.AccessListTest do
         ],
         do:
           assert(
-            {changes, AccessList.sign(ctx.key, Map.merge(good, changes))} ==
+            {changes, Incus.Access.List.sign(ctx.key, Map.merge(good, changes))} ==
               {changes, {:error, :invalid_list}}
           )
 
     for field <- Map.keys(good),
-        do: assert(AccessList.sign(ctx.key, Map.delete(good, field)) == {:error, :invalid_list})
+        do:
+          assert(
+            Incus.Access.List.sign(ctx.key, Map.delete(good, field)) == {:error, :invalid_list}
+          )
 
     # The longest list fits: 64 names of 255 bytes and 64 fingerprints.
     longest = %{
@@ -132,7 +135,7 @@ defmodule Macus.ExOS.AccessListTest do
         revoked: for(n <- 1..64, do: String.pad_leading("#{n}", 64, "0"))
     }
 
-    assert {:ok, text} = AccessList.sign(ctx.key, longest)
+    assert {:ok, text} = Incus.Access.List.sign(ctx.key, longest)
     assert byte_size(text) in 30_000..65_536
   end
 
