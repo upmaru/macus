@@ -13,11 +13,23 @@ defmodule Macus.Store.AgentGrants do
   Until exOS confirms that a withdrawn grant is gone, `outstanding?/1` is
   true for the agent and Macus signs nothing for it.
 
-  The same holds when the owner closes a project of a grant. The grant stays
-  `active` and the agreement to the other projects with it, but the agent waits
-  in all of them until exOS confirms that it has the closed one no more. Only
-  then the record gets fewer projects (`narrow!/2`). So `closed/2`, what a grant
-  has beyond the agent projects, says what exOS still has to confirm.
+  ## Projects
+
+  Each grant has only the projects of its own agent
+  (`Macus.Store.ProjectAccesses`), never those of another one. `scope/0` reads
+  both kinds, and every function here and in `Macus.ExOS.OwnerGrants` that
+  writes or compares projects uses it.
+
+  When an agent loses a project, because the owner closed it or took the agent
+  out, the grant stays `active` and the agreement to the other projects with it.
+  But the agent waits in all of them until exOS confirms that it has the lost one
+  no more. Only then the record gets fewer projects (`narrow!/2`). So `closed/2`,
+  what a grant has beyond its agent's projects, says what exOS still has to
+  confirm. The reads of an agent without a project are withdrawn. Its agreement
+  to changes stays, because that says what it may ask for and not where.
+
+  When an agent gets a project, the project is `asked` for in addition, and the
+  others keep working meanwhile.
 
   Every function runs against the repo the caller selected with
   `Macus.Store.run/2`. Those with a `!` run inside the caller's transaction.
@@ -26,7 +38,18 @@ defmodule Macus.Store.AgentGrants do
   import Ecto.Query
 
   alias Macus.Repo
-  alias Macus.Store.{Actor, AgentClient, AgentGrant, AgentProjects, Governed, WorkloadRoutes}
+
+  alias Macus.Store.{
+    Actor,
+    AgentClient,
+    AgentGrant,
+    AgentProjects,
+    Governed,
+    PolicyChanges,
+    ProjectAccesses,
+    ProjectRequests,
+    WorkloadRoutes
+  }
 
   @operations %{
     "look" => ~w(incus_instance_get incus_instance_list incus_instance_state_get),
@@ -39,13 +62,25 @@ defmodule Macus.Store.AgentGrants do
   def open,
     do: Repo.all(from g in AgentGrant, where: g.current_state not in @closed, order_by: g.id)
 
+  @typedoc "The open projects of all agents, and those of each agent by its principal."
+  @type scope :: %{open: [String.t()], own: %{String.t() => [String.t()]}}
+
+  @doc "Which projects agents may use now."
+  @spec scope() :: scope()
+  def scope, do: %{open: AgentProjects.list(), own: ProjectAccesses.agents()}
+
+  defp own(scope, principal), do: Map.get(scope.own, principal, [])
+
   @doc "Whether exOS has to confirm anything."
   @spec unsettled?() :: boolean()
-  def unsettled?, do: any_unsettled?(open(), ["active"])
+  def unsettled? do
+    open = open()
+    Enum.any?(open, &(&1.asked != [])) or any_unsettled?(open, ["active"])
+  end
 
   @doc """
   Whether exOS has not confirmed yet that access of `principal` ended,
-  altogether or in a project that the owner closed.
+  altogether or in a project that it lost. A project that it gets is none.
   """
   @spec outstanding?(String.t()) :: boolean()
   def outstanding?(principal) do
@@ -58,23 +93,31 @@ defmodule Macus.Store.AgentGrants do
     any_unsettled?(open, ["requested", "active", "unanswered"])
   end
 
-  # Whether one of the `open` grants is in another state or has a closed project.
+  # Whether one of the `open` grants is in another state or has a lost project.
   defp any_unsettled?([], _states), do: false
 
   defp any_unsettled?(open, states) do
-    projects = AgentProjects.list()
-    Enum.any?(open, &(&1.current_state not in states or closed(&1, projects) != []))
+    scope = scope()
+    Enum.any?(open, &(&1.current_state not in states or closed(&1, scope) != []))
   end
 
-  @doc "What `grant` has beyond `projects`, those that agents may use now."
-  @spec closed(AgentGrant.t(), [String.t()]) :: [String.t()]
-  def closed(grant, projects), do: grant.projects -- projects
+  @doc "What `grant` has or asks for beyond the projects of its agent."
+  @spec closed(AgentGrant.t(), scope()) :: [String.t()]
+  def closed(grant, scope), do: (grant.projects ++ grant.asked) -- own(scope, grant.principal)
+
+  @doc "Whether a grant that agents could use has a project that is not its agent's own."
+  @spec beyond?() :: boolean()
+  def beyond?,
+    do:
+      open()
+      |> Enum.reject(&(&1.current_state == "withdrawing"))
+      |> any_unsettled?(["requested", "active", "unanswered"])
 
   @doc "The projects that the owner closed and exOS may still have in a grant, sorted."
   @spec closing() :: [String.t()]
   def closing do
-    projects = AgentProjects.list()
-    open() |> Enum.flat_map(&closed(&1, projects)) |> Enum.uniq() |> Enum.sort()
+    held = Enum.flat_map(open(), &(&1.projects ++ &1.asked))
+    held |> Enum.uniq() |> Kernel.--(AgentProjects.list()) |> Enum.sort()
   end
 
   @doc "Whether exOS has in force what the owner agreed to for `principal` on this route."
@@ -97,21 +140,72 @@ defmodule Macus.Store.AgentGrants do
   end
 
   @doc """
-  Starts to withdraw, as `actor`, each grant whose agent has no token for it
-  any more, or that has no open project left. An agreement that is still being
-  made has no token yet.
+  Brings the store in line, as `actor`, with the tokens, the route and the projects
+  that agents have now. It starts to withdraw each grant whose agent has no token
+  for it any more or no project left, asks for the projects that an agent got, and
+  ends its requests to the owner if it may not have any. An agreement that is still
+  being made has no token yet.
   """
   @spec refresh!(Actor.t(), DateTime.t()) :: :ok
   def refresh!(actor, now) do
+    ProjectRequests.refresh!(actor, now)
+
     # No agent has a grant before the first switch.
     with [_ | _] = open <- open() do
       access = entitled(now)
-      projects = AgentProjects.list()
+      scope = scope()
 
-      for %{current_state: state} = grant <- open,
-          state != "withdrawing",
-          closed(grant, projects) == grant.projects or lost?(grant, access[grant.principal]),
-          do: move!(grant, actor, "withdraw")
+      for %{current_state: state} = grant <- open, state != "withdrawing" do
+        if unused?(grant, scope) or lost?(grant, access[grant.principal]),
+          do: move!(grant, actor, "withdraw"),
+          else: widen!(grant, scope, actor)
+      end
+    end
+
+    confirm_ended!()
+  end
+
+  defp unused?(%{access: "changes", current_state: "active"}, _scope), do: false
+  defp unused?(%{access: "changes"} = grant, scope), do: closed(grant, scope) == grant.projects
+  defp unused?(grant, scope), do: own(scope, grant.principal) == []
+
+  # What the owner gave to the agent since.
+  defp widen!(grant, scope, actor) do
+    case {own(scope, grant.principal) -- (grant.projects ++ grant.asked), grant} do
+      {[], _} ->
+        grant
+
+      {new, %{current_state: "active"}} ->
+        change!(grant, actor, "widen", asked: grant.asked ++ new)
+
+      {new, %{current_state: "requested", access: "look"}} ->
+        change!(grant, actor, "widen", projects: grant.projects ++ new)
+
+      _ ->
+        grant
+    end
+  end
+
+  defp change!(grant, actor, event, fields) do
+    {:ok, grant} = Governed.transition(grant, actor, event, Map.new(fields))
+    grant
+  end
+
+  @doc """
+  Records the end of each lost access of which exOS has nothing any more, with
+  `revision`, that of the owner grants which it has now. Without one it is the
+  number after the last document that Macus sent, because no document that Macus
+  sends from now on has a lower one.
+  """
+  @spec confirm_ended!(pos_integer() | nil) :: :ok
+  def confirm_ended!(revision \\ nil) do
+    with [_ | _] = ending <- ProjectAccesses.ending() do
+      held =
+        for grant <- open(), name <- grant.projects ++ grant.asked, do: {grant.principal, name}
+
+      for %{principal: principal, agent_project: %{name: name}} = access <- ending,
+          {principal, name} not in held,
+          do: ProjectAccesses.confirm!(access, revision || PolicyChanges.after_sent())
     end
 
     :ok
@@ -124,6 +218,10 @@ defmodule Macus.Store.AgentGrants do
 
   defp lost?(%{access: "changes"} = grant, access),
     do: access != :changes or grant.route_count != WorkloadRoutes.count()
+
+  @doc "Whether `principal` has a valid token for changes on the exOS route."
+  @spec may_change?(String.t(), DateTime.t()) :: boolean()
+  def may_change?(principal, now), do: entitled(now)[principal] == :changes
 
   # The access that each agent has through a valid token of its client.
   defp entitled(now) do
@@ -152,7 +250,7 @@ defmodule Macus.Store.AgentGrants do
   @doc """
   Prepares a new comparison with exOS: withdraws what no agent has a token
   for, gives up agreements that a stopped process left behind, and asks for
-  the reads of each connected agent without them.
+  the reads of each connected agent that has a project and is without them.
   """
   @spec prepare!(DateTime.t()) :: :ok
   def prepare!(now) do
@@ -162,48 +260,62 @@ defmodule Macus.Store.AgentGrants do
     for %{current_state: "requested", access: "changes"} = grant <- open(),
         do: move!(grant, system, "lose")
 
-    projects = AgentProjects.list()
+    scope = scope()
 
     for {principal, _access} <- entitled(now),
-        projects != [] and not in_state?(principal, ["withdrawing"]),
+        own(scope, principal) != [] and not in_state?(principal, ["withdrawing"]),
         do: ensure!(principal, "look", system)
 
     :ok
   end
 
   @doc """
-  Records that the owner of `uid` agrees to changes by `principal`, in the
-  agent projects and with the operations that Macus offers now. Returns
-  `:active` when exOS already has exactly that in force and `:requested` when
-  it has to be asked. It is `:outstanding`, and nothing is recorded, while an
-  earlier grant is not confirmed as gone, or a closed project of one. An active
-  one with other operations is withdrawn first. Without an agent project there
-  is nothing to agree to.
+  Records that the owner of `uid` agrees to changes by `principal`, with the
+  operations that Macus offers now, in the projects that this agent has and gets.
+  Returns:
+
+    * `:active` if exOS already has exactly that in force. An agent without a
+      project is one too. Its agreement holds in the store alone, and its first
+      project brings it to exOS.
+    * `:widened` if that is so in the earlier projects, and exOS has to be asked for
+      others.
+    * `:requested` if exOS has to be asked.
+    * `:outstanding`, and nothing is recorded, while an earlier grant is not
+      confirmed as gone, or a lost project of one. An active one with other
+      operations is withdrawn first.
   """
   @spec agree!(non_neg_integer(), String.t()) ::
-          {:ok, :active | :requested | :outstanding} | {:error, term()}
+          {:ok, :active | :widened | :requested | :outstanding} | {:error, term()}
   def agree!(uid, principal) do
     with %Actor{} = owner <- Actor.owner(uid) || {:error, :no_owner_actor},
          "exos" <- WorkloadRoutes.current(),
-         [_ | _] <- AgentProjects.list(),
          false <- outstanding?(principal) or in_state?(principal, ["unanswered"]) do
-      ensure!(principal, "look", Actor.system())
+      if ProjectAccesses.projects(principal) != [],
+        do: ensure!(principal, "look", Actor.system())
+
       grant = ensure!(principal, "changes", owner)
 
       cond do
+        grant.current_state == "requested" and grant.projects == [] ->
+          move!(grant, owner, "activate")
+          {:ok, :active}
+
         grant.current_state == "requested" ->
           {:ok, :requested}
 
-        Enum.sort(grant.operations) == Enum.sort(@operations["changes"]) and agreed?(principal) ->
-          {:ok, :active}
-
-        true ->
+        Enum.sort(grant.operations) != Enum.sort(@operations["changes"]) or
+            not agreed?(principal) ->
           move!(grant, owner, "withdraw")
           {:ok, :outstanding}
+
+        grant.asked != [] ->
+          {:ok, :widened}
+
+        true ->
+          {:ok, :active}
       end
     else
       "direct" -> {:error, :state_changed}
-      [] -> {:error, :no_agent_projects}
       true -> {:ok, :outstanding}
       error -> error
     end
@@ -225,14 +337,17 @@ defmodule Macus.Store.AgentGrants do
     end
   end
 
-  @doc "The grant that Macus asks exOS for when `principal` gets this access. It is not stored."
+  @doc """
+  The grant that Macus asks exOS for when `principal` gets this access, in its own
+  projects. It is not stored.
+  """
   @spec wanted(String.t(), String.t()) :: AgentGrant.t()
   def wanted(principal, access) do
     %AgentGrant{
       principal: principal,
       access: access,
       operations: @operations[access],
-      projects: AgentProjects.list(),
+      projects: ProjectAccesses.projects(principal),
       route_count: WorkloadRoutes.count()
     }
   end
@@ -262,20 +377,28 @@ defmodule Macus.Store.AgentGrants do
   end
 
   @doc """
-  Takes the projects that the owner closed out of `grant`, now that exOS has
-  none of them for it. It keeps its state.
+  Takes the projects that the agent lost out of `grant`, now that exOS has none of
+  them for it. It keeps its state.
   """
-  @spec narrow!(AgentGrant.t(), [String.t()]) :: AgentGrant.t()
-  def narrow!(grant, projects) do
-    case closed(grant, projects) do
+  @spec narrow!(AgentGrant.t(), scope()) :: AgentGrant.t()
+  def narrow!(grant, scope) do
+    case closed(grant, scope) do
       [] ->
         grant
 
       closed ->
-        fields = %{projects: grant.projects -- closed}
-        {:ok, grant} = Governed.transition(grant, Actor.system(), "narrow", fields)
-        grant
+        fields = [projects: grant.projects -- closed, asked: grant.asked -- closed]
+        change!(grant, Actor.system(), "narrow", fields)
     end
+  end
+
+  @doc "Records that exOS has the active `grant` in `names` too, which Macus asked for."
+  @spec got!(AgentGrant.t(), [String.t()]) :: AgentGrant.t()
+  def got!(grant, []), do: grant
+
+  def got!(grant, names) do
+    fields = [projects: grant.projects ++ names, asked: grant.asked -- names]
+    change!(grant, Actor.system(), "activate", fields)
   end
 
   @doc "The record as the control socket shows it."

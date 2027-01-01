@@ -8,16 +8,18 @@ defmodule Macus.ExOS.OwnerGrants do
   The policy calls Incus projects `namespaces` in both grants and approvers.
   The entries Macus writes for an agent have the ID `macus:ACCESS:NAME:N`.
   They exist exactly while the store has the grant (`Macus.Store.AgentGrant`).
-  Other grants stay as they are, with two exceptions. An agent
-  whose access ends is taken out of every entry. And a project that the owner
-  closes is taken out of every entry that names an agent with a grant there.
+  Other grants stay as they are, with three exceptions. An agent
+  whose access ends is taken out of every entry. A project that the owner
+  closes is taken out of every entry that names an agent with a grant there. And
+  an agent that loses a project which others keep is taken out of each entry with
+  that project, so the others keep theirs.
 
   ## What an entry allows
 
   exOS takes an owner grant only if it fits inside one grant of the baseline,
   which the provisioner wrote. So Macus writes one entry for each baseline
   grant that covers the operations and projects, narrowed to this agent, this
-  target, those operations and the agent projects.
+  target, those operations and the projects of this agent.
 
     * `look`: nothing else. The baseline grant must have no limits, because
       exOS uses no grant with limits for a read. A project for which any such
@@ -26,11 +28,14 @@ defmodule Macus.ExOS.OwnerGrants do
     * `changes`: the images, profiles, networks, limits and so on of the
       baseline grant, and `"approval": "always"`.
 
-  A closed project is only taken out of the entries, so the agreement to the
+  A lost project is only taken out of the entries, so the agreement to the
   others stays as it is.
 
   Entries for changes that exOS has in force are not written again from a newer
   baseline, so a wider baseline gives no agent more than the owner agreed to.
+  Another project of the agent is added to the entry that allows exactly the same
+  there. If the baseline has changed since, it gets an entry of its own, with the
+  next free number.
   Reads need no agreement. Once the baseline allows them in more of the agent
   projects, their entries are written again.
   """
@@ -96,11 +101,11 @@ defmodule Macus.ExOS.OwnerGrants do
 
   @doc """
   Whether an entry in `document` for the agent of `grant` has a project of the
-  grant that is not one of `projects`, those that agents may use now.
+  grant that the agent may not use any more.
   """
-  @spec beyond?(map() | nil, AgentGrant.t(), [String.t()]) :: boolean()
-  def beyond?(document, grant, projects) do
-    closed = AgentGrants.closed(grant, projects)
+  @spec beyond?(map() | nil, AgentGrant.t(), AgentGrants.scope()) :: boolean()
+  def beyond?(document, grant, scope) do
+    closed = AgentGrants.closed(grant, scope)
 
     Enum.any?(grants(document), fn entry ->
       Enum.any?(closed, &(&1 in (entry["namespaces"] || []))) and
@@ -111,16 +116,31 @@ defmodule Macus.ExOS.OwnerGrants do
     end)
   end
 
+  @doc "Whether `document` has all operations of `grant` in `project`."
+  @spec holds?(map() | nil, AgentGrant.t(), String.t()) :: boolean()
+  def holds?(document, grant, project) do
+    has = pairs(entries_of(document, grant))
+    Enum.all?(grant.operations, &({&1, project} in has))
+  end
+
+  defp entries_of(document, grant),
+    do: for(%{"id" => id} = entry <- grants(document), entry_of?(id, grant), do: entry)
+
   @doc """
-  The grants that `policy` should have for the `open` grants of the store, in no
-  other than `projects`, those that agents may use now: `{entries, unmet}`.
-  `unmet` are the requested ones that no baseline grant allows. They are not in
-  the entries.
+  The grants that `policy` should have for the `open` grants of the store, each in
+  no other projects than those that its agent has in `scope`: `{entries, unmet}`.
+  `unmet` are those that no baseline grant allows: a requested one, or an active
+  one in a project that it asks for in addition. What it lacks is not in the
+  entries.
   """
-  @spec next(map(), [AgentGrant.t()], [String.t()], String.t(), String.t()) ::
+  @spec next(map(), [AgentGrant.t()], AgentGrants.scope(), String.t(), String.t()) ::
           {[map()], [AgentGrant.t()]}
-  def next(policy, open, projects, gateway, target) do
-    within = &%{&1 | projects: &1.projects -- AgentGrants.closed(&1, projects)}
+  def next(policy, open, scope, gateway, target) do
+    within = fn grant ->
+      closed = AgentGrants.closed(grant, scope)
+      %{grant | projects: grant.projects -- closed, asked: grant.asked -- closed}
+    end
+
     active = Enum.filter(open, &(&1.current_state == "active"))
 
     wider =
@@ -129,11 +149,63 @@ defmodule Macus.ExOS.OwnerGrants do
           do: {grant, wider}
 
     active = active -- Enum.map(wider, &elem(&1, 0))
-    kept = kept(policy.document, open, projects, active)
+    kept = kept(policy.document, open, scope, active)
     requested = Enum.filter(open, &(&1.current_state == "requested"))
     built = Enum.map(requested, &{&1, build(within.(&1), policy.baseline, gateway, target)})
-    unmet = for {grant, []} <- built, do: grant
-    {kept ++ Enum.flat_map(wider ++ built, &elem(&1, 1)), unmet}
+    entries = kept ++ Enum.flat_map(wider ++ built, &elem(&1, 1))
+
+    entries =
+      Enum.reduce(active, entries, &extended(within.(&1), &2, policy.baseline, gateway, target))
+
+    lacks? = fn %{asked: asked} = grant ->
+      not Enum.all?(asked, &holds?(%{"grants" => entries}, grant, &1))
+    end
+
+    unmet =
+      for({grant, []} <- built, do: grant) ++
+        Enum.filter(open, &(&1.current_state == "active" and lacks?.(within.(&1))))
+
+    {entries, unmet}
+  end
+
+  # The entries with the projects that the agreement `grant` gets in addition. All
+  # others stay as they are.
+  defp extended(%{access: "changes", asked: [_ | _]} = grant, entries, baseline, gateway, target) do
+    mine = entries_of(%{"grants" => entries}, grant)
+
+    # Each by itself, so one that the baseline does not have yet delays no other.
+    names =
+      for name <- grant.asked,
+          not holds?(%{"grants" => mine}, grant, name),
+          build(%{grant | projects: [name]}, baseline, gateway, target) != [],
+          do: name
+
+    %{grant | projects: names}
+    |> build(baseline, gateway, target)
+    |> Enum.reduce(entries, &merge(&1, &2, grant))
+  end
+
+  defp extended(_grant, entries, _baseline, _gateway, _target), do: entries
+
+  defp merge(new, entries, grant) do
+    rest = &Map.drop(&1, ["id", "namespaces"])
+    same? = &(entry_of?(&1["id"] || "", grant) and rest.(&1) == rest.(new))
+
+    case Enum.find_index(entries, same?) do
+      nil -> entries ++ [%{new | "id" => free(new["id"], entries, grant)}]
+      at -> List.update_at(entries, at, &add(&1, new["namespaces"]))
+    end
+  end
+
+  defp add(%{"namespaces" => names} = entry, more),
+    do: %{entry | "namespaces" => names ++ (more -- names)}
+
+  defp free(id, entries, grant) do
+    taken = Enum.map(entries, & &1["id"])
+
+    [id]
+    |> Stream.concat(Stream.map(Stream.iterate(0, &(&1 + 1)), &"#{id(grant)}#{&1}"))
+    |> Enum.find(&(&1 not in taken))
   end
 
   @doc """
@@ -142,29 +214,31 @@ defmodule Macus.ExOS.OwnerGrants do
   record cannot say so while another document can still arrive. Any other entry
   of a requested read goes. The read is asked for again once there is room.
   """
-  @spec withdrawals(map(), [AgentGrant.t()], [String.t()], String.t(), String.t()) :: [map()]
-  def withdrawals(policy, open, projects, gateway, target) do
+  @spec withdrawals(map(), [AgentGrant.t()], AgentGrants.scope(), String.t(), String.t()) ::
+          [map()]
+  def withdrawals(policy, open, scope, gateway, target) do
     stay =
       Enum.filter(open, &(&1.current_state == "active" or taken?(policy, &1, gateway, target)))
 
-    kept(policy.document, open, projects, stay)
+    kept(policy.document, open, scope, stay)
   end
 
-  defp kept(document, open, projects, active) do
+  defp kept(document, open, scope, active) do
     ending = for grant <- open, ending?(grant), do: grant.principal
-    closed = for grant <- open, name <- AgentGrants.closed(grant, projects), do: {grant, name}
+    closed = for grant <- open, name <- AgentGrants.closed(grant, scope), do: {grant, name}
 
     for entry <- grants(document),
         entry = keep(entry, active, ending),
-        entry = narrowed(entry, closed),
+        entry = narrowed(entry, closed, scope.open),
         do: entry
   end
 
   # The entries of a grant for reads, if the baseline now gives it something that
   # exOS does not have. What the same baseline took away is not in them.
   defp wider(%{access: "look"} = grant, policy, gateway, target) do
+    grant = %{grant | projects: grant.projects ++ grant.asked}
     entries = build(grant, policy.baseline, gateway, target)
-    has = for %{"id" => id} = entry <- grants(policy.document), entry_of?(id, grant), do: entry
+    has = entries_of(policy.document, grant)
     if pairs(entries) -- pairs(has) != [], do: entries
   end
 
@@ -181,15 +255,31 @@ defmodule Macus.ExOS.OwnerGrants do
     end
   end
 
-  # Without the closed projects of the agents that it names. An entry without any
-  # project allows nothing.
-  defp narrowed(entry, closed) do
-    names = for {grant, name} <- closed, grant.principal in entry["principals"], do: name
+  # Without what the agents in it lost. The owner can have named several agents in
+  # one entry. A project goes from it if it is closed, or if all of them lost it.
+  # Otherwise the agent that lost it goes. An entry without any project or agent
+  # allows nothing.
+  defp narrowed(entry, closed, open) do
+    %{"principals" => principals} = entry
+    names = entry["namespaces"] || []
 
-    case {entry["namespaces"] || [], Enum.reject(entry["namespaces"] || [], &(&1 in names))} do
-      {same, same} -> entry
-      {_before, []} -> nil
-      {_before, rest} -> %{entry | "namespaces" => rest}
+    lost =
+      for {%{principal: principal}, name} <- closed,
+          principal in principals and name in names,
+          do: {principal, name}
+
+    {gone, left} =
+      Enum.split_with(lost, fn {_principal, name} ->
+        name not in open or Enum.all?(principals, &({&1, name} in lost))
+      end)
+
+    names = Enum.reject(names, &List.keymember?(gone, &1, 1))
+    principals = Enum.reject(principals, &List.keymember?(left, &1, 0))
+
+    cond do
+      lost == [] -> entry
+      names == [] or principals == [] -> nil
+      true -> Map.merge(entry, %{"namespaces" => names, "principals" => principals})
     end
   end
 

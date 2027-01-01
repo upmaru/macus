@@ -1,0 +1,220 @@
+defmodule Macus.Store.ProjectRequests do
+  @moduledoc """
+  What agents asked the owner for (`Macus.Store.ProjectRequest`). Nothing offers
+  that to an agent yet.
+
+  A request waits for a day at most, and ends with the token of its agent. Its
+  answer is one transaction with what follows from it. The store runs one at a
+  time, so of two answers the later one finds the request answered. One at the
+  moment in which it expires or after that lets it expire.
+
+  Every function runs against the repo the caller selected with
+  `Macus.Store.run/2`. Those with a `!` run inside the caller's transaction.
+  """
+
+  import Ecto.Query
+
+  alias Macus.ExOS.RepoAddress
+  alias Macus.Repo
+
+  alias Macus.Store.{
+    Actor,
+    AgentGrants,
+    AgentProject,
+    AgentProjects,
+    Governed,
+    ProjectAccesses,
+    ProjectRequest
+  }
+
+  @waits 86_400
+
+  @doc """
+  The request of the agent `name` for the project of its input
+  (`Macus.ExOS.RepoAddress.read/2`), a new one if none waits. If the agent has
+  that project already, it is the project. Only an agent that may ask for changes
+  through exOS now can have a request. A refused input is one fixed word, and
+  nothing of it is stored.
+  """
+  @spec ask(String.t(), term(), DateTime.t()) ::
+          {:ok, ProjectRequest.t() | AgentProject.t()}
+          | {:error, RepoAddress.refusal() | :changes_not_allowed}
+  def ask(name, input, now \\ DateTime.utc_now()) do
+    with {:ok, address} <- RepoAddress.read(input, name) do
+      principal = "agent:" <> name
+
+      Repo.transaction(fn ->
+        # So that one that is due makes room.
+        expire!(waiting(), now)
+        project = AgentProjects.of(address)
+
+        cond do
+          not AgentGrants.may_change?(principal, now) ->
+            Repo.rollback(:changes_not_allowed)
+
+          project && Enum.any?(ProjectAccesses.of(principal), &(&1.id == project.id)) ->
+            project
+
+          true ->
+            Enum.find(waiting(), &(&1.principal == principal and same?(&1, address))) ||
+              insert!(principal, address, project, now)
+        end
+      end)
+    end
+  end
+
+  defp insert!(principal, address, project, now) do
+    request =
+      Repo.insert!(
+        struct(
+          %ProjectRequest{
+            principal: principal,
+            address: address.address,
+            folder_of: address.agent,
+            expires_at: DateTime.add(now, @waits)
+          },
+          about(project)
+        )
+      )
+
+    # Agents never act on records. The record says who asked.
+    {:ok, _event} = Governed.created(ProjectRequest.Event, request, Actor.system(), "ask")
+    request
+  end
+
+  # What the owner agrees to with it.
+  defp about(nil), do: %{kind: "open", agent_project_id: nil}
+  defp about(%{current_state: "removed", id: id}), do: %{kind: "open", agent_project_id: id}
+  defp about(%{id: id}), do: %{kind: "join", agent_project_id: id}
+
+  defp same?(record, address),
+    do: record.address == address.address and record.folder_of == address.agent
+
+  @doc "The requests that wait, oldest first."
+  @spec waiting() :: [ProjectRequest.t()]
+  def waiting,
+    do: Repo.all(from r in ProjectRequest, where: r.current_state == "waiting", order_by: r.id)
+
+  @doc """
+  The owner of `uid` agrees to the request `id` in its `revision`, and to a
+  project of `name`. Returns the project, which Macus still has to make if the
+  request is to open it.
+
+  `{:error, :changed}`: the owner saw something else than it is about now. The
+  request still waits then, and after every other error but these:
+  `{:error, :expired}`, and `{:error, {:answered, state}}` if it was answered
+  before.
+  """
+  @spec approve(non_neg_integer(), pos_integer(), pos_integer(), String.t(), DateTime.t()) ::
+          {:ok, AgentProject.t()} | {:error, term()}
+  def approve(uid, id, revision, name, now \\ DateTime.utc_now()) do
+    answer(uid, id, now, fn request, owner ->
+      with true <- request.revision == revision || {:error, :changed},
+           {:ok, _} <- Governed.transition(request, owner, "approve"),
+           do: carry_out(request, name, owner)
+    end)
+  end
+
+  defp carry_out(%{kind: "open"} = request, name, owner) do
+    kind = if request.folder_of, do: :folder, else: :repository
+    address = %RepoAddress{kind: kind, address: request.address, agent: request.folder_of}
+    AgentProjects.open!(address, name, request.principal, owner)
+  end
+
+  defp carry_out(%{kind: "join"} = request, name, owner) do
+    case Repo.get!(AgentProject, request.agent_project_id) do
+      %{name: ^name} = project -> AgentProjects.admit!(project, request.principal, owner)
+      _ -> {:error, :changed}
+    end
+  end
+
+  @doc "The owner of `uid` denies the request `id`, whatever it is about now."
+  @spec deny(non_neg_integer(), pos_integer(), DateTime.t()) ::
+          {:ok, ProjectRequest.t()} | {:error, term()}
+  def deny(uid, id, now \\ DateTime.utc_now()),
+    do: answer(uid, id, now, &Governed.transition(&1, &2, "deny"))
+
+  defp answer(uid, id, now, fun) do
+    Repo.transaction(fn ->
+      with %Actor{} = owner <- Actor.owner(uid) || {:error, :no_owner_actor},
+           %{current_state: "waiting"} = request <- Repo.get(ProjectRequest, id),
+           [] <- expire!([request], now),
+           {:ok, result} <- fun.(request, owner) do
+        AgentGrants.refresh!(owner, now)
+        {:ok, result}
+      else
+        nil -> {:error, :not_found}
+        %ProjectRequest{current_state: state} -> {:error, {:answered, state}}
+        # This one is kept, unlike what a failed answer began.
+        [_expired] -> {:error, :expired}
+        {:error, reason} -> Repo.rollback(reason)
+      end
+    end)
+    |> case do
+      {:ok, answer} -> answer
+      {:error, reason} -> {:error, reason}
+    end
+  end
+
+  @doc "Lets every request expire that is due at `now`. Returns how many."
+  @spec expire_due(DateTime.t()) :: non_neg_integer()
+  def expire_due(now) do
+    {:ok, expired} = Repo.transaction(fn -> expire!(waiting(), now) end)
+    length(expired)
+  end
+
+  defp expire!(requests, now) do
+    due = Enum.filter(requests, &(DateTime.compare(&1.expires_at, now) != :gt))
+    Enum.each(due, &move!(&1, Actor.system(), "expire"))
+    due
+  end
+
+  @doc "Withdraws the waiting requests of each agent that may not ask for changes at `now`."
+  @spec refresh!(Actor.t(), DateTime.t()) :: :ok
+  def refresh!(actor, now) do
+    for request <- waiting(),
+        not AgentGrants.may_change?(request.principal, now),
+        do: move!(request, actor, "withdraw")
+
+    :ok
+  end
+
+  @doc """
+  Brings the waiting requests in line with `project`, which has a new revision.
+  Each of them is then about something else, so it gets a new revision too. One
+  whose agent has the project now is withdrawn.
+  """
+  @spec follow!(AgentProject.t()) :: :ok
+  def follow!(project) do
+    for request <- waiting() do
+      address = %{address: project.address, agent: project.folder_of}
+
+      cond do
+        project.address != nil and same?(request, address) ->
+          if Enum.any?(ProjectAccesses.of(request.principal), &(&1.id == project.id)),
+            do: move!(request, Actor.system(), "withdraw"),
+            else: change!(request, about(project))
+
+        # The project has another address now.
+        request.agent_project_id == project.id ->
+          change!(request, about(nil))
+
+        true ->
+          :ok
+      end
+    end
+
+    :ok
+  end
+
+  defp change!(request, about) do
+    request
+    |> Ecto.Changeset.change(Map.put(about, :revision, request.revision + 1))
+    |> Repo.update!()
+  end
+
+  defp move!(request, actor, event) do
+    {:ok, request} = Governed.transition(request, actor, event)
+    request
+  end
+end

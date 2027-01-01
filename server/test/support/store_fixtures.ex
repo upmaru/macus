@@ -4,7 +4,16 @@ defmodule Macus.TestSupport.StoreFixtures do
   # supervisor, as Macus.Application does for a served state.
 
   alias Macus.{Configuration, Repo, Store}
-  alias Macus.Store.{Actor, AgentGrants, AgentProjects}
+
+  alias Macus.Store.{
+    Actor,
+    AgentGrants,
+    AgentProject,
+    AgentProjects,
+    Governed,
+    ProjectAccess,
+    ProjectAccesses
+  }
 
   @doc """
   Prepares and starts the store for `state` (a `Macus.Configuration` or a
@@ -34,6 +43,55 @@ defmodule Macus.TestSupport.StoreFixtures do
     :ok
   end
 
+  @doc """
+  The owner gives the agent `name`, which is connected already, each open project
+  of `names` that it does not have. By default these are all.
+  """
+  def access!(state, uid, name, names \\ nil) do
+    :ok =
+      Store.run(state, fn ->
+        for project <- others("agent:" <> name, names),
+            do:
+              {:ok, _} =
+                AgentProjects.admit(uid, {project.id, project.revision}, "agent:" <> name)
+
+        :ok
+      end)
+  end
+
+  @doc """
+  As if the agent `name` had been connected before and got these projects then, also
+  if it has no client now. For tests in which an agreement or the reads start with
+  projects.
+  """
+  def had!(state, uid, name, names \\ nil) do
+    {:ok, :ok} =
+      Store.run(state, fn ->
+        Repo.transaction(fn ->
+          owner = Actor.owner(uid)
+
+          for %{id: id} <- others("agent:" <> name, names) do
+            access =
+              Repo.insert!(%ProjectAccess{principal: "agent:" <> name, agent_project_id: id})
+
+            {:ok, _} = Governed.created(ProjectAccess.Event, access, owner, "give")
+          end
+
+          AgentGrants.refresh!(owner, DateTime.utc_now())
+        end)
+      end)
+
+    :ok
+  end
+
+  defp others(principal, names) do
+    has = ProjectAccesses.projects(principal)
+
+    for %{current_state: "active", name: name} = project <- Repo.all(AgentProject),
+        name not in has and (names == nil or name in names),
+        do: project
+  end
+
   @doc "As if exOS had confirmed that it has nothing any more of what agents lost."
   def withdrawn!(state) do
     {:ok, _} =
@@ -47,8 +105,13 @@ defmodule Macus.TestSupport.StoreFixtures do
     :ok
   end
 
-  @doc "As if exOS had confirmed that the agent `name` may ask for changes."
+  @doc """
+  As if exOS had confirmed that the agent `name` may ask for changes, in each open
+  project.
+  """
   def agreed!(state, uid, name) do
+    had!(state, uid, name)
+
     {:ok, :ok} =
       Store.run(state, fn ->
         Repo.transaction(fn ->

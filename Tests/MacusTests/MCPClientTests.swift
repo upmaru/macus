@@ -544,6 +544,42 @@ private func withoutTimes(_ text: String) -> String {
   #expect(client["exos_answers"] as? Bool == true)
 }
 
+@Test func theListShowsEachAgentItsOwnProjects() async throws {
+  let fixture = try ClientFixture()
+  defer { fixture.remove() }
+  for name in ["claude", "codex", "later"] {
+    #expect(await fixture.cli("add", name, "--allow-changes").status == 0)
+  }
+  func own(_ projects: [String]) -> [String: Any] {
+    [
+      "projects": projects,
+      "project_access": projects.map { ["project": $0, "look": "working", "create": "working"] },
+    ]
+  }
+  fixture.server.setRoute(
+    "exos",
+    ["claude": own(["agents", "macus"]), "codex": own(["builds"]), "later": own([])])
+
+  let list = await fixture.cli("list").output
+  let ask = "  This agent can ask to create instances in these projects:"
+  #expect(
+    told(list, "claude") == ["  Access: Changes with approval", "\(ask) agents, macus."])
+  #expect(told(list, "codex") == ["  Access: Changes with approval", "\(ask) builds."])
+  #expect(
+    told(list, "later") == [
+      "  Access: No access to instances",
+      "  This agent has no project yet, so there are no instances that it can use.",
+    ])
+
+  let listed = try await fixture.listed()
+  #expect(listed["claude"]?["projects"] as? [String] == ["agents", "macus"])
+  #expect(states(listed["claude"]) == ["agents working working", "macus working working"])
+  #expect(listed["codex"]?["projects"] as? [String] == ["builds"])
+  #expect(states(listed["codex"]) == ["builds working working"])
+  #expect(listed["later"]?["projects"] as? [String] == [])
+  #expect(states(listed["later"]) == [])
+}
+
 @Test func theListSaysWhichPathAgentsUseAlsoWithoutAnAgent() async throws {
   let fixture = try ClientFixture()
   defer { fixture.remove() }
@@ -1157,8 +1193,8 @@ func aProjectIsNotCalledClosedBeforeEveryoneHasConfirmed(sides: [String], who: S
   #expect(
     await fixture.cli("route", "exos", "--confirm").output == """
       Agents now use exOS
-        Every agent can only look at instances in the projects for agents. Changes need your
-        agreement again for each agent.
+        Every agent can only look at instances in its own projects. Changes need your agreement
+        again for each agent.
 
       Next steps
         macus --state-dir \(fixture.state.path) mcp client list

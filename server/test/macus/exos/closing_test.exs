@@ -276,7 +276,8 @@ defmodule Macus.ExOS.ClosingTest do
       assert change(ctx, []) == done([], ["agents", "builds"])
       assert {AccessProgram.covered(ctx.vm), granted(ctx)} == {[], []}
       assert %{"projects" => [], "revision" => 2} = List.last(AccessProgram.sent(ctx.vm))
-      assert access(ctx) == :look_only
+      # The agreement to changes stays, and exOS has nothing of it.
+      assert access(ctx) == :changes
     end
 
     test "that is new is refused, and nothing is changed or sent", ctx do
@@ -436,6 +437,8 @@ defmodule Macus.ExOS.ClosingTest do
       run(ctx, fn -> AgentAccess.add(ctx.state, ctx.uid, name, true, []) end)
 
     {:ok, id, _} = Macus.Auth.Token.parse(token)
+    StoreFixtures.access!(ctx.state, ctx.uid, name)
+    :ok = run(ctx, fn -> AgentAccess.settle(ctx.state) end)
     allowed = ExOSPolicy.allowed(ctx.policy, "agent:" <> name)
     assert {@create, "builds"} in allowed and {@create, "agents"} in allowed
     id

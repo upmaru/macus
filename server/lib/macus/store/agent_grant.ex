@@ -7,7 +7,10 @@ defmodule Macus.Store.AgentGrant do
   or `changes` for what the owner agreed that the agent may ask for.
   `operations` and `projects` are exactly those, so an operation that comes
   later is not part of an earlier agreement. The projects get fewer once exOS
-  has confirmed that it has one no more that the owner closed. `images` are the
+  has confirmed that it has one no more that the agent lost. `asked` are the
+  projects that an active grant gets in addition, until exOS has them. An
+  agreement to changes can be `active` without a project. Then there is nothing
+  that exOS could have. `images` are the
   names of the images that the owner agreed to for changes. `route_count` is the
   number of route changes at the time of the agreement.
 
@@ -23,9 +26,11 @@ defmodule Macus.Store.AgentGrant do
   Graph (`Transitions`): `requested` → `active` (activate), `refused`
   (refuse), `unanswered` (lose) or `withdrawing` (withdraw), `active` and
   `unanswered` → `withdrawing` (withdraw), `unanswered` and `withdrawing` →
-  `withdrawn` (confirm). `requested` and `active` stay as they are when closed
-  projects are taken out of the record (narrow). `active` also stays when the
-  owner confirms more for this agent (widen). Nothing does that yet.
+  `withdrawn` (confirm). `requested` and `active` stay as they are when lost
+  projects are taken out of the record (narrow), and when the agent has another
+  project that the owner gave to it (widen). `active` stays when exOS has that one
+  too (activate). An agreement that is still `requested` is not widened: it is
+  what the owner has just been asked.
   """
 
   use Ecto.Schema
@@ -43,6 +48,7 @@ defmodule Macus.Store.AgentGrant do
     field :access, :string
     field :operations, {:array, :string}
     field :projects, {:array, :string}
+    field :asked, {:array, :string}, default: []
     field :images, {:array, :string}, default: []
     field :route_count, :integer
     field :current_state, :string, default: "requested"
@@ -75,7 +81,17 @@ defmodule Macus.Store.AgentGrant do
     end)
 
     AgentGrant
+    |> transition([from: "active", to: "active", via: "activate"], fn changes ->
+      transit(changes)
+    end)
+
+    AgentGrant
     |> transition([from: "requested", to: "requested", via: "narrow"], fn changes ->
+      transit(changes)
+    end)
+
+    AgentGrant
+    |> transition([from: "requested", to: "requested", via: "widen"], fn changes ->
       transit(changes)
     end)
 

@@ -155,18 +155,27 @@ Every state changes only through Eventful, each kind with its own table of event
 - **The grant** (exists, `Macus.Store.AgentGrant`) says what exOS was asked for and has now.
 - **The agreement of an agent stays what it was:** which operations it may ask for. Where it may ask comes from its accesses. So a new project needs no new token.
 
-**The code on `develop` does the opposite today,** because it was built for one set of projects for all agents. This change has to turn it around:
+**The code was built for one set of projects for all agents.** Task 1.1 turned it around:
 
-| Today | After this change |
+| Before | Since task 1.1 |
 | --- | --- |
 | `AgentGrants.wanted/2` gives each new grant **all** agent projects | It gives the projects of this agent's own accesses |
 | So an agent would get the projects of all others when it is connected again, gets a new token, or has its reads written again (`ensure!/3`, `prepare!/1`) | In each of these cases it gets its own projects and no other |
-| A grant keeps the projects with which it was made, and can only be narrowed | An agent with active access can get another project. The grant is widened with the event `widen`, only from an access that the owner gave. The earlier projects keep working meanwhile |
+| A grant keeps the projects with which it was made, and can only be narrowed | An agent with active access can get another project. The grant is widened with the event `widen`, only from an access that the owner gave. The new project is in the field `asked` until exOS has it, and then `activate` moves it to `projects`. The earlier projects keep working meanwhile |
 | `agree!/2` compares the operations, and answers `:active` if only the projects differ | It compares the projects too, and asks exOS for the missing ones |
-| An agent has a grant in any case | Without a project there is nothing to ask exOS for. The agreement holds in the store, and the first project makes the grant |
+| An agent has a grant in any case | Without a project there is nothing to ask exOS for. The agreement holds in the store, also after the last project closed, and the next project makes the grant at exOS |
 | `macus mcp client list` shows all agent projects for every agent, in `projects` and `project_access` | It shows each agent's own projects |
 
-**Until this is built, no agent may move to exOS.** Task 1.1 is therefore a condition of the switch.
+**No agent may move to exOS without this.** The switch is refused with `own_projects` if a grant has a project that is not its agent's own, and it stays off for its other conditions.
+
+Building it showed four more rules:
+
+- **The reads that exOS was asked for and has not confirmed are widened too,** because they need no answer of the owner. An agreement that is still being made is not. It says what the owner has just been asked, and the new project follows once it is in force.
+- **The owner can have named several agents in one entry of the owner grants.** If one of them loses a project, only this agent leaves the entry, and the others keep it.
+- **An access that exOS never had ends at once.** Its revision is the one after the last document that Macus sent, because no later document has a lower one.
+- **A project that is `opening` is in no list, baseline or grant.** Steps 3 to 5 of decision 4 need it in each of them before it is `active`, so task 1.5 has to add that for this one project.
+
+A request has a `revision` of its own. It goes up when the request is about something else than before: joining instead of opening, or a project with another revision. An approval names the revision that the owner saw.
 
 ### 9. The owner's commands
 

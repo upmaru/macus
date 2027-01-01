@@ -37,7 +37,7 @@ struct MCPClient: Sendable, Equatable {
   }
 
   struct ExOSAccess: Sendable, Equatable {
-    /// What the owner named. An agent has access only where `access` says `working`.
+    /// Those that the owner gave to this agent. It has access only where `access` says `working`.
     let projects: [String]
     let access: [ProjectAccess]
     /// exOS has not confirmed yet that an earlier access of this agent ended.
@@ -711,6 +711,9 @@ extension HumanPresentation {
       if access.blocked == nil { return text }
     }
     guard client.tokenState == "active" else { return text.isEmpty ? nil : text }
+    if access.projects.isEmpty {
+      return text + "  This agent has no project yet, so there are no instances that it can use.\n"
+    }
     if client.allowChanges {
       text += reach(
         access.access, { $0.create }, "ask to create instances",

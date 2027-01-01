@@ -207,7 +207,8 @@ defmodule Macus.PolicyCheck do
       current_state: "requested"
     }
 
-    {[_] = entries, []} = OwnerGrants.next(policy, [agreed], ["agents"], "macus", "vz-1")
+    scope = %{open: ["agents"], own: %{"agent:claude" => ["agents"]}}
+    {[_] = entries, []} = OwnerGrants.next(policy, [agreed], scope, "macus", "vz-1")
 
     owner =
       policy
@@ -252,6 +253,72 @@ defmodule Macus.PolicyCheck do
       end
 
       IO.puts("  #{name}: #{if refused == %{}, do: "fits", else: inspect(refused)}")
+    end
+  end
+
+  test "two agents have different projects, and another one of either changes nothing else" do
+    target = ExOSCore.target()
+    {:ok, bounds} = Document.parse(JSON.encode!(ExOSPolicy.baseline()))
+
+    grants =
+      for {name, project} <- [{"claude", "agents"}, {"codex", "builds"}],
+          {access, operations} <- [{"look", @reads}, {"changes", [@create]}] do
+        %AgentGrant{
+          principal: "agent:" <> name,
+          access: access,
+          operations: operations,
+          projects: [project],
+          current_state: "active"
+        }
+      end
+
+    own = %{"agent:claude" => ["agents"], "agent:codex" => ["builds"]}
+    scope = %{open: ["agents", "builds"], own: own}
+    empty = Map.put(ExOSCore.owner_grants(), "grants", [])
+    policy = %{status: "active", baseline: ExOSPolicy.baseline(), document: empty}
+    asked = Enum.map(grants, &%{&1 | current_state: "requested"})
+    first = applied(policy, asked, scope, 2)
+    assert allowed(first, bounds, target) == own
+
+    # Another project of one agent. The entries of the other stay byte for byte.
+    more = put_in(scope.own["agent:claude"], ["agents", "builds"])
+
+    asked =
+      for grant <- grants,
+          do: if(grant.principal == "agent:claude", do: %{grant | asked: ["builds"]}, else: grant)
+
+    second = applied(first, asked, more, 3)
+    assert allowed(second, bounds, target) == more.own
+
+    of = fn policy, name ->
+      Enum.filter(policy.document["grants"], &(name in &1["principals"]))
+    end
+
+    assert JSON.encode!(of.(first, "agent:codex")) == JSON.encode!(of.(second, "agent:codex"))
+
+    # It loses the first one again, which nobody else has.
+    held = for grant <- asked, do: %{grant | projects: grant.projects ++ grant.asked, asked: []}
+    less = put_in(scope.own["agent:claude"], ["builds"])
+    third = applied(second, held, less, 4)
+    assert allowed(third, bounds, target) == less.own
+  end
+
+  defp applied(policy, grants, scope, revision) do
+    assert {entries, []} = OwnerGrants.next(policy, grants, scope, "macus", ExOSCore.target())
+    %{policy | document: OwnerGrants.document(policy, entries, revision, ExOSCore.host())}
+  end
+
+  # What exOS allows each agent, the same for its reads and for a create.
+  defp allowed(policy, bounds, target) do
+    {:ok, owner} = Document.parse(OwnerGrants.encode(policy.document))
+    assert Containment.excess(owner, bounds) == []
+    {:ok, effective} = Policy.compose(:baseline, "fixture", [bounds, owner])
+
+    for name <- ["agent:claude", "agent:codex"], into: %{} do
+      agent = %{gateway: "macus", target: target, principal: name}
+      projects = Policy.granted_namespaces(effective, agent, @create)
+      for op <- @reads, do: assert(Policy.namespaces(effective, read(agent, op), 1) == projects)
+      {name, projects}
     end
   end
 
@@ -335,7 +402,8 @@ defmodule Macus.PolicyCheck do
         }
       end
 
-    assert {entries, []} = OwnerGrants.next(policy, requested, ["agents"], caller.gateway, target)
+    scope = %{open: ["agents"], own: %{caller.principal => ["agents"]}}
+    assert {entries, []} = OwnerGrants.next(policy, requested, scope, caller.gateway, target)
 
     next =
       policy
