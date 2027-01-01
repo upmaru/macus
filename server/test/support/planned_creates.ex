@@ -133,16 +133,25 @@ defmodule Macus.TestSupport.PlannedCreates do
      [host: __MODULE__, caller: socket, scopes: ["incus.write"]]}
   end
 
+  @doc "The input and the options for a create in `project` of the Incus of `client`."
+  def in_project(client, project) do
+    {%{@input | "project" => project},
+     [host: __MODULE__, caller: client, scopes: ["incus.write"]]}
+  end
+
   # The callbacks of the planner's host.
 
   @doc false
+  def binding(%Opsmaru.Incus{} = client, "incus_instance_create"),
+    do: {:ok, client.connection, client.context}
+
   def binding(socket, "incus_instance_create") do
     context = Context.new!(owner: @owner, identity: "agent:claude", ready?: fn -> true end)
     {:ok, Connection.unix!(socket, owner: @owner), context}
   end
 
   @doc false
-  def authorize(_socket, "incus_instance_create", _input), do: :ok
+  def authorize(_caller, "incus_instance_create", _input), do: :ok
 
   @doc """
   What `effects` use and `grant` does not list, by the rules of exOS

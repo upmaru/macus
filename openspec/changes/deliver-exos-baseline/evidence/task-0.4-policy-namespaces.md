@@ -28,7 +28,7 @@ mix test --no-deps-check --warnings-as-errors --max-cases 1 --seed 194 \
   test/macus/exos/agent_access_test.exs test/macus/exos/closing_test.exs \
   test/macus/exos/access_list_test.exs test/macus/exos/agent_test.exs \
   test/macus_web/mcp_exos_test.exs test/macus/control_test.exs \
-  test/macus/exos/access_delivery_test.exs test/macus/exos/incus_access_test.exs
+  test/macus/exos/access_delivery_test.exs test/macus/incus/access_test.exs
 ```
 
 ## Still open
