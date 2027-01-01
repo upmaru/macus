@@ -1,4 +1,4 @@
-defmodule Macus.ExOS.IncusAccessTest do
+defmodule Macus.Incus.AccessTest do
   @moduledoc """
   What the owner is told about the access of exOS to Incus, and the replacement
   of its certificate. `AccessProgram` stands for the VM and is no evidence for it.
@@ -10,8 +10,8 @@ defmodule Macus.ExOS.IncusAccessTest do
 
   @moduletag :capture_log
 
-  alias Macus.{Configuration, Repo, Store}
-  alias Macus.ExOS.{AccessDelivery, IncusAccess, Key}
+  alias Macus.{Configuration, Incus, Repo, Store}
+  alias Macus.ExOS.{AccessDelivery, Key}
   alias Macus.Store.{AgentProjects, ExOSCertificate, ExOSReplacement}
   alias Macus.TestSupport.{AccessProgram, HTTPFixture, StoreFixtures}
 
@@ -116,10 +116,10 @@ defmodule Macus.ExOS.IncusAccessTest do
     end
 
     test "a skipped project never counts as covered, even if named twice", ctx do
-      assert IncusAccess.missing(ctx.state) == []
+      assert Incus.Access.missing(ctx.state) == []
       report = %{report(ctx) | skipped: [%{project: "builds", reason: "missing"}]}
       AccessProgram.change(ctx.vm, mode: report)
-      assert IncusAccess.missing(ctx.state) == [:incus_access]
+      assert Incus.Access.missing(ctx.state) == [:incus_access]
       assert reach(ctx) == %{"agents" => "working", "builds" => "refused"}
       assert %{"projects" => ["agents"], "notes" => [note]} = shown = access(ctx)
       assert codes(shown) == ["project_missing"]
@@ -134,13 +134,13 @@ defmodule Macus.ExOS.IncusAccessTest do
             %{current | revision: current.revision + 100}
           ] do
         AccessProgram.change(ctx.vm, mode: report)
-        assert IncusAccess.missing(ctx.state) == [:incus_access]
+        assert Incus.Access.missing(ctx.state) == [:incus_access]
         assert reach(ctx) == %{"agents" => "waiting", "builds" => "waiting"}
         assert %{"projects" => [], "notes" => []} = access(ctx)
       end
 
       AccessProgram.change(ctx.vm, mode: %{current | projects: current.projects ++ ["other"]})
-      assert IncusAccess.missing(ctx.state) == [:incus_access]
+      assert Incus.Access.missing(ctx.state) == [:incus_access]
       refute inspect(access(ctx)) =~ "other"
     end
 
@@ -149,20 +149,20 @@ defmodule Macus.ExOS.IncusAccessTest do
       AccessProgram.change(ctx.vm, answer: :dropped)
       assert {:ok, ["agents"]} = run(ctx, fn -> AgentProjects.set(ctx.uid, ["agents"]) end)
       # Even before the delivery worker has prepared a new list.
-      assert IncusAccess.missing(ctx.state) == [:incus_access]
+      assert Incus.Access.missing(ctx.state) == [:incus_access]
       check!(ctx)
       assert AccessProgram.covered(ctx.vm) == ["agents", "builds"]
-      assert IncusAccess.missing(ctx.state) == [:incus_access]
+      assert Incus.Access.missing(ctx.state) == [:incus_access]
       assert reach(ctx) == %{"agents" => "working"}
 
       # Matching names are insufficient if the revision is still the old one.
       AccessProgram.change(ctx.vm, mode: %{before | projects: ["agents"]})
-      assert IncusAccess.missing(ctx.state) == [:incus_access]
+      assert Incus.Access.missing(ctx.state) == [:incus_access]
       AccessProgram.change(ctx.vm, mode: :ready, answer: :given)
       check!(ctx)
       assert report(ctx).revision > before.revision
       assert AccessProgram.covered(ctx.vm) == ["agents"]
-      assert IncusAccess.missing(ctx.state) == []
+      assert Incus.Access.missing(ctx.state) == []
     end
 
     test "a newly named project waits without interrupting an earlier one", ctx do
@@ -170,14 +170,14 @@ defmodule Macus.ExOS.IncusAccessTest do
       names = ["agents", "builds", "more"]
       assert {:ok, ^names} = run(ctx, fn -> AgentProjects.set(ctx.uid, names) end)
       check!(ctx)
-      assert IncusAccess.missing(ctx.state) == [:incus_access]
+      assert Incus.Access.missing(ctx.state) == [:incus_access]
       expected = %{"agents" => "working", "builds" => "working", "more" => "waiting"}
       assert reach(ctx) == expected
 
       # The VM cannot add a project to the earlier signed list by naming it.
       AccessProgram.change(ctx.vm, mode: %{report(ctx) | projects: names})
       assert reach(ctx) == expected
-      assert IncusAccess.missing(ctx.state) == [:incus_access]
+      assert Incus.Access.missing(ctx.state) == [:incus_access]
     end
 
     test "no all-clear while the earlier list still grants the last project", ctx do
@@ -186,7 +186,7 @@ defmodule Macus.ExOS.IncusAccessTest do
       check!(ctx)
       assert AccessProgram.covered(ctx.vm) == ["agents", "builds"]
       assert %{"projects" => [], "notes" => []} = access(ctx)
-      assert IncusAccess.missing(ctx.state) == [:incus_access]
+      assert Incus.Access.missing(ctx.state) == [:incus_access]
     end
 
     test "no name, reason or field that only the VM knows", ctx do
@@ -321,7 +321,7 @@ defmodule Macus.ExOS.IncusAccessTest do
     assert control(ctx, "GET", "/control/exos-incus-access") == {200, %{"access" => nil}}
     assert {409, %{"error" => %{"message" => message}}} = replace(ctx)
     assert message =~ "does not let exOS use Incus yet" and message =~ "Nothing was changed"
-    assert IncusAccess.missing(ctx.state) == [:incus_connection]
+    assert Incus.Access.missing(ctx.state) == [:incus_connection]
     assert requests(ctx) == []
     assert records(ctx) == [0, 0, 0]
   end
@@ -467,7 +467,7 @@ defmodule Macus.ExOS.IncusAccessTest do
       assert [problem] = access(ctx)["problems"]
       assert problem["code"] == "replacement_outstanding" and problem["message"] =~ "keeps trying"
 
-      assert run(ctx, fn -> IncusAccess.replace(ctx.state, ctx.uid, false) end) ==
+      assert run(ctx, fn -> Incus.Access.replace(ctx.state, ctx.uid, false) end) ==
                {:error, :certificate_not_confirmed}
 
       AccessProgram.change(ctx.vm, answer: :given)
@@ -616,7 +616,7 @@ defmodule Macus.ExOS.IncusAccessTest do
       AccessProgram.change(ctx.vm, skip: skip, answer: answer)
       if answer == :dropped, do: AccessProgram.restart(ctx.vm)
       view = %{answers: true, reach: fn "p", "look" -> %{"agents" => policy} end}
-      limited = run(ctx, fn -> IncusAccess.limit(view, ctx.state) end)
+      limited = run(ctx, fn -> Incus.Access.limit(view, ctx.state) end)
       assert limited.answers and limited.reach.("p", "look") == %{"agents" => shown}
     end
   end
@@ -625,7 +625,7 @@ defmodule Macus.ExOS.IncusAccessTest do
     run(ctx, fn ->
       working = Map.new(AgentProjects.list(), &{&1, "working"})
       view = %{answers: true, reach: fn "p", "look" -> working end}
-      IncusAccess.limit(view, ctx.state).reach.("p", "look")
+      Incus.Access.limit(view, ctx.state).reach.("p", "look")
     end)
   end
 
@@ -690,7 +690,7 @@ defmodule Macus.ExOS.IncusAccessTest do
     do: control(ctx, "POST", "/control/exos-incus-certificate/replace", body)
 
   defp change(ctx, wait_ms) do
-    run(ctx, fn -> IncusAccess.replace(ctx.state, ctx.uid, true, wait_ms: wait_ms) end)
+    run(ctx, fn -> Incus.Access.replace(ctx.state, ctx.uid, true, wait_ms: wait_ms) end)
   end
 
   defp certificates(ctx) do

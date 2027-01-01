@@ -9,7 +9,7 @@ The checks use isolated stores and a scripted Incus. What it does is from the so
 | Planner that states the disk, only in the opt-in policy check | opsmaru_incus [0.2.15](https://github.com/upmaru/opsmaru-incus/tree/v0.2.15) from source |
 | Policy code of exOS, only in the opt-in policy check | [`6cee675`](https://github.com/upmaru/exos/tree/6cee675d91adbf1120f44fd5c574fa36fde3e0e1) |
 
-All unit tests are in [`incus_project_test.exs`](../../../../server/test/macus/exos/incus_project_test.exs).
+All unit tests are in [`project_test.exs`](../../../../server/test/macus/incus/project_test.exs).
 
 | Check | Coverage |
 | --- | --- |
@@ -35,7 +35,7 @@ From `server`, with trusted checkouts of exOS and opsmaru-incus:
 
 ```sh
 export MIX_ENV=test HEX_OFFLINE=1
-mix test --warnings-as-errors test/macus/exos/incus_project_test.exs
+mix test --warnings-as-errors test/macus/incus/project_test.exs
 mix run --no-start ../Integration/scripts/check-exos-policy.exs /path/to/exos /path/to/opsmaru-incus
 ```
 

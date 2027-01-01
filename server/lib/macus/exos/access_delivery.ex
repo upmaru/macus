@@ -39,8 +39,8 @@ defmodule Macus.ExOS.AccessDelivery do
 
   require Logger
 
-  alias Macus.ExOS.{AccessList, IncusAccess, SeedDelivery}
-  alias Macus.{Configuration, Runtime, Store}
+  alias Macus.ExOS.{AccessList, SeedDelivery}
+  alias Macus.{Configuration, Incus, Runtime, Store}
   alias Macus.Runtime.{Client, Response}
   alias Macus.Store.ExOSAccess
 
@@ -237,7 +237,7 @@ defmodule Macus.ExOS.AccessDelivery do
   end
 
   defp report(state, verification) do
-    case saw(state, IncusAccess.read(state.client, @timeout), verification) do
+    case saw(state, Incus.Access.read(state.client, @timeout), verification) do
       {:ok, report} -> {:ok, report}
       :absent -> :unsupported
       # Stopped, starting or upgrading, or the VM does not answer.

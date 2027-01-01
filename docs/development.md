@@ -652,7 +652,7 @@ Before the daemon sends a seed, it compares `image_versions` in health with `exo
 - `macus mcp client list` shows the projects of each agent in `projects`. An upgraded store keeps its projects, and none of its agents has one.
 - A repository address is in no event, log or printed record. It can be private.
 
-**Making an agent project in Incus.** `Macus.ExOS.IncusProject` makes the project of a record that is `opening`, with its mark, number, profile and images, and takes it away after a cancelled opening. Nothing calls it yet.
+**Making an agent project in Incus.** `Macus.Incus.Project` makes the project of a record that is `opening`, with its mark, number, profile and images, and takes it away after a cancelled opening. Nothing calls it yet.
 - It looks before each request and after it, so it can go on after a stop at any point. Between two requests it checks that the opening was not cancelled.
 - A project of the same name without the mark `user.macus.agent-project`, or with another number, is not touched.
 - `Macus.Store.AgentImages.allowed/0` names the images. Incus copies them from another of its projects. No image server is asked.
@@ -665,7 +665,7 @@ Before the daemon sends a seed, it compares `image_versions` in health with `exo
 - The request waits up to 10 seconds. If the daemon says that the runtime is off, Incus has nothing to confirm. After the next start the VM gets only the new list.
 - Before the first switch exOS has access to nothing, so closing waits for nobody. On the direct route no project is reported as closed, because agents reach all of them there without exOS.
 
-**What the owner sees, and another certificate.** `Macus.ExOS.IncusAccess` asks the daemon for the full report at that moment and turns it into fixed texts for the private route `GET /control/exos-incus-access`. A project, a reason or a field that Macus does not know never gets through. `macus runtime status` prints the problems, and `macus doctor` the rest too. Both print nothing on a Macus that gives exOS no access.
+**What the owner sees, and another certificate.** `Macus.Incus.Access` asks the daemon for the full report at that moment and turns it into fixed texts for the private route `GET /control/exos-incus-access`. A project, a reason or a field that Macus does not know never gets through. `macus runtime status` prints the problems, and `macus doctor` the rest too. Both print nothing on a Macus that gives exOS no access.
 - The owner report, replacement, agent access and switch use the same host comparison as delivery. If the host is unknown or different, the server uses no guest report. A stopped runtime allows the owner to record a request locally.
 - The certificate's `confirm` event records `after_revision`. Incus must confirm a later list revoking its fingerprint. A previous revocation cannot count again after a restore.
 - `waiting` and `unavailable` are problems only after a minute. `Macus.ExOS.AccessDelivery` remembers since when each of its checks has found the same.

@@ -5,8 +5,8 @@ defmodule Macus.ExOS.AccessDeliveryTest do
   import Ecto.Query
   import ExUnit.CaptureLog
 
-  alias Macus.{Configuration, Repo, Store}
-  alias Macus.ExOS.{AccessDelivery, Identity, IncusAccess, Key, SeedDelivery}
+  alias Macus.{Configuration, Incus, Repo, Store}
+  alias Macus.ExOS.{AccessDelivery, Identity, Key, SeedDelivery}
   alias Macus.Runtime.Client
 
   alias Macus.Store.{
@@ -215,8 +215,8 @@ defmodule Macus.ExOS.AccessDeliveryTest do
       seed_delivery!(ctx)
       pid = compare!(ctx)
       eventually(fn -> in_force?(ctx) end)
-      assert %{"state" => "ready"} = run(ctx, fn -> IncusAccess.show(ctx.state) end)
-      assert IncusAccess.missing(ctx.state) == []
+      assert %{"state" => "ready"} = run(ctx, fn -> Incus.Access.show(ctx.state) end)
+      assert Incus.Access.missing(ctx.state) == []
 
       disk!(ctx, @other)
       eventually(fn -> :sys.get_state(pid).outcome == :other_host end)
@@ -237,7 +237,7 @@ defmodule Macus.ExOS.AccessDeliveryTest do
       check_disk!(ctx, seed, ctx.host)
       AccessDelivery.kick(ctx.state)
       :sys.get_state(pid)
-      show = fn -> run(ctx, fn -> IncusAccess.show(ctx.state) end) end
+      show = fn -> run(ctx, fn -> Incus.Access.show(ctx.state) end) end
       assert %{"problems" => [%{"code" => ^word}]} = show.()
 
       if unverified == :unknown do
@@ -324,7 +324,7 @@ defmodule Macus.ExOS.AccessDeliveryTest do
         %{fixture | handler: handler}
       end)
 
-      status = Task.async(fn -> run(ctx, fn -> IncusAccess.show(ctx.state) end) end)
+      status = Task.async(fn -> run(ctx, fn -> Incus.Access.show(ctx.state) end) end)
       assert_receive {:reading, owner}, 2_000
       AccessDelivery.kick(ctx.state)
       assert_receive {:reading, delivery}, 2_000
@@ -348,7 +348,7 @@ defmodule Macus.ExOS.AccessDeliveryTest do
       AccessProgram.change(ctx.vm, runtime: "stopped")
 
       assert {:ok, %{off: true, replaced: false}} =
-               run(ctx, fn -> IncusAccess.replace(ctx.state, ctx.uid, true, wait_ms: 0) end)
+               run(ctx, fn -> Incus.Access.replace(ctx.state, ctx.uid, true, wait_ms: 0) end)
 
       assert sent(ctx) == []
       assert run(ctx, &ExOSAccess.replacing?/0)
@@ -366,15 +366,15 @@ defmodule Macus.ExOS.AccessDeliveryTest do
                "problems" => [%{"code" => ^code}],
                "notes" => []
              } =
-               run(ctx, fn -> IncusAccess.show(ctx.state) end)
+               run(ctx, fn -> Incus.Access.show(ctx.state) end)
 
-      assert IncusAccess.missing(ctx.state) == [:incus_access]
+      assert Incus.Access.missing(ctx.state) == [:incus_access]
       view = %{reach: fn _, _ -> %{"agents" => "working"} end}
-      limited = run(ctx, fn -> IncusAccess.limit(view, ctx.state) end)
+      limited = run(ctx, fn -> Incus.Access.limit(view, ctx.state) end)
       assert limited.reach.("claude", "look") == %{"agents" => "unknown"}
 
       assert {:error, ^reason} =
-               run(ctx, fn -> IncusAccess.replace(ctx.state, ctx.uid, true, wait_ms: 0) end)
+               run(ctx, fn -> Incus.Access.replace(ctx.state, ctx.uid, true, wait_ms: 0) end)
 
       assert {records(ctx), AccessProgram.get(ctx.vm, :reads), sent(ctx)} == before
       refute run(ctx, &ExOSAccess.replacing?/0)
@@ -461,8 +461,8 @@ defmodule Macus.ExOS.AccessDeliveryTest do
         assert SeedDelivery.problem(ctx.state) == {:reader_key, unquote(reason)}
         assert SeedDelivery.host(ctx.state) == :ok
         assert seeds(ctx) == 0
-        assert %{"state" => "ready"} = run(ctx, fn -> IncusAccess.show(ctx.state) end)
-        assert IncusAccess.missing(ctx.state) == []
+        assert %{"state" => "ready"} = run(ctx, fn -> Incus.Access.show(ctx.state) end)
+        assert Incus.Access.missing(ctx.state) == []
       end
     end
 

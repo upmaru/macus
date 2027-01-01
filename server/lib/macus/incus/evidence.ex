@@ -127,7 +127,7 @@ defmodule Macus.Incus.Evidence do
      "helper:connect", [{Opsmaru.Incus, :has_extension?, 2}]},
     {"native Docker default profile update (Macus.Docker.Native)", "UpdateProfile",
      [{Opsmaru.Incus.Model, :writable, 1}]},
-    {"projects that Macus makes for agents (Macus.ExOS.IncusProject; its calls are counted under the Docker engine entry)",
+    {"projects that Macus makes for agents (Macus.Incus.Project; its calls are counted under the Docker engine entry)",
      "CreateProject", []},
     {"typed method calls with member selection (Opsmaru.Incus.call/4)", "GetInstance", []},
     {"instance file reads (Opsmaru.Incus.Files.read/4)", "helper:read", []},

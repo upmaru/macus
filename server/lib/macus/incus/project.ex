@@ -1,4 +1,4 @@
-defmodule Macus.ExOS.IncusProject do
+defmodule Macus.Incus.Project do
   @moduledoc """
   Makes the project of an `opening` record (`Macus.Store.AgentProject`) in Incus, as
   step 2 of design decision 4 of `add-agent-repo-projects` says, and takes the one of a

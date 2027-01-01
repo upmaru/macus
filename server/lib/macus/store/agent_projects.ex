@@ -187,7 +187,7 @@ defmodule Macus.Store.AgentProjects do
 
   @doc """
   The projects whose opening was cancelled and that nobody opened again. Incus can
-  still have what Macus made for them (`Macus.ExOS.IncusProject.unmake/2`). One that
+  still have what Macus made for them (`Macus.Incus.Project.unmake/2`). One that
   the owner closed after it was open is not there: what is in it stays.
   """
   @spec cancelled() :: [AgentProject.t()]

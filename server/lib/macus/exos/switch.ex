@@ -22,8 +22,8 @@ defmodule Macus.ExOS.Switch do
   missing: {module, function, args}`. No release sets it.
   """
 
-  alias Macus.{Configuration, Store}
-  alias Macus.ExOS.{AgentAccess, Client, Identity, IncusAccess}
+  alias Macus.{Configuration, Incus, Store}
+  alias Macus.ExOS.{AgentAccess, Client, Identity}
   alias Macus.Store.{AgentGrants, AgentProjects, RouteGate}
 
   # Codes of what does not exist yet, with the task that builds it.
@@ -71,7 +71,7 @@ defmodule Macus.ExOS.Switch do
 
       nil ->
         connection() ++
-          projects(state) ++ IncusAccess.missing(state) ++ reader_key(state) ++ @not_built
+          projects(state) ++ Incus.Access.missing(state) ++ reader_key(state) ++ @not_built
     end
   end
 

@@ -1,4 +1,4 @@
-defmodule Macus.ExOS.IncusAccess do
+defmodule Macus.Incus.Access do
   @moduledoc """
   What the owner is told about the access of exOS to Incus, and the replacement
   of its certificate.

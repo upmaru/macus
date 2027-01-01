@@ -1,8 +1,8 @@
-defmodule Macus.ExOS.IncusProjectTest do
+defmodule Macus.Incus.ProjectTest do
   use ExUnit.Case, async: true
 
-  alias Macus.{Configuration, Repo, Store}
-  alias Macus.ExOS.{Baseline, IncusProject, RepoAddress}
+  alias Macus.{Configuration, Incus, Repo, Store}
+  alias Macus.ExOS.{Baseline, RepoAddress}
 
   alias Macus.Store.{
     Actor,
@@ -406,7 +406,7 @@ defmodule Macus.ExOS.IncusProjectTest do
       cancel!(ctx)
       assert make(ctx) == {:error, :not_opening}
       assert unmake(ctx) == {:ok, :gone}
-      assert run(ctx, fn -> IncusProject.make(ctx.client, 4711) end) == {:error, :not_opening}
+      assert run(ctx, fn -> Incus.Project.make(ctx.client, 4711) end) == {:error, :not_opening}
       assert ProjectIncus.writes(ctx.incus) == []
     end
 
@@ -520,14 +520,14 @@ defmodule Macus.ExOS.IncusProjectTest do
         error = make(ctx)
 
         # A store that is not there makes it raise.
-        {pid, ref} = spawn_monitor(fn -> IncusProject.make(ctx.client, ctx.id) end)
+        {pid, ref} = spawn_monitor(fn -> Incus.Project.make(ctx.client, ctx.id) end)
         assert_receive {:DOWN, ^ref, :process, ^pid, crash}
         Process.sleep(50)
         {error, crash}
       end)
 
     assert {{:error, {:profile, :not_done}}, {_exception, [_ | _]}} = result
-    assert log =~ "IncusProject"
+    assert log =~ "Incus.Project"
     seen = inspect({result, log, ProjectIncus.log(ctx.incus)}, limit: :infinity)
     assert seen =~ "macus"
     refute seen =~ "secret-owner"
@@ -648,8 +648,8 @@ defmodule Macus.ExOS.IncusProjectTest do
 
   # The store.
 
-  defp make(ctx), do: run(ctx, fn -> IncusProject.make(ctx.client, ctx.id) end)
-  defp unmake(ctx), do: run(ctx, fn -> IncusProject.unmake(ctx.client, ctx.id) end)
+  defp make(ctx), do: run(ctx, fn -> Incus.Project.make(ctx.client, ctx.id) end)
+  defp unmake(ctx), do: run(ctx, fn -> Incus.Project.unmake(ctx.client, ctx.id) end)
   defp result(:ok), do: :ok
   defp result({:error, {_step, reason}}), do: reason
   defp record(ctx), do: run(ctx, fn -> Repo.get!(AgentProject, ctx.id) end)

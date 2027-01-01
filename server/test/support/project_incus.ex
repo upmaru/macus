@@ -3,7 +3,7 @@ defmodule Macus.TestSupport.ProjectIncus do
   A scripted Incus that keeps projects, their default profile, images and aliases, as
   Incus 7.0.1 does by its source. No real Incus takes part.
 
-  What matters for `Macus.ExOS.IncusProject`:
+  What matters for `Macus.Incus.Project`:
 
     * A new project has an empty profile `default`.
     * An image comes from any other project that has it. If none has it, the operation

@@ -51,8 +51,8 @@ defmodule Macus.Control.Router do
 
   alias Macus.Auth.Token
   alias Macus.Docker.State
-  alias Macus.ExOS.{AgentAccess, Closing, Identity, IncusAccess, Switch}
-  alias Macus.{Repo, Store}
+  alias Macus.ExOS.{AgentAccess, Closing, Identity, Switch}
+  alias Macus.{Incus, Repo, Store}
 
   alias Macus.Store.{
     AgentClient,
@@ -241,16 +241,16 @@ defmodule Macus.Control.Router do
   end
 
   get "/control/exos-incus-access" do
-    run(conn, fn store -> {:ok, 200, %{"access" => IncusAccess.show(store.state)}} end)
+    run(conn, fn store -> {:ok, 200, %{"access" => Incus.Access.show(store.state)}} end)
   end
 
   post "/control/exos-incus-certificate/replace" do
-    :ok = MacusWeb.IdleTimeout.cover(conn, IncusAccess.longest())
+    :ok = MacusWeb.IdleTimeout.cover(conn, Incus.Access.longest())
 
     run(conn, fn store ->
       confirmed = conn.body_params["confirm"] == true
 
-      with {:ok, done} <- IncusAccess.replace(store.state, store.uid, confirmed) do
+      with {:ok, done} <- Incus.Access.replace(store.state, store.uid, confirmed) do
         {:ok, 200, %{"replaced" => done.replaced, "runtime_off" => done.off}}
       end
     end)
@@ -459,7 +459,7 @@ defmodule Macus.Control.Router do
     clients |> AgentClients.shown(fn -> view(store) end) |> local_access(store)
   end
 
-  defp view(store), do: IncusAccess.limit(AgentAccess.view(), store.state)
+  defp view(store), do: Incus.Access.limit(AgentAccess.view(), store.state)
 
   defp local_access(clients, store) do
     AgentClients.local_access(clients, fn -> Identity.readable(store.state, store.uid) end)
@@ -553,7 +553,7 @@ defmodule Macus.Control.Router do
        "This appliance does not let exOS use Incus, so there is no certificate to replace. Nothing was changed. Run macus runtime upgrade"}
 
   def describe(problem) when problem in [:other_host, :host_unverified] do
-    %{"message" => message} = IncusAccess.host_problem(problem)
+    %{"message" => message} = Incus.Access.host_problem(problem)
     {409, "conflict", message <> " No certificate was requested"}
   end
 
