@@ -35,7 +35,9 @@ defmodule Macus.Control.Router do
       POST /control/agent-route              change it {route: "exos" | "direct", confirm}
       GET  /control/agent-grants             what exOS has, or has to confirm, for each agent
       GET  /control/exos                     this installation's exOS host ID, its reader
-                                             keys and what is wrong with them
+                                             keys and what is wrong with them, and what
+                                             stays in the baseline because entries of the
+                                             owner still name it
       POST /control/exos/reader-key          make the next reader key {confirm,
                                              lose_sealed_content}
       GET  /control/docker                   the Docker engine record, or null
@@ -62,6 +64,7 @@ defmodule Macus.Control.Router do
     BearerToken,
     BearerTokens,
     DockerEngine,
+    ExOSBaselines,
     RouteGate,
     SetupRun,
     TrustToken,
@@ -312,7 +315,12 @@ defmodule Macus.Control.Router do
          "host_id" => status.host_id,
          "reader_key" => status.reader_key,
          "next_reader_key" => status.next_reader_key,
-         "problem" => problem
+         "problem" => problem,
+         "baseline_waiting" =>
+           for(
+             %{kind: kind, value: value, entries: entries} <- ExOSBaselines.waiting(),
+             do: %{"kind" => kind, "value" => value, "entries" => entries}
+           )
        }}
     end)
   end
@@ -626,6 +634,11 @@ defmodule Macus.Control.Router do
     do:
       {409, "conflict",
        "Macus could not add this agent's grants. exOS allows at most 256 approver entries and 256 operator reader entries. No token was issued"}
+
+  def describe({:agreement, {:not_sent, "policy_baseline_pending"}}),
+    do:
+      {409, "conflict",
+       "exOS does not use the newest list of what agents may do yet, so changes were not allowed for this agent. No token was issued, and the agent keeps the access it had. Try again in a few seconds"}
 
   def describe({:agreement, {:not_sent, _code}}),
     do:

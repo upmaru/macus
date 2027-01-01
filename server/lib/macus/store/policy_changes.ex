@@ -42,12 +42,32 @@ defmodule Macus.Store.PolicyChanges do
   @spec after_sent() :: pos_integer()
   def after_sent, do: (Repo.aggregate(PolicyChange, :max, :revision) || 0) + 1
 
-  @doc "Records a document that is about to be sent."
-  @spec create!(pos_integer(), String.t()) :: PolicyChange.t()
-  def create!(revision, digest) do
-    change = Repo.insert!(%PolicyChange{revision: revision, digest: digest})
+  @doc """
+  Records a document that is about to be sent. `approvers` are the projects for
+  which Macus wrote an approver entry in it.
+  """
+  @spec create!(pos_integer(), String.t(), [String.t()]) :: PolicyChange.t()
+  def create!(revision, digest, approvers \\ []) do
+    change =
+      Repo.insert!(%PolicyChange{revision: revision, digest: digest, approvers: approvers})
+
     {:ok, _} = Governed.created(PolicyChange.Event, change, Actor.system(), "send")
     change
+  end
+
+  @doc """
+  The projects for which Macus wrote an approver entry in the document that exOS
+  has. In one that Macus did not send there are none, because the owner may have
+  written each of them.
+  """
+  @spec approvers(non_neg_integer(), String.t() | nil) :: [String.t()]
+  def approvers(_revision, nil), do: []
+
+  def approvers(revision, digest) do
+    case Repo.get_by(PolicyChange, revision: revision, digest: digest) do
+      nil -> []
+      change -> change.approvers
+    end
   end
 
   @doc "The answer to `change`: `activate`, `refuse` with exOS's code, or `lose`."

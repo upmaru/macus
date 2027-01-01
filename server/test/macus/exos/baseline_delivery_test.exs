@@ -15,14 +15,16 @@ defmodule Macus.ExOS.BaselineDeliveryTest do
   @moduletag :capture_log
 
   alias Macus.{Configuration, Repo, Store}
-  alias Macus.ExOS.{BaselineDelivery, Identity, SeedDelivery}
+  alias Macus.ExOS.{BaselineDelivery, Identity, RepoAddress, SeedDelivery}
   alias Macus.Runtime.Client
 
   alias Macus.Store.{
     Actor,
+    AgentClients,
     AgentProjects,
     ExOSBaseline,
     ExOSIdentity,
+    OwnerDocuments,
     PolicyChanges,
     WorkloadRoutes
   }
@@ -562,8 +564,8 @@ defmodule Macus.ExOS.BaselineDeliveryTest do
     end
   end
 
-  describe "a changed baseline is held back" do
-    test "on the route to exOS, where the present one still goes to a new root", ctx do
+  describe "a changed baseline while agents use exOS" do
+    test "goes at once if it allows more, and waits for the owner grants if less", ctx do
       :ok = StoreFixtures.projects!(ctx.state, ctx.uid, ["agents", "builds"])
       bytes = active!(ctx)
       {:ok, 1} = run(ctx, fn -> WorkloadRoutes.change(ctx.uid, "exos") end)
@@ -574,33 +576,55 @@ defmodule Macus.ExOS.BaselineDeliveryTest do
       look(ctx)
       assert deliver(ctx) == :active
 
-      # Less.
+      # Less. Nobody has read the owner grants yet.
       {:ok, _} = run(ctx, fn -> AgentProjects.set(ctx.uid, ["agents"]) end)
       before = events(ctx)
-      for _ <- 1..2, do: assert(deliver(ctx) == :held)
+      for _ <- 1..2, do: assert(deliver(ctx) == :active)
       BaselineAppliance.new_root!(ctx.vm)
-      assert deliver(ctx) == :held
-      assert {baselines(ctx), events(ctx)} == {[bytes, bytes], before}
+      assert deliver(ctx) == :delivered
+      assert {baselines(ctx), events(ctx)} == {[bytes, bytes, bytes], before}
+
+      # More, together with what is still closing.
+      later = %RepoAddress{kind: :repository, address: "example.com/fixture/later"}
+
+      run(ctx, fn ->
+        {:ok, _, _} = AgentClients.add(ctx.uid, "claude", false, [])
+        {:ok, project} = AgentProjects.open(ctx.uid, later, "later", "agent:claude")
+        {:ok, _} = AgentProjects.opened(project.id)
+      end)
+
+      BaselineAppliance.run!(ctx.vm, @host)
+      assert projects(active!(ctx)) == ["agents", "builds", "later"]
     end
 
-    test "on the direct route once Macus has sent owner grants", ctx do
-      bytes = active!(ctx)
+    test "on the direct route too, once Macus has sent owner grants", ctx do
+      :ok = StoreFixtures.projects!(ctx.state, ctx.uid, ["agents", "builds"])
+      active!(ctx)
+
+      {:ok, change} =
+        run(ctx, fn -> Repo.transaction(fn -> PolicyChanges.create!(7, "sha256:x") end) end)
+
+      :ok = StoreFixtures.projects!(ctx.state, ctx.uid)
+      assert deliver(ctx) == :active
+
+      # Known, but the document of Macus can still arrive.
+      seen = fn names ->
+        {:ok, _} =
+          run(ctx, fn -> Repo.transaction(fn -> OwnerDocuments.seen!(0, nil, names) end) end)
+      end
+
+      seen.(%{})
+      assert deliver(ctx) == :active
 
       {:ok, _} =
         run(ctx, fn ->
-          Repo.transaction(fn ->
-            7 |> PolicyChanges.create!("sha256:x") |> PolicyChanges.answer!("activate")
-          end)
+          Repo.transaction(fn -> PolicyChanges.answer!(change, "refuse", "x") end)
         end)
 
-      assert deliver(ctx) == :active
-      # More.
-      :ok = StoreFixtures.projects!(ctx.state, ctx.uid)
-      assert deliver(ctx) == :held
-      assert baselines(ctx) == [bytes]
+      assert projects(active!(ctx)) == ["agents"]
     end
 
-    test "but the same content still gets a higher revision", ctx do
+    test "with the same content still gets a higher revision", ctx do
       :ok = StoreFixtures.projects!(ctx.state, ctx.uid)
       first = active!(ctx)
       {:ok, 1} = run(ctx, fn -> WorkloadRoutes.change(ctx.uid, "exos") end)
@@ -677,7 +701,7 @@ defmodule Macus.ExOS.BaselineDeliveryTest do
       assert records(ctx) == []
     end
 
-    test "a baseline that is refused or held back does not stop the seed", ctx do
+    test "a baseline that is refused does not stop the seed", ctx do
       set!(ctx, exos: @host)
       bytes = active!(ctx)
       refuse!(ctx, bytes, "policy_malformed", 0)
@@ -687,13 +711,6 @@ defmodule Macus.ExOS.BaselineDeliveryTest do
       # This exOS takes it at its start after all. A refused record cannot say so,
       # so the same content gets a new one.
       assert [_, _, {:seed, _}, {:baseline, _}] = BaselineAppliance.sent(ctx.vm)
-      stop_supervised!(SeedDelivery)
-
-      :ok = StoreFixtures.projects!(ctx.state, ctx.uid)
-      {:ok, 1} = run(ctx, fn -> WorkloadRoutes.change(ctx.uid, "exos") end)
-      BaselineAppliance.new_root!(ctx.vm)
-      start!(ctx)
-      assert [_, _, {:seed, _}, _, {:seed, _}] = BaselineAppliance.sent(ctx.vm)
     end
 
     test "the seed follows a refused baseline without a report, and nothing is logged again",
@@ -752,6 +769,14 @@ defmodule Macus.ExOS.BaselineDeliveryTest do
       :ok = StoreFixtures.projects!(ctx.state, ctx.uid)
       check(ctx, pid)
       assert timer(pid) in 1..6_000
+      # A kick before exOS has read it does not put that off, but only once.
+      check(ctx, pid)
+      assert timer(pid) in 1..6_000
+      check(ctx, pid)
+      assert timer(pid) > 3_000_000
+      set!(ctx, file: nil)
+      check(ctx, pid)
+      assert timer(pid) in 1..6_000
       # Asked soon only once.
       set!(ctx, file: nil)
       check(ctx, pid)
@@ -762,7 +787,7 @@ defmodule Macus.ExOS.BaselineDeliveryTest do
     end
   end
 
-  test "no log line and no record has a project or a text of the VM", ctx do
+  test "no log line and no event has a project, and no record a text of the VM", ctx do
     Logger.configure(level: :debug)
     on_exit(fn -> Logger.configure(level: :warning) end)
     :ok = StoreFixtures.projects!(ctx.state, ctx.uid, ["MARK-project"])
@@ -791,7 +816,11 @@ defmodule Macus.ExOS.BaselineDeliveryTest do
             do: Repo.query!("SELECT * FROM #{table}").rows
       end)
 
-    refute inspect(rows, limit: :infinity, printable_limit: :infinity) =~ "MARK"
+    text = inspect(rows, limit: :infinity, printable_limit: :infinity)
+    refute text =~ "MARK-reason"
+    refute text =~ "MARK-error"
+    # Only the record itself, because a closed project can have to stay.
+    refute inspect(List.last(rows), limit: :infinity, printable_limit: :infinity) =~ "MARK"
   end
 
   test "a release calls it with the served state, and nothing without one", ctx do
@@ -885,6 +914,7 @@ defmodule Macus.ExOS.BaselineDeliveryTest do
   end
 
   defp revision(bytes), do: Jason.decode!(bytes)["revision"]
+  defp projects(bytes), do: hd(Jason.decode!(bytes)["grants"])["namespaces"]
   defp content(bytes), do: bytes |> Jason.decode!() |> Map.delete("revision")
 
   defp records(ctx) do

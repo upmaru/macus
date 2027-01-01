@@ -6,6 +6,7 @@ defmodule Macus.Store.ExOSBaselines do
   (`Macus.Store.AgentProjects`), and the versions of images
   (`Macus.Store.AgentImageVersion`) that are `current` or `previous`. `next/3`
   makes the document (`Macus.ExOS.Baseline`) and compares it with the last one.
+  What the owner no longer wants can stay in it for a while, as follows.
 
   ## The revision
 
@@ -32,14 +33,25 @@ defmodule Macus.Store.ExOSBaselines do
   | the same, but its `highest_revision` is below this one | Stays refused |
   | another refusal | Stays refused until the content changes, the file is gone or exOS says something else |
 
-  ## A changed baseline while agents use exOS
+  ## More and less
 
-  **It is held back.** The document leaves a closed project out at once, and exOS
-  then refuses every document of the owner that still names it. The order of more
-  and less is task 2.4 of `deliver-exos-baseline`. Until then a changed baseline
-  is sent only while agents have never used exOS: they are on the direct route,
-  and Macus has never sent exOS any owner grants (`Macus.Store.PolicyChange`).
-  The same content still goes to a new root, and gets a higher revision.
+  exOS refuses every owner grants document of which one entry goes beyond the
+  baseline. So something new gets into the baseline first, and something that the
+  owner no longer wants leaves it last (design decision 5 of
+  `deliver-exos-baseline`).
+
+  A closed project, a version of an image that is not wanted any more and a limit
+  of a larger VM stay in the baseline while the owner's document in exOS names
+  them (`Macus.Store.OwnerDocuments`), whoever wrote the entry. They also stay
+  while a document of Macus can still arrive (`Macus.Store.PolicyChanges`), and
+  while Macus has not seen the document. Before agents have ever used exOS there
+  is none, and nothing has to stay.
+
+  Only what the last baseline had can stay. A name in the owner's document puts
+  nothing into a baseline.
+
+  `Macus.ExOS.AgentAccess` writes the owner grants. `bounds/1` tells it what may be
+  in them now.
 
   Every function runs against the repo the caller selected with
   `Macus.Store.run/2`.
@@ -47,7 +59,7 @@ defmodule Macus.Store.ExOSBaselines do
 
   import Ecto.Query
 
-  alias Macus.ExOS.Baseline
+  alias Macus.ExOS.{Baseline, OwnerGrants}
   alias Macus.Repo
 
   alias Macus.Store.{
@@ -56,12 +68,16 @@ defmodule Macus.Store.ExOSBaselines do
     AgentProjects,
     ExOSBaseline,
     Governed,
+    OwnerDocuments,
     PolicyChange,
+    PolicyChanges,
     WorkloadRoutes
   }
 
   @counts ["sent", "stored", "active"]
   @listed ["current", "previous"]
+  @kinds %{"projects" => "project", "images" => "image", "limits" => "limit"}
+  @most 256
   @highest 9_007_199_254_740_991
   # A document that exOS took for an older one. A higher revision helps.
   @overtaken ["policy_older", "policy_revision_conflict"]
@@ -74,6 +90,38 @@ defmodule Macus.Store.ExOSBaselines do
 
   @typedoc "`sha256` of the file on the appliance or nil, and exOS's report as it came."
   @type found :: %{sha256: String.t() | nil, report: term()}
+
+  @typedoc """
+  What may be in the owner grants now. `baseline` is the one of exOS without what
+  the owner no longer wants, and without any grant or approver while another one is
+  on its way. `wanted` is nil if Macus has made no baseline. Otherwise it has the
+  `images` that an entry may keep, by name the `versions` that it can get, and the
+  `limits` of the VM. With `last` exOS uses the last baseline that Macus made, so an
+  entry can get more.
+
+  `coming` says what a baseline on its way can still bring, so its absence is no
+  refusal: `:all` if exOS has not said anything about the last one, and otherwise the
+  open projects that the last one does not have yet. For a baseline in force that has
+  all of them, and for a refused one, it is empty.
+  """
+  @type bounds :: %{
+          baseline: map(),
+          coming: :all | [String.t()],
+          wanted:
+            nil
+            | %{
+                images: [String.t()],
+                versions: %{String.t() => [String.t()]},
+                limits: Baseline.limits(),
+                last: boolean()
+              }
+        }
+
+  @typedoc """
+  A `project`, an `image` or a `limit` that is still in the baseline, and the first
+  entries that Macus did not write.
+  """
+  @type waiting :: %{kind: String.t(), value: String.t(), entries: [String.t()]}
 
   @doc """
   The baseline that exOS should have now, with its exact bytes. `highest` is the
@@ -88,7 +136,7 @@ defmodule Macus.Store.ExOSBaselines do
   def next(host, vm, nil), do: next(host, vm, 0)
 
   def next(host, vm, highest) when highest in 0..(@highest - 1)//1 do
-    Repo.transaction(fn -> next!(values(host, vm), last(), highest, system!()) end)
+    Repo.transaction(fn -> next!(values(host, vm, used()), last(), highest, system!()) end)
   end
 
   def next(_host, _vm, _highest), do: {:error, :no_report}
@@ -97,34 +145,35 @@ defmodule Macus.Store.ExOSBaselines do
   Records what `found` says about the last baseline, and gives the next step:
 
     * `:active`: exOS uses the baseline that it should have.
+    * `:activated`: the same, and it is recorded only now.
     * `:stored`: the appliance has it, and exOS has not said that it uses it.
     * `{:send, bytes}`: the appliance has to get these bytes. They are recorded.
-    * `:held`: the baseline has changed, but may not be sent now.
     * `{:refused, reason}`: exOS does not take it, and nothing else is tried.
 
   Calling it again with the same answer records nothing more. An error changes
   nothing.
   """
   @spec reconcile(Baseline.host(), Baseline.vm(), found()) ::
-          {:ok, :active | :stored | :held | {:send, binary()} | {:refused, String.t()}}
+          {:ok, :active | :activated | :stored | {:send, binary()} | {:refused, String.t()}}
           | {:error, :no_system_actor | String.t()}
   def reconcile(host, vm, %{sha256: sha256, report: report}) do
     Repo.transaction(fn ->
       system = system!()
-      values = values(host, vm)
       latest = latest()
+      earlier = latest && latest.current_state
       there? = latest != nil and "sha256:#{sha256}" == latest.digest
       report = report(report, host.host)
       said = if there?, do: said(report, latest)
       latest = if there?, do: record!(latest, said, system), else: latest
+      latest = resize!(latest, size!(vm), system)
+      used = used()
+      drop!(used, system)
+      values = values(host, vm, used)
       same? = latest != nil and build!(values, latest.revision).digest == latest.digest
 
       cond do
-        latest != nil and not same? and agents_use_exos?() ->
-          :held
-
         same? and said == :active and latest.current_state == "active" ->
-          :active
+          if earlier == "active", do: :active, else: :activated
 
         same? and refused_for_good?(said, latest, report) ->
           said
@@ -146,13 +195,81 @@ defmodule Macus.Store.ExOSBaselines do
 
   defp system!, do: Actor.system() || Repo.rollback(:no_system_actor)
 
-  defp values(host, vm),
-    do: %{host: host, vm: vm, projects: AgentProjects.list(), images: images()}
+  # What the baseline should have: all that the owner wants, and what exOS still
+  # needs of the last one.
+  defp values(host, vm, used) do
+    size = size!(vm)
+    had = had()
+    open = AgentProjects.list()
+    closed = for name <- had.projects -- open, used?(used, "projects", name), do: name
+    # Too many closed ones let new ones wait. The seed must not.
+    {before, new} = Enum.split_with(open, &(&1 in had.projects))
+    projects = if length(open) <= @most, do: Enum.take(closed ++ before ++ new, @most), else: open
 
-  defp latest, do: Repo.one(from b in ExOSBaseline, order_by: [desc: b.revision], limit: 1)
+    limits = for {name, most} <- had.limits, do: {name, still(used, name, most, size[name])}
+
+    %{
+      host: host,
+      vm: vm,
+      size: size,
+      projects: projects,
+      images: images(),
+      limits: Map.new(limits)
+    }
+  end
+
+  defp size!(vm) do
+    case Baseline.limits(vm) do
+      {:ok, size} -> size
+      {:error, code} -> Repo.rollback(code)
+    end
+  end
+
+  # What the last baseline had. exOS never used a refused one, so the one before it
+  # counts too.
+  defp had do
+    recent = Repo.all(from b in ExOSBaseline, order_by: [desc: b.revision])
+    {refused, others} = Enum.split_while(recent, &(&1.current_state == "refused"))
+    all = refused ++ Enum.take(others, 1)
+
+    %{
+      projects: all |> Enum.flat_map(& &1.projects) |> Enum.uniq(),
+      limits: Enum.reduce(all, %{}, &Map.merge(&1.limits, &2, fn _name, a, b -> max(a, b) end))
+    }
+  end
+
+  # What may still be named at exOS: `:all` if that is not known, otherwise what
+  # the owner's document there names.
+  defp used do
+    case OwnerDocuments.present() do
+      nil -> if agents_use_exos?(), do: :all, else: %{}
+      document -> if PolicyChanges.open?(), do: :all, else: document.names
+    end
+  end
 
   defp agents_use_exos?,
     do: WorkloadRoutes.current() != "direct" or Repo.exists?(PolicyChange)
+
+  defp used?(:all, _kind, _value), do: true
+  defp used?(used, kind, value), do: Map.has_key?(used[kind] || %{}, value)
+
+  # The limit that has to stay: the highest that is named, if the VM gives less now.
+  defp still(:all, _name, most, now), do: max(most, now)
+
+  defp still(used, name, most, now),
+    do: max(min(most, get_in(used, ["limits", name, "most"]) || 0), now)
+
+  # The limits of the present VM. A smaller number of CPUs alone changes no part of
+  # the baseline while exOS still needs the earlier one.
+  defp resize!(nil, _size, _system), do: nil
+  defp resize!(%{size: size} = latest, size, _system), do: latest
+
+  defp resize!(latest, size, system) do
+    {:ok, latest} = Governed.transition(latest, system, "resize", %{size: size})
+    latest
+  end
+
+  defp latest, do: Repo.one(from b in ExOSBaseline, order_by: [desc: b.revision], limit: 1)
 
   # A report about another host or another kind of document says nothing here.
   defp report(
@@ -246,16 +363,183 @@ defmodule Macus.Store.ExOSBaselines do
   @spec last() :: ExOSBaseline.t() | nil
   def last, do: Repo.one(from b in ExOSBaseline, where: b.current_state in @counts)
 
-  defp images do
+  defp images, do: Enum.map(listed(), & &1.fingerprint)
+
+  defp listed do
     Repo.all(
-      from v in AgentImageVersion, where: v.current_state in @listed, select: v.fingerprint
+      from v in AgentImageVersion,
+        where: v.current_state in @listed,
+        order_by: [desc: v.id],
+        preload: :agent_image
     )
   end
+
+  # The versions that agents may use: of each image that the owner allows the
+  # present one and the one before it. The second list has the others.
+  defp sorted_versions do
+    listed = listed()
+
+    wanted =
+      for {_id, versions} <- Enum.group_by(listed, & &1.agent_image_id),
+          {previous, current} = Enum.split_with(versions, &(&1.current_state == "previous")),
+          version <- current ++ Enum.take(previous, 1),
+          version.agent_image.current_state == "active",
+          do: version
+
+    {wanted, listed -- wanted}
+  end
+
+  # A version that nobody wants and exOS does not need any more leaves the list. The
+  # same one under another name stays.
+  defp drop!(used, system) do
+    {wanted, others} = sorted_versions()
+    prints = Enum.map(wanted, & &1.fingerprint)
+
+    for version <- others,
+        version.fingerprint in prints or not used?(used, "images", version.fingerprint) do
+      version =
+        if version.current_state == "current",
+          do: move!(version, "replace", nil, system),
+          else: version
+
+      move!(version, "drop", nil, system)
+    end
+  end
+
+  @doc "What may be in the owner grants now, while exOS uses `baseline`."
+  @spec bounds(map()) :: bounds()
+  def bounds(baseline) do
+    case latest() do
+      nil ->
+        %{baseline: baseline, coming: [], wanted: nil}
+
+      latest ->
+        last? = OwnerGrants.digest(baseline) == latest.digest
+        {images, versions} = usable(baseline)
+
+        wanted = %{
+          images: images,
+          versions: versions,
+          limits: latest.size,
+          last: last?
+        }
+
+        if last? or latest.current_state == "refused" do
+          within = fn all -> Enum.map(all, &within(&1, wanted)) end
+
+          %{
+            baseline: Map.update!(baseline, "grants", within),
+            coming: AgentProjects.list() -- latest.projects,
+            wanted: wanted
+          }
+        else
+          # Another baseline is on its way. It may have less than this one.
+          baseline = Map.merge(baseline, %{"grants" => [], "approvers" => []})
+          %{baseline: baseline, coming: :all, wanted: wanted}
+        end
+    end
+  end
+
+  # The versions that an entry may keep, and by name those that it can get, because
+  # `baseline` has them. An older version stays until the newer ones are there, but
+  # not of an image that the owner removed.
+  defp usable(baseline) do
+    there = Enum.flat_map(baseline["grants"], &(&1["images"] || []))
+    {versions, others} = sorted_versions()
+    {ready, missing} = Enum.split_with(versions, &(&1.fingerprint in there))
+    late = Enum.map(missing, & &1.agent_image_id)
+    kept = versions ++ Enum.filter(others, &(&1.agent_image_id in late))
+
+    {kept |> Enum.map(& &1.fingerprint) |> Enum.uniq(),
+     Enum.group_by(ready, & &1.agent_image.name, & &1.fingerprint)}
+  end
+
+  defp within(grant, wanted) do
+    grant =
+      if grant["images"],
+        do: Map.update!(grant, "images", &Enum.filter(&1, fn i -> i in wanted.images end)),
+        else: grant
+
+    if grant["limits"], do: Map.update!(grant, "limits", &lower(&1, wanted.limits)), else: grant
+  end
+
+  @doc "Each of `limits`, or the one of `most` with the same name if that is lower."
+  @spec lower(Baseline.limits(), Baseline.limits()) :: Baseline.limits()
+  def lower(limits, most),
+    do: Map.new(limits, fn {name, limit} -> {name, min(limit, most[name] || limit)} end)
+
+  # What the last baseline has and the owner no longer wants.
+  defp unwanted, do: unwanted(latest())
+
+  defp unwanted(nil), do: []
+
+  defp unwanted(%{size: size}) do
+    had = had()
+    {wanted, others} = sorted_versions()
+    prints = others |> Enum.map(& &1.fingerprint) |> Enum.uniq()
+
+    for(name <- had.projects -- AgentProjects.list(), do: {"projects", name}) ++
+      for(print <- prints -- Enum.map(wanted, & &1.fingerprint), do: {"images", print}) ++
+      for {name, most} <- had.limits, now = size[name], most > now, do: {"limits", name}
+  end
+
+  @doc """
+  Whether the owner's document in exOS has to be read, because the baseline has
+  something that the owner no longer wants.
+  """
+  @spec leaving?() :: boolean()
+  def leaving?, do: used() != %{} and unwanted() != []
+
+  @doc "Whether the baseline can get shorter now."
+  @spec shorter?() :: boolean()
+  def shorter? do
+    case used() do
+      :all -> false
+      used -> Enum.any?(unwanted(), &(not needed?(used, &1)))
+    end
+  end
+
+  defp needed?(used, {"limits", name}) do
+    most = had().limits[name]
+    still(used, name, most, latest().size[name]) == most
+  end
+
+  defp needed?(used, {kind, value}), do: used?(used, kind, value)
+
+  @doc """
+  What stays in the baseline although the owner no longer wants it, because entries
+  name it that Macus did not write and does not change. The owner has to correct
+  them. They have the names that exOS gives them, such as `grants/ID` or
+  `approvers/0`. What only waits for Macus itself is not in the list.
+  """
+  @spec waiting() :: [waiting()]
+  def waiting do
+    names = with %{names: names} <- OwnerDocuments.present(), do: names
+
+    for {kind, value} <- unwanted(),
+        entries = names && others(names[kind][value], kind, value),
+        entries not in [nil, []],
+        do: %{kind: @kinds[kind], value: value, entries: entries}
+  end
+
+  defp others(%{"others" => most, "entries" => entries}, "limits", name),
+    do: if(most > latest().size[name], do: entries, else: [])
+
+  defp others(entries, _kind, _value), do: entries
 
   defp add!(values, last, revision, system) do
     document = build!(values, revision)
     if last, do: {:ok, _} = Governed.transition(last, system, "supersede")
-    baseline = Repo.insert!(%ExOSBaseline{revision: revision, digest: document.digest})
+
+    baseline =
+      Repo.insert!(%ExOSBaseline{
+        revision: revision,
+        digest: document.digest,
+        projects: Enum.sort(values.projects),
+        limits: Map.merge(values.size, values.limits),
+        size: values.size
+      })
+
     {:ok, _} = Governed.created(ExOSBaseline.Event, baseline, system, "send")
     %{baseline: baseline, bytes: document.bytes}
   end

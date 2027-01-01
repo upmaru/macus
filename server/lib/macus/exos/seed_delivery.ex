@@ -162,11 +162,12 @@ defmodule Macus.ExOS.SeedDelivery do
     failures = if failed?, do: state.failures + 1, else: 0
 
     # What the appliance has now is recorded at once, and what exOS says about a
-    # baseline soon. Each is asked for only once.
+    # baseline soon. Each is asked for only once. A `kick/1` can find a baseline that
+    # exOS has not read yet, and must not make the next check a late one.
     wait =
       cond do
         outcome == :delivered and state.outcome != :delivered -> 0
-        baseline == :delivered and state.had != :delivered -> min(state.interval, @soon)
+        baseline in [:delivered, :stored] and state.had != baseline -> min(state.interval, @soon)
         true -> delay(state.interval, failures)
       end
 

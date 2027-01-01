@@ -330,11 +330,23 @@ defmodule Macus.Store.AgentGrants do
         order_by: [desc: g.id],
         limit: 1
 
-    cond do
-      agreed?(principal) -> :ok
-      Repo.one(last).current_state == "refused" -> {:error, {:refused, "policy_outside_baseline"}}
-      true -> {:error, :state_changed}
+    with false <- agreed?(principal),
+         %{current_state: "refused"} = grant <- Repo.one(last) do
+      {:error, {:refused, refusal(grant)}}
+    else
+      true -> :ok
+      _ -> {:error, :state_changed}
     end
+  end
+
+  # The code that its event has.
+  defp refusal(grant) do
+    event =
+      Repo.one!(
+        from e in AgentGrant.Event, where: e.agent_grant_id == ^grant.id and e.name == "refuse"
+      )
+
+    event.metadata.comment
   end
 
   @doc """

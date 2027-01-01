@@ -64,6 +64,17 @@ defmodule Macus.TestSupport.ExOSPolicy do
 
   def revision(policy), do: document(policy)["revision"]
 
+  @doc "The entries of the owner grants that go beyond the baseline."
+  def beyond(policy) do
+    case Agent.get(policy, & &1) do
+      %{current: nil} -> []
+      %{current: current, baseline: baseline} -> excess(current, baseline)
+    end
+  end
+
+  @doc "The baseline in force."
+  def bounds(policy), do: Agent.get(policy, & &1.baseline)
+
   @doc "The held documents arrive now. Returns what exOS makes of each."
   def arrive(policy) do
     Agent.get_and_update(policy, fn state ->

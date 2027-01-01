@@ -32,7 +32,12 @@ defmodule Macus.ExOS.OwnerGrants do
   others stays as it is.
 
   Entries for changes that exOS has in force are not written again from a newer
-  baseline, so a wider baseline gives no agent more than the owner agreed to.
+  baseline, so a wider baseline gives no agent more than the owner agreed to. But
+  they follow what the owner wants (`Macus.Store.ExOSBaselines.bounds/1`, given as
+  `wanted`): a version of an image that is not wanted any more and a limit above
+  that of the VM go at once. While exOS uses the last baseline of Macus, an entry
+  also gets the present versions of the images that its agreement names, and the
+  limits of a VM that got larger.
   Another project of the agent is added to the entry that allows exactly the same
   there. If the baseline has changed since, it gets an entry of its own, with the
   next free number.
@@ -41,9 +46,11 @@ defmodule Macus.ExOS.OwnerGrants do
   """
 
   alias Macus.ExOS.{Agent, Permitted}
-  alias Macus.Store.{AgentGrant, AgentGrants}
+  alias Macus.Store.{AgentGrant, AgentGrants, ExOSBaselines}
 
   @prefix "macus:"
+  # Enough for the owner to start with. Status names the next ones after that.
+  @shown 3
 
   @doc "Whether `policy` has all that `grant` stands for, and the baseline still allows it."
   @spec in_force?(map(), AgentGrant.t()) :: boolean()
@@ -127,11 +134,77 @@ defmodule Macus.ExOS.OwnerGrants do
     do: for(%{"id" => id} = entry <- grants(document), entry_of?(id, grant), do: entry)
 
   @doc """
+  What `document` names, by `projects`, `images` and `limits`, for
+  `Macus.Store.OwnerDocuments`. With each name are the first entries that Macus did
+  not write, as exOS calls them: `grants/ID` or `approvers/N`. A limit has the
+  highest value (`most`) and the highest that is not from Macus (`others`), 0 if
+  there is none. `own` are the projects with an approver entry of Macus.
+  """
+  @spec names(map() | nil, [String.t()], String.t()) :: map()
+  def names(document, own, target) do
+    all =
+      for(%{"id" => id} = entry <- grants(document), do: {foreign("grants/", id), entry}) ++
+        labelled(Map.get(document || %{}, "approvers", []), own, target)
+
+    %{
+      "projects" => named(all, "namespaces"),
+      "images" => named(all, "images"),
+      "limits" => limited(all)
+    }
+  end
+
+  defp foreign(_section, @prefix <> _), do: nil
+  defp foreign(section, id), do: section <> id
+
+  # The entries of Macus have no label.
+  defp labelled(approvers, own, target) do
+    {labelled, _own} =
+      approvers
+      |> Enum.with_index()
+      |> Enum.map_reduce(own, fn {entry, index}, own ->
+        case Enum.find(own, &(entry == approver(&1, target))) do
+          nil -> {{"approvers/#{index}", entry}, own}
+          name -> {{nil, entry}, List.delete(own, name)}
+        end
+      end)
+
+    labelled
+  end
+
+  defp named(all, field) do
+    for {label, entry} <- all, value <- entry[field] || [], reduce: %{} do
+      names -> Map.update(names, value, List.wrap(label), &shown(&1 ++ List.wrap(label)))
+    end
+  end
+
+  defp shown(labels), do: Enum.take(labels, @shown)
+
+  defp limited(all) do
+    limits =
+      for {label, entry} <- all,
+          {name, value} <- entry["limits"] || %{},
+          do: {name, {label, value}}
+
+    for {name, values} <- Enum.group_by(limits, &elem(&1, 0), &elem(&1, 1)), into: %{} do
+      others = for {label, value} <- values, label != nil, do: value
+      highest = Enum.max(others, fn -> 0 end)
+
+      {name,
+       %{
+         "most" => values |> Enum.map(&elem(&1, 1)) |> Enum.max(),
+         "others" => highest,
+         "entries" => shown(for {label, ^highest} <- values, label != nil, do: label)
+       }}
+    end
+  end
+
+  @doc """
   The grants that `policy` should have for the `open` grants of the store, each in
   no other projects than those that its agent has in `scope`: `{entries, unmet}`.
   `unmet` are those that no baseline grant allows: a requested one, or an active
   one in a project that it asks for in addition. What it lacks is not in the
   entries.
+  `policy` can have the bounds of `Macus.Store.ExOSBaselines.bounds/1`.
   """
   @spec next(map(), [AgentGrant.t()], AgentGrants.scope(), String.t(), String.t()) ::
           {[map()], [AgentGrant.t()]}
@@ -149,7 +222,7 @@ defmodule Macus.ExOS.OwnerGrants do
           do: {grant, wider}
 
     active = active -- Enum.map(wider, &elem(&1, 0))
-    kept = kept(policy.document, open, scope, active)
+    kept = policy.document |> kept(open, scope, active) |> fitted(open, policy[:wanted])
     requested = Enum.filter(open, &(&1.current_state == "requested"))
     built = Enum.map(requested, &{&1, build(within.(&1), policy.baseline, gateway, target)})
     entries = kept ++ Enum.flat_map(wider ++ built, &elem(&1, 1))
@@ -220,8 +293,39 @@ defmodule Macus.ExOS.OwnerGrants do
     stay =
       Enum.filter(open, &(&1.current_state == "active" or taken?(policy, &1, gateway, target)))
 
-    kept(policy.document, open, scope, stay)
+    policy.document |> kept(open, scope, stay) |> fitted(open, policy[:wanted])
   end
+
+  # The entries for changes with the images and limits that the owner wants now.
+  defp fitted(entries, _open, nil), do: entries
+
+  defp fitted(entries, open, wanted) do
+    agreements = Enum.filter(open, &(&1.access == "changes"))
+
+    for %{"id" => id} = entry <- entries do
+      case Enum.find(agreements, &entry_of?(id, &1)) do
+        nil -> entry
+        grant -> entry |> images(grant, wanted) |> limits(wanted)
+      end
+    end
+  end
+
+  defp images(%{"images" => images} = entry, grant, wanted) do
+    kept = Enum.filter(images, &(&1 in wanted.images))
+    more = if wanted.last, do: Enum.flat_map(grant.images, &(wanted.versions[&1] || [])), else: []
+    %{entry | "images" => Enum.uniq(kept ++ more)}
+  end
+
+  defp images(entry, _grant, _wanted), do: entry
+
+  # The change of the VM is the owner's confirmation of a higher limit.
+  defp limits(%{"limits" => limits} = entry, %{last: true, limits: now}),
+    do: %{entry | "limits" => Map.merge(limits, Map.take(now, Map.keys(limits)))}
+
+  defp limits(%{"limits" => limits} = entry, %{limits: now}),
+    do: %{entry | "limits" => ExOSBaselines.lower(limits, now)}
+
+  defp limits(entry, _wanted), do: entry
 
   defp kept(document, open, scope, active) do
     ending = for grant <- open, ending?(grant), do: grant.principal
@@ -370,35 +474,52 @@ defmodule Macus.ExOS.OwnerGrants do
   Names the owner for creates in the agent projects and for the target's activity.
   Also applies after the last agent leaves. Never copy the baseline wholesale:
   each addition must fit in one selector and must grant nothing to anyone else.
-  Existing selectors have no IDs and can belong to the owner. Keep them intact.
+
+  Existing selectors have no IDs, and the owner may have written the same. `own`
+  are the projects for which Macus wrote one in this document
+  (`Macus.Store.PolicyChanges.approvers/2`), one for each project. Only these can
+  go, each once, when the project is not in `projects` any more. All others stay
+  intact. Returns the document and its own projects, to be recorded with it.
   """
-  @spec with_owner(map(), map(), [String.t()], String.t()) :: map()
-  def with_owner(document, baseline, projects, target) do
-    owner = %{"principals" => [Agent.owner_principal()], "targets" => [target]}
-    approver = Map.put(owner, "operations", ["incus_instance_create"])
+  @spec with_owner(map(), map(), [String.t()], String.t(), [String.t()]) ::
+          {map(), [String.t()]}
+  def with_owner(document, baseline, projects, target, own \\ []) do
+    owner = owner(target)
+    approver = Map.delete(approver("", target), "namespaces")
+    closed = own -- projects
+    document = Enum.reduce(closed, document, &without(&2, approver(&1, target)))
     existing = Map.get(document, "approvers", [])
     named = Enum.filter(existing, &covers?(&1, approver))
-    missing = projects -- Enum.flat_map(named, & &1["namespaces"])
+    bounds = Enum.filter(Map.get(baseline, "approvers", []), &covers?(&1, approver))
 
-    {add, _} =
-      for bound <- Map.get(baseline, "approvers", []),
-          covers?(bound, approver),
-          reduce: {[], missing} do
-        {add, left} ->
-          names = Enum.filter(left, &(&1 in bound["namespaces"]))
+    add =
+      for name <- projects -- Enum.flat_map(named, & &1["namespaces"]),
+          Enum.any?(bounds, &(name in &1["namespaces"])),
+          do: name
 
-          if names != [],
-            do: {[Map.put(approver, "namespaces", names) | add], left -- names},
-            else: {add, left}
-      end
-
-    document = append(document, "approvers", Enum.reverse(add))
+    document = append(document, "approvers", Enum.map(add, &approver(&1, target)))
     reader? = fn doc -> Enum.any?(Map.get(doc, "operator_readers", []), &covers?(&1, owner)) end
 
-    if reader?.(baseline) and not reader?.(document),
-      do: append(document, "operator_readers", [owner]),
-      else: document
+    document =
+      if reader?.(baseline) and not reader?.(document),
+        do: append(document, "operator_readers", [owner]),
+        else: document
+
+    {document, (own -- closed) ++ add}
   end
+
+  defp owner(target), do: %{"principals" => [Agent.owner_principal()], "targets" => [target]}
+
+  defp approver(project, target) do
+    Map.merge(owner(target), %{
+      "operations" => ["incus_instance_create"],
+      "namespaces" => [project]
+    })
+  end
+
+  # Takes one out. The owner can have written the same one again.
+  defp without(document, approver),
+    do: Map.update(document, "approvers", [], &List.delete(&1, approver))
 
   defp covers?(bound, selector) do
     Enum.all?(selector, fn {field, [value]} -> value in bound[field] end)

@@ -2,8 +2,9 @@ defmodule Macus.Store.ExOSBaseline do
   @moduledoc """
   One baseline of exOS's policy that Macus made (`Macus.ExOS.Baseline`), by its
   revision and digest. It is stored before it is sent. The record does not keep
-  the document. `Macus.Store.ExOSBaselines` makes the same bytes again from the
-  rest of the store.
+  the document, but the `projects` in it and the `limits` for one container. So
+  `Macus.Store.ExOSBaselines` still knows them after the owner closed a project or
+  made the VM smaller. `size` is what the present VM gives one container.
 
   | State | Meaning |
   | --- | --- |
@@ -15,8 +16,8 @@ defmodule Macus.Store.ExOSBaseline do
 
   Graph (`Transitions`): `sent` → `stored` (store), `stored` → `active`
   (activate), `sent` and `stored` → `refused` (refuse), and `sent`, `stored` and
-  `active` → `superseded` (supersede). At most one is `sent`, `stored` or
-  `active`.
+  `active` → `superseded` (supersede). All but `superseded` stay as they are when
+  the VM has another size (resize). At most one is `sent`, `stored` or `active`.
   """
 
   use Ecto.Schema
@@ -32,6 +33,9 @@ defmodule Macus.Store.ExOSBaseline do
   schema "exos_baselines" do
     field :revision, :integer
     field :digest, :string
+    field :projects, {:array, :string}, default: []
+    field :limits, :map, default: %{}
+    field :size, :map, default: %{}
     field :current_state, :string, default: "sent"
     field :lock_version, :integer, default: 0
     timestamps(type: :utc_datetime_usec)
@@ -73,6 +77,26 @@ defmodule Macus.Store.ExOSBaseline do
 
     ExOSBaseline
     |> transition([from: "stored", to: "refused", via: "refuse"], fn changes ->
+      transit(changes)
+    end)
+
+    ExOSBaseline
+    |> transition([from: "sent", to: "sent", via: "resize"], fn changes ->
+      transit(changes)
+    end)
+
+    ExOSBaseline
+    |> transition([from: "stored", to: "stored", via: "resize"], fn changes ->
+      transit(changes)
+    end)
+
+    ExOSBaseline
+    |> transition([from: "active", to: "active", via: "resize"], fn changes ->
+      transit(changes)
+    end)
+
+    ExOSBaseline
+    |> transition([from: "refused", to: "refused", via: "resize"], fn changes ->
       transit(changes)
     end)
 

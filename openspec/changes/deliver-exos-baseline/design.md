@@ -181,8 +181,7 @@ The server reads the state at intervals, as for the list of the certificate, and
 
 - **The report counts only for this host and exactly these bytes.** After a changed host ID, exOS still has the earlier seed and reports `policy_wrong_target` for the earlier host. That is no refusal.
 - **A higher revision is tried only if it can help.** Another refusal, or a `highest_revision` below the refused one, would only repeat itself. The baseline stays refused until its content changes, the file is gone or exOS says something else. A missing report says nothing: it goes whenever exOS stops. `policy_unavailable` is no refusal, because exOS tries again by itself.
-- **The seed waits for the baseline** as long as it is not known whether it is there. It does not wait if the appliance takes none, exOS refuses it or it is held back. exOS then goes on with the baseline that it has stored.
-- **Until decision 5 is built, a changed baseline is held back** if agents use exOS, or if Macus has ever sent owner grants there. Before the first switch, neither is true.
+- **The seed waits for the baseline** as long as it is not known whether it is there. It does not wait if the appliance takes none or exOS refuses it. exOS then goes on with the baseline that it has stored.
 
 ### 5. More and less
 
@@ -209,6 +208,31 @@ Today Macus ends the **whole** access of an agent whose entry is listed there, i
 - **The VM can start again at any time.** Until exOS has confirmed, the file in the VM still has the project that is closing. The agent keeps its changes in the other projects. The closed one stays closed, because Macus signs nothing for the agent until exOS has confirmed, and the certificate no longer covers the project.
 - **"Confirmed" means the whole document in exOS,** not only the entries of Macus. It can have entries that the owner made in another way, and `approvers` or `operator_readers`. Macus does not change those to make its baseline fit. While one of them names the project, the project stays in the baseline.
 - **What the owner sees then:** "`builds` is closed to your agents. It stays on the list of exOS, because your own entry `NAME` still names it." To finish, the owner takes the project out of that entry in the way in which it was made. Nothing is urgent. Macus looks again at intervals and shortens the baseline then.
+
+#### How Macus knows when
+
+- **What was in the baseline** is in its record: the projects and the limits. A closed project is then still known, and a new root gets the same bytes. Versions of images have states of their own, and one stays on the list until it is `dropped`.
+- **What the owner's document in exOS names** is a record too. The process for the owner grants reads the whole document and notes the projects, versions and limits in it, and which entry that Macus did not write names them.
+- **Something that the owner no longer wants leaves the baseline** if that document does not name it and no document of Macus can still arrive. If Macus does not know the document yet, everything stays. Before agents have ever used exOS there is none, and the baseline changes at once.
+- **Nothing gets in because an entry names it.** A name in the owner's document only keeps what the last baseline already had.
+- **Something new gets into the owner grants** only while exOS uses the last baseline that Macus made, by its hash. If exOS has refused that one, the earlier one goes on to count, and nothing may be in the owner grants that the owner no longer wants. Without this, a project that is closed and opened again could be named by the owner grants while a baseline without it is on its way.
+- **"Not yet" is not "no".** While a baseline is on its way, or a new project is in none yet, nothing is called refused. Reads and another project of an agent wait, and the owner's status says `waiting`. An owner who agrees to an agent's changes at that moment waits with the command: Macus wakes the delivery and asks exOS once a second, for about 14 seconds at most. If exOS does not use the baseline by then, the agreement ends with `policy_baseline_pending`, no token is issued, and the message says to try again in a few seconds. It never comes into force later by itself. What has to go still goes at each of these looks. `policy_outside_baseline` stays for a baseline that is in force or refused.
+- **Limits:** if the VM gets smaller, `capacity` is that of the present VM at once, because no owner grant names it. Only the limits for one container wait. If the VM gets larger, the limits in the entries of agents rise with it, because the change of the VM is the confirmation.
+- **Images:** an entry gets the present versions of the names in its agreement, once the baseline has them. A version that is replaced stays in the entry until then, so the agent always has one. A version of an image that the owner removed goes at once. An agreement without names, as all are before the command for images, only loses versions.
+
+#### The approver entries of Macus
+
+An approver entry has no ID, and exOS refuses unknown fields. So the entry itself cannot say who wrote it, and the owner may have written the same one.
+
+**Decision:** Macus writes one entry for each project. Before it sends a document, it records in which projects the approver entry in exactly this document is its own, with the document's revision and hash. When a project closes, it takes its own entry out, once.
+
+- If exOS has a document that Macus did not send, **every approver entry in it counts as the owner's.** So Macus never takes away what the owner wrote. The price is that a project from an earlier entry of Macus then stays in the baseline after it is closed, until the owner corrects the entry. Status names it.
+- If the owner's entry already covers a project, Macus adds none.
+- A restored data disk with an earlier document of Macus is recognized by its hash.
+- With a lost store, all entries count as the owner's. An entry for a project that is not open then goes beyond the new baseline, and exOS takes no document until the owner corrects the entry or opens the project again.
+- An approver entry names only the owner, so one that stays gives no agent anything.
+
+Rejected: *telling them by their form,* because the owner can write the same. *One entry for all projects,* because closing one would mean changing an entry that may also be the owner's. *A list of written entries without the document,* because the owner may since have replaced the entry with one of the same text.
 
 #### Old owner grants
 
@@ -291,7 +315,9 @@ Every state changes only through Eventful, each kind with its own table of event
 
 | Record | States |
 | --- | --- |
-| **Baseline**: revision, hash | `sent` → `stored` → `active` → `superseded`; `sent`, `stored` → `refused`, `superseded` |
+| **Baseline**: revision, hash, its projects and limits, and the limits that the present VM gives. The event `resize` changes only the last | `sent` → `stored` → `active` → `superseded`; `sent`, `stored` → `refused`, `superseded` |
+| **The owner's document in exOS**: revision, hash, what it names, and the entries that Macus did not write | `present` → `replaced` |
+| **A document that Macus sends** (exists): also the projects whose approver entry in it is from Macus | As before |
 | **Image**: name | `active` → `removed` |
 | **Version of an image**: hash, date, whether Macus copied it | `copying` → `current` → `previous` → `dropped`; `copying` → `failed` |
 | **Agreement of an agent** (exists): also the image names that the owner agreed to. Its projects are [records of their own](../add-agent-repo-projects/design.md#8-records) | Its state does not change. The event `widen` records what the owner gave in addition, with a confirmation that names the agent, and `narrow` what was taken away. For another project `widen` is followed by `activate` once exOS has it |
