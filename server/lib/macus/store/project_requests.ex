@@ -1,9 +1,11 @@
 defmodule Macus.Store.ProjectRequests do
   @moduledoc """
-  What agents asked the owner for (`Macus.Store.ProjectRequest`). Nothing offers
-  that to an agent yet.
+  What agents asked the owner for (`Macus.Store.ProjectRequest`). They do it with
+  `Macus.MCP.ProjectRequest`, on the exOS route alone.
 
-  A request waits for a day at most, and ends with the token of its agent. Its
+  A request waits for a day at most, and ends with the token of its agent. At most
+  `most/0` of one agent wait, and what the owner denied is not asked again for a
+  day, so an agent cannot flood the owner. Its
   answer is one transaction with what follows from it. The store runs one at a
   time, so of two answers the later one finds the request answered. One at the
   moment in which it expires or after that lets it expire.
@@ -24,21 +26,63 @@ defmodule Macus.Store.ProjectRequests do
     AgentProjects,
     Governed,
     ProjectAccesses,
-    ProjectRequest
+    ProjectRequest,
+    WorkloadRoutes
   }
 
+  # Seconds, also after a denial.
   @waits 86_400
+  @most 3
+
+  @doc "The most requests of one agent that wait at the same time."
+  @spec most() :: pos_integer()
+  def most, do: @most
+
+  @doc """
+  What an agent is told that asks with its token `token_id` for the project of
+  `input` (`ask/3`):
+
+    * `{:active, name}` once exOS has confirmed that the agent can use it.
+    * `:waiting` before that, whether the owner has not answered yet or Macus still
+      makes the project. It is the same if another agent has the project.
+    * `:denied` for a day after the owner denied it.
+
+  It is `:not_permitted` unless this token allows changes through exOS now, whatever
+  the input is. The token is read in the same transaction.
+  """
+  @spec request(String.t(), term(), DateTime.t()) ::
+          {:ok, {:active, String.t()} | :waiting | :denied}
+          | {:error, RepoAddress.refusal() | :not_permitted | :too_many_requests}
+  def request(token_id, input, now \\ DateTime.utc_now()) do
+    Repo.transaction(fn ->
+      with {:ok, "agent:" <> name = principal, :changes} <- WorkloadRoutes.access(token_id, now),
+           {:ok, record} <- ask(name, input, now) do
+        told(record, principal)
+      else
+        {:error, reason} -> Repo.rollback(reason)
+        _ -> Repo.rollback(:not_permitted)
+      end
+    end)
+  end
+
+  defp told(%ProjectRequest{current_state: "denied"}, _principal), do: :denied
+  defp told(%ProjectRequest{}, _principal), do: :waiting
+
+  defp told(%AgentProject{} = project, principal),
+    do:
+      if(ProjectAccesses.active?(project, principal), do: {:active, project.name}, else: :waiting)
 
   @doc """
   The request of the agent `name` for the project of its input
   (`Macus.ExOS.RepoAddress.read/2`), a new one if none waits. If the agent has
-  that project already, it is the project. Only an agent that may ask for changes
-  through exOS now can have a request. A refused input is one fixed word, and
-  nothing of it is stored.
+  that project already, it is the project. If the owner denied it within the last
+  day, it is the denied request. Only an agent that may ask for changes through
+  exOS now can have a request, and at most `most/0` that wait. A refused input is
+  one fixed word, and nothing of it is stored.
   """
   @spec ask(String.t(), term(), DateTime.t()) ::
           {:ok, ProjectRequest.t() | AgentProject.t()}
-          | {:error, RepoAddress.refusal() | :changes_not_allowed}
+          | {:error, RepoAddress.refusal() | :changes_not_allowed | :too_many_requests}
   def ask(name, input, now \\ DateTime.utc_now()) do
     with {:ok, address} <- RepoAddress.read(input, name) do
       principal = "agent:" <> name
@@ -47,6 +91,9 @@ defmodule Macus.Store.ProjectRequests do
         # So that one that is due makes room.
         expire!(waiting(), now)
         project = AgentProjects.of(address)
+        mine = Enum.filter(waiting(), &(&1.principal == principal))
+        # The earlier one waits, or the owner has just denied it.
+        earlier = Enum.find(mine, &same?(&1, address)) || denied(principal, address, now)
 
         cond do
           not AgentGrants.may_change?(principal, now) ->
@@ -55,12 +102,29 @@ defmodule Macus.Store.ProjectRequests do
           project && Enum.any?(ProjectAccesses.of(principal), &(&1.id == project.id)) ->
             project
 
+          earlier ->
+            earlier
+
+          length(mine) >= @most ->
+            Repo.rollback(:too_many_requests)
+
           true ->
-            Enum.find(waiting(), &(&1.principal == principal and same?(&1, address))) ||
-              insert!(principal, address, project, now)
+            insert!(principal, address, project, now)
         end
       end)
     end
+  end
+
+  # A denied request never changes again, so its last change is the denial.
+  defp denied(principal, address, now) do
+    since = DateTime.add(now, -@waits)
+
+    from(r in ProjectRequest,
+      where: r.principal == ^principal and r.current_state == "denied" and r.updated_at > ^since,
+      order_by: [desc: r.id]
+    )
+    |> Repo.all()
+    |> Enum.find(&same?(&1, address))
   end
 
   defp insert!(principal, address, project, now) do

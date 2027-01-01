@@ -9,8 +9,8 @@ defmodule Macus.Store.ProjectAccesses do
   The grants of an agent follow from this (`Macus.Store.AgentGrants`).
 
   Every function runs against the repo the caller selected with
-  `Macus.Store.run/2`. All but `agents/0` and `projects/1` run inside the
-  caller's transaction.
+  `Macus.Store.run/2`. All but `agents/0`, `projects/1` and `active?/2` run inside
+  the caller's transaction.
   """
 
   import Ecto.Query
@@ -45,6 +45,16 @@ defmodule Macus.Store.ProjectAccesses do
         order_by: p.id,
         select: p
     )
+  end
+
+  @doc "Whether `project` is open and exOS has confirmed the access of `principal` to it."
+  @spec active?(AgentProject.t(), String.t()) :: boolean()
+  def active?(project, principal) do
+    project.current_state == "active" and
+      Repo.exists?(
+        from a in open(project),
+          where: a.principal == ^principal and a.current_state == "active"
+      )
   end
 
   @doc """
