@@ -35,7 +35,9 @@ defmodule Macus.Runtime.Client do
     # Private to this server: `MacusWeb.Runtime` publishes no route for these.
     {"PUT", "/exos/seed"},
     {"GET", "/exos/incus-access"},
-    {"PUT", "/exos/incus-access"}
+    {"PUT", "/exos/incus-access"},
+    {"GET", "/exos/policy"},
+    {"PUT", "/exos/policy"}
   ]
 
   @enforce_keys [:socket, :owner_uid]

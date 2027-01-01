@@ -1,6 +1,6 @@
 # Tasks 1.3, 2.1 and 2.2 — The seed's targets, the helper and the private route
 
-The checks use fixtures: the guest helper as a program on a Mac, sockets in place of vsock, and a fake VM. No installation, VM, appliance or running exOS is involved. **Nothing in the server sends a baseline yet, and what agents may do is unchanged.**
+The checks use fixtures: the guest helper as a program on a Mac, sockets in place of vsock, and a fake VM. No installation, VM, appliance or running exOS is involved. **Nothing in the server sent a baseline then, and what agents may do is unchanged.** [Task 2.3](task-2.3-baseline-send.md) added that.
 
 | Contract of exOS | Source |
 | --- | --- |
@@ -45,7 +45,7 @@ All in `ExosPolicyTests` of [`test_exos_bridge.py`](../../../../Integration/test
 | Older appliances | Without exOS, without the seed port, with a helper that does not know the route, and without the directory. Each is `unsupported`, and no baseline is sent. The helper on `develop` before this change was also asked once by hand: it answers 404. |
 | Unclear answers | Twelve, such as another hash, no report field or a hash with `missing`. None counts as stored. A lost answer is an error, and the baseline is sent once. |
 | Public health | The same bytes with and without a baseline and its report. |
-| The gateway | [`runtime_test.exs`](../../../../server/test/macus_web/runtime_test.exs): 404 for every token under each name. [`client_test.exs`](../../../../server/test/macus/runtime/client_test.exs): the server's own client refuses the route too. |
+| The gateway | [`runtime_test.exs`](../../../../server/test/macus_web/runtime_test.exs): 404 for every token under each name. [`client_test.exs`](../../../../server/test/macus/runtime/client_test.exs): the server's own client refused the route too, until task 2.3. |
 | MCP | [`dex/runtime_test.exs`](../../../../server/test/macus/dex/runtime_test.exs) runs every runtime operation with all scopes. None asks for the route, and the document does not name it. |
 
 ## Repeat with local dependencies
@@ -65,5 +65,4 @@ The guards were broken one at a time, 65 changes in all: 43 in the helper, 16 in
 ## Still open
 
 - **Task B1:** no image has the directory or the settings of exOS for it. Until then every appliance answers `unsupported`.
-- **Task 2.3:** the server sends nothing and does not compare the report.
 - The real owner and group in the guest, and exOS that reads the file while it runs. Both need an appliance.
