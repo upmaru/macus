@@ -18,13 +18,18 @@ defmodule Macus.ExOS.SeedDelivery do
   names a function that returns `{:ok, values}` for `Macus.ExOS.Seed.build/1`.
   Without it this process does not start. `compare` and `settle` name functions
   in the same way. They are called before it, in this order, with the installed
-  seed's report as the last argument. Nothing is sent unless both return `:ok`.
+  seed's report as the last argument. No seed is sent unless both return `:ok`.
   `compare` looks only at the host of the data disk, and `host/1` has its
-  result, whatever `settle` finds wrong with a key. A release sets all of them
+  result, whatever `settle` finds wrong with a key. `baseline` is called between
+  them, with the client as the last argument. It sends the baseline of exOS's
+  policy (`Macus.ExOS.BaselineDelivery`), because exOS starts with the seed and
+  reads the baseline then. The seed waits as long as another try can still bring
+  the baseline there first. A release sets all of them
   (`Macus.ExOS.Identity`), and `signer` for `Macus.ExOS.AccessDelivery`.
   `interval_ms` changes how often health is read.
 
-  Neither the seed nor a part of it is logged or kept in this process.
+  Neither the seed nor the baseline nor a part of them is logged or kept in this
+  process.
   """
 
   use GenServer
@@ -32,7 +37,7 @@ defmodule Macus.ExOS.SeedDelivery do
   require Logger
 
   alias Macus.Configuration
-  alias Macus.ExOS.{Identity, Seed}
+  alias Macus.ExOS.{BaselineDelivery, Identity, Seed}
   alias Macus.Runtime
   alias Macus.Runtime.{Client, Response}
 
@@ -40,16 +45,19 @@ defmodule Macus.ExOS.SeedDelivery do
   @longest 300_000
   # Longer than the daemon waits for the appliance to restart exOS (135 s).
   @delivery_timeout 150_000
+  # exOS reads a new baseline within five seconds.
+  @soon 6_000
 
   @typedoc """
-  What the last check found. Only the outcomes after `:unsupported` are
-  failures.
+  What the last check found. Only the outcomes after `:no_baseline` are
+  failures. `:no_baseline` means that the seed waits for the baseline.
   """
   @type outcome ::
           :current
           | :delivered
           | :not_ready
           | :unsupported
+          | :no_baseline
           | :no_seed
           | {:problem, Identity.problem()}
           | :refused
@@ -69,7 +77,7 @@ defmodule Macus.ExOS.SeedDelivery do
       {_module, _function, _args} = seed ->
         {:ok, client} = Client.new(state, uid)
         opts = [client: client, seed: seed, name: name(state)]
-        opts = opts ++ Keyword.take(env, [:compare, :settle, :interval_ms])
+        opts = opts ++ Keyword.take(env, [:compare, :baseline, :settle, :interval_ms])
         [{__MODULE__, opts}]
     end
   end
@@ -121,12 +129,15 @@ defmodule Macus.ExOS.SeedDelivery do
       client: Keyword.fetch!(opts, :client),
       seed: Keyword.fetch!(opts, :seed),
       compare: opts[:compare],
+      baseline: opts[:baseline],
       settle: opts[:settle],
       name: opts[:name],
       timer: nil,
       interval: Keyword.get(opts, :interval_ms, @interval),
       failures: 0,
-      outcome: nil
+      outcome: nil,
+      # The outcome of `BaselineDelivery`, or nil if it was not asked.
+      had: nil
     }
 
     {:ok, state, {:continue, :check}}
@@ -143,19 +154,24 @@ defmodule Macus.ExOS.SeedDelivery do
 
   defp check(state) do
     if state.timer, do: Process.cancel_timer(state.timer)
-    {outcome, host} = compare(state)
+    {outcome, host, baseline} = compare(state)
+    if baseline != state.had, do: BaselineDelivery.log(baseline)
     if outcome != state.outcome, do: log(outcome)
     publish(state.name, {outcome, host})
-    failures = if failure?(outcome), do: state.failures + 1, else: 0
+    failed? = failure?(outcome) or baseline == :failed
+    failures = if failed?, do: state.failures + 1, else: 0
 
-    # What the appliance has now is recorded at once, but it is asked only once.
+    # What the appliance has now is recorded at once, and what exOS says about a
+    # baseline soon. Each is asked for only once.
     wait =
-      if outcome == :delivered and state.outcome != :delivered,
-        do: 0,
-        else: delay(state.interval, failures)
+      cond do
+        outcome == :delivered and state.outcome != :delivered -> 0
+        baseline == :delivered and state.had != :delivered -> min(state.interval, @soon)
+        true -> delay(state.interval, failures)
+      end
 
     timer = Process.send_after(self(), :check, wait)
-    %{state | outcome: outcome, failures: failures, timer: timer}
+    %{state | outcome: outcome, had: baseline, failures: failures, timer: timer}
   end
 
   defp failure?({:problem, _}), do: true
@@ -185,19 +201,21 @@ defmodule Macus.ExOS.SeedDelivery do
     _, _ -> :failed
   end
 
-  # The outcome, and what `host/1` says. The host is compared first and by
-  # itself, so nothing that goes wrong with a key or a seed changes it.
+  # The outcome, what `host/1` says and the outcome of the baseline. The host is
+  # compared first and by itself, so nothing that goes wrong with a key, a
+  # baseline or a seed changes it. Without it nothing else is asked or sent.
   defp compare(state) do
     case guarded(fn -> compared(state) end) do
       {:ok, installed} ->
         host = if state.compare, do: :ok, else: :unknown
-        {guarded(fn -> bring_in_line(state, installed) end), host}
+        baseline = guarded(fn -> baseline(state) end)
+        {guarded(fn -> bring_in_line(state, installed, baseline) end), host, baseline}
 
       {:problem, :other_host} = outcome ->
-        {outcome, :other_host}
+        {outcome, :other_host, nil}
 
       outcome ->
-        {outcome, :unknown}
+        {outcome, :unknown, nil}
     end
   end
 
@@ -207,13 +225,22 @@ defmodule Macus.ExOS.SeedDelivery do
          do: {:ok, installed}
   end
 
-  defp bring_in_line(%{client: client, settle: settle} = state, installed) do
+  defp baseline(%{baseline: nil}), do: nil
+
+  defp baseline(%{baseline: {module, function, args}, client: client}),
+    do: apply(module, function, args ++ [client])
+
+  defp bring_in_line(%{client: client, settle: settle} = state, installed, baseline) do
     {module, function, args} = state.seed
 
     with :ok <- ask(settle, installed),
          {:seed, {:ok, values}} <- {:seed, apply(module, function, args)},
          {:seed, {:ok, seed}} <- {:seed, Seed.build(values)} do
-      if same?(installed, seed), do: :current, else: deliver(client, seed)
+      cond do
+        same?(installed, seed) -> :current
+        BaselineDelivery.seed_may_follow?(baseline) -> deliver(client, seed)
+        true -> :no_baseline
+      end
     else
       {:seed, _} -> :no_seed
       outcome -> outcome
@@ -272,6 +299,9 @@ defmodule Macus.ExOS.SeedDelivery do
 
   defp log({:problem, reason}),
     do: Logger.warning("exOS seed not delivered: #{elem(Identity.describe(reason), 0)}")
+
+  defp log(:no_baseline),
+    do: Logger.warning("exOS seed not delivered: the baseline has to be there before it")
 
   defp log(:no_seed), do: Logger.warning("exOS seed not delivered: this Mac has no valid seed")
   defp log(:refused), do: Logger.warning("exOS seed not delivered: the appliance refused it")
