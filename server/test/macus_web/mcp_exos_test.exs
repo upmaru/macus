@@ -2093,7 +2093,7 @@ defmodule MacusWeb.MCPExOSTest do
             end
           end)
 
-        committed = Task.yield(change, 1_000)
+        committed = Task.yield(change, 4_000)
         send(responder, :reply)
         assert {:ok, _} = committed
         assert {200, %{"workload_route" => route, "clients" => [client]}} = Task.await(task)

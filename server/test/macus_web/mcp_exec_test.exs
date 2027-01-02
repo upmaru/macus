@@ -15,7 +15,7 @@ defmodule MacusWeb.MCPExecTest do
   @exec "/1.0/instances/c1/exec"
 
   # The lowered limits, and a command that outlasts each of them.
-  @idle_ms 250
+  @idle_ms 1_000
   @call_ms 1_000
   @command_ms 2_000
 

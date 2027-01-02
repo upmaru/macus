@@ -70,7 +70,7 @@ defmodule Macus.Live.ObserverTest do
     send(pid, {:emit, result})
   end
 
-  defp eventually(fun, attempts \\ 50) do
+  defp eventually(fun, attempts \\ 500) do
     cond do
       fun.() ->
         true
@@ -197,18 +197,19 @@ defmodule Macus.Live.ObserverTest do
   end
 
   test "a slow source holds up only its own subscribers", context do
-    slow = opts(context, init: fn _ -> {:sleep, 600} end)
+    # It starts only when it is told to, so whoever waits for it waits in vain.
+    slow = opts(context, init: fn _ -> :wait end)
     task = Task.async(fn -> Live.subscribe(Source, context.key, slow) end)
-    assert_receive {:source_started, _, _, _}
+    assert_receive {:source_started, _, starting, _}
 
     # Another key starts, and the slow key's observer is found, while it is still starting.
     other = "#{context.key}-other"
     on_exit(fn -> if pid = Observers.whereis(Source, other), do: Process.exit(pid, :kill) end)
-    {elapsed, {:ok, _}} = :timer.tc(fn -> Live.subscribe(Source, other, opts(context)) end)
-    assert elapsed < 300_000
-    {elapsed, {:ok, _}} = :timer.tc(fn -> Observers.ensure(Source, context.key, slow) end)
-    assert elapsed < 300_000
+    assert {:ok, _} = Live.subscribe(Source, other, opts(context))
+    assert {:ok, ^starting} = Observers.ensure(Source, context.key, slow)
+    assert Task.yield(task, 0) == nil
 
+    send(starting, :start)
     assert {:ok, %{current: :pending}} = Task.await(task)
   end
 
@@ -254,7 +255,7 @@ defmodule Macus.Live.ObserverTest do
         task = Task.async(fn -> Live.subscribe(Source, context.key, opts) end)
         assert {:ok, %{current: {:unavailable, ^reason}}} = Task.await(task)
 
-        assert_receive {:source_started, _, _, _}, 500
+        assert_receive {:source_started, _, _, _}
         emit(subscription, {:value, 1})
         {subscription, {:value, 1}} = next(subscription)
         subscription
@@ -369,6 +370,6 @@ defmodule Macus.Live.ObserverTest do
     {:ok, subscription} = Live.subscribe(Source, context.key, opts)
     assert subscription.current == {:unavailable, "source_failed"}
     assert_receive {:source_started, _, _, _}
-    assert_receive {:source_started, _, _, _}, 500
+    assert_receive {:source_started, _, _, _}
   end
 end

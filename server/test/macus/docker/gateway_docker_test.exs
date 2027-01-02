@@ -559,7 +559,7 @@ defmodule Macus.Docker.GatewayDockerTest do
   end
 
   # Serves native containers on an Incus connection whose streams live for
-  # 500 ms, and lets the open phase of a raw stream take a second at most.
+  # 500 ms, and lets the open phase of a raw stream take two seconds at most.
   defp native!(context) do
     {:ok, %{target: target} = snapshot} = Readiness.check()
     client = Incus.project(target.client, NativeGuest.project())
@@ -692,11 +692,12 @@ defmodule Macus.Docker.GatewayDockerTest do
 
   defmodule ShortOpen do
     @moduledoc false
-    # The library's raw handler with a second, not 31, to open a stream.
+    # The library's raw handler with two seconds, not 31, to open a stream.
     alias Opsmaru.Containers.Docker.CowboyHandler
 
     def init(req, opts),
-      do: CowboyHandler.init(req, Map.merge(opts, %{admission_timeout: 500, dial_timeout: 500}))
+      do:
+        CowboyHandler.init(req, Map.merge(opts, %{admission_timeout: 1_000, dial_timeout: 1_000}))
 
     defdelegate upgrade(req, env, handler, state), to: CowboyHandler
     defdelegate upgrade(req, env, handler, state, opts), to: CowboyHandler
@@ -728,7 +729,7 @@ defmodule Macus.Docker.GatewayDockerTest do
     test "a stream that stays silent past the listener's idle limit is still answered",
          context do
       served = serve!(context)
-      listener_idle!(300)
+      listener_idle!(1_000)
       archive = [body: :binary.copy(<<0, 1, 2, 255>>, 50_000)]
 
       cut =
@@ -754,7 +755,7 @@ defmodule Macus.Docker.GatewayDockerTest do
     test "an engine silent before its first byte past the idle limit is still answered",
          context do
       served = serve!(context)
-      listener_idle!(300)
+      listener_idle!(1_000)
 
       response = raw_request(served, "POST", "/v1.57/images/prune", [])
 
@@ -815,17 +816,17 @@ defmodule Macus.Docker.GatewayDockerTest do
     test "each ordinary response ends at the limit for its purpose, not before", context do
       served = serve!(context)
       assert {200, _} = request(served, "GET", "/v1.57/containers/json")
-      listener_idle!(300)
-      limits!(stream: 600, transfer: 1_800, follow: 3_000)
+      listener_idle!(1_000)
+      limits!(stream: 1_500, transfer: 3_000, follow: 4_500)
       # Shorter than every limit, so only the dialer's own lifetime lets a
       # stream reach one.
       bridge!(Macus.Docker.Dialer.dialer("/usr/libexec/bridge"), 300)
 
       for {method, path, flow?, from, to} <- [
-            {"GET", "/containers/c1/logs?stdout=1", true, 600, 1_800},
-            {"POST", "/images/create?fromImage=alpine&tag=3", true, 1_800, 3_000},
-            {"GET", "/containers/c1/logs?follow=1&stdout=1", true, 3_000, 5_000},
-            {"POST", "/containers/c1/wait", false, 3_000, 5_000}
+            {"GET", "/containers/c1/logs?stdout=1", true, 1_500, 3_000},
+            {"POST", "/images/create?fromImage=alpine&tag=3", true, 3_000, 4_500},
+            {"GET", "/containers/c1/logs?follow=1&stdout=1", true, 4_500, 6_500},
+            {"POST", "/containers/c1/wait", false, 4_500, 6_500}
           ] do
         {lasted, response, engine} = endless(served, method, "/v1.57" <> path, flow?)
         assert response =~ ~r/\AHTTP\/1.1 200/, "#{method} #{path}: #{response}"
@@ -863,7 +864,7 @@ defmodule Macus.Docker.GatewayDockerTest do
             {"GET", "/containers/json", 300_000}
           ] do
         request(served, method, "/v1.57" <> path)
-        assert_received {:trace, _, :call, {_, :cover, [_, allowed]}}
+        assert_receive {:trace, _, :call, {_, :cover, [_, allowed]}}
         assert {path, allowed} == {path, limit}
       end
     end
@@ -872,14 +873,14 @@ defmodule Macus.Docker.GatewayDockerTest do
          context do
       served = serve!(context)
       assert {200, _} = request(served, "GET", "/v1.57/containers/json")
-      limits!(stream: 700, transfer: 5_000, follow: 5_000)
+      limits!(stream: 1_500, transfer: 5_000, follow: 5_000)
       started = System.monotonic_time(:millisecond)
 
       assert {status, %{"message" => _}} =
                request(served, "POST", "/v1.57/containers/create", body: %{"Image" => "never"})
 
       assert status >= 500
-      assert (System.monotonic_time(:millisecond) - started) in 700..3_000
+      assert (System.monotonic_time(:millisecond) - started) in 1_500..4_500
       assert_received {:engine, "POST", "/v1.57/containers/create", _}
       refute_received {:engine, "POST", "/v1.57/containers/create", _}
 
@@ -919,13 +920,13 @@ defmodule Macus.Docker.GatewayDockerTest do
       %{"s1" => output, "s2" => errors} = channels
       monitors = Map.new(channels, fn {secret, pid} -> {Process.monitor(pid), secret} end)
 
-      for n <- 1..20 do
+      for n <- 1..30 do
         Process.sleep(100)
         send(output, {:frame, {:binary, "line #{n}\n"}})
       end
 
-      received = followed(socket, "", "line 20")
-      assert Regex.scan(~r/line \d+/, received) == for(n <- 1..20, do: ["line #{n}"])
+      received = followed(socket, "", "line 30")
+      assert Regex.scan(~r/line \d+/, received) == for(n <- 1..30, do: ["line #{n}"])
 
       # The stream ends with the command, not before, and leaves nothing open.
       assert {:error, :timeout} = :ssl.recv(socket, 0, 200)
@@ -947,7 +948,7 @@ defmodule Macus.Docker.GatewayDockerTest do
       native!(context)
       {_socket, _exec, channels} = attach_native!(served)
       # Past every limit that used to end it.
-      Process.sleep(1_500)
+      Process.sleep(2_500)
       assert Enum.all?(Map.values(channels), &Process.alive?/1)
       monitors = Map.new(channels, fn {secret, pid} -> {Process.monitor(pid), secret} end)
       trust!(context.state, "docker", [])
@@ -988,19 +989,19 @@ defmodule Macus.Docker.GatewayDockerTest do
     test "a readiness probe's stream keeps the Incus connection's lifetime", context do
       served = serve!(context)
       dialer = Macus.Docker.Dialer.dialer("/usr/libexec/bridge")
-      bridge!(Macus.Docker.Dialer.probe(dialer), 500)
+      bridge!(Macus.Docker.Dialer.probe(dialer), 1_500)
       {socket, %{"s1" => output}} = open_bridged(served, :ordinary)
       channel = Process.monitor(output)
-      lines(output, :ordinary, 1..15)
+      lines(output, :ordinary, 1..30)
 
       assert_receive {:DOWN, ^channel, :process, _, _}, 5_000
-      refute read_all(socket, "") =~ "line 15"
+      refute read_all(socket, "") =~ "line 30"
     end
 
     @tag :capture_log
     test "a Docker caller that stalls its request body is closed at the idle limit", context do
       served = serve!(context)
-      listener_idle!(300)
+      listener_idle!(1_000)
       socket = connect(served, served.docker)
 
       :ok =

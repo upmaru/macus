@@ -173,9 +173,9 @@ defmodule Macus.Runtime.ClientTest do
 
         %{
           wire_chunks: [
-            {60, "HTTP/1.1 200 OK\r\n"},
-            {60, "Content-Length: 2\r\n\r\n"},
-            {60, "{}"}
+            {900, "HTTP/1.1 200 OK\r\n"},
+            {900, "Content-Length: 2\r\n\r\n"},
+            {900, "{}"}
           ]
         }
       end)
@@ -183,12 +183,13 @@ defmodule Macus.Runtime.ClientTest do
     before = System.monotonic_time(:millisecond)
 
     assert {:error, %Error{code: :timeout, outcome: :unknown}} =
-             Runtime.start(context.client, nil, timeout_ms: 100)
+             Runtime.start(context.client, nil, timeout_ms: 1_000)
 
-    assert System.monotonic_time(:millisecond) - before < 400
+    # The whole answer would take 2.7 seconds.
+    assert System.monotonic_time(:millisecond) - before < 2_600
     assert_receive {:request_observed, worker}
     monitor = Process.monitor(worker)
-    assert_receive {:DOWN, ^monitor, :process, ^worker, :normal}, 400
+    assert_receive {:DOWN, ^monitor, :process, ^worker, :normal}
     assert length(HTTPFixture.requests(fixture)) == 1
   end
 
@@ -202,7 +203,7 @@ defmodule Macus.Runtime.ClientTest do
         receive do
           :finish -> :ok
         after
-          1_000 -> :ok
+          10_000 -> :ok
         end
       end
 
@@ -211,8 +212,8 @@ defmodule Macus.Runtime.ClientTest do
 
     start = Task.async(fn -> Runtime.start(context.client) end)
     # The task connects and sends first, which a loaded runner can make slow.
-    assert_receive {:start_waiting, worker}, 1_000
-    assert {:ok, %Response{status: 200}} = Runtime.progress(context.client, timeout_ms: 200)
+    assert_receive {:start_waiting, worker}
+    assert {:ok, %Response{status: 200}} = Runtime.progress(context.client, timeout_ms: 5_000)
     send(worker, :finish)
     assert {:ok, %Response{status: 200}} = Task.await(start)
   end

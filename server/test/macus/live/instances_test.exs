@@ -147,6 +147,9 @@ defmodule Macus.Live.InstancesTest do
     end
   end
 
+  # The closing status has this long to come after what it explains.
+  defp settle_slowly, do: Application.put_env(:macus, Source, settle_ms: 1_000)
+
   defp connected(daemon) do
     wait(fn -> RuntimeEventsFixture.streams(daemon) == 1 end)
     daemon
@@ -365,6 +368,7 @@ defmodule Macus.Live.InstancesTest do
 
   test "a broken stream just before the closing status is taken as closed, not backed off from",
        context do
+    settle_slowly()
     {subscription, ws, _} = open(context)
     observer = Observers.whereis(Source, :instances)
     flush_incus()
@@ -376,7 +380,7 @@ defmodule Macus.Live.InstancesTest do
     RuntimeEventsFixture.status(context.daemon, @upgrade_closed)
 
     # Past the settle delay: no retry while closed.
-    refute_receive {:incus, _, _, _, _}, 400
+    refute_receive {:incus, _, _, _, _}, 1_300
     quiet(subscription, 0)
 
     RuntimeEventsFixture.status(context.daemon, @open)
@@ -387,6 +391,7 @@ defmodule Macus.Live.InstancesTest do
 
   test "a refused read just before the closing status is taken as closed, not backed off from",
        context do
+    settle_slowly()
     {subscription, ws, _} = open(context)
     flush_incus()
 
@@ -396,7 +401,7 @@ defmodule Macus.Live.InstancesTest do
     assert entry == {:unavailable, "incus_closed"}
     RuntimeEventsFixture.status(context.daemon, @upgrade_closed)
     flush_incus()
-    refute_receive {:incus, _, _, _, _}, 400
+    refute_receive {:incus, _, _, _, _}, 1_300
     quiet(subscription, 0)
 
     Agent.update(context.backend, &%{&1 | fail: false})
@@ -430,7 +435,7 @@ defmodule Macus.Live.InstancesTest do
   end
 
   test "the subscription is renewed before its stream lifetime, staying available", context do
-    Application.put_env(:macus, Source, settle_ms: 100, stream_ms: 600)
+    Application.put_env(:macus, Source, settle_ms: 100, stream_ms: 2_000)
     {subscription, _ws, _} = open(context)
     update(context.backend, &put_in(&1, [{"default", "vm1"}, "status"], "Running"))
 
@@ -441,12 +446,12 @@ defmodule Macus.Live.InstancesTest do
   end
 
   test "a slow list does not carry the renewal past the stream lifetime", context do
-    # Each list takes 350 ms of the 600 ms lifetime, longer than the renewal
+    # Each list takes 1,100 ms of the 2 s lifetime, longer than the renewal
     # margin: the renewal counts from when the subscription opened, not from
     # when its list ended, so it comes as the list ends rather than after
     # the stream has.
-    Application.put_env(:macus, Source, settle_ms: 100, stream_ms: 600)
-    Agent.update(context.backend, &%{&1 | list_ms: 350})
+    Application.put_env(:macus, Source, settle_ms: 100, stream_ms: 2_000)
+    Agent.update(context.backend, &%{&1 | list_ms: 1_100})
     {subscription, _ws, _} = open(context)
     update(context.backend, &put_in(&1, [{"default", "vm1"}, "status"], "Running"))
 

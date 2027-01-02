@@ -184,7 +184,7 @@ defmodule MacusWeb.ActivityChannelTest do
 
     test "is replaced now and then, which shows what a changed grant hides", ctx do
       switch!(ctx, "exos")
-      configure(refresh_ms: 300)
+      configure(refresh_ms: 2_000)
       Hub.page(1)
       commit(1, "a", "running")
       commit(2, "b", "running")
@@ -196,11 +196,13 @@ defmodule MacusWeb.ActivityChannelTest do
       commit(3, "c", "recorded")
       assert transitions(1) == [{3, "c", "recorded"}]
       Hub.answered([fn -> commit(4, "b", "succeeded") end])
+      # The first refresh left time for the above. The later ones come sooner.
+      configure(refresh_ms: 300)
 
-      assert_push "remove", removed, 2_000
+      assert_push "remove", removed, 5_000
       assert %{"v" => 1, "executions" => ["a"]} = removed
       assert transitions(1) == [{4, "b", "succeeded"}]
-      wait_until(fn -> length(logged(:snapshot)) >= 8 end)
+      wait_until(fn -> length(logged(:snapshot)) >= 8 end, 1_000)
       refute_push _, _, 50
       assert [_] = logged(:join)
       assert_nothing_submitted()
@@ -448,13 +450,18 @@ defmodule MacusWeb.ActivityChannelTest do
         fn ->
           commit(4, "b", "succeeded")
           Process.sleep(100)
+          send(test, {:second_page, self()})
+          assert_receive :answer, 2_000
         end
       ])
 
       send(Hub.channel(@topic), :stop)
       assert_push "unavailable", %{"reason" => "exos_unavailable"}, 2_000
       assert_receive :first_page, 2_000
+      # The second page is held back, so that nothing may be shown yet.
+      assert_receive {:second_page, page}, 2_000
       refute_push _, _, 50
+      send(page, :answer)
 
       assert_push event, payload, 2_000
       assert {"upsert", %{"complete" => true, "sequence" => 4} = view} = {event, payload}

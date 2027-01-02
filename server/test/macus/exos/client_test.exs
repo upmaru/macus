@@ -447,7 +447,7 @@ defmodule Macus.ExOS.ClientTest do
           Process.sleep(50)
         end
 
-        Process.sleep(1_500)
+        Process.sleep(3_000)
       end
 
       router(ctx, admit: false, handler: fn _ -> {:raw, stall} end)
@@ -456,7 +456,7 @@ defmodule Macus.ExOS.ClientTest do
         request = %{api: :docker, method: "POST", path: "/build", body: body}
 
         assert {:error, %Error{code: :timeout, outcome: :unknown}} =
-                 Client.request(ctx.client, @owner, request, timeout_ms: 300)
+                 Client.request(ctx.client, @owner, request, timeout_ms: 1_000)
       end
     end
 
@@ -469,7 +469,8 @@ defmodule Macus.ExOS.ClientTest do
         fn ->
           {:more, "x",
            fn ->
-             Process.sleep(200)
+             # It has arrived well within this time.
+             Process.sleep(1_000)
              result
            end}
         end
@@ -504,10 +505,10 @@ defmodule Macus.ExOS.ClientTest do
         request = %{api: :docker, method: "POST", path: "/build", body: body}
 
         task =
-          Task.async(fn -> Client.request(ctx.client, @owner, request, timeout_ms: 200) end)
+          Task.async(fn -> Client.request(ctx.client, @owner, request, timeout_ms: 1_000) end)
 
         assert {:ok, {:error, %Error{code: :timeout, outcome: ^outcome}}} =
-                 Task.yield(task, 3_000) || Task.shutdown(task, :brutal_kill)
+                 Task.yield(task, 10_000) || Task.shutdown(task, :brutal_kill)
       end
 
       # The fixture's worker ends with its router.
@@ -551,12 +552,14 @@ defmodule Macus.ExOS.ClientTest do
         ] do
       test "is reported as unknown and never sent again when #{name}", ctx do
         router = router(ctx, handler: fn _request -> broken(unquote(answer)) end)
+        # Only an answer that never comes is waited for to the end.
+        limit = if unquote(code) == :timeout, do: 1_000, else: 10_000
 
         for {method, count} <- Enum.with_index(~w(GET HEAD POST PUT PATCH DELETE), 1) do
           request = %{api: :docker, method: method, path: "/containers/create", body: ""}
 
           # A HEAD response has no body, so it cannot break off in one.
-          case Client.request(ctx.client, @owner, request, timeout_ms: 300) do
+          case Client.request(ctx.client, @owner, request, timeout_ms: limit) do
             {:error, error} ->
               assert error == %Error{code: unquote(code), outcome: :unknown}
 

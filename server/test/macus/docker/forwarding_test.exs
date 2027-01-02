@@ -89,15 +89,15 @@ defmodule Macus.Docker.ForwardingTest do
     port = port(incumbent)
     {server, control} = start_forwarding(port, interval: 200)
 
-    assert_receive {:snapshot, _}, 500
+    assert_receive {:snapshot, _}
     await_status(server, port, "conflict", "port_in_use")
 
     {:ok, incumbent_client} = connect(port)
-    assert {:ok, accepted} = :gen_tcp.accept(incumbent, 500)
+    assert {:ok, accepted} = :gen_tcp.accept(incumbent, 2_000)
     assert :ok = :gen_tcp.shutdown(incumbent_client, :write)
-    assert {:error, :closed} = :gen_tcp.recv(accepted, 0, 500)
+    assert {:error, :closed} = :gen_tcp.recv(accepted, 0, 2_000)
     assert :ok = :gen_tcp.shutdown(accepted, :write)
-    assert {:error, :closed} = :gen_tcp.recv(incumbent_client, 0, 500)
+    assert {:error, :closed} = :gen_tcp.recv(incumbent_client, 0, 2_000)
     :gen_tcp.close(incumbent_client)
     :gen_tcp.close(accepted)
     :gen_tcp.close(incumbent)
@@ -105,7 +105,7 @@ defmodule Macus.Docker.ForwardingTest do
 
     upstream = attach_upstream(control)
     assert {:ok, client} = connect(port)
-    assert_receive {:dial, ^port, @first}, 500
+    assert_receive {:dial, ^port, @first}
     assert {:ok, _} = :gen_tcp.accept(upstream, 1_000)
 
     Agent.update(control, &%{&1 | policy: :disabled})
@@ -123,7 +123,7 @@ defmodule Macus.Docker.ForwardingTest do
 
     Agent.update(control, &%{&1 | policy: :enabled})
     assert :ok = Forwarding.invalidate(server)
-    assert_receive {:snapshot, _}, 500
+    assert_receive {:snapshot, _}
   end
 
   test "relays binary bytes and independently propagates each half-close" do
@@ -157,14 +157,14 @@ defmodule Macus.Docker.ForwardingTest do
     port = unused_port()
     {server, control} = start_forwarding(port)
     upstream = attach_upstream(control)
-    assert_receive {:snapshot, _}, 500
+    assert_receive {:snapshot, _}
     await_status(server, port, "listening")
     {:ok, client} = connect(port)
     {:ok, backend} = :gen_tcp.accept(upstream, 1_000)
 
     Agent.update(control, &%{&1 | hold: true})
     Forwarding.native_changed(server)
-    assert_receive {:snapshot, worker}, 500
+    assert_receive {:snapshot, worker}
     assert :ok = :gen_tcp.send(client, "before")
     assert {:ok, "before"} = :gen_tcp.recv(backend, 6, 1_000)
 
@@ -176,7 +176,7 @@ defmodule Macus.Docker.ForwardingTest do
     Forwarding.native_changed(server)
     assert :sys.get_state(server).pending
     send(worker, :release)
-    assert_receive {:snapshot, _}, 500
+    assert_receive {:snapshot, _}
     assert {:error, :closed} = :gen_tcp.recv(client, 0, 1_000)
     assert {:error, :econnrefused} = connect(port)
 
@@ -209,7 +209,7 @@ defmodule Macus.Docker.ForwardingTest do
   test "policy invalidation fences an in-flight snapshot and queued mutations" do
     port = unused_port()
     {server, control} = start_forwarding(port, hold: true)
-    assert_receive {:snapshot, stale}, 500
+    assert_receive {:snapshot, stale}
     monitor = Process.monitor(stale)
 
     Agent.update(control, &%{&1 | policy: :disabled})
@@ -552,7 +552,7 @@ defmodule Macus.Docker.ForwardingTest do
            end)
   end
 
-  defp eventually(check, attempts \\ 100)
+  defp eventually(check, attempts \\ 300)
   defp eventually(check, 0), do: check.()
 
   defp eventually(check, attempts) do

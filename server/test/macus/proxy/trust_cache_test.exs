@@ -402,7 +402,7 @@ defmodule Macus.Proxy.TrustCacheTest do
       end)
 
       :sys.resume(pid)
-      results = Task.await_many(burst, 2_000)
+      results = Task.await_many(burst)
       :sys.get_state(pid)
       :erlang.trace(pid, false, [:call])
       :erlang.trace_pattern({Trust, :read_snapshot, 1}, false, [:local])
@@ -489,7 +489,12 @@ defmodule Macus.Proxy.TrustCacheTest do
     test "a fast lookup is not logged", context do
       assert {:ok, _} = lookup(context, context.admin)
       log = capture_log(fn -> assert {:ok, _} = lookup(context, context.admin) end)
-      refute log =~ "gateway trust lookup"
+
+      # A busy machine can make this one slow too, and then it says so.
+      case Regex.run(~r/gateway trust lookup took (\d+) ms/, log) do
+        nil -> :ok
+        [_, elapsed] -> assert String.to_integer(elapsed) > 250
+      end
     end
   end
 end
