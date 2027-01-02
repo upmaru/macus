@@ -43,6 +43,23 @@ defmodule Macus.ExOS.OwnerGrants do
   next free number.
   Reads need no agreement. Once the baseline allows them in more of the agent
   projects, their entries are written again.
+
+  ## An entry that goes too far
+
+  exOS can have an entry of Macus that allows more than the owner agreed to for the
+  agent by now, or more than the baseline, for example from an earlier data disk.
+  `standing/5` says whether a narrower one can take its place, and `next/5` and
+  `withdrawals/5` write it. That one has:
+
+    * the same agent, and nobody else;
+    * the operations, the target and all other lists as far as the old entry and one
+      grant of the baseline both have them;
+    * the projects that the agent also has in the store;
+    * the lowest limits of the old entry, the baseline and the VM;
+    * the versions that the owner wants now of each image whose name the old entry and
+      the agreement both have.
+
+  So it can only take away. Anything more waits for the document after it.
   """
 
   alias Macus.Access.{Grant, Grants}
@@ -53,9 +70,156 @@ defmodule Macus.ExOS.OwnerGrants do
   # Enough for the owner to start with. Status names the next ones after that.
   @shown 3
 
-  @doc "Whether `policy` has all that `grant` stands for, and the baseline still allows it."
-  @spec in_force?(map(), Grant.t()) :: boolean()
-  def in_force?(policy, grant) do
+  @doc """
+  What exOS has for the active `grant`:
+
+    * `:absent`: nothing, and the agent has no project in which it could have something.
+    * `{:held, projects}`: entries that do not go too far.
+    * `{:narrow, projects}`: one that does, and that `next/5` replaces. Without any
+      project left it writes none.
+    * `:lost`: no entry, or one that names another agent, or, for changes, that does not
+      have every operation of the agreement. Or exOS does not allow one, and Macus
+      cannot say how to narrow it.
+
+  `projects` are for the record: those that stay, and those that exOS has and the agent
+  lost.
+  """
+  @spec standing(map(), Grant.t(), Grants.scope(), String.t(), String.t()) ::
+          :absent | :lost | {:held | :narrow, [String.t()]}
+  def standing(policy, grant, scope, gateway, target) do
+    entries = entries_of(policy.document, grant)
+    pairs = for e <- entries, do: {e, least(e, grant, policy, scope, gateway, target)}
+
+    cond do
+      entries == [] and grant.projects -- Grants.closed(grant, scope) == [] ->
+        :absent
+
+      entries == [] or Enum.any?(entries, &(&1["principals"] != [grant.principal])) ->
+        :lost
+
+      grant.access == "changes" and not whole?(entries, grant) ->
+        :lost
+
+      Enum.any?(pairs, fn {entry, less} -> unclear?(entry, less, policy) end) ->
+        :lost
+
+      true ->
+        how = if Enum.all?(pairs, fn {entry, less} -> entry == less end), do: :held, else: :narrow
+        {how, projects(pairs, grant, scope)}
+    end
+  end
+
+  # Whether the entries have every operation of `grant` in each of their projects.
+  defp whole?(entries, grant) do
+    has = pairs(entries)
+    has != [] and Enum.all?(for o <- grant.operations, {_, p} <- has, do: {o, p} in has)
+  end
+
+  # exOS can also refuse an entry in which Macus finds nothing to take away.
+  defp unclear?(entry, less, policy),
+    do: less == :unclear or (less == entry and refused?(policy, entry))
+
+  defp refused?(policy, entry), do: entry["id"] in Map.get(policy, :not_permitted, [])
+
+  defp projects(pairs, grant, scope) do
+    names = fn entries ->
+      for e <- entries, name <- e["namespaces"] || [], uniq: true, do: name
+    end
+
+    lost = names.(Enum.map(pairs, &elem(&1, 0))) -- Map.get(scope.own, grant.principal, [])
+    # Another entry can still have one that is lost already.
+    lost = lost ++ (Grants.closed(grant, scope) -- lost)
+    stay = names.(for {_, %{} = less} <- pairs, do: less)
+    # Missing reads are written again without the owner.
+    stay = if grant.access == "look", do: Enum.uniq(grant.projects ++ stay), else: stay
+    Enum.uniq(stay ++ lost) -- grant.asked
+  end
+
+  # What of `entry` may stay, or nil if no project does. Only things that it has are in
+  # it. `:unclear` if it cannot be made to fit into one grant of the baseline. Without a
+  # baseline of Macus it is the entry itself, because the store then does not say what
+  # the owner wants.
+  defp least(entry, grant, %{wanted: %{} = wanted} = policy, scope, gateway, target) do
+    own = Map.get(scope.own, grant.principal, [])
+    agreed = %{"targets" => [target], "operations" => grant.operations, "namespaces" => own}
+
+    fitting =
+      for {bound, _index} <- bounds(grant, policy.baseline, gateway, target),
+          less = shared(entry, bound, agreed),
+          less = limited(less, bound),
+          less = approval(less, grant, bound),
+          less["targets"] == [target] and less["operations"] != [],
+          grant.access == "look" or grant.operations -- less["operations"] == [],
+          do: less |> lower(wanted) |> images(entry, grant, policy)
+
+    cond do
+      entry["principals"] != [grant.principal] or fitting == [] -> :unclear
+      entry in fitting -> entry
+      true -> fitting |> Enum.max_by(&length(&1["namespaces"] || [])) |> without_none()
+    end
+  end
+
+  defp least(entry, _grant, _policy, _scope, _gateway, _target), do: entry
+
+  defp without_none(%{"namespaces" => [_ | _]} = less), do: less
+  defp without_none(_less), do: nil
+
+  # Each list with what `bound` and `agreed` have too. `bounds/4` has compared the agent.
+  defp shared(entry, bound, agreed) do
+    for {field, value} <- entry, into: %{} do
+      if is_list(value) and field != "principals" do
+        also = Map.get(agreed, field, value)
+        {field, Enum.filter(value, &(&1 in also and &1 in (bound[field] || [])))}
+      else
+        {field, value}
+      end
+    end
+  end
+
+  # exOS takes an entry only if it names the same limits as the baseline. One that only
+  # the entry has would be lost then, so the new one would allow more.
+  defp limited(less, bound) do
+    {limits, most} = {less["limits"] || %{}, bound["limits"] || %{}}
+
+    cond do
+      Map.keys(limits) -- Map.keys(most) != [] -> nil
+      most == %{} -> less
+      true -> Map.put(less, "limits", Map.merge(most, ExOSBaselines.lower(limits, most)))
+    end
+  end
+
+  defp approval(less, %{access: "changes"}, _bound), do: %{less | "approval" => "always"}
+  defp approval(less, _look, bound), do: if(less["approval"] == bound["approval"], do: less)
+
+  defp lower(%{"limits" => limits} = less, wanted),
+    do: %{less | "limits" => ExOSBaselines.lower(limits, wanted.limits)}
+
+  defp lower(less, _wanted), do: less
+
+  # The versions that the owner still wants, of images with a name in the agreement. An
+  # agreement from before there were names only loses versions while nothing else goes
+  # too far. Otherwise nothing says that the owner agreed to any of them.
+  defp images(%{"images" => images} = less, entry, grant, %{wanted: wanted} = policy) do
+    rest = &Map.drop(&1, ["images", "limits"])
+
+    agreed? =
+      cond do
+        grant.images != [] -> fn image -> agreed(image, grant, wanted) != [] end
+        refused?(policy, entry) or rest.(less) != rest.(entry) -> fn _image -> false end
+        true -> fn _image -> true end
+      end
+
+    %{less | "images" => Enum.filter(images, &(&1 in wanted.images and agreed?.(&1)))}
+  end
+
+  defp images(less, _entry, _grant, _policy), do: less
+
+  # The names in the agreement that have this version, now or earlier.
+  defp agreed(image, grant, wanted),
+    do: Enum.filter(wanted.names[image] || [], &(&1 in grant.images))
+
+  # Whether `policy` has all that `grant` stands for, and the baseline still allows it.
+  defp in_force?(policy, grant) do
     ids = for %{"id" => id} <- grants(policy.document), entry_of?(id, grant), do: id
     ids != [] and not Enum.any?(ids, &(&1 in policy.not_permitted))
   end
@@ -216,20 +380,31 @@ defmodule Macus.ExOS.OwnerGrants do
     end
 
     active = Enum.filter(open, &(&1.current_state == "active"))
+    # Something that goes too far goes first. More comes with the document after that.
+    steady =
+      Enum.filter(
+        active,
+        &(not match?({:narrow, _}, standing(policy, &1, scope, gateway, target)))
+      )
 
     wider =
-      for grant <- active,
+      for grant <- steady,
           wider = wider(within.(grant), policy, gateway, target),
           do: {grant, wider}
 
-    active = active -- Enum.map(wider, &elem(&1, 0))
-    kept = policy.document |> kept(open, scope, active) |> fitted(open, policy[:wanted])
+    wide = Enum.map(wider, &elem(&1, 0))
+    kept = kept(policy, open, scope, active -- wide, gateway, target)
     requested = Enum.filter(open, &(&1.current_state == "requested"))
-    built = Enum.map(requested, &{&1, build(within.(&1), policy.baseline, gateway, target)})
+    theirs = &theirs(policy.baseline, &1, policy[:wanted])
+    built = Enum.map(requested, &{&1, build(within.(&1), theirs.(&1), gateway, target)})
     entries = kept ++ Enum.flat_map(wider ++ built, &elem(&1, 1))
 
     entries =
-      Enum.reduce(active, entries, &extended(within.(&1), &2, policy.baseline, gateway, target))
+      Enum.reduce(
+        steady -- wide,
+        entries,
+        &extended(within.(&1), &2, theirs.(&1), gateway, target)
+      )
 
     lacks? = fn %{asked: asked} = grant ->
       not Enum.all?(asked, &holds?(%{"grants" => entries}, grant, &1))
@@ -237,10 +412,19 @@ defmodule Macus.ExOS.OwnerGrants do
 
     unmet =
       for({grant, []} <- built, do: grant) ++
-        Enum.filter(open, &(&1.current_state == "active" and lacks?.(within.(&1))))
+        Enum.filter(steady, &lacks?.(within.(&1)))
 
     {entries, unmet}
   end
+
+  # The baseline without images that the owner did not agree to for this agent.
+  defp theirs(baseline, %{access: "changes", images: [_ | _]} = grant, %{} = wanted) do
+    agreed? = &(agreed(&1, grant, wanted) != [])
+    images = fn bound -> Map.replace_lazy(bound, "images", &Enum.filter(&1, agreed?)) end
+    Map.update!(baseline, "grants", &Enum.map(&1, images))
+  end
+
+  defp theirs(baseline, _grant, _wanted), do: baseline
 
   # The entries with the projects that the agreement `grant` gets in addition. All
   # others stay as they are.
@@ -294,46 +478,56 @@ defmodule Macus.ExOS.OwnerGrants do
     stay =
       Enum.filter(open, &(&1.current_state == "active" or taken?(policy, &1, gateway, target)))
 
-    policy.document |> kept(open, scope, stay) |> fitted(open, policy[:wanted])
+    kept(policy, open, scope, stay, gateway, target)
   end
 
-  # The entries for changes with the images and limits that the owner wants now.
-  defp fitted(entries, _open, nil), do: entries
+  # An entry of Macus as the owner wants it now: a narrower one if it goes too far, and
+  # otherwise with the images and the limits that the agreement gets in addition.
+  defp current(%{"id" => @prefix <> _ = id} = entry, active, policy, scope, gateway, target) do
+    grant = Enum.find(active, &entry_of?(id, &1))
 
-  defp fitted(entries, open, wanted) do
-    agreements = Enum.filter(open, &(&1.access == "changes"))
-
-    for %{"id" => id} = entry <- entries do
-      case Enum.find(agreements, &entry_of?(id, &1)) do
-        nil -> entry
-        grant -> entry |> images(grant, wanted) |> limits(wanted)
-      end
+    case grant && least(entry, grant, policy, scope, gateway, target) do
+      ^entry -> more(entry, grant.images, policy)
+      %{} = less -> newer(less, entry, grant, policy)
+      _ -> nil
     end
   end
 
-  defp images(%{"images" => images} = entry, grant, wanted) do
-    kept = Enum.filter(images, &(&1 in wanted.images))
-    more = if wanted.last, do: Enum.flat_map(grant.images, &(wanted.versions[&1] || [])), else: []
-    %{entry | "images" => Enum.uniq(kept ++ more)}
-  end
+  defp current(entry, _active, _policy, _scope, _gateway, _target), do: entry
 
-  defp images(entry, _grant, _wanted), do: entry
+  defp more(entry, names, %{wanted: %{last: true} = wanted}),
+    do: entry |> versions(names, wanted) |> raised(wanted)
+
+  defp more(entry, _names, _policy), do: entry
 
   # The change of the VM is the owner's confirmation of a higher limit.
-  defp limits(%{"limits" => limits} = entry, %{last: true, limits: now}),
-    do: %{entry | "limits" => Map.merge(limits, Map.take(now, Map.keys(limits)))}
+  defp raised(%{"limits" => limits} = entry, wanted),
+    do: %{entry | "limits" => Map.merge(limits, Map.take(wanted.limits, Map.keys(limits)))}
 
-  defp limits(%{"limits" => limits} = entry, %{limits: now}),
-    do: %{entry | "limits" => ExOSBaselines.lower(limits, now)}
+  defp raised(entry, _wanted), do: entry
 
-  defp limits(entry, _wanted), do: entry
+  # Only for the names that the old entry has a version of.
+  defp newer(less, entry, grant, %{wanted: %{last: true} = wanted}) do
+    names = for image <- entry["images"] || [], name <- agreed(image, grant, wanted), do: name
+    versions(less, names, wanted)
+  end
 
-  defp kept(document, open, scope, active) do
+  defp newer(less, _entry, _grant, _policy), do: less
+
+  defp versions(%{"images" => images} = entry, names, wanted) do
+    now = Enum.flat_map(names, &(wanted.versions[&1] || []))
+    %{entry | "images" => Enum.uniq(images ++ now)}
+  end
+
+  defp versions(entry, _names, _wanted), do: entry
+
+  defp kept(%{document: document} = policy, open, scope, active, gateway, target) do
     ending = for grant <- open, ending?(grant), do: grant.principal
     closed = for grant <- open, name <- Grants.closed(grant, scope), do: {grant, name}
 
     for entry <- grants(document),
-        entry = keep(entry, active, ending),
+        entry = current(entry, active, policy, scope, gateway, target),
+        entry = keep(entry, ending),
         entry = narrowed(entry, closed, scope.open),
         do: entry
   end
@@ -349,10 +543,9 @@ defmodule Macus.ExOS.OwnerGrants do
 
   defp wider(_grant, _policy, _gateway, _target), do: nil
 
-  defp keep(%{"id" => @prefix <> _ = id} = entry, active, _ending),
-    do: if(Enum.any?(active, &entry_of?(id, &1)), do: entry)
+  defp keep(%{"id" => @prefix <> _} = entry, _ending), do: entry
 
-  defp keep(%{"principals" => principals} = entry, _active, ending) do
+  defp keep(%{"principals" => principals} = entry, ending) do
     case Enum.reject(principals, &(&1 in ending)) do
       [] -> nil
       ^principals -> entry

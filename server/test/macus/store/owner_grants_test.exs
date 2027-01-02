@@ -5,7 +5,8 @@ defmodule Macus.Store.OwnerGrantsTest do
   import Ecto.Query
 
   alias Macus.{Configuration, Repo, Store}
-  alias Macus.Store.{Event, OwnerGrant, OwnerGrants}
+  alias Macus.Access.Grant
+  alias Macus.Store.{Actor, Event, Governed, OwnerGrant, OwnerGrants}
   alias Macus.TestSupport.StoreFixtures
 
   # The document that each test is about, and what exOS can show instead.
@@ -161,6 +162,29 @@ defmodule Macus.Store.OwnerGrantsTest do
     end)
   end
 
+  test "a document that was sent before the owner agreed is from before, also later", ctx do
+    apart(ctx, fn ->
+      before? = fn grant -> for(r <- 8..13, OwnerGrants.before?(r, grant), do: r) end
+      first = agree!("agent:claude")
+      # One of somebody else says nothing.
+      see!(@later)
+      assert before?.(first) == []
+
+      OwnerGrants.create!(10, "sha256:it")
+      second = agree!("agent:codex")
+      assert {before?.(first), before?.(second)} == {[], [8, 9, 10]}
+
+      # Whatever became of it, and whatever is sent after it.
+      Repo.get_by!(OwnerGrant, digest: "sha256:it") |> OwnerGrants.answer!("refuse", "x")
+      OwnerGrants.create!(12, "sha256:new")
+      {:ok, second} = Governed.transition(second, Actor.system(), "activate")
+      assert {before?.(first), before?.(second)} == {[], [8, 9, 10]}
+      assert before?.(agree!("agent:other")) == [8, 9, 10, 11, 12]
+      # Without any event it is not known when the owner agreed.
+      assert before?.(%Grant{id: 99}) == Enum.to_list(8..13)
+    end)
+  end
+
   test "the names change only when a document becomes active", ctx do
     apart(ctx, fn ->
       put!(:macus, "sent", @earlier)
@@ -174,6 +198,20 @@ defmodule Macus.Store.OwnerGrantsTest do
       assert %{names: %{}} = see!(@earlier)
       assert %{names: @names} = OwnerGrants.seen!(10, "sha256:it", @names)
     end)
+  end
+
+  defp agree!(principal) do
+    grant = %Grant{
+      principal: principal,
+      access: "changes",
+      operations: ["x"],
+      projects: ["agents"],
+      route_count: 0
+    }
+
+    grant = Repo.insert!(grant)
+    {:ok, _event} = Governed.created(grant, Actor.system(), "request")
+    grant
   end
 
   # Brings the document into `state`, after exOS had `before`. A replaced and a

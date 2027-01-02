@@ -38,6 +38,19 @@ defmodule Macus.ExOS.OwnerGrantsDelivery do
      by then, it is not known. It is not sent again. A later exchange sends a
      newer one, after which exOS can no longer accept the lost one.
 
+  ## An entry that goes too far
+
+  After a restored data disk exOS can have entries that allow more than the owner
+  agreed to for an agent, or more than the baseline. Macus puts a narrower one in the
+  place of each (`Macus.ExOS.OwnerGrants.standing/5`), and the agent keeps its token and its
+  agreement. This needs the agreement in force for the present route, a valid token for
+  it, and a document in exOS from after the agreement. Otherwise the access ends and
+  the owner has to agree again.
+
+  The document with the narrower entry gives this agent nothing more. Another exchange
+  follows at once if the owner wants more for it by now, such as an image that was
+  added since.
+
   ## With the baseline
 
   exOS takes no document of which an entry goes beyond the baseline. So this
@@ -251,7 +264,9 @@ defmodule Macus.ExOS.OwnerGrantsDelivery do
         do: open ++ [wanted],
         else: open
 
-    next = next(client, policy, open, Grants.scope())
+    scope = Grants.scope()
+    next = next(client, policy, open, scope)
+    next = further(client, policy, open, scope, next) || next
     first? = policy.status == "policy_incomplete" and is_nil(policy.document)
     status = if first?, do: "active", else: policy.status
     document = next.document
@@ -296,6 +311,23 @@ defmodule Macus.ExOS.OwnerGrantsDelivery do
       OwnerGrants.with_owner(base, bounds.baseline, scope.open, target, own)
 
     %{entries: entries, unmet: unmet, late: late, base: base, document: document, own: own}
+  end
+
+  # With what the owner wants now, and the whole baseline of exOS.
+  defp bounded(policy),
+    do: Map.put(policy, :wanted, ExOSBaselines.bounds(policy.baseline).wanted)
+
+  # The document after `next`, if `next` only narrows an entry and the agent still gets
+  # more then. Otherwise nil.
+  defp further(client, policy, open, scope, next) do
+    bounded = bounded(policy)
+    standing = &OwnerGrants.standing(bounded, &1, scope, client.gateway, client.target)
+    active = Enum.filter(open, &(&1.current_state == "active"))
+
+    if Enum.any?(active, &match?({:narrow, _}, standing.(&1))) do
+      later = next(client, %{policy | document: next.document, not_permitted: []}, open, scope)
+      if later.entries != next.entries, do: later
+    end
   end
 
   @impl true
@@ -459,12 +491,21 @@ defmodule Macus.ExOS.OwnerGrantsDelivery do
         {:error, {:unknown, "unsettled"}}
 
       true ->
-        with :ok <- exchange(state, deadline),
-             do: bring_in_line(state, deadline, rounds - 1, false, false)
+        case compared(state, deadline) do
+          :ok -> bring_in_line(state, deadline, rounds - 1, false, false)
+          # In the last round the next comparison does it.
+          :further -> bring_in_line(state, deadline, rounds - 1, rounds > 1, false)
+          failure -> failure
+        end
     end
   end
 
+  # For a command, which does not wait for what others still get.
   defp exchange(state, deadline) do
+    with :further <- compared(state, deadline), do: compare(state.state)
+  end
+
+  defp compared(state, deadline) do
     result = exchanged(state, deadline)
     if transaction(state, &ExOSBaselines.shorter?/0), do: SeedDelivery.kick(state.state)
     result
@@ -513,12 +554,15 @@ defmodule Macus.ExOS.OwnerGrantsDelivery do
     seen!(client, policy)
 
     scope = Grants.scope()
+    bounded = bounded(policy)
 
-    # An agreement without a project has nothing at exOS.
     for %{current_state: "active"} = grant <- Grants.open(),
-        grant.projects -- Grants.closed(grant, scope) != [],
-        not OwnerGrants.in_force?(policy, grant),
-        do: Grants.move!(grant, Actor.system(), "withdraw", "not_in_force")
+        do:
+          stand!(
+            grant,
+            OwnerGrants.standing(bounded, grant, scope, client.gateway, client.target),
+            policy.revision
+          )
 
     # Record what this policy shows before anything new is sent. Later it can be
     # too late: the next answer can be lost, or the next document may not fit.
@@ -543,7 +587,14 @@ defmodule Macus.ExOS.OwnerGrantsDelivery do
 
     cond do
       entries != OwnerGrants.grants(policy.document) or Store.OwnerGrants.open?() or roles ->
-        plan_put!(client, policy, scope, next, if(agreement?, do: @pending, else: :ok))
+        result =
+          cond do
+            agreement? -> @pending
+            further(client, policy, open, scope, next) -> :further
+            true -> :ok
+          end
+
+        plan_put!(client, policy, scope, next, result)
 
       # First, so that no other answer ends the command and leaves its agreement open.
       agreement? ->
@@ -563,6 +614,36 @@ defmodule Macus.ExOS.OwnerGrantsDelivery do
         :ok
     end
   end
+
+  # Records what exOS has for an active grant, before anything about it is sent. So a
+  # project that the agent lost is one that exOS has to confirm, and Macus signs nothing
+  # for the agent until then. Or it ends the access, and the owner has to agree again.
+  defp stand!(_grant, :absent, _revision), do: :ok
+
+  defp stand!(grant, {how, projects}, revision) do
+    if (how == :held or narrowable?(grant)) and
+         not (grant.access == "changes" and Store.OwnerGrants.before?(revision, grant)) do
+      # A document that can still arrive may have those that are not there.
+      projects =
+        if Store.OwnerGrants.open?(), do: Enum.uniq(grant.projects ++ projects), else: projects
+
+      Grants.see!(grant, projects)
+    else
+      stand!(grant, :lost, revision)
+    end
+  end
+
+  defp stand!(grant, :lost, _revision),
+    do: Grants.move!(grant, Actor.system(), "withdraw", "not_in_force")
+
+  # Whether the store has the agreement for the present route, and the agent a token.
+  defp narrowable?(%{access: "look"} = grant),
+    do: Grants.connected?(grant.principal, DateTime.utc_now())
+
+  defp narrowable?(grant),
+    do:
+      Grants.agreed?(grant.principal) and
+        Grants.may_change?(grant.principal, DateTime.utc_now())
 
   # A new grant or a role repair must not prevent a withdrawal. Keep the
   # original error for the deferred work. Only record a revision and digest
@@ -592,8 +673,7 @@ defmodule Macus.ExOS.OwnerGrantsDelivery do
   # What exOS has, without all that has to go.
   defp reduced(client, policy, scope) do
     %{gateway: gateway, target: target} = client
-    bounds = ExOSBaselines.bounds(policy.baseline)
-    policy = Map.put(policy, :wanted, bounds.wanted)
+    policy = bounded(policy)
     kept = OwnerGrants.withdrawals(policy, Grants.open(), scope, gateway, target)
     own = Store.OwnerGrants.approvers(policy.revision, policy.digest)
     # Without a baseline no approver is added.

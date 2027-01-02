@@ -92,9 +92,9 @@ defmodule Macus.Store.ExOSBaselines do
   What may be in the owner grants now. `baseline` is the one of exOS without what
   the owner no longer wants, and without any grant or approver while another one is
   on its way. `wanted` is nil if Macus has made no baseline. Otherwise it has the
-  `images` that an entry may keep, by name the `versions` that it can get, and the
-  `limits` of the VM. With `last` exOS uses the last baseline that Macus made, so an
-  entry can get more.
+  `images` that an entry may keep, by name the `versions` that it can get, by version
+  the `names` under which the owner ever allowed it, and the `limits` of the VM. With
+  `last` exOS uses the last baseline that Macus made, so an entry can get more.
 
   `coming` says what a baseline on its way can still bring, so its absence is no
   refusal: `:all` if exOS has not said anything about the last one, and otherwise the
@@ -109,6 +109,7 @@ defmodule Macus.Store.ExOSBaselines do
             | %{
                 images: [String.t()],
                 versions: %{String.t() => [String.t()]},
+                names: %{String.t() => [String.t()]},
                 limits: Baseline.limits(),
                 last: boolean()
               }
@@ -453,6 +454,7 @@ defmodule Macus.Store.ExOSBaselines do
         wanted = %{
           images: images,
           versions: versions,
+          names: names(),
           limits: latest.size,
           last: last?
         }
@@ -485,6 +487,17 @@ defmodule Macus.Store.ExOSBaselines do
 
     {kept |> Enum.map(& &1.fingerprint) |> Enum.uniq(),
      Enum.group_by(ready, & &1.agent_image.name, & &1.fingerprint)}
+  end
+
+  # Every version that the store knows, also one that is not listed any more.
+  defp names do
+    from(v in ImageVersion,
+      join: i in assoc(v, :agent_image),
+      distinct: true,
+      select: {v.fingerprint, i.name}
+    )
+    |> Repo.all()
+    |> Enum.group_by(&elem(&1, 0), &elem(&1, 1))
   end
 
   defp within(grant, wanted) do
@@ -556,53 +569,15 @@ defmodule Macus.Store.ExOSBaselines do
   end
 
   @doc """
-  The entries of the owner's document in exOS that go beyond the baseline in force, and that
-  Macus did not write. exOS refuses every document with one of them. Macus changes none, and
-  the baseline does not get longer for them. That happens with a new store or an older data
-  disk.
-
-  It compares what Macus saw of the document: its projects, images and limits. `:unknown`
-  means that exOS refused the last document of Macus for this, and that it is none of those.
+  Whether exOS refused the last document of Macus for an entry beyond the baseline, and has
+  had no other document since. Without one in `outside/0`, nobody can say which entry it is.
   """
-  @spec beyond() :: [String.t()] | :unknown
-  def beyond do
-    with %{current_state: "active"} = baseline <- last(),
-         %{names: %{} = names} = document <- Store.OwnerGrants.active() do
-      images = images()
-
-      entries =
-        for(
-          {name, entries} <- names["projects"] || %{},
-          name not in baseline.projects,
-          entry <- entries,
-          do: entry
-        ) ++
-          for(
-            {name, entries} <- names["images"] || %{},
-            name not in images,
-            entry <- entries,
-            do: entry
-          ) ++
-          for {name, %{"others" => most, "entries" => entries}} <- names["limits"] || %{},
-              most > (baseline.limits[name] || most),
-              entry <- entries,
-              do: entry
-
-      case Enum.uniq(entries) do
-        [] -> if outside?(document), do: :unknown, else: []
-        entries -> entries |> Enum.sort() |> Enum.take(3)
-      end
-    else
-      _ -> []
-    end
-  end
-
-  # Whether exOS refused the last document of Macus for an entry beyond the baseline, and has
-  # had no other document since.
-  defp outside?(document) do
+  @spec outside_refused?() :: boolean()
+  def outside_refused? do
     last = from g in OwnerGrant, where: g.from_macus, order_by: [desc: g.id], limit: 1
 
-    with %{current_state: "refused"} = refused <- Repo.one(last),
+    with %{} = document <- Store.OwnerGrants.active(),
+         %{current_state: "refused"} = refused <- Repo.one(last),
          :gt <- DateTime.compare(refused.updated_at, document.updated_at) do
       event = from e in Event.of(refused), where: e.name == "refuse", order_by: [desc: e.id]
       match?(%{metadata: %{comment: "policy_outside_baseline"}}, Repo.one(limit(event, 1)))
@@ -615,6 +590,37 @@ defmodule Macus.Store.ExOSBaselines do
     do: if(most > latest().size[name], do: entries, else: [])
 
   defp others(entries, _kind, _value), do: entries
+
+  @doc """
+  What entries of the owner have that the baseline does not, as after a restored data
+  disk or with a lost store. exOS then takes no document of Macus until the owner has
+  corrected them. The baseline does not get longer for them. They are in the form of
+  `waiting/0`, which has those that the baseline still covers.
+
+  This is the document that exOS had when Macus looked last. Only projects, images and
+  limits are compared, because nothing else in a baseline of Macus changes.
+  """
+  @spec outside() :: [waiting()]
+  def outside do
+    with %{names: names} <- Store.OwnerGrants.active(),
+         %{} <- latest() do
+      had = had()
+      images = images()
+
+      for {kind, inside?} <- [
+            {"projects", fn name, _entries -> name in had.projects end},
+            {"images", fn print, _entries -> print in images end},
+            {"limits", fn name, %{"others" => most} -> most <= (had.limits[name] || 0) end}
+          ],
+          {value, named} <- Enum.sort(names[kind] || %{}),
+          not inside?.(value, named),
+          entries = if(kind == "limits", do: named["entries"], else: named),
+          entries != [],
+          do: %{kind: @kinds[kind], value: value, entries: entries}
+    else
+      nil -> []
+    end
+  end
 
   defp add!(values, last, revision, system) do
     document = build!(values, revision)

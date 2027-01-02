@@ -74,7 +74,7 @@ defmodule Macus.ExOS.Baseline.Status do
       lines =
         List.flatten([
           state(found.look, seen),
-          entries(ExOSBaselines.waiting(), ExOSBaselines.beyond()),
+          entries(ExOSBaselines.waiting(), ExOSBaselines.outside()),
           if(found.look in [:off, :unknown, :unverified, :unsupported],
             do: [],
             else: [images(images, exos?), profiles(found.profiles, open, exos?)]
@@ -212,8 +212,8 @@ defmodule Macus.ExOS.Baseline.Status do
 
   # What the owner wrote into exOS's policy themselves.
 
-  defp entries(waiting, beyond) do
-    for(one <- waiting, do: stays(one)) ++ goes_beyond(beyond)
+  defp entries(waiting, outside) do
+    for(one <- waiting, do: stays(one)) ++ beyond(outside)
   end
 
   defp stays(%{kind: "project", value: name, entries: entries}) do
@@ -246,16 +246,19 @@ defmodule Macus.ExOS.Baseline.Status do
   defp names([_entry]), do: "names"
   defp names(_entries), do: "name"
 
-  defp goes_beyond([]), do: []
-
-  defp goes_beyond(:unknown) do
-    problem(
-      "entry_beyond",
-      "exOS did not take the last changes for your agents, because an entry goes beyond your list. It is not known which one. If you wrote entries into the policy of exOS yourself, correct them."
-    )
+  defp beyond([]) do
+    if ExOSBaselines.outside_refused?() do
+      problem(
+        "entry_beyond",
+        "exOS did not take the last changes for your agents, because an entry goes beyond your list. It is not known which one. If you wrote entries into the policy of exOS yourself, correct them."
+      )
+    else
+      []
+    end
   end
 
-  defp goes_beyond(entries) do
+  defp beyond(outside) do
+    entries = outside |> Enum.flat_map(& &1.entries) |> Enum.uniq() |> Enum.sort() |> Enum.take(3)
     goes = if match?([_], entries), do: "goes", else: "go"
 
     problem(

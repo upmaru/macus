@@ -7,7 +7,7 @@ The checks use fixtures: a scripted appliance, a scripted Incus, a scripted Incu
 - `Macus.ExOS.Baseline.Status` makes the report. The private control socket has it at `GET /control/exos-baseline`.
 - It asks the appliance at that moment whether exOS uses the last baseline, and only counts an answer if the host of the data disk was verified before and after it. It records and sends nothing.
 - `Macus.ExOS.BaselineDelivery` keeps since when its checks have found the same. Every start needs a moment, so "not taken" and "not known" are problems only after a minute.
-- `Macus.Store.ExOSBaselines.beyond/0` finds the owner's entries that go beyond the baseline in force.
+- The owner's entries beyond the baseline come from `Macus.Store.ExOSBaselines.outside/0` of [task 2.5](task-2.5-narrower-entries.md).
 - `macus runtime status` prints the problems and `macus doctor` also the rest. With `--json`, both have the whole report in `exos_baseline`.
 
 ## Design decision 8
@@ -18,7 +18,7 @@ The texts are checked in [`status_test.exs`](../../../../server/test/macus/exos/
 | --- | --- | --- |
 | In force | `active` | Doctor names the projects that the list and the certificate both have, and the images that are ready. Status has no line. |
 | An entry of the owner names a closed project | `project_named` | Names the project and the entry. The same for an image version (`image_named`) and a limit (`limit_named`). |
-| An entry goes beyond the baseline | `entry_beyond` | Names the entry, for a project, an image and a limit. If exOS refused the last document for this and Macus cannot find the entry, the line says so. |
+| An entry goes beyond the baseline | `entry_beyond` | Names the entry, for a project, an image and a limit, until the owner has corrected it. This is the end of the verification of task 2.5. If exOS refused the last document for this and Macus cannot find the entry, the line says so. |
 | Not in force for more than a minute | `waiting` | The line of the design. Before that, doctor has a note. A stopped runtime does not count. |
 | Refused, and a higher revision did not help | `refused` | Has the reason if it is one that Macus knows, otherwise `unknown`. A refusal that a higher revision can help with is `waiting`. |
 | The appliance takes no list | `unsupported` | The line of the design. |
