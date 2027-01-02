@@ -5,7 +5,7 @@ The checks use isolated stores, the planner of opsmaru_incus against a scripted 
 | Part | Source |
 | --- | --- |
 | Policy code of exOS | [`6cee675`](https://github.com/upmaru/exos/tree/6cee675d91adbf1120f44fd5c574fa36fde3e0e1) |
-| Planner of the server | opsmaru_incus 0.2.13, from `mix.lock` |
+| Planner of the server | opsmaru_incus 0.2.13, from `mix.lock` at that time |
 | Planner that states the disk | [`8fc7308`](https://github.com/upmaru/opsmaru-incus/tree/8fc73085a639232fe8de62988825392881712c7d) on `develop`, **not released** |
 
 ## Task 1.1
