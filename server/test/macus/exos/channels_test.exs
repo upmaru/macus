@@ -302,11 +302,14 @@ defmodule Macus.ExOS.ChannelsTest do
       endpoint(ctx)
       assert_receive {:exos_channel, _, @activity, {:joined, nil}}, 5_000
 
+      # The failed attempts were only read from the trace.
+      drop_interruptions()
+
       # Once a connection has lasted, the next loss starts over.
       Process.sleep(200)
       :sys.replace_state(channels, &Map.put(&1, :timing, %{&1.timing | backoff_cap: 160}))
       send(channels, {:tcp_closed, Mint.HTTP.get_socket(:sys.get_state(channels).link.conn)})
-      assert_receive {:exos_channel, _, @activity, {:interrupted, _}}, 2_000
+      assert_receive {:exos_channel, _, @activity, {:interrupted, :exos_unavailable}}, 2_000
       assert %{delay: 40} = :sys.get_state(channels)
     end
 
@@ -641,6 +644,14 @@ defmodule Macus.ExOS.ChannelsTest do
       )
 
     router
+  end
+
+  defp drop_interruptions do
+    receive do
+      {:exos_channel, _, _, {:interrupted, _}} -> drop_interruptions()
+    after
+      0 -> :ok
+    end
   end
 
   # Reads, so that the sender never waits for room, and answers nothing.
