@@ -31,6 +31,12 @@ defmodule Macus.Access.Grants do
   When an agent gets a project, the project is `asked` for in addition, and the
   others keep working meanwhile.
 
+  The data disk of the VM can be restored from an earlier day, so exOS can have a
+  grant in other projects than it confirmed last. The record follows that
+  (`see!/2`). One that the agent does not have any more is then a lost one, as
+  above. Changes in one that exOS does not have any more are not asked for again by
+  themselves. They are once the owner agrees to changes for the agent again.
+
   Every function runs against the repo the caller selected with
   `Macus.Store.run/2`. Those with a `!` run inside the caller's transaction.
   """
@@ -145,11 +151,12 @@ defmodule Macus.Access.Grants do
     with [_ | _] = open <- open() do
       access = entitled(now)
       scope = scope()
+      granting = for a <- Members.granting(), do: {a.principal, a.agent_project.name}
 
       for %{current_state: state} = grant <- open, state != "withdrawing" do
         if unused?(grant, scope) or lost?(grant, access[grant.principal]),
           do: move!(grant, actor, "withdraw"),
-          else: widen!(grant, scope, actor)
+          else: widen!(grant, scope, granting, actor)
       end
     end
 
@@ -160,9 +167,17 @@ defmodule Macus.Access.Grants do
   defp unused?(%{access: "changes"} = grant, scope), do: closed(grant, scope) == grant.projects
   defp unused?(grant, scope), do: own(scope, grant.principal) == []
 
-  # What the owner gave to the agent since.
-  defp widen!(grant, scope, actor) do
-    case {own(scope, grant.principal) -- (grant.projects ++ grant.asked), grant} do
+  # What the owner gave to the agent since. An agreement in force gets only what exOS
+  # has not confirmed for the agent before. Reads need no agreement.
+  defp widen!(grant, scope, granting, actor) do
+    new = lacking(grant, scope)
+
+    new =
+      if grant.access == "changes",
+        do: Enum.filter(new, &({grant.principal, &1} in granting)),
+        else: new
+
+    case {new, grant} do
       {[], _} ->
         grant
 
@@ -176,6 +191,10 @@ defmodule Macus.Access.Grants do
         grant
     end
   end
+
+  # The projects of the agent that `grant` neither has nor asks for.
+  defp lacking(grant, scope),
+    do: own(scope, grant.principal) -- (grant.projects ++ grant.asked)
 
   defp change!(grant, actor, event, fields) do
     {:ok, grant} = Governed.transition(grant, actor, event, Map.new(fields))
@@ -273,7 +292,7 @@ defmodule Macus.Access.Grants do
       project is one too. Its agreement holds in the store alone, and its first
       project brings it to exOS.
     * `:widened` if that is so in the earlier projects, and exOS has to be asked for
-      others.
+      others, also for one that it had before and lost.
     * `:requested` if exOS has to be asked.
     * `:outstanding`, and nothing is recorded, while an earlier grant is not
       confirmed as gone, or a lost project of one. An active one with other
@@ -289,6 +308,12 @@ defmodule Macus.Access.Grants do
         do: ensure!(principal, "look", Actor.system())
 
       grant = ensure!(principal, "changes", owner)
+
+      grant =
+        case {grant.current_state, lacking(grant, scope())} do
+          {"active", [_ | _] = new} -> change!(grant, owner, "widen", asked: grant.asked ++ new)
+          _ -> grant
+        end
 
       cond do
         grant.current_state == "requested" and grant.projects == [] ->
@@ -392,6 +417,21 @@ defmodule Macus.Access.Grants do
       closed ->
         fields = [projects: grant.projects -- closed, asked: grant.asked -- closed]
         change!(grant, Actor.system(), "narrow", fields)
+    end
+  end
+
+  @doc """
+  Records that exOS has the active `grant` in `projects` now, if that is not what the
+  record says.
+  """
+  @spec see!(Grant.t(), [String.t()]) :: Grant.t()
+  def see!(grant, projects) do
+    case {grant.projects -- projects, projects -- grant.projects} do
+      {[], []} ->
+        grant
+
+      {gone, more} ->
+        change!(grant, Actor.system(), "see", projects: (grant.projects -- gone) ++ more)
     end
   end
 
