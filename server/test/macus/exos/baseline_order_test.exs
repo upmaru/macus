@@ -733,7 +733,7 @@ defmodule Macus.ExOS.BaselineOrderTest do
 
       run(ctx, fn ->
         {:ok, project} = Projects.open(ctx.uid, other, "next", "agent:claude")
-        {:ok, _} = Projects.opened(project.id)
+        {:ok, _} = StoreFixtures.opened(project.id)
       end)
 
       access!(ctx)
@@ -812,7 +812,7 @@ defmodule Macus.ExOS.BaselineOrderTest do
 
     run(ctx, fn ->
       {:ok, project} = Projects.open(ctx.uid, address, "later", "agent:claude")
-      {:ok, _} = Projects.opened(project.id)
+      {:ok, _} = StoreFixtures.opened(project.id)
     end)
   end
 

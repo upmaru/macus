@@ -18,10 +18,21 @@ defmodule Macus.Access.Project do
   | `active` | It is open to the agents that the owner gave it to |
   | `removed` | It is closed |
 
+  While it is `opening`, `step` says what is there already, and so which documents
+  may have its name (`Macus.Access.Opening`):
+
+  | `step` | What is there | Who names it |
+  | --- | --- | --- |
+  | nil | Nothing that Macus knows of | Nobody |
+  | `made` | The project in Incus | The list for the certificate of exOS |
+  | `covered` | The certificate covers it too | The baseline and the owner grants too |
+
   Graph (`Transitions`): `opening` → `active` (activate), `opening` → `removed`
   (cancel), `active` → `removed` (remove), and `removed` → `opening` (open) for
-  the same address. `active` stays when it gets another address (move). A name
-  that the owner gives again to a project of their own is a new record.
+  the same address. `opening` stays with each step (make, cover), and `active` when
+  it gets another address (move). A name that the owner gives again to a project of
+  their own is a new record. One that Macus never made can get another name when it
+  is opened again.
   """
 
   use Ecto.Schema
@@ -39,6 +50,7 @@ defmodule Macus.Access.Project do
     field :address, :string, redact: true
     field :folder_of, :string
     field :revision, :integer, default: 1
+    field :step, :string
     field :current_state, :string, default: "active"
     field :lock_version, :integer, default: 0
     timestamps(type: :utc_datetime_usec)
@@ -60,6 +72,16 @@ defmodule Macus.Access.Project do
     @behaviour Eventful.Handler
 
     alias Macus.Access.Project
+
+    Project
+    |> transition([from: "opening", to: "opening", via: "make"], fn changes ->
+      transit(changes)
+    end)
+
+    Project
+    |> transition([from: "opening", to: "opening", via: "cover"], fn changes ->
+      transit(changes)
+    end)
 
     Project
     |> transition([from: "opening", to: "active", via: "activate"], fn changes ->

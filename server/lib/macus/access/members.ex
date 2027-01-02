@@ -9,22 +9,27 @@ defmodule Macus.Access.Members do
   The grants of an agent follow from this (`Macus.Access.Grants`).
 
   Every function runs against the repo the caller selected with
-  `Macus.Store.run/2`. All but `agents/0`, `projects/1` and `active?/2` run inside
+  `Macus.Store.run/2`. All but `agents/0`, `projects/1`, `holders/1` and those with a `?` run inside
   the caller's transaction.
   """
 
   import Ecto.Query
 
-  alias Macus.Access.{Member, Project}
+  alias Macus.Access.{Member, Project, Projects}
   alias Macus.Repo
   alias Macus.Store.{Actor, Governed}
 
-  @doc "The names of the open projects of each agent, by its principal, sorted."
+  @doc """
+  The names of the projects that each agent gets in the owner grants, by its principal,
+  sorted. Besides the open ones, these are those that Macus still opens and that the
+  policy may have already (`Macus.Access.Projects.list/1`).
+  """
   @spec agents() :: %{String.t() => [String.t()]}
   def agents do
     from(a in Member,
       join: p in assoc(a, :agent_project),
-      where: a.current_state != "ended" and p.current_state == "active",
+      where: a.current_state != "ended" and p.name in ^Projects.list(:policy),
+      where: p.current_state != "removed",
       order_by: p.name,
       select: {a.principal, p.name}
     )
@@ -34,7 +39,18 @@ defmodule Macus.Access.Members do
 
   @doc "The names of the open projects of the agent `principal`, sorted."
   @spec projects(String.t()) :: [String.t()]
-  def projects(principal), do: Map.get(agents(), principal, [])
+  def projects(principal),
+    do:
+      principal
+      |> of()
+      |> Enum.filter(&(&1.current_state == "active"))
+      |> Enum.map(& &1.name)
+      |> Enum.sort()
+
+  @doc "The agents that have `project` or are to get it."
+  @spec holders(Project.t()) :: [String.t()]
+  def holders(project),
+    do: Repo.all(from a in open(project), order_by: a.id, select: a.principal)
 
   @doc "The projects of `principal`, also those that Macus still has to make."
   @spec of(String.t()) :: [Project.t()]
@@ -57,6 +73,16 @@ defmodule Macus.Access.Members do
           where: a.principal == ^principal and a.current_state == "active"
       )
   end
+
+  @doc "Whether exOS has confirmed the access of any agent to `project`, open or not."
+  @spec confirmed?(Project.t()) :: boolean()
+  def confirmed?(project),
+    do: Repo.exists?(from a in open(project), where: a.current_state == "active")
+
+  @doc "Whether `principal` is to get the project of `name`, and Macus still opens it."
+  @spec waits?(String.t(), String.t()) :: boolean()
+  def waits?(principal, name),
+    do: Enum.any?(of(principal), &(&1.name == name and &1.current_state == "opening"))
 
   @doc """
   Gives `principal` an access to `project`. The agent needs a client. While exOS
@@ -117,13 +143,17 @@ defmodule Macus.Access.Members do
         where: a.agent_project_id == ^project.id and a.current_state != "ended"
       )
 
-  @doc "The accesses in an open project that exOS has not confirmed yet, each with its project."
+  @doc """
+  The accesses that exOS can have by now and has not confirmed yet, each with its project
+  (`Macus.Access.Projects.list/1`).
+  """
   @spec granting() :: [Member.t()]
   def granting do
     Repo.all(
       from a in Member,
         join: p in assoc(a, :agent_project),
-        where: a.current_state == "granting" and p.current_state == "active",
+        where: a.current_state == "granting" and p.current_state != "removed",
+        where: p.name in ^Projects.list(:policy),
         preload: [agent_project: p]
     )
   end

@@ -34,8 +34,9 @@ defmodule Macus.ExOS.Switch do
     :instance_reads,
     # 2.11
     :owner_approvals,
-    # 1.5 and 3.1 of add-agent-repo-projects. Agents can ask for one as soon as they
-    # use exOS (`Macus.MCP.ProjectRequest`), and nothing carries out an answer yet.
+    # 3.1 of add-agent-repo-projects. Agents can ask for one as soon as they use exOS
+    # (`Macus.MCP.ProjectRequest`). Macus can carry out an answer (`Macus.Access.Opening`),
+    # but the owner has no command to give one yet.
     :project_requests,
     # 2.22
     :journal_checkpoint,
@@ -143,7 +144,7 @@ defmodule Macus.ExOS.Switch do
     do: "Macus cannot show you yet what an agent asks for, so you could not approve it."
 
   def describe(:project_requests),
-    do: "Macus cannot make a project yet that an agent asks you for."
+    do: "You cannot answer yet when an agent asks you for a project."
 
   def describe(:journal_checkpoint), do: "Macus has not verified exOS's journal yet."
 

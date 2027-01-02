@@ -33,13 +33,24 @@ defmodule Macus.TestSupport.BaselineAppliance do
     seen: []
   }
 
-  @doc "Starts it on the daemon's socket of `state`. Returns what the functions here take."
-  def start!(%Configuration{} = state) do
+  @doc """
+  Starts it on the daemon's socket of `state`. Returns what the functions here take.
+  `other` answers the requests for the targets of `Macus.TestSupport.AccessProgram`, which
+  is behind the same socket.
+  """
+  def start!(%Configuration{} = state, other \\ nil) do
     {:ok, agent} = Agent.start_link(fn -> @new end)
     path = Configuration.runtime_socket(state)
 
     ExUnit.Callbacks.start_supervised!(
-      {HTTPFixture, transport: :gen_tcp, path: path, handler: &answer(agent, &1)}
+      {HTTPFixture,
+       transport: :gen_tcp,
+       path: path,
+       handler: fn request ->
+         if other && request.target in ["/exos/incus-access", "/runtime/status"],
+           do: other.(request),
+           else: answer(agent, request)
+       end}
     )
 
     agent

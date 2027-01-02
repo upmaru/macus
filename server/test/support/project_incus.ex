@@ -175,15 +175,11 @@ defmodule Macus.TestSupport.ProjectIncus do
 
   # Projects.
 
+  defp request({"GET", ["projects"], _}, _request, world),
+    do: {:sync, for({name, project} <- world.projects, do: shown(name, project))}
+
   defp request({"GET", ["projects", name], _}, _request, world) do
-    with %{} = project <- world.projects[name] || missing() do
-      found(%{
-        "name" => name,
-        "description" => project["description"],
-        "config" => project["config"],
-        "used_by" => used_by(name, project)
-      })
-    end
+    with %{} = project <- world.projects[name] || missing(), do: found(shown(name, project))
   end
 
   defp request({"POST", ["projects"], _}, request, world) do
@@ -356,6 +352,15 @@ defmodule Macus.TestSupport.ProjectIncus do
       "type" => "container",
       "aliases" => aliases
     })
+  end
+
+  defp shown(name, project) do
+    %{
+      "name" => name,
+      "description" => project["description"],
+      "config" => project["config"],
+      "used_by" => used_by(name, project)
+    }
   end
 
   defp used_by(name, project) do

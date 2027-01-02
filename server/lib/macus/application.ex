@@ -78,6 +78,7 @@ defmodule Macus.Application do
       Macus.Incus.Access.Delivery.child_specs(gateway) ++
       Macus.Incus.Images.child_specs(gateway) ++
       Macus.ExOS.OwnerGrantsDelivery.child_specs(gateway) ++
+      Macus.Access.Opening.child_specs(gateway) ++
       [MacusWeb.Endpoint] ++
       Macus.Gateway.children(gateway)
   end

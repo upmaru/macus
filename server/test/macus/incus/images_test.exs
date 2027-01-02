@@ -300,7 +300,7 @@ defmodule Macus.Incus.ImagesTest do
           {:ok, _, _} = Agents.add(ctx.uid, "claude", false, [])
           {:ok, project} = Projects.open(ctx.uid, address, "macus", "agent:claude")
           assert Macus.Incus.Project.make(ctx.client, project.id) == :ok
-          {:ok, _} = Projects.opened(project.id)
+          {:ok, _} = StoreFixtures.opened(project.id)
           project.id
         end)
 

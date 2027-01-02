@@ -52,12 +52,15 @@ defmodule Macus.Access.Grants do
   def open,
     do: Repo.all(from g in Grant, where: g.current_state not in @closed, order_by: g.id)
 
-  @typedoc "The open projects of all agents, and those of each agent by its principal."
+  @typedoc """
+  The projects of all agents, and those of each agent by its principal, as the owner
+  grants may have them (`Macus.Access.Projects.list/1`).
+  """
   @type scope :: %{open: [String.t()], own: %{String.t() => [String.t()]}}
 
-  @doc "Which projects agents may use now."
+  @doc "Which projects the owner grants may have now."
   @spec scope() :: scope()
-  def scope, do: %{open: Projects.list(), own: Members.agents()}
+  def scope, do: %{open: Projects.list(:policy), own: Members.agents()}
 
   defp own(scope, principal), do: Map.get(scope.own, principal, [])
 
@@ -107,7 +110,7 @@ defmodule Macus.Access.Grants do
   @spec closing() :: [String.t()]
   def closing do
     held = Enum.flat_map(open(), &(&1.projects ++ &1.asked))
-    held |> Enum.uniq() |> Kernel.--(Projects.list()) |> Enum.sort()
+    held |> Enum.uniq() |> Kernel.--(Projects.list(:policy)) |> Enum.sort()
   end
 
   @doc "Whether exOS has in force what the owner agreed to for `principal` on this route."
@@ -211,6 +214,10 @@ defmodule Macus.Access.Grants do
   @spec may_change?(String.t(), DateTime.t()) :: boolean()
   def may_change?(principal, now), do: entitled(now)[principal] == :changes
 
+  @doc "Whether `principal` has any valid token on the exOS route."
+  @spec connected?(String.t(), DateTime.t()) :: boolean()
+  def connected?(principal, now), do: is_map_key(entitled(now), principal)
+
   # The access that each agent has through a valid token of its client.
   defp entitled(now) do
     count = WorkloadRoutes.count()
@@ -278,7 +285,7 @@ defmodule Macus.Access.Grants do
     with %Actor{} = owner <- Actor.owner(uid) || {:error, :no_owner_actor},
          "exos" <- WorkloadRoutes.current(),
          false <- outstanding?(principal) or in_state?(principal, ["unanswered"]) do
-      if Members.projects(principal) != [],
+      if own(scope(), principal) != [],
         do: ensure!(principal, "look", Actor.system())
 
       grant = ensure!(principal, "changes", owner)
@@ -344,7 +351,7 @@ defmodule Macus.Access.Grants do
       principal: principal,
       access: access,
       operations: @operations[access],
-      projects: Members.projects(principal),
+      projects: own(scope(), principal),
       images: if(access == "changes", do: Enum.map(Images.current(), & &1.name), else: []),
       route_count: WorkloadRoutes.count()
     }
