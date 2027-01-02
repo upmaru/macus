@@ -139,6 +139,35 @@ defmodule Macus.Access.Images.CatalogTest do
     end
   end
 
+  test "no connection stays open after any answer, also if the server keeps it", ctx do
+    server = server(ctx)
+    json = &%{wire_chunks: [{0, http("200 OK", Jason.encode!(&1))}, {60_000, ""}]}
+    gone = %{wire_chunks: [{0, http("404 Not Found", "{}")}, {60_000, ""}]}
+    page = %{wire_chunks: [{0, http("200 OK", "<html>")}, {60_000, ""}]}
+
+    for path <- [@index, @images], answer <- [json.(%{}), json.([]), page, gone] do
+      ImageServer.answer!(server, path, answer)
+      assert Catalog.read(server.opts) == {:error, :no_catalog}
+      assert {path, answer, connections(server)} == {path, answer, 0}
+    end
+
+    ImageServer.answer!(server, @images, json.(%{"products" => %{}}))
+    assert Catalog.read(server.opts) == {:ok, %{}}
+    assert connections(server) == 0
+  end
+
+  defp http(status, body),
+    do: "HTTP/1.1 #{status}\r\nContent-Length: #{byte_size(body)}\r\n\r\n#{body}"
+
+  # The sockets of this Erlang node that are connected to the scripted server.
+  defp connections(server) do
+    peer = {:ok, {{127, 0, 0, 1}, server.opts[:port]}}
+
+    Enum.count(Port.list(), fn port ->
+      Port.info(port, :name) == {:name, ~c"tcp_inet"} and :inet.peername(port) == peer
+    end)
+  end
+
   test "the limit for the size counts for both files, also without a length", ctx do
     server = server(ctx)
     {:ok, _} = Catalog.read(server.opts)
