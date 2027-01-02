@@ -9,6 +9,7 @@ defmodule Macus.Store.WorkloadRoutesTest do
   alias Macus.Store.{
     Actor,
     BearerTokens,
+    Event,
     Governed,
     Migrations,
     Migrator,
@@ -98,9 +99,8 @@ defmodule Macus.Store.WorkloadRoutesTest do
             {"UPDATE workload_routes SET lock_version = 0", ~r/counts every change once/},
             {"UPDATE workload_routes SET lock_version = 2", ~r/counts every change once/},
             {"UPDATE workload_routes SET current_state = 'direct'", ~r/counts every change once/},
-            {"DELETE FROM workload_route_events", ~r/workload_route_events refuses DELETE/},
-            {"UPDATE workload_route_events SET name = 'x'",
-             ~r/workload_route_events refuses UPDATE/}
+            {"DELETE FROM events", ~r/events refuses DELETE/},
+            {"UPDATE events SET name = 'x'", ~r/events refuses UPDATE/}
           ] do
         assert_raise Exqlite.Error, message, fn -> Repo.query!(statement) end
       end
@@ -288,7 +288,7 @@ defmodule Macus.Store.WorkloadRoutesTest do
 
   # The events as {name, actor, from, to}, oldest first.
   defp history do
-    for event <- Repo.all(from e in WorkloadRoute.Event, order_by: e.id, preload: :actor) do
+    for event <- Repo.all(from e in Event.of(WorkloadRoute), order_by: e.id, preload: :actor) do
       assert %{"current_state" => %{"from" => from, "to" => to}} = event.metadata.changes
       assert event.metadata.parameters == %{}
       {event.name, event.actor.key, from, to}

@@ -41,13 +41,10 @@ defmodule Macus.Access.Request do
   @type t :: %__MODULE__{}
 
   defmodule Event do
-    @moduledoc "Append-only events of a request for a project."
-    alias Macus.Access.Request
-    alias Macus.Store.Actor
+    @moduledoc "Records the transitions of a request for a project in `Macus.Store.Event`."
+    use Eventful, recorder: Macus.Store.Event
 
-    use Eventful, parent: {:project_request, Request}, actor: {:actor, Actor}
-
-    handle(:transitions, using: Request.Transitions)
+    handle(:transitions, using: Transitions)
   end
 
   defmodule Transitions do

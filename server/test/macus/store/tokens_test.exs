@@ -5,14 +5,7 @@ defmodule Macus.Store.TokensTest do
 
   alias Macus.{Configuration, Repo, Store}
 
-  alias Macus.Store.{
-    Actor,
-    BearerToken,
-    BearerTokens,
-    Governed,
-    TrustToken,
-    TrustTokens
-  }
+  alias Macus.Store.{Actor, BearerToken, BearerTokens, Event, Governed, TrustToken, TrustTokens}
 
   alias Macus.TestSupport.StoreFixtures
 
@@ -33,14 +26,8 @@ defmodule Macus.Store.TokensTest do
 
   defp run(context, fun), do: Store.run(context.state, fun)
 
-  defp events(schema, parent_key, id) do
-    Repo.all(
-      from e in schema,
-        where: field(e, ^parent_key) == ^id,
-        order_by: e.id,
-        preload: :actor
-    )
-  end
+  defp events(record),
+    do: Repo.all(from e in Event.of(record), order_by: e.id, preload: :actor)
 
   defp trust_attrs(overrides \\ %{}) do
     Map.merge(
@@ -85,7 +72,7 @@ defmodule Macus.Store.TokensTest do
         assert record.token_id == id
         assert record.current_state == "active"
 
-        [event] = events(BearerToken.Event, :bearer_token_id, record.id)
+        [event] = events(record)
         assert event.name == "issue"
         assert event.actor.key == Macus.Auth.owner_key(context.uid)
         assert event.metadata.changes["current_state"] == %{"from" => nil, "to" => "active"}
@@ -109,7 +96,7 @@ defmodule Macus.Store.TokensTest do
         assert %DateTime{} = revoked.revoked_at
         assert revoked.lock_version == record.lock_version + 1
 
-        [_issue, event] = events(BearerToken.Event, :bearer_token_id, record.id)
+        [_issue, event] = events(record)
         assert event.name == "revoke"
         assert event.actor.key == Macus.Auth.owner_key(context.uid)
         assert event.metadata.changes["current_state"] == %{"from" => "active", "to" => "revoked"}
@@ -117,7 +104,7 @@ defmodule Macus.Store.TokensTest do
         # A second revocation keeps the first and writes nothing.
         assert {:ok, again, true} = BearerTokens.revoke(context.uid, record.token_id)
         assert again.revoked_at == revoked.revoked_at
-        assert length(events(BearerToken.Event, :bearer_token_id, record.id)) == 2
+        assert length(events(record)) == 2
       end)
     end
 
@@ -132,7 +119,7 @@ defmodule Macus.Store.TokensTest do
         end
 
         assert Repo.get!(BearerToken, record.id).current_state == "revoked"
-        assert length(events(BearerToken.Event, :bearer_token_id, record.id)) == 2
+        assert length(events(record)) == 2
 
         # No transition leads back to active at all.
         refute Enum.any?(BearerToken.Transitions.all(), &(&1.to == "active"))
@@ -147,7 +134,7 @@ defmodule Macus.Store.TokensTest do
         # `record` still says active at lock_version 0.
         assert Governed.transition(record, owner, "expire") == {:error, :state_changed}
         assert Repo.get!(BearerToken, record.id).current_state == "revoked"
-        assert length(events(BearerToken.Event, :bearer_token_id, record.id)) == 2
+        assert length(events(record)) == 2
       end)
     end
 
@@ -161,7 +148,7 @@ defmodule Macus.Store.TokensTest do
         stale = %{revoked | current_state: "active"}
         assert Governed.transition(stale, owner, "expire") == {:error, :state_changed}
         assert Repo.get!(BearerToken, record.id).current_state == "revoked"
-        assert length(events(BearerToken.Event, :bearer_token_id, record.id)) == 2
+        assert length(events(record)) == 2
       end)
     end
 
@@ -195,7 +182,7 @@ defmodule Macus.Store.TokensTest do
       assert Enum.count(results, &(&1 == {:error, :state_changed})) == 7
 
       run(context, fn ->
-        names = events(BearerToken.Event, :bearer_token_id, record.id) |> Enum.map(& &1.name)
+        names = events(record) |> Enum.map(& &1.name)
         assert names == ["issue", "revoke"]
       end)
     end
@@ -228,8 +215,8 @@ defmodule Macus.Store.TokensTest do
           Repo.query!("DELETE FROM bearer_tokens")
         end
 
-        assert_raise Exqlite.Error, ~r/bearer_token_events refuses UPDATE/, fn ->
-          Repo.query!("UPDATE bearer_token_events SET name = 'forged'")
+        assert_raise Exqlite.Error, ~r/events refuses UPDATE/, fn ->
+          Repo.query!("UPDATE events SET name = 'forged'")
         end
       end)
     end
@@ -250,7 +237,7 @@ defmodule Macus.Store.TokensTest do
         assert BearerTokens.get(first.token_id).current_state == "revoked"
         assert BearerTokens.get(second.token_id).current_state == "active"
 
-        [_issue, revoke] = events(BearerToken.Event, :bearer_token_id, first.id)
+        [_issue, revoke] = events(first)
         assert revoke.metadata.comment == "replaced by a new local CLI credential"
 
         locals =
@@ -276,7 +263,7 @@ defmodule Macus.Store.TokensTest do
         assert record.current_state == "issued"
         assert record.scope == "incus"
 
-        [event] = events(TrustToken.Event, :trust_token_id, record.id)
+        [event] = events(record)
         assert event.name == "issue"
         refute inspect(event) =~ decoded.secret
       end)
@@ -324,7 +311,7 @@ defmodule Macus.Store.TokensTest do
         assert redeemed.redeemed_by == @client
         assert TrustTokens.redeem(secret, @client, DateTime.utc_now()) == {:error, 403}
 
-        [_issue, event] = events(TrustToken.Event, :trust_token_id, record.id)
+        [_issue, event] = events(record)
         assert {event.name, event.actor.key} == {"redeem", "system:macus"}
 
         assert event.metadata.changes["current_state"] == %{
@@ -358,7 +345,7 @@ defmodule Macus.Store.TokensTest do
         assert {:ok, _, true} = TrustTokens.revoke(context.uid, record.token_id)
         assert TrustTokens.redeem(secret, @client, DateTime.utc_now()) == {:error, 403}
 
-        [_issue, event] = events(TrustToken.Event, :trust_token_id, record.id)
+        [_issue, event] = events(record)
         assert {event.name, event.actor.key} == {"revoke", Macus.Auth.owner_key(context.uid)}
       end)
     end
@@ -384,7 +371,7 @@ defmodule Macus.Store.TokensTest do
       assert Enum.count(results, &(&1 == {:error, 403})) == 7
 
       run(context, fn ->
-        assert events(TrustToken.Event, :trust_token_id, record.id) |> Enum.map(& &1.name) ==
+        assert events(record) |> Enum.map(& &1.name) ==
                  ["issue", "redeem"]
       end)
     end

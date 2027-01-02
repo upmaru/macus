@@ -13,7 +13,7 @@ defmodule Macus.Incus.AccessTest do
   alias Macus.{Configuration, Incus, Repo, Store}
   alias Macus.Access.Projects
   alias Macus.ExOS.Key
-  alias Macus.Store.{ExOSCertificate, ExOSReplacement}
+  alias Macus.Store.{Event, ExOSCertificate, ExOSReplacement, ProjectList}
   alias Macus.TestSupport.{AccessProgram, HTTPFixture, StoreFixtures}
 
   @ends ~D[2036-12-26]
@@ -271,7 +271,7 @@ defmodule Macus.Incus.AccessTest do
       # The record of the list has both.
       events =
         run(ctx, fn ->
-          Repo.all(from e in Macus.Store.ProjectList.Event, order_by: e.id, select: e.name)
+          Repo.all(from e in Event.of(ProjectList), order_by: e.id, select: e.name)
         end)
 
       assert events == ["send", "confirm", "alter", "confirm"]
@@ -288,9 +288,9 @@ defmodule Macus.Incus.AccessTest do
 
       # It is no news for ever.
       run(ctx, fn ->
-        Repo.query!("DROP TRIGGER exos_certificate_events_no_update")
+        Repo.query!("DROP TRIGGER events_no_update")
         past = DateTime.add(DateTime.utc_now(), -31, :day)
-        Repo.update_all(ExOSCertificate.Event, set: [inserted_at: past])
+        Repo.update_all(Event.of(ExOSCertificate), set: [inserted_at: past])
       end)
 
       assert %{"notes" => [%{"code" => "ready"}]} = access(ctx)
@@ -703,23 +703,24 @@ defmodule Macus.Incus.AccessTest do
     end)
   end
 
-  defp events(ctx), do: events(ctx, ExOSCertificate.Event)
-  defp replacements(ctx), do: events(ctx, ExOSReplacement.Event)
+  defp events(ctx), do: events(ctx, ExOSCertificate)
+  defp replacements(ctx), do: events(ctx, ExOSReplacement)
 
   defp events(ctx, schema) do
     run(ctx, fn ->
       Repo.all(
-        from e in schema, join: a in assoc(e, :actor), order_by: e.id, select: {e.name, a.key}
+        from e in Event.of(schema),
+          join: a in assoc(e, :actor),
+          order_by: e.id,
+          select: {e.name, a.key}
       )
     end)
   end
 
   defp records(ctx) do
     run(ctx, fn ->
-      for table <- ~w(project_list_events exos_certificate_events exos_replacement_events) do
-        %{rows: [[count]]} = Repo.query!("SELECT count(*) FROM " <> table)
-        count
-      end
+      for schema <- [ProjectList, ExOSCertificate, ExOSReplacement],
+          do: Repo.aggregate(Event.of(schema), :count)
     end)
   end
 

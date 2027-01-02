@@ -58,12 +58,10 @@ defmodule Macus.Store.DockerEngine do
   end
 
   defmodule Event do
-    @moduledoc "Append-only events of the Docker engine."
-    alias Macus.Store.{Actor, DockerEngine}
+    @moduledoc "Records the transitions of the Docker engine in `Macus.Store.Event`."
+    use Eventful, recorder: Macus.Store.Event
 
-    use Eventful, parent: {:docker_engine, DockerEngine}, actor: {:actor, Actor}
-
-    handle(:transitions, using: DockerEngine.Transitions)
+    handle(:transitions, using: Transitions)
   end
 
   defmodule Transitions do

@@ -5,7 +5,7 @@ defmodule Macus.Access.AgentsTest do
 
   alias Macus.{Configuration, Repo, Store}
   alias Macus.Access.Agents
-  alias Macus.Store.{BearerToken, BearerTokens, Governed}
+  alias Macus.Store.{BearerToken, BearerTokens, Event, Governed}
   alias Macus.TestSupport.StoreFixtures
 
   @look_only ["runtime.read", "incus.read"]
@@ -42,14 +42,7 @@ defmodule Macus.Access.AgentsTest do
   end
 
   defp events(token_id) do
-    id = client(token_id).id
-
-    Repo.all(
-      from e in Macus.Access.Agent.Event,
-        where: e.agent_client_id == ^id,
-        order_by: e.id,
-        preload: :actor
-    )
+    Repo.all(from e in Event.of(client(token_id)), order_by: e.id, preload: :actor)
   end
 
   # Every token that still works has an active client record naming it.
@@ -272,7 +265,7 @@ defmodule Macus.Access.AgentsTest do
                {:error, :invalid_principal}
 
       assert BearerTokens.list() == []
-      assert Repo.aggregate(Macus.Access.Agent.Event, :count) == 0
+      assert Repo.aggregate(Event.of(Macus.Access.Agent), :count) == 0
     end)
   end
 
@@ -283,7 +276,8 @@ defmodule Macus.Access.AgentsTest do
 
       # The last write of each: the token's event.
       Repo.query!("""
-      CREATE TRIGGER fail BEFORE INSERT ON bearer_token_events
+      CREATE TRIGGER fail BEFORE INSERT ON events
+      WHEN NEW.record = 'bearer_tokens'
       BEGIN SELECT RAISE(ABORT, 'full'); END
       """)
 
@@ -312,8 +306,8 @@ defmodule Macus.Access.AgentsTest do
         Repo.query!("DELETE FROM agent_clients")
       end
 
-      for sql <- ["DELETE FROM agent_client_events", "UPDATE agent_client_events SET name = 'x'"] do
-        assert_raise Exqlite.Error, ~r/agent_client_events refuses/, fn -> Repo.query!(sql) end
+      for sql <- ["DELETE FROM events", "UPDATE events SET name = 'x'"] do
+        assert_raise Exqlite.Error, ~r/events refuses/, fn -> Repo.query!(sql) end
       end
     end)
   end

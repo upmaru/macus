@@ -33,7 +33,7 @@ defmodule Macus.Store.ExOSIdentity do
 
   defp choose!(id, event) do
     transaction!(fn ->
-      host() || created!(ExOSHost.Event, Repo.insert!(%ExOSHost{host_id: id}), system(), event)
+      host() || created!(Repo.insert!(%ExOSHost{host_id: id}), system(), event)
     end)
   end
 
@@ -115,10 +115,10 @@ defmodule Macus.Store.ExOSIdentity do
   defp key_in(state), do: Repo.get_by(ExOSReaderKey, current_state: state)
 
   defp add!(id, actor, event),
-    do: created!(ExOSReaderKey.Event, Repo.insert!(%ExOSReaderKey{key_id: id}), actor, event)
+    do: created!(Repo.insert!(%ExOSReaderKey{key_id: id}), actor, event)
 
-  defp created!(schema, record, actor, event) do
-    {:ok, _} = Governed.created(schema, record, actor, event)
+  defp created!(record, actor, event) do
+    {:ok, _} = Governed.created(record, actor, event)
     record
   end
 

@@ -157,7 +157,7 @@ A firewall rule for users was considered and left out. It would stop only those 
 
 ### 8. What is recorded
 
-On the Mac, in the server's store. Every state changes only through Eventful, each kind with its own table of events, and an event names who did it: the owner or Macus.
+On the Mac, in the server's store. Every state changes only through Eventful, with its events in the one table of the server ([`add-server-store`](../add-server-store/design.md#5-one-table-of-events), decision 5), and an event names who did it: the owner or Macus.
 
 | Record | States | Written when |
 | --- | --- | --- |

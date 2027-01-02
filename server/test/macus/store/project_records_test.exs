@@ -21,6 +21,7 @@ defmodule Macus.Store.ProjectRecordsTest do
   alias Macus.Store.{
     Actor,
     BearerTokens,
+    Event,
     Expiry,
     Governed,
     Migrations,
@@ -200,15 +201,10 @@ defmodule Macus.Store.ProjectRecordsTest do
             ],
             do: assert({:error, %Exqlite.Error{}} = Repo.query(sql), sql)
 
-        for table <- ~w(project_access_events project_request_events agent_project_events) do
-          Repo.query!(
-            "INSERT INTO #{table} (#{String.trim_trailing(table, "_events")}_id, actor_id, domain, " <>
-              "name, metadata, inserted_at, updated_at) VALUES (1, 1, 'x', 'x', '{}', 'x', 'x')"
-          )
+        assert Repo.exists?(Event)
 
-          for sql <- ["UPDATE #{table} SET name = 'y'", "DELETE FROM #{table}"],
-              do: assert({:error, %Exqlite.Error{}} = Repo.query(sql), sql)
-        end
+        for sql <- ["UPDATE events SET name = 'y'", "DELETE FROM events"],
+            do: assert({:error, %Exqlite.Error{}} = Repo.query(sql), sql)
       end)
     end
 
@@ -982,11 +978,7 @@ defmodule Macus.Store.ProjectRecordsTest do
                 | address: "h.example/#{marker}/a"
               })
 
-            events =
-              for table <- ~w(agent_project_events project_request_events project_access_events
-                              agent_grant_events),
-                  do: Repo.query!("SELECT * FROM #{table}").rows
-
+            events = Repo.query!("SELECT * FROM events").rows
             shown = [Enum.map(Grants.open(), &Grants.to_map/1), errors, events]
             shown = [Repo.reload!(request), project, Projects.given() | shown]
             shown = [Repo.all(Grant) | shown]
@@ -1209,7 +1201,7 @@ defmodule Macus.Store.ProjectRecordsTest do
 
   defp steps(schema) do
     Repo.all(
-      from e in Module.concat(schema, Event),
+      from e in Event.of(schema),
         join: a in assoc(e, :actor),
         order_by: e.id,
         select: {e.name, a.key}

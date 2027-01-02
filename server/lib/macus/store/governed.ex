@@ -4,28 +4,28 @@ defmodule Macus.Store.Governed do
 
   Every governed schema has `current_state` and `lock_version`, `use
   Eventful.Transitable` and `governs(:current_state, on: Event, lock:
-  :lock_version)`. Since 3.4, eventful updates a row only while the governed
-  field still holds the state the transition started from; the lock is a
-  second check on the same update. When two transitions start from the same
-  state, the later one matches no row, rolls back with its event, and returns
-  `{:error, :state_changed}`.
+  :lock_version)`. eventful updates a row only while the governed field still
+  holds the state the transition started from; the lock is a second check on
+  the same update, and every transition raises it by one, also one to the same
+  state. When two transitions start from the same record, the later one matches
+  no row, writes no event, and returns `{:error, :state_changed}`.
 
   A state changes only through `transition/5`, which calls
-  `Eventful.Transit.perform/4`: the event (name, actor, the governed
-  fields' previous and new values, and bounded comment and parameters) and
-  the state are written in one transaction. Other fields that change with
-  the state (such as `revoked_at`) are written by an ordinary changeset in
-  the same, outer transaction. A transition not in the record's graph is
-  `{:error, :invalid_transition}` and writes nothing.
+  `Eventful.Transit.perform/4`: the state and then its event
+  (`Macus.Store.Event`: name, actor, the governed fields' previous and new
+  values, and bounded comment and parameters) are written in one transaction.
+  Other fields that change with the state (such as `revoked_at`) are written
+  by an ordinary changeset in the same, outer transaction. A transition not in
+  the record's graph is `{:error, :invalid_transition}` and writes nothing.
 
-  A record's creation writes its first event with `created/4`. Event
-  comments are at most 1 KiB and parameters 4 KiB of JSON; neither may hold
-  secrets, verifiers or ciphertext, so callers pass only identifiers and
-  public facts.
+  A record's creation writes its first event with `created/4`, in the
+  transaction of the caller that writes the record. Event comments are at most
+  1 KiB and parameters 4 KiB of JSON; neither may hold secrets, verifiers or
+  ciphertext, so callers pass only identifiers and public facts.
   """
 
   alias Macus.Repo
-  alias Macus.Store.Actor
+  alias Macus.Store.{Actor, Event}
 
   @max_comment 1_024
   @max_parameters 4_096
@@ -89,31 +89,32 @@ defmodule Macus.Store.Governed do
   defp reason(other), do: {:transition_failed, other}
 
   @doc """
-  Writes the creation event of a new governed `resource` (its first state
-  from `nil`) through its event schema, as `actor`.
+  Writes the first event of a new governed `resource` (its first state from
+  `nil`), as `actor`.
   """
-  @spec created(module(), struct(), Actor.t(), String.t(), keyword()) ::
-          {:ok, struct()} | {:error, term()}
-  def created(event, resource, %Actor{} = actor, name, opts \\ []) do
-    with :ok <- bounded(opts) do
-      metadata =
-        %{changes: %{current_state: %{from: nil, to: resource.current_state}}}
-        |> put_present(:comment, Keyword.get(opts, :comment))
-        |> put_present(:parameters, Keyword.get(opts, :parameters))
+  @spec created(struct(), Actor.t(), String.t(), keyword()) :: {:ok, Event.t()} | {:error, term()}
+  def created(resource, %Actor{} = actor, name, opts \\ []) do
+    state = resource.current_state
 
-      event
-      |> struct([{parent(event), resource}, {:actor, actor}])
-      |> event.changeset(%{domain: "transitions", name: name, metadata: metadata})
-      |> Repo.insert()
+    with :ok <- bounded(opts) do
+      Event.record(
+        Repo,
+        %Eventful.Record{
+          name: name,
+          domain: "transitions",
+          field: :current_state,
+          from: nil,
+          to: state,
+          resource: resource,
+          changes: %{current_state: %{from: nil, to: state}},
+          actor: actor,
+          comment: Keyword.get(opts, :comment),
+          parameters: Keyword.get(opts, :parameters)
+        },
+        %{resource: resource}
+      )
     end
   end
-
-  defp parent(event) do
-    event.__schema__(:associations) |> Enum.reject(&(&1 == :actor)) |> hd()
-  end
-
-  defp put_present(map, _key, nil), do: map
-  defp put_present(map, key, value), do: Map.put(map, key, value)
 
   defp bounded(opts) do
     comment = Keyword.get(opts, :comment)

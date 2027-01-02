@@ -39,7 +39,7 @@ defmodule Macus.Access.Grants do
 
   alias Macus.Access.{Grant, Members, Projects, Requests}
   alias Macus.{Repo, Store}
-  alias Macus.Store.{Actor, Governed, WorkloadRoutes}
+  alias Macus.Store.{Actor, Event, Governed, WorkloadRoutes}
 
   @operations %{
     "look" => ~w(incus_instance_get incus_instance_list incus_instance_state_get),
@@ -329,11 +329,7 @@ defmodule Macus.Access.Grants do
 
   # The code that its event has.
   defp refusal(grant) do
-    event =
-      Repo.one!(
-        from e in Grant.Event, where: e.agent_grant_id == ^grant.id and e.name == "refuse"
-      )
-
+    event = Repo.one!(from e in Event.of(grant), where: e.name == "refuse")
     event.metadata.comment
   end
 
@@ -362,9 +358,7 @@ defmodule Macus.Access.Grants do
     with nil <- Repo.one(open) do
       grant = Repo.insert!(wanted(principal, access))
 
-      {:ok, _} =
-        Governed.created(Grant.Event, grant, actor, "request")
-
+      {:ok, _} = Governed.created(grant, actor, "request")
       grant
     end
   end

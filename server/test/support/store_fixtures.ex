@@ -66,7 +66,7 @@ defmodule Macus.TestSupport.StoreFixtures do
             access =
               Repo.insert!(%Member{principal: "agent:" <> name, agent_project_id: id})
 
-            {:ok, _} = Governed.created(Member.Event, access, owner, "give")
+            {:ok, _} = Governed.created(access, owner, "give")
           end
 
           Grants.refresh!(owner, DateTime.utc_now())

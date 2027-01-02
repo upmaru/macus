@@ -33,12 +33,10 @@ defmodule Macus.Store.ExOSReaderKey do
   @type t :: %__MODULE__{}
 
   defmodule Event do
-    @moduledoc "Append-only events of a reader key."
-    alias Macus.Store.{Actor, ExOSReaderKey}
+    @moduledoc "Records the transitions of a reader key in `Macus.Store.Event`."
+    use Eventful, recorder: Macus.Store.Event
 
-    use Eventful, parent: {:exos_reader_key, ExOSReaderKey}, actor: {:actor, Actor}
-
-    handle(:transitions, using: ExOSReaderKey.Transitions)
+    handle(:transitions, using: Transitions)
   end
 
   defmodule Transitions do

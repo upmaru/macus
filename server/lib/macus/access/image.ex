@@ -30,13 +30,10 @@ defmodule Macus.Access.Image do
   @type t :: %__MODULE__{}
 
   defmodule Event do
-    @moduledoc "Append-only events of an image for agents."
-    alias Macus.Access.Image
-    alias Macus.Store.Actor
+    @moduledoc "Records the transitions of an image for agents in `Macus.Store.Event`."
+    use Eventful, recorder: Macus.Store.Event
 
-    use Eventful, parent: {:agent_image, Image}, actor: {:actor, Actor}
-
-    handle(:transitions, using: Image.Transitions)
+    handle(:transitions, using: Transitions)
   end
 
   defmodule Transitions do

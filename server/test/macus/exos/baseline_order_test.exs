@@ -24,6 +24,7 @@ defmodule Macus.ExOS.BaselineOrderTest do
   alias Macus.Store.{
     Actor,
     BearerToken,
+    Event,
     ExOSBaseline,
     ExOSBaselines,
     ExOSIdentity,
@@ -959,7 +960,7 @@ defmodule Macus.ExOS.BaselineOrderTest do
 
   # The codes with which documents of Macus were refused or lost.
   defp answers(ctx) do
-    run(ctx, fn -> for e <- Repo.all(OwnerGrant.Event), do: e.metadata.comment end)
+    run(ctx, fn -> for e <- Repo.all(Event.of(OwnerGrant)), do: e.metadata.comment end)
   end
 
   defp counts(ctx) do
@@ -967,7 +968,7 @@ defmodule Macus.ExOS.BaselineOrderTest do
       %{
         documents: Repo.aggregate(from(g in OwnerGrant, where: g.from_macus), :count),
         baselines: Repo.aggregate(ExOSBaseline, :count),
-        seen: Repo.aggregate(OwnerGrant.Event, :count)
+        seen: Repo.aggregate(Event.of(OwnerGrant), :count)
       }
     end)
   end
@@ -1060,8 +1061,9 @@ defmodule Macus.ExOS.BaselineOrderTest do
     run(ctx, fn ->
       for event <-
             Repo.all(
-              from e in Grant.Event,
-                join: g in assoc(e, :agent_grant),
+              from e in Event.of(Grant),
+                join: g in Grant,
+                on: g.id == e.record_id,
                 where: g.principal == ^("agent:" <> name) and g.access == "changes",
                 where: e.name == "refuse"
             ),
@@ -1162,8 +1164,7 @@ defmodule Macus.ExOS.BaselineOrderTest do
 
   defp created!(record, event) do
     record = Repo.insert!(record)
-    schema = Module.concat(record.__struct__, Event)
-    {:ok, _} = Governed.created(schema, record, Actor.system(), event)
+    {:ok, _} = Governed.created(record, Actor.system(), event)
     record
   end
 

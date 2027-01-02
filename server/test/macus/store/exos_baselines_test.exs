@@ -8,6 +8,7 @@ defmodule Macus.Store.ExOSBaselinesTest do
 
   alias Macus.Store.{
     Actor,
+    Event,
     ExOSBaseline,
     ExOSBaselines,
     Governed,
@@ -273,17 +274,12 @@ defmodule Macus.Store.ExOSBaselinesTest do
 
           if to do
             assert {:ok, changed} = Governed.transition(record, owner, event)
-            # The lock counts only the changes of the state.
-            stays? = to == record.current_state
-
-            assert {changed.current_state, changed.lock_version} ==
-                     {to, if(stays?, do: 0, else: 1)}
-
+            assert {changed.current_state, changed.lock_version} == {to, 1}
             assert Repo.get!(schema, record.id).current_state == to
             assert steps(schema) == [{event, owner.key}]
 
-            unless stays?,
-              do: assert({:error, :state_changed} = Governed.transition(record, owner, event))
+            # Also if the state is the same, this is not the record any more.
+            assert {:error, :state_changed} = Governed.transition(record, owner, event)
           else
             assert Governed.transition(record, owner, event) == {:error, :invalid_transition}
             assert Repo.get!(schema, record.id) == record
@@ -336,19 +332,13 @@ defmodule Macus.Store.ExOSBaselinesTest do
               "UPDATE owner_grants SET from_macus = 0",
               "UPDATE owner_grants SET revision = 9",
               "UPDATE owner_grants SET digest = 'x'",
-              "UPDATE owner_grant_events SET name = 'x'",
-              "DELETE FROM owner_grant_events",
+              "UPDATE events SET name = 'x'",
+              "DELETE FROM events",
               "DELETE FROM owner_grants",
               "UPDATE agent_images SET name = 'x'",
               "UPDATE agent_image_versions SET fingerprint = 'x'",
               "UPDATE agent_image_versions SET agent_image_id = #{other.id}",
               "UPDATE agent_image_versions SET released_at = '2099-01-01'",
-              "UPDATE exos_baseline_events SET name = 'x'",
-              "UPDATE agent_image_events SET name = 'x'",
-              "UPDATE agent_image_version_events SET name = 'x'",
-              "DELETE FROM exos_baseline_events",
-              "DELETE FROM agent_image_events",
-              "DELETE FROM agent_image_version_events",
               "DELETE FROM exos_baselines",
               "DELETE FROM agent_images",
               "DELETE FROM agent_image_versions"
@@ -396,7 +386,7 @@ defmodule Macus.Store.ExOSBaselinesTest do
         # A closed project may have to stay in the baseline, so the record knows it.
         assert text.("exos_baselines") =~ "MARK-project"
         refute text.("exos_baselines") =~ "MARK-host"
-        refute text.("exos_baseline_events") =~ "MARK"
+        refute text.("events WHERE record = 'exos_baselines'") =~ "MARK"
       end)
     end
   end
@@ -551,7 +541,7 @@ defmodule Macus.Store.ExOSBaselinesTest do
     record = Repo.insert!(record)
 
     {:ok, _} =
-      Governed.created(Module.concat(record.__struct__, Event), record, Actor.system(), event)
+      Governed.created(record, Actor.system(), event)
 
     record
   end
@@ -585,8 +575,9 @@ defmodule Macus.Store.ExOSBaselinesTest do
 
   defp events do
     Repo.all(
-      from e in ExOSBaseline.Event,
-        join: b in assoc(e, :exos_baseline),
+      from e in Event.of(ExOSBaseline),
+        join: b in ExOSBaseline,
+        on: b.id == e.record_id,
         join: a in assoc(e, :actor),
         order_by: e.id,
         select: {b.revision, e.name, a.key}
@@ -595,14 +586,16 @@ defmodule Macus.Store.ExOSBaselinesTest do
 
   defp steps(schema) do
     Repo.all(
-      from e in Module.concat(schema, Event),
+      from e in Event.of(schema),
         join: a in assoc(e, :actor),
         order_by: e.id,
         select: {e.name, a.key}
     )
   end
 
-  defp everything, do: for(t <- ~w(exos_baselines exos_baseline_events), do: rows(t))
+  defp everything,
+    do: for(t <- ["exos_baselines", "events WHERE record = 'exos_baselines'"], do: rows(t))
+
   defp rows(table), do: Repo.query!("SELECT * FROM #{table} ORDER BY id").rows
   defp run(ctx, fun), do: Store.run(ctx.state, fun)
 end

@@ -44,13 +44,10 @@ defmodule Macus.Access.ImageVersion do
   @type t :: %__MODULE__{}
 
   defmodule Event do
-    @moduledoc "Append-only events of a version of an image."
-    alias Macus.Access.ImageVersion
-    alias Macus.Store.Actor
+    @moduledoc "Records the transitions of a version of an image in `Macus.Store.Event`."
+    use Eventful, recorder: Macus.Store.Event
 
-    use Eventful, parent: {:agent_image_version, ImageVersion}, actor: {:actor, Actor}
-
-    handle(:transitions, using: ImageVersion.Transitions)
+    handle(:transitions, using: Transitions)
   end
 
   defmodule Transitions do

@@ -34,12 +34,10 @@ defmodule Macus.Store.ExOSHost do
   @type t :: %__MODULE__{}
 
   defmodule Event do
-    @moduledoc "Append-only events of the host ID."
-    alias Macus.Store.{Actor, ExOSHost}
+    @moduledoc "Records the transitions of the host ID in `Macus.Store.Event`."
+    use Eventful, recorder: Macus.Store.Event
 
-    use Eventful, parent: {:exos_host, ExOSHost}, actor: {:actor, Actor}
-
-    handle(:transitions, using: ExOSHost.Transitions)
+    handle(:transitions, using: Transitions)
   end
 
   defmodule Transitions do

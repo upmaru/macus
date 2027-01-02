@@ -61,6 +61,7 @@ defmodule Macus.Control.Router do
     BearerToken,
     BearerTokens,
     DockerEngine,
+    Event,
     ExOSBaselines,
     RouteGate,
     SetupRun,
@@ -366,13 +367,9 @@ defmodule Macus.Control.Router do
     conn = fetch_query_params(conn)
 
     run(conn, fn _store ->
-      with {:ok, schema, parent} <- record(conn.query_params["record"], conn.query_params["id"]) do
+      with {:ok, record} <- record(conn.query_params["record"], conn.query_params["id"]) do
         events =
-          from(e in schema,
-            where: field(e, ^parent.key) == ^parent.id,
-            order_by: e.id,
-            preload: :actor
-          )
+          from(e in Event.of(record), order_by: e.id, preload: :actor)
           |> Repo.all()
           |> Enum.map(&event/1)
 
@@ -387,12 +384,12 @@ defmodule Macus.Control.Router do
 
   defp record(kind, id) when is_binary(id) do
     case kind do
-      "bearer_token" -> parent(BearerToken, :token_id, id, :bearer_token_id)
-      "trust_token" -> parent(TrustToken, :token_id, id, :trust_token_id)
+      "bearer_token" -> find(BearerToken, :token_id, id)
+      "trust_token" -> find(TrustToken, :token_id, id)
       "agent_client" -> agent_client(id)
       "agent_grant" -> agent_grant(id)
-      "docker_engine" -> parent(DockerEngine, :key, id, :docker_engine_id)
-      "setup_run" -> parent(SetupRun, :run_id, id, :setup_run_id)
+      "docker_engine" -> find(DockerEngine, :key, id)
+      "setup_run" -> find(SetupRun, :run_id, id)
       _ -> {:error, :invalid_record}
     end
   end
@@ -401,20 +398,20 @@ defmodule Macus.Control.Router do
 
   defp agent_client(token_id) do
     with %BearerToken{id: token} <- BearerTokens.get(token_id) || {:error, :not_found},
-         do: parent(Macus.Access.Agent, :bearer_token_id, token, :agent_client_id)
+         do: find(Macus.Access.Agent, :bearer_token_id, token)
   end
 
   defp agent_grant(id) do
     case Integer.parse(id) do
-      {number, ""} -> parent(Grant, :id, number, :agent_grant_id)
+      {number, ""} -> find(Grant, :id, number)
       _ -> {:error, :not_found}
     end
   end
 
-  defp parent(schema, field, id, key) do
+  defp find(schema, field, id) do
     case Repo.get_by(schema, [{field, id}]) do
       nil -> {:error, :not_found}
-      record -> {:ok, Module.concat(schema, Event), %{key: key, id: record.id}}
+      record -> {:ok, record}
     end
   end
 

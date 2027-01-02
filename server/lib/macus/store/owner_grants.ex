@@ -79,7 +79,7 @@ defmodule Macus.Store.OwnerGrants do
 
   defp insert!(event, grant) do
     grant = Repo.insert!(grant)
-    {:ok, _} = Governed.created(OwnerGrant.Event, grant, Actor.system(), event)
+    {:ok, _} = Governed.created(grant, Actor.system(), event)
     grant
   end
 

@@ -4,7 +4,7 @@ defmodule Macus.Store.SetupRunsTest do
   import Ecto.Query
 
   alias Macus.{Configuration, Repo, Store}
-  alias Macus.Store.{Actor, Governed, SetupRun, SetupRuns}
+  alias Macus.Store.{Actor, Event, Governed, SetupRun, SetupRuns}
   alias Macus.TestSupport.StoreFixtures
 
   @moduletag :tmp_dir
@@ -35,7 +35,7 @@ defmodule Macus.Store.SetupRunsTest do
 
   defp events(state) do
     Store.run(state, fn ->
-      Repo.all(from e in SetupRun.Event, order_by: e.id, preload: :actor)
+      Repo.all(from e in Event.of(SetupRun), order_by: e.id, preload: :actor)
     end)
   end
 

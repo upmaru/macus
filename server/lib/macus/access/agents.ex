@@ -80,7 +80,7 @@ defmodule Macus.Access.Agents do
                |> Macus.Access.Agent.changeset()
                |> Repo.insert(),
              {:ok, _event} <-
-               Governed.created(Macus.Access.Agent.Event, client, owner, "add",
+               Governed.created(client, owner, "add",
                  parameters: %{
                    "name" => name,
                    "allow_changes" => allow_changes,

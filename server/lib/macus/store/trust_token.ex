@@ -77,12 +77,10 @@ defmodule Macus.Store.TrustToken do
   end
 
   defmodule Event do
-    @moduledoc "Append-only events of a trust token."
-    alias Macus.Store.{Actor, TrustToken}
+    @moduledoc "Records the transitions of a trust token in `Macus.Store.Event`."
+    use Eventful, recorder: Macus.Store.Event
 
-    use Eventful, parent: {:trust_token, TrustToken}, actor: {:actor, Actor}
-
-    handle(:transitions, using: TrustToken.Transitions)
+    handle(:transitions, using: Transitions)
   end
 
   defmodule Transitions do

@@ -131,7 +131,7 @@ defmodule Macus.Access.Requests do
       )
 
     # Agents never act on records. The record says who asked.
-    {:ok, _event} = Governed.created(Request.Event, request, Actor.system(), "ask")
+    {:ok, _event} = Governed.created(request, Actor.system(), "ask")
     request
   end
 
