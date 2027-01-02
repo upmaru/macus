@@ -13,8 +13,8 @@ defmodule Macus.TestSupport.FakeEngine do
       (`200`, empty body);
     * quiet streams: `docker wait` and `docker logs -f` of the container
       `quiet`, `GET /events`, `POST /images/create` and `POST /images/load` send
-      their head at once and then nothing for a second before the last line;
-    * a late answer: `POST /images/prune` sends nothing at all for a second,
+      their head at once and then nothing for two seconds before the last line;
+    * a late answer: `POST /images/prune` sends nothing at all for two seconds,
       then its whole response;
     * raw streams: `POST .../exec/<id>/start` or `.../attach` with
       `Upgrade: tcp`, and `POST /session` or `/grpc` with `Upgrade: h2c`.
@@ -27,7 +27,7 @@ defmodule Macus.TestSupport.FakeEngine do
   lowercased, repeats kept in order).
   """
 
-  @quiet_ms 1_000
+  @quiet_ms 2_000
 
   def start!(observer, responses \\ %{}) do
     {:ok, listener} =
