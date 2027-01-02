@@ -254,7 +254,7 @@ defmodule Macus.Incus.ProjectTest do
                |> put_in(["profile", "devices", "eth0"], @nic)
                |> Map.merge(%{"images" => images, "aliases" => aliases})
 
-      # A disk without a size would make exOS refuse each create.
+      # Without a size here, exOS refuses each create that does not name one itself.
       ProjectIncus.put!(
         ctx.incus,
         ["macus", "profile", "devices", "root"],
