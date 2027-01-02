@@ -392,6 +392,112 @@ defmodule Macus.PolicyCheck do
     assert allowed(third, bounds, target) == less.own
   end
 
+  # Task 1.5 of `add-agent-repo-projects`, in the order of design decision 4. What the
+  # policy has at each step follows from `Macus.Access.Projects.list/1`.
+  for closes? <- [false, true] do
+    title = if closes?, do: ", also while another one closes", else: ""
+
+    test "exOS takes each step of an opening and gives it to one agent at the last#{title}" do
+      closes? = unquote(closes?)
+      root = Path.join("/private/tmp", "macus-open-#{System.unique_integer([:positive])}")
+      File.mkdir!(root)
+      File.chmod!(root, 0o700)
+      on_exit(fn -> File.rm_rf!(root) end)
+      target = ExOSCore.target()
+      images = [PlannedCreates.listed()]
+      both = ["agents", "builds"]
+      kept = if closes?, do: ["agents"], else: both
+      bounds = &(&1 |> written(images) |> Map.fetch!(:bytes) |> JSON.decode!())
+      empty = Map.drop(ExOSCore.owner_grants(), ["approvers", "operator_readers"])
+      policy = %{status: "active", baseline: bounds.(both), document: %{empty | "grants" => []}}
+
+      asked =
+        for {name, projects} <- [{"claude", both}, {"codex", ["agents"]}],
+            {access, operations} <- [{"look", @reads}, {"changes", [@create]}] do
+          %Macus.Access.Grant{
+            principal: "agent:" <> name,
+            access: access,
+            operations: operations,
+            projects: projects,
+            current_state: "requested"
+          }
+        end
+
+      scope = &%{open: &1, own: %{"agent:claude" => &1, "agent:codex" => ["agents"]}}
+      {first, own} = owned(applied(policy, asked, scope.(both), 2), both, target, [])
+
+      # Another project closes: that leaves the owner grants first, and stays in the
+      # baseline until then.
+      held = Enum.map(asked, &%{&1 | current_state: "active"})
+      {second, own} = owned(applied(first, held, scope.(kept), 3), kept, target, own)
+
+      # The certificate covers the new one, so the baseline gets it, and then the grants.
+      held = for grant <- held, do: %{grant | projects: grant.projects -- (both -- kept)}
+      third = %{second | baseline: bounds.(Enum.sort(["macus" | kept]))}
+
+      more =
+        for grant <- held,
+            do:
+              if(grant.principal == "agent:claude", do: %{grant | asked: ["macus"]}, else: grant)
+
+      open = Enum.sort(["macus" | kept])
+      {last, _own} = owned(applied(third, more, scope.(open), 4), open, target, own)
+
+      # The other order is what exOS refuses.
+      {:ok, early} = Document.parse(OwnerGrants.encode(last.document))
+      {:ok, before} = Document.parse(JSON.encode!(second.baseline))
+      assert [_ | _] = Containment.excess(early, before)
+
+      effects = effects!(root, %{input: %{"project" => "macus"}})
+      request = create(effects)
+      codex = %{request | principal: "agent:codex"}
+
+      # opsmaru_incus 0.2.13 states no disk, and that alone refuses the create.
+      stated = &%{&1 | limits: Map.put(&1.limits, "disk_bytes", 2_147_483_648)}
+      entries = fn policy -> Enum.filter(policy.document["grants"], &of?(&1, "agent:codex")) end
+
+      for policy <- [first, second, third, last] do
+        {:ok, bounds} = Document.parse(JSON.encode!(policy.baseline))
+        {:ok, owner} = Document.parse(OwnerGrants.encode(policy.document))
+        assert Containment.excess(owner, bounds) == []
+        {:ok, effective} = Policy.compose(:baseline, "fixture", [bounds, owner])
+        agents = %{"agent:claude" => if(policy == first, do: both, else: kept)}
+        agents = if policy == last, do: %{"agent:claude" => open}, else: agents
+        agents = Map.put(agents, "agent:codex", ["agents"])
+        assert allowed(policy, bounds, target) == agents
+
+        # A create that waits in another project can be approved at every step.
+        waits = stated.(%{request | namespace: "agents"})
+        assert Policy.approver?(effective, "macus:owner", waits)
+        assert {:approval_required, _} = Policy.evaluate(effective, waits, nil, 1)
+
+        # One in the new project gets that far only at the last step, for its agent.
+        assert {:deny, _} = Policy.evaluate(effective, stated.(codex), nil, 1)
+        answer = Policy.evaluate(effective, stated.(request), nil, 1)
+
+        if policy == last,
+          do: assert({:approval_required, _} = answer),
+          else: assert({:deny, _} = answer)
+
+        unless PlannedCreates.states_disk?(effects),
+          do: assert({:deny, _} = Policy.evaluate(effective, request, nil, 1))
+
+        # Byte for byte.
+        assert JSON.encode!(entries.(policy)) == JSON.encode!(entries.(first))
+      end
+    end
+  end
+
+  defp of?(grant, principal), do: principal in grant["principals"]
+
+  # With Macus's own entries for the approver, and the projects that they have.
+  defp owned(policy, projects, target, own) do
+    {document, own} =
+      OwnerGrants.with_owner(policy.document, policy.baseline, projects, target, own)
+
+    {%{policy | document: document}, own}
+  end
+
   # Without entries of its own in it yet.
   defp with_owner(document, baseline, projects, target),
     do: document |> OwnerGrants.with_owner(baseline, projects, target) |> elem(0)
