@@ -693,6 +693,33 @@ defmodule Macus.Incus.ImagesTest do
     assert asked.() == {4, 1}
   end
 
+  test "without any document of exOS it is not known that a removed image is gone", ctx do
+    do!(ctx, %{"add" => "debian/13"})
+    run(ctx, fn -> {:ok, _} = WorkloadRoutes.change(ctx.uid, "exos") end)
+    assert run(ctx, &Store.OwnerGrants.active/0) == nil
+    assert %{confirmed: false} = remove(ctx, "debian/13")
+    assert run(ctx, &Images.leaving/0) == ["debian/13"]
+  end
+
+  test "it is recorded once that exOS has a version in its baseline", ctx do
+    do!(ctx, %{"add" => "debian/13"})
+    assert run(ctx, &Images.allowed/0) == []
+    listed!(ctx, [])
+    assert run(ctx, &Images.allowed/0) == []
+    for _ <- 1..3, do: listed!(ctx)
+    assert run(ctx, &Images.allowed/0) == [{"debian/13", print("a")}]
+
+    # Another image makes Macus look at all of them again.
+    publish!(ctx, %{"alpine/3.23" => %{@first => "b"}})
+    do!(ctx, %{"add" => "alpine/3.23"})
+    listed!(ctx)
+    assert [{"alpine/3.23", _}, {"debian/13", _}] = run(ctx, &Images.allowed/0)
+
+    events = Event.of(ImageVersion)
+    names = run(ctx, fn -> events |> Repo.all() |> Enum.map(& &1.name) end)
+    assert Enum.count(names, &(&1 == "list")) == 2
+  end
+
   test "the list is there without the image server and without Incus", ctx do
     do!(ctx, %{"add" => "debian/13"})
     ImageServer.answer!(ctx.server, "/streams/v1/index.json", %{raw: ""})
@@ -907,6 +934,17 @@ defmodule Macus.Incus.ImagesTest do
       assert run(ctx, &Images.leaving/0) == []
     end
 
+    test "an image in a document without an answer is not called gone", ctx do
+      do!(ctx, %{"add" => "alpine/3.23"})
+      for _ <- 1..2, do: baseline!(ctx)
+      ExOSPolicy.set(ctx.policy, put: :held)
+      grants!(ctx)
+      # The one before it, which exOS still seems to have, does not name it.
+      refute is_map_key(run(ctx, &Store.OwnerGrants.active/0).names["images"], print("b"))
+      assert %{confirmed: false} = remove(ctx, "alpine/3.23")
+      assert "alpine/3.23" in run(ctx, &Images.leaving/0)
+    end
+
     test "a removed image that another name has too is not waited for", ctx do
       publish!(ctx, %{"debian/13" => %{@second => "c"}, "debian/trixie" => %{@second => "c"}})
       do!(ctx, %{"update" => nil})
@@ -932,6 +970,22 @@ defmodule Macus.Incus.ImagesTest do
 
       assert granted(ctx) == ["c"]
       assert %{confirmed: false, same: []} = remove(ctx, "debian/13")
+    end
+
+    test "exOS is asked at once for the baseline and the grants without a removed image", ctx do
+      # In place of the two processes, which look every 30 seconds.
+      key = {Macus.ExOS.SeedDelivery, Configuration.gateway_dir(ctx.state)}
+      grants = {OwnerGrantsDelivery, Configuration.gateway_dir(ctx.state)}
+      for key <- [key, grants], do: {:ok, _} = Registry.register(Store.registry(), key, nil)
+      task = Task.async(fn -> remove(ctx, "debian/13", 10_000) end)
+      assert_receive {:"$gen_cast", :check}
+
+      # The first look at exOS brings nothing, and the next one does. The command sees that.
+      assert_receive {:"$gen_call", from, :check}
+      Registry.unregister(Store.registry(), grants)
+      GenServer.reply(from, :ok)
+      grants!(ctx)
+      assert %{confirmed: true} = Task.await(task, 20_000)
     end
 
     test "an image that is allowed again is not shown as removed", ctx do
