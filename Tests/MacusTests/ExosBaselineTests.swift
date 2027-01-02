@@ -113,6 +113,14 @@ func statusAndDoctorSayWhatIsWrongWithTheList(command: [String]) async throws {
   let doctor = try await output(["doctor"], body)
   for note in notes { #expect(doctor.contains("  exOS: \(note.message)\n")) }
   #expect(doctor.contains("Macus is healthy"))
+  // JSON is for programs, so both commands have all of it.
+  for command in [status, ["doctor"]] {
+    let json = try jsonObject(Data(try await output(["--json"] + command, body).utf8))
+    let report = try #require(json["exos_baseline"] as? [String: Any])
+    let shown = try #require(report["notes"] as? [[String: Any]])
+    #expect(shown.compactMap { $0["message"] as? String } == notes.map(\.message))
+    #expect(report["state"] as? String == "active")
+  }
 }
 
 /// A Macus that sends exOS no list, and a server from before this route.
