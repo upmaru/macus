@@ -261,6 +261,8 @@ Macus does it only if all of this is true. Otherwise it ends the access, as toda
 
 An agent without any image left keeps its agreement and can create nothing until the owner picks one.
 
+**The narrower entry goes alone for this agent.** What the owner gave to it since then, such as another image or a larger VM, comes with the document after it, by the rules above. Changes in a project that the old entry does not have do not come back by themselves, although the agreement in the store has it. The owner agrees again to bring them back, with `macus mcp client add NAME --allow-changes`, which also replaces the token. Reads come back without the owner.
+
 **Entries of the owner that are too much after a restore** make exOS refuse every document of Macus. The baseline does not grow because of them. Agents keep what both documents allow, and nothing more opens. Macus cannot narrow or end an agent's access in exOS in that time, so it signs nothing for an agent that needs it. Status says: "exOS takes no changes for your agents, because your own entry `NAME` goes beyond your list." The owner corrects that entry.
 
 ### 6. Images
@@ -323,7 +325,7 @@ Every state changes only through Eventful, with its events in the one table of t
 | **Owner grants document**, by its revision and hash: whether Macus sent it, the projects whose approver entry in it is from Macus, and, once exOS had it, what it names and the entries that Macus did not write | `sent` → `active`, `refused`, `unanswered`; `unanswered` → `active`, `superseded`; `active` → `replaced`; `replaced`, `refused`, `superseded` → `active`. One that Macus did not send begins as `active` |
 | **Image**: name | `active` → `removed` |
 | **Version of an image**: hash, date, whether Macus copied it | `copying` → `current` → `previous` → `dropped`; `copying` → `failed` |
-| **Agreement of an agent** (exists): also the image names that the owner agreed to. Its projects are [records of their own](../add-agent-repo-projects/design.md#8-records) | Its state does not change. The event `widen` records what the owner gave in addition, with a confirmation that names the agent, and `narrow` what was taken away. For another project `widen` is followed by `activate` once exOS has it |
+| **Agreement of an agent** (exists): also the image names that the owner agreed to. Its projects are [records of their own](../add-agent-repo-projects/design.md#8-records) | Its state does not change. The event `widen` records what the owner gave in addition, with a confirmation that names the agent, and `narrow` what was taken away. For another project `widen` is followed by `activate` once exOS has it. `see` records that exOS has the agreement in other projects than the record says, as after a restored data disk |
 
 At most one owner grants document is `active`, and it is what exOS had when Macus looked last. Without one Macus has not looked yet. That exOS has no document is a record of its own, with the revision 0 and no hash. A document that exOS has again, for example from a backup, goes back to `active` in the same record.
 

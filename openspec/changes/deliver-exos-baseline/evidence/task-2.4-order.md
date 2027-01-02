@@ -87,6 +87,6 @@ MIX_ENV=test HEX_OFFLINE=1 mix run --no-start ../Integration/scripts/check-exos-
 ## Still open
 
 - **Task B1 and 4.1:** nothing of this was seen with a real exOS.
-- **Task 2.5:** an entry that goes too far is not narrowed yet. The access of the agent ends as before.
+- **Task 2.5** came since: [an entry that goes too far is narrowed](task-2.5-narrower-entries.md).
 - **Task 3.1:** nothing names images in an agreement yet. Until then an agreement only loses versions.
 - **Task 3.4:** what the owner reads. Until then `GET /control/exos` and `macus runtime status --json` have the entry, and the text for people does not. With a lost store, the entry in the way is not named there either.

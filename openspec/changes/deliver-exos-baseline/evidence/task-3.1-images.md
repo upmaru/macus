@@ -105,6 +105,6 @@ swift test --filter AgentImagesTests
 
 - **The real image server, its certificate, its speed and the size of its catalog.** The format follows the source of Incus 7.0.1 and the fixtures of opsmaru_incus.
 - **The copies on a real Incus,** above all that the file is loaded once and that an image keeps the marks of Macus.
-- **Task 2.5:** a data disk with owner grants from before an update.
+- **Task 2.5** came since, with [a data disk from before an update](task-2.5-narrower-entries.md).
 - **Task 3.4:** the condition of the switch that an image is allowed, and the text in status and doctor.
 - **Task 3.5:** the documentation.
