@@ -46,17 +46,31 @@ All in [`images_test.exs`](../../../../server/test/macus/incus/images_test.exs).
 | Case | Result |
 | --- | --- |
 | A name in a project that Macus did not make: before the question, after it, or after the copies | The command stops with the name of the project, or the status names the project. The name is never moved. |
-| `restricted.images.servers` without the image server | The command stops and names the project and the setting. |
-| The same setting with the image server | Only the command gives this project an image. |
+| A restricted agent project with anything in `restricted.images.servers`, before or after the question | The command stops, says that agents cannot create there, and shows how to remove the setting. |
+| The same in `default`, if it is not for agents | The command stops only if the image server is not on the list. |
 | Two agents, one of which only looks | The question names the other one, and only its agreement changes. Both keep their tokens. |
 | No agent project, and one that is made, named or opened later | It gets the version from `default`, without the image server. |
 | The server stops while Incus copies | Nothing counts, nothing goes on by itself, and what was copied is deleted. |
 | A lost answer of Incus | Macus looks and does not ask again. |
 | Connections to the image server | Only for `add`, `update` and the list, and for the list only if there is an image. |
+| An image is removed | exOS is asked at once. The answer says whether it confirmed that within 10 seconds, and the list shows the name until it did. |
+| The removed version has another name too | The answer has that name. Only versions that no allowed image has are waited for. |
+| An image is removed on the direct path | The answer says that exOS confirms nothing there. |
 | The owner removes the image while an update runs | The update ends, and the image stays removed. |
 | The image server or Incus does not answer | The list still shows the images, and "not known" instead of "no newer version". |
 | 17 names | The last one is refused. |
 | A plan that is too old, or an agent that may create only since the copies began | The command stops, and nothing counts. |
+
+### With an opening
+
+In [`opening_test.exs`](../../../../server/test/macus/access/opening_test.exs), with `Macus.Access.Opening` and all that takes part in it. After every step, each name of an image in each project means a version that exOS has in its baseline.
+
+| Case | Result |
+| --- | --- |
+| A project is opened | It gets the allowed versions from `default`, and nothing asks the image server. Once it is open, the comparison sends no write. |
+| An update is confirmed after 0 to 14 steps of an opening, with the steps in both orders | The project is opened, and then has the new version with its name. Only `default` asked the image server. |
+| An opening is cancelled after Macus added images | The project goes, and `default` keeps its images. |
+| A project is opened while a new image waits for the baseline, and Incus refuses the copy once | The list names the project until it has the image. |
 
 [`AgentImagesTests.swift`](../../../../Tests/MacusTests/AgentImagesTests.swift) has what the owner reads, in a terminal, without one and as JSON. A new image and an update of all images are one command each. While something is missing, the text says what, and not that agents can use the image. A lost answer is called not known.
 
@@ -79,7 +93,8 @@ swift test --filter AgentImagesTests
 ## Found on the way
 
 - **The owner confirmation of `allow-app-agent-requests` does not say anything about images.** Its list of actions that need the macOS confirmation has no command for images, and neither has the list of those that need none. `add` and `update` give more to agents that may already create. Until that is decided, design decision 5 holds: a question in the terminal, or `--confirm`.
-- **A project with `restricted.images.servers` cannot be used for creates at all.** By the source of Incus 7.0.1 (`AllowInstanceCreation`), Incus compares the server of each create with that setting, and a create from an image in the project names none. So it is refused also if the image server is on the list. Design decision 2 says only that the server is missing there. Not tried on a real Incus.
+- **A project with `restricted.images.servers` cannot be used for creates at all.** By the source of Incus 7.0.1 (`AllowInstanceCreation`), Incus compares the server of each create with that setting, and a create from an image in the project names none. So it is refused also if the image server is on the list. Design decision 2 now says so. Not tried on a real Incus.
+- **A project that was being opened could get a name too early.** `Macus.Incus.Project` gave it the newest version, also if exOS did not have that in a baseline yet, and the project could then be opened at once. `Macus.Access.Images.allowed/0` now has the version that the name means. That is recorded with each version.
 - **Between the steps 5 and 6 a new version is refused for a moment.** The name can already mean the new version while the owner grants still have only the old one. This lasts until exOS has the next owner grants, which Macus sends at once. For a new name there is nothing before it either.
 
 ## Still open
