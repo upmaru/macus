@@ -12,6 +12,7 @@ defmodule Macus.ExOS.OwnerGrantsDeliveryTest do
 
   alias Macus.Store.{
     BearerTokens,
+    Event,
     ExOSBaseline,
     Expiry,
     Governed,
@@ -2399,8 +2400,8 @@ defmodule Macus.ExOS.OwnerGrantsDeliveryTest do
   defp events(ctx, id) do
     run(ctx, fn ->
       Repo.all(
-        from e in OwnerGrant.Event,
-          where: e.owner_grant_id == ^id,
+        from e in Event.of(OwnerGrant),
+          where: e.record_id == ^id,
           order_by: e.id,
           select: e.name
       )
@@ -2453,8 +2454,9 @@ defmodule Macus.ExOS.OwnerGrantsDeliveryTest do
   defp last_event(ctx, principal, access) do
     run(ctx, fn ->
       Repo.one!(
-        from e in Grant.Event,
-          join: g in assoc(e, :agent_grant),
+        from e in Event.of(Grant),
+          join: g in Grant,
+          on: g.id == e.record_id,
           join: a in assoc(e, :actor),
           where: g.principal == ^principal and g.access == ^access,
           order_by: [desc: e.id],
@@ -2516,8 +2518,7 @@ defmodule Macus.ExOS.OwnerGrantsDeliveryTest do
                for grant <- Repo.all(from g in Grant, where: g.access == "changes") do
                  event =
                    Repo.one!(
-                     from e in Grant.Event,
-                       where: e.agent_grant_id == ^grant.id,
+                     from e in Event.of(grant),
                        order_by: [desc: e.id],
                        limit: 1,
                        preload: :actor

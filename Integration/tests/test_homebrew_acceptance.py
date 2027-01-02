@@ -1,4 +1,5 @@
 import importlib.util
+from contextlib import closing
 from pathlib import Path
 import http.server
 import socketserver
@@ -304,13 +305,16 @@ CREATE TABLE trust_tokens (id INTEGER PRIMARY KEY, token_id TEXT UNIQUE, verifie
 CREATE TABLE docker_engines (id INTEGER PRIMARY KEY, key TEXT UNIQUE, enabled INTEGER, project TEXT,
   instance TEXT, catalog_id TEXT, fingerprint TEXT, compose_default_native INTEGER, compose_placements TEXT,
   forward_ports INTEGER, current_state TEXT);
-CREATE TABLE bearer_token_events (id INTEGER PRIMARY KEY, bearer_token_id INTEGER, actor_id INTEGER,
-  name TEXT, domain TEXT, metadata TEXT);
-CREATE TABLE trust_token_events (id INTEGER PRIMARY KEY, trust_token_id INTEGER, actor_id INTEGER,
-  name TEXT, domain TEXT, metadata TEXT);
-CREATE TABLE docker_engine_events (id INTEGER PRIMARY KEY, docker_engine_id INTEGER, actor_id INTEGER,
+CREATE TABLE events (id INTEGER PRIMARY KEY, record TEXT, record_id INTEGER, actor_id INTEGER,
   name TEXT, domain TEXT, metadata TEXT);
 """
+# Moves the events to one table for each kind of record, as releases before had them.
+SPLIT_EVENTS = "".join(f"""
+CREATE TABLE {record}_events (id INTEGER PRIMARY KEY, {record}_id INTEGER, actor_id INTEGER,
+  name TEXT, domain TEXT, metadata TEXT);
+INSERT INTO {record}_events ({record}_id, actor_id, name)
+  SELECT record_id, actor_id, name FROM events WHERE record = '{record}s' ORDER BY id;
+""" for record in ("bearer_token", "trust_token", "docker_engine")) + "DROP TABLE events;"
 
 
 def ecto_time(value):
@@ -378,12 +382,12 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 engine["forward_ports"] = bool(row[6])
             return {"engine": engine}
         if path == "/control/events":
-            table, parent, key, field = {
-                "bearer_token": ("bearer_token_events", "bearer_tokens", "bearer_token_id", "token_id"),
-                "trust_token": ("trust_token_events", "trust_tokens", "trust_token_id", "token_id"),
-                "docker_engine": ("docker_engine_events", "docker_engines", "docker_engine_id", "key")}[query["record"]]
+            parent, field = {
+                "bearer_token": ("bearer_tokens", "token_id"),
+                "trust_token": ("trust_tokens", "token_id"),
+                "docker_engine": ("docker_engines", "key")}[query["record"]]
             return {"events": [{"name": name, "actor": actor} for name, actor in db.execute(
-                f"SELECT e.name, a.key FROM {table} e JOIN {parent} p ON p.id = e.{key}"
+                f"SELECT e.name, a.key FROM events e JOIN {parent} p ON e.record = '{parent}' AND p.id = e.record_id"
                 f" JOIN actors a ON a.id = e.actor_id WHERE p.{field} = ? ORDER BY e.id", (query["id"],))]}
         return None
 
@@ -426,11 +430,11 @@ class CredentialRecordTests(unittest.TestCase):
                         ecto_time(record["created_at"]), ecto_time(record["expires_at"]),
                         ecto_time(record["revoked_at"]), None, state))
             for _ in range(imports):
-                db.execute("INSERT INTO bearer_token_events (bearer_token_id, actor_id, name) VALUES (?,?,?)",
+                db.execute("INSERT INTO events (record, record_id, actor_id, name) VALUES ('bearer_tokens',?,?,?)",
                            (index, actor, "import"))
             if expire and state == "active" and record["expires_at"]:
                 db.execute("UPDATE bearer_tokens SET current_state = 'expired' WHERE id = ?", (index,))
-                db.execute("INSERT INTO bearer_token_events (bearer_token_id, actor_id, name) VALUES (?,1,'expire')",
+                db.execute("INSERT INTO events (record, record_id, actor_id, name) VALUES ('bearer_tokens',?,1,'expire')",
                            (index,))
         for index, record in enumerate(TRUST, 1):
             value = records["trust_tokens"][record["id"]]
@@ -438,12 +442,12 @@ class CredentialRecordTests(unittest.TestCase):
                        (index, record["id"], record["verifier"], value["name"], value["scope"],
                         value["client_fingerprint"], value["created_at"], value["expires_at"], value["revoked_at"],
                         value["redeemed_at"], value["redeemed_by"], value["state"]))
-            db.execute("INSERT INTO trust_token_events (trust_token_id, actor_id, name) VALUES (?,?,?)",
+            db.execute("INSERT INTO events (record, record_id, actor_id, name) VALUES ('trust_tokens',?,?,?)",
                        (index, actor, "import"))
         db.execute("INSERT INTO docker_engines VALUES (1,'engine',1,?,?,?,?,NULL,?,1,'ready')",
                    (DOCKER["project"], DOCKER["instance"], DOCKER["catalog_id"], DOCKER["fingerprint"],
                     json.dumps(DOCKER["compose_placements"])))
-        db.execute("INSERT INTO docker_engine_events (docker_engine_id, actor_id, name) VALUES (1,?,'import')",
+        db.execute("INSERT INTO events (record, record_id, actor_id, name) VALUES ('docker_engines',1,?,'import')",
                    (actor,))
         db.commit()
         db.close()
@@ -519,7 +523,7 @@ class CredentialRecordTests(unittest.TestCase):
                                         "trust-tokens.json.imported"),
             "a store left in place": (lambda: (self.state / "server/docker.json").write_text("{}"),
                                       "server/docker.json"),
-            "a missing import event": (lambda: self.store("DELETE FROM docker_engine_events"),
+            "a missing import event": (lambda: self.store("DELETE FROM events WHERE record = 'docker_engines'"),
                                        "docker_engine:engine does not have exactly one import event"),
         }
         for label, (change, message) in cases.items():
@@ -586,11 +590,20 @@ class CredentialRecordTests(unittest.TestCase):
         self.assertNotIn(VERIFIER, json.dumps(report))
         self.serve_control()
         self.assertFalse(self.resume(report))
-        self.store("INSERT INTO trust_token_events (trust_token_id, actor_id, name) VALUES (1, 1, 'import')")
+        self.store("INSERT INTO events (record, record_id, actor_id, name) VALUES ('trust_tokens', 1, 1, 'import')")
         self.assertIn("trust_tokens:4444444444444444 was imported again", self.failure(report))
-        self.store("DELETE FROM trust_token_events WHERE id = (SELECT MAX(id) FROM trust_token_events)")
+        self.store("DELETE FROM events WHERE id = (SELECT MAX(id) FROM events)")
         self.store("UPDATE store_info SET value = '2026-12-14T00:00:00Z'")
         self.assertIn("recorded its one-time import again", self.failure(report))
+
+    def test_the_events_of_a_release_with_a_table_for_each_kind_of_record_are_read_too(self):
+        self.write_json_stores()
+        self.import_into_store(expire=True)
+        records, events, imported = acceptance.database_records(self.state)
+        self.assertEqual(events["docker_engine:engine"], [["import", "system:macus"]])
+        with closing(sqlite3.connect(self.state / "server/macus.db")) as db:
+            db.executescript(SPLIT_EVENTS)
+        self.assertEqual(acceptance.database_records(self.state), (records, events, imported))
 
     def test_a_rollback_to_a_release_before_the_store_is_refused(self):
         self.write_json_stores()

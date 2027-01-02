@@ -2,6 +2,8 @@ defmodule Macus.Store.CreateOwnerGrantsTest do
   # A store from before there was one record for each owner grants document.
   use ExUnit.Case, async: true
 
+  import Ecto.Query
+
   @moduletag :capture_log
 
   alias Macus.{Configuration, Repo, Store}
@@ -10,6 +12,7 @@ defmodule Macus.Store.CreateOwnerGrantsTest do
 
   alias Macus.Store.{
     Actor,
+    Event,
     ExOSBaseline,
     ExOSBaselines,
     Migrations,
@@ -176,7 +179,7 @@ defmodule Macus.Store.CreateOwnerGrantsTest do
   test "an empty store has the new tables and nothing of the old ones", ctx do
     run(ctx, fn ->
       migrate!(ctx)
-      assert {Repo.all(OwnerGrant), Repo.all(OwnerGrant.Event)} == {[], []}
+      assert {Repo.all(OwnerGrant), Repo.all(Event)} == {[], []}
       assert {OwnerGrants.active(), OwnerGrants.sent?()} == {nil, false}
       whole!()
 
@@ -187,15 +190,10 @@ defmodule Macus.Store.CreateOwnerGrantsTest do
         ).rows
 
       assert objects == [
-               ["index", "owner_grant_events_actor_id_index"],
-               ["index", "owner_grant_events_owner_grant_id_index"],
                ["index", "owner_grants_document"],
                ["index", "owner_grants_one"],
                ["index", "owner_grants_sent"],
-               ["table", "owner_grant_events"],
                ["table", "owner_grants"],
-               ["trigger", "owner_grant_events_no_delete"],
-               ["trigger", "owner_grant_events_no_update"],
                ["trigger", "owner_grants_names_fixed"],
                ["trigger", "owner_grants_no_delete"],
                ["trigger", "owner_grants_values_fixed"]
@@ -218,26 +216,18 @@ defmodule Macus.Store.CreateOwnerGrantsTest do
             {"UPDATE owner_grants SET approvers = '[]'", "owner_grants keeps its values"},
             {"UPDATE owner_grants SET names = '{}'", "owner_grants keeps its names"},
             {"DELETE FROM owner_grants", "owner_grants refuses DELETE"},
-            {"UPDATE owner_grant_events SET name = 'x'", "owner_grant_events refuses UPDATE"},
-            {"DELETE FROM owner_grant_events", "owner_grant_events refuses DELETE"},
             {"UPDATE owner_grants SET current_state = 'active'",
              "UNIQUE constraint failed: owner_grants.current_state"}
           ] do
         assert {:error, %Exqlite.Error{message: ^message}} = Repo.query(sql), sql
       end
-
-      keys = Repo.query!("PRAGMA foreign_key_list(owner_grant_events)").rows
-
-      assert Enum.sort(for [_, _, to, key, id, _, drop, _] <- keys, do: {to, key, id, drop}) == [
-               {"actors", "actor_id", "id", "RESTRICT"},
-               {"owner_grants", "owner_grant_id", "id", "RESTRICT"}
-             ]
     end)
   end
 
   describe "the first look at exOS" do
     setup ctx do
-      StoreFixtures.projects!(ctx.state, ctx.uid, ["agents"])
+      # As an earlier Macus wrote it.
+      run(ctx, fn -> insert!(ctx, "agent_projects", name: "agents", current_state: "active") end)
       {:ok, key} = Key.create(ctx.state, ctx.uid)
 
       {:ok, client} =
@@ -388,8 +378,9 @@ defmodule Macus.Store.CreateOwnerGrantsTest do
     do: Enum.flat_map(ExOSPolicy.document(ctx.policy)["approvers"], & &1["namespaces"])
 
   defp names_of(id) do
-    Repo.query!("SELECT name FROM owner_grant_events WHERE owner_grant_id = ? ORDER BY id", [id]).rows
-    |> List.flatten()
+    Repo.all(
+      from e in Event.of(OwnerGrant), where: e.record_id == ^id, order_by: e.id, select: e.name
+    )
   end
 
   defp run(ctx, work), do: Store.run(ctx.state, work)
@@ -487,7 +478,7 @@ defmodule Macus.Store.CreateOwnerGrantsTest do
     |> Enum.sort_by(& &1.at)
   end
 
-  defp new_events, do: events("owner_grant_events", "owner_grant_id", "owner_grants")
+  defp new_events, do: events("events", "record_id", "owner_grants")
 
   defp events(table, key, parent) do
     for [revision, digest, at, name | rest] <-

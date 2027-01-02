@@ -6,7 +6,7 @@ defmodule Macus.Store.ImportTest do
 
   alias Macus.{Configuration, Repo, Store}
   alias Macus.Auth.{Bearer, Token}
-  alias Macus.Store.{BearerToken, Boot, DockerEngine, Import, TrustToken}
+  alias Macus.Store.{BearerToken, Boot, DockerEngine, Event, Import, TrustToken}
   alias Macus.TestSupport.{AuthFixtures, DexFixtures, StoreFixtures}
 
   @now ~U[2026-12-11 10:00:00Z]
@@ -62,8 +62,8 @@ defmodule Macus.Store.ImportTest do
 
   defp all(ctx, query), do: Store.run(ctx.config, fn -> Repo.all(query) end)
 
-  defp import_events(ctx, event) do
-    all(ctx, from(e in event, order_by: e.id, preload: :actor))
+  defp import_events(ctx, schema) do
+    all(ctx, from(e in Event.of(schema), order_by: e.id, preload: :actor))
   end
 
   defp listing(ctx), do: ctx.gateway |> File.ls!() |> Enum.sort()
@@ -140,9 +140,9 @@ defmodule Macus.Store.ImportTest do
       all(ctx, from(t in BearerToken, order_by: t.token_id)) |> Enum.map(& &1.token_id),
       all(ctx, from(t in TrustToken, order_by: t.token_id)) |> Enum.map(& &1.token_id),
       length(all(ctx, from(e in DockerEngine))),
-      length(all(ctx, from(e in BearerToken.Event))),
-      length(all(ctx, from(e in TrustToken.Event))),
-      length(all(ctx, from(e in DockerEngine.Event)))
+      length(all(ctx, from(e in Event.of(BearerToken)))),
+      length(all(ctx, from(e in Event.of(TrustToken)))),
+      length(all(ctx, from(e in Event.of(DockerEngine))))
     }
   end
 
@@ -223,8 +223,8 @@ defmodule Macus.Store.ImportTest do
              all(ctx, DockerEngine)
 
     # One creation event `import` per record, by system:macus.
-    for {event, count} <- [{BearerToken.Event, 3}, {TrustToken.Event, 4}, {DockerEngine.Event, 1}] do
-      events = import_events(ctx, event)
+    for {schema, count} <- [{BearerToken, 3}, {TrustToken, 4}, {DockerEngine, 1}] do
+      events = import_events(ctx, schema)
       assert length(events) == count
       assert Enum.all?(events, &(&1.name == "import" and &1.actor.key == "system:macus"))
     end

@@ -55,12 +55,10 @@ defmodule Macus.Store.OwnerGrant do
   @type t :: %__MODULE__{}
 
   defmodule Event do
-    @moduledoc "Append-only events of an owner grants document."
-    alias Macus.Store.{Actor, OwnerGrant}
+    @moduledoc "Records the transitions of an owner grants document in `Macus.Store.Event`."
+    use Eventful, recorder: Macus.Store.Event
 
-    use Eventful, parent: {:owner_grant, OwnerGrant}, actor: {:actor, Actor}
-
-    handle(:transitions, using: OwnerGrant.Transitions)
+    handle(:transitions, using: Transitions)
   end
 
   defmodule Transitions do

@@ -5,7 +5,7 @@ defmodule Macus.Store.OwnerGrantsTest do
   import Ecto.Query
 
   alias Macus.{Configuration, Repo, Store}
-  alias Macus.Store.{OwnerGrant, OwnerGrants}
+  alias Macus.Store.{Event, OwnerGrant, OwnerGrants}
   alias Macus.TestSupport.StoreFixtures
 
   # The document that each test is about, and what exOS can show instead.
@@ -70,9 +70,9 @@ defmodule Macus.Store.OwnerGrantsTest do
           assert length(events(it)) == length(events) + if(expected == state, do: 0, else: 1)
 
           # The same one again records nothing.
-          all = {Repo.all(OwnerGrant), Repo.aggregate(OwnerGrant.Event, :count)}
+          all = {Repo.all(OwnerGrant), Repo.aggregate(Event.of(OwnerGrant), :count)}
           assert OwnerGrants.seen!(revision, digest, %{}).id == seen.id
-          assert {Repo.all(OwnerGrant), Repo.aggregate(OwnerGrant.Event, :count)} == all
+          assert {Repo.all(OwnerGrant), Repo.aggregate(Event.of(OwnerGrant), :count)} == all
 
           # exOS can go back to it from there, also more than once.
           for _ <- 1..2 do
@@ -214,12 +214,7 @@ defmodule Macus.Store.OwnerGrantsTest do
   defp id(grant), do: {grant.revision, grant.digest}
 
   defp events(grant) do
-    Repo.all(
-      from e in OwnerGrant.Event,
-        where: e.owner_grant_id == ^grant.id,
-        order_by: e.id,
-        select: e.name
-    )
+    Repo.all(from e in Event.of(grant), order_by: e.id, select: e.name)
   end
 
   # Runs against the store and leaves nothing there.

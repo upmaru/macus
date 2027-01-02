@@ -19,12 +19,7 @@ defmodule Macus.ExOS.BaselineDeliveryTest do
   alias Macus.ExOS.{BaselineDelivery, Identity, SeedDelivery}
   alias Macus.Runtime.Client
 
-  alias Macus.Store.{
-    Actor,
-    ExOSBaseline,
-    ExOSIdentity,
-    WorkloadRoutes
-  }
+  alias Macus.Store.{Actor, Event, ExOSBaseline, ExOSIdentity, WorkloadRoutes}
 
   alias Macus.TestSupport.{BaselineAppliance, DexFixtures, StoreFixtures}
 
@@ -809,8 +804,8 @@ defmodule Macus.ExOS.BaselineDeliveryTest do
 
     rows =
       run(ctx, fn ->
-        for table <- ~w(exos_baselines exos_baseline_events),
-            do: Repo.query!("SELECT * FROM #{table}").rows
+        for query <- ["exos_baselines", "events WHERE record = 'exos_baselines'"],
+            do: Repo.query!("SELECT * FROM #{query}").rows
       end)
 
     text = inspect(rows, limit: :infinity, printable_limit: :infinity)
@@ -925,12 +920,18 @@ defmodule Macus.ExOS.BaselineDeliveryTest do
 
     events =
       run(ctx, fn ->
-        Repo.all(from e in ExOSBaseline.Event, order_by: e.id, preload: :exos_baseline)
+        Repo.all(
+          from e in Event.of(ExOSBaseline),
+            join: b in ExOSBaseline,
+            on: b.id == e.record_id,
+            order_by: e.id,
+            select: {b.revision, e}
+        )
       end)
 
-    for event <- events do
+    for {revision, event} <- events do
       assert event.actor_id == system
-      {event.exos_baseline.revision, event.name, Map.get(event.metadata, :comment)}
+      {revision, event.name, Map.get(event.metadata, :comment)}
     end
   end
 

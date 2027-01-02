@@ -41,12 +41,10 @@ defmodule Macus.Access.Agent do
   end
 
   defmodule Event do
-    @moduledoc "Append-only events of an agent client."
-    alias Macus.Store.Actor
+    @moduledoc "Records the transitions of an agent client in `Macus.Store.Event`."
+    use Eventful, recorder: Macus.Store.Event
 
-    use Eventful, parent: {:agent_client, Macus.Access.Agent}, actor: {:actor, Actor}
-
-    handle(:transitions, using: Macus.Access.Agent.Transitions)
+    handle(:transitions, using: Transitions)
   end
 
   defmodule Transitions do

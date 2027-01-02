@@ -48,7 +48,7 @@ defmodule Macus.Store.TrustTokens do
         with :ok <- capacity(),
              {:ok, created} <- insert(id, secret, request, now),
              {:ok, _event} <-
-               Governed.created(TrustToken.Event, created, owner, "issue",
+               Governed.created(created, owner, "issue",
                  parameters: %{"name" => request.name, "scope" => request.scope}
                ) do
           created

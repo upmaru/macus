@@ -11,7 +11,7 @@ defmodule MacusWeb.MCPExOSTest do
   alias Macus.Access.{Agents, Members, Projects, Request, Requests}
   alias Macus.ExOS.{Client, Executions, Identity, Key, ReaderKey, SeedDelivery}
   alias Macus.MCP.{CallLimit, IncusHost}
-  alias Macus.Store.{BearerTokens, DispatchSecret, ExOSAccess, RouteGate, WorkloadRoutes}
+  alias Macus.Store.{BearerTokens, DispatchSecret, Event, ExOSAccess, RouteGate, WorkloadRoutes}
 
   alias Macus.TestSupport.{
     AccessProgram,
@@ -1550,7 +1550,7 @@ defmodule MacusWeb.MCPExOSTest do
 
       assert [%{"state" => "waiting"}] = Enum.uniq(answers)
       assert [%{revision: 1}] = run(ctx, fn -> Macus.Repo.all(Request) end)
-      assert run(ctx, fn -> Macus.Repo.aggregate(Request.Event, :count) end) == 1
+      assert run(ctx, fn -> Macus.Repo.aggregate(Event.of(Request), :count) end) == 1
     end
 
     test "is refused while three of the agent wait, also at the same time", ctx do
@@ -1731,7 +1731,8 @@ defmodule MacusWeb.MCPExOSTest do
 
           run(ctx, fn ->
             Macus.Repo.query!("""
-            CREATE TRIGGER full_requests BEFORE INSERT ON project_request_events
+            CREATE TRIGGER full_requests BEFORE INSERT ON events
+            WHEN NEW.record = 'project_requests'
             BEGIN SELECT RAISE(ABORT, 'full'); END
             """)
           end)
@@ -1741,7 +1742,7 @@ defmodule MacusWeb.MCPExOSTest do
           assert [_] = run(ctx, &Requests.waiting/0)
 
           run(ctx, fn ->
-            for table <- ~w(project_request_events actors),
+            for table <- ~w(events actors),
                 do: hidden!(Macus.Repo.query!("SELECT * FROM #{table}").rows, secret)
 
             Macus.Repo.query!("DROP TRIGGER full_requests")
@@ -1796,8 +1797,8 @@ defmodule MacusWeb.MCPExOSTest do
     end
   end
 
-  def on_request_query(_, _, %{source: "project_request_events"}, {test, once}) do
-    if :counters.get(once, 1) == 0 do
+  def on_request_query(_, _, %{source: "events", params: params}, {test, once}) do
+    if "project_requests" in params and :counters.get(once, 1) == 0 do
       :counters.add(once, 1, 1)
       send(test, :request_held)
       Process.sleep(:infinity)

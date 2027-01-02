@@ -32,7 +32,7 @@ defmodule Macus.TestSupport.EnrollmentFixtures do
         current_state: if(fields["revoked_at"], do: "revoked", else: "issued")
       }
       |> Repo.insert!()
-      |> then(&Governed.created(TrustToken.Event, &1, Actor.owner(store.uid), "issue"))
+      |> then(&Governed.created(&1, Actor.owner(store.uid), "issue"))
     end)
 
     token =

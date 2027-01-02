@@ -61,7 +61,7 @@ defmodule Macus.Store.BearerTokens do
         with :ok <- capacity(),
              {:ok, created} <- insert(record),
              {:ok, _event} <-
-               Governed.created(BearerToken.Event, created, owner, "issue",
+               Governed.created(created, owner, "issue",
                  parameters: %{"principal" => principal, "scopes" => scopes}
                ) do
           {token, created}

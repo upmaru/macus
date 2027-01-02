@@ -26,7 +26,7 @@ defmodule Macus.Access.Projects do
 
   alias Macus.Access.{Grants, Members, Project, Requests, Source}
   alias Macus.Repo
-  alias Macus.Store.{Actor, Governed, WorkloadRoutes}
+  alias Macus.Store.{Actor, Event, Governed, WorkloadRoutes}
 
   # As exOS's policy accepts them. It has no wildcards.
   @name ~r/\A[A-Za-z0-9_][A-Za-z0-9._-]{0,254}\z/
@@ -112,7 +112,7 @@ defmodule Macus.Access.Projects do
 
   defp name(name, owner) do
     with {:ok, project} <- Repo.insert(%Project{name: name}),
-         do: Governed.created(Project.Event, project, owner, "name")
+         do: Governed.created(project, owner, "name")
   end
 
   @doc """
@@ -154,7 +154,7 @@ defmodule Macus.Access.Projects do
           current_state: "opening"
         })
 
-      {:ok, _event} = Governed.created(Project.Event, project, owner, "open")
+      {:ok, _event} = Governed.created(project, owner, "open")
       {:ok, project}
     end
   end
@@ -183,12 +183,12 @@ defmodule Macus.Access.Projects do
   """
   @spec cancelled() :: [Project.t()]
   def cancelled do
-    last = from e in Project.Event, group_by: e.agent_project_id, select: max(e.id)
+    last = from e in Event.of(Project), group_by: e.record_id, select: max(e.id)
 
     Repo.all(
       from p in Project,
-        join: e in Project.Event,
-        on: e.agent_project_id == p.id,
+        join: e in Event,
+        on: e.record_id == p.id,
         where: e.id in subquery(last) and e.name == "cancel",
         order_by: p.id
     )

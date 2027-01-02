@@ -59,13 +59,10 @@ defmodule Macus.Access.Grant do
   @type t :: %__MODULE__{}
 
   defmodule Event do
-    @moduledoc "Append-only events of an agent grant."
-    alias Macus.Access.Grant
-    alias Macus.Store.Actor
+    @moduledoc "Records the transitions of an agent grant in `Macus.Store.Event`."
+    use Eventful, recorder: Macus.Store.Event
 
-    use Eventful, parent: {:agent_grant, Grant}, actor: {:actor, Actor}
-
-    handle(:transitions, using: Grant.Transitions)
+    handle(:transitions, using: Transitions)
   end
 
   defmodule Transitions do

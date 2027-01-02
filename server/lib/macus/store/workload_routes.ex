@@ -71,7 +71,7 @@ defmodule Macus.Store.WorkloadRoutes do
   defp ensure(owner) do
     with nil <- record(),
          {:ok, record} <- Repo.insert(%WorkloadRoute{}),
-         {:ok, _event} <- Governed.created(WorkloadRoute.Event, record, owner, "create") do
+         {:ok, _event} <- Governed.created(record, owner, "create") do
       {:ok, record}
     else
       %WorkloadRoute{} = record -> {:ok, record}

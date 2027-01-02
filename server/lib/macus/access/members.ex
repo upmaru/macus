@@ -94,7 +94,7 @@ defmodule Macus.Access.Members do
 
   defp insert!(project, principal, owner) do
     access = Repo.insert!(%Member{principal: principal, agent_project_id: project.id})
-    {:ok, _event} = Governed.created(Member.Event, access, owner, "give")
+    {:ok, _event} = Governed.created(access, owner, "give")
     access
   end
 

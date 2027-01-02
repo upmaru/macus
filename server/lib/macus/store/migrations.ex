@@ -22,7 +22,8 @@ defmodule Macus.Store.Migrations do
     {20_261_231_000_001, Macus.Store.Migrations.CreateExOSBaselines},
     {20_261_231_000_010, Macus.Store.Migrations.CreateProjectRecords},
     {20_261_231_000_020, Macus.Store.Migrations.CreateOwnerDocuments},
-    {20_270_101_000_001, Macus.Store.Migrations.CreateOwnerGrants}
+    {20_270_101_000_001, Macus.Store.Migrations.CreateOwnerGrants},
+    {20_270_102_000_001, Macus.Store.Migrations.CreateEvents}
   ]
 
   @doc "Every migration this build knows."
@@ -34,7 +35,7 @@ defmodule Macus.Store.Migrations do
   def latest, do: @migrations |> List.last() |> elem(0)
 
   @doc false
-  # SQL refusing UPDATE and DELETE on `table`: append-only event tables and
+  # SQL refusing UPDATE and DELETE on `table`: the append-only events and
   # records that are never hard-deleted.
   def append_only(table, operations \\ [:update, :delete]) do
     for operation <- operations do

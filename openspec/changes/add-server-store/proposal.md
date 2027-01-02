@@ -7,7 +7,7 @@
 ## What Changes
 
 - **Ecto with SQLite.** `Macus.Repo` uses `ecto_sql` and `ecto_sqlite3` with one owner-only database, `STATE/server/macus.db`, in WAL mode. Migrations ship in the release and run at server start, after a backup copy, before any listener opens. A database newer than the build is refused, never migrated down.
-- **State machines with eventful.** Records with a lifecycle (bearer tokens, trust tokens, agent clients, model providers, Docker engine state and setup runs) have a governed `current_state` changed only through `Eventful.Transit.perform/4`. Every transition writes an event with its actor, name and metadata in the same transaction. Event tables are append-only.
+- **State machines with eventful.** Records with a lifecycle (bearer tokens, trust tokens, agent clients, model providers, Docker engine state and setup runs) have a governed `current_state` changed only through `Eventful.Transit.perform/4`. Every transition writes an event with its actor, name and metadata in the same transaction. All events are in one append-only table.
 - **The Mac user as the actor.** Eventful requires an actor. `actors` holds the Mac owner (UID, account name and the existing owner key `macus-owner:<uid>`), created at first start from the server's verified owner, plus `system:macus` for transitions the server makes itself, such as expiry. Owner actions from the CLI or the app's bundled `macus` act as the owner.
 - **A control socket.** The server listens on `STATE/server/control.sock` (owner-only, peer UID checked) for owner administration. `macus server token`, trust tokens, `macus mcp client`, `macus models` and `macus policy` go through it instead of writing files. The gateway never serves these routes, and the app never opens the socket.
 - **Import recovery.** Include bearer tokens, trust tokens, trust token redemptions and Docker state in the same import. Record filenames and digests in the transaction so startup can finish interrupted renames without repeating events. Preserve stores already imported by #88.
@@ -30,6 +30,6 @@ In the first release, because agent client tokens and model providers depend on 
 
 ## Impact
 
-- **Dependencies:** `ecto_sql`, `ecto_sqlite3` and `eventful ~> 3.4` in `server/mix.exs`.
+- **Dependencies:** `ecto_sql`, `ecto_sqlite3` and `eventful ~> 3.5` in `server/mix.exs`.
 - **Swift CLI:** `BearerTokenStore` and `TrustTokenStore` become control-socket clients. Owner administration needs the server running and says so when it is not.
 - **State:** `STATE/server/macus.db`, `-wal`/`-shm` and `STATE/server/backups/`.

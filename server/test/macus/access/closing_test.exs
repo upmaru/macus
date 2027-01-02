@@ -9,9 +9,9 @@ defmodule Macus.Access.ClosingTest do
   @moduletag :capture_log
 
   alias Macus.{Configuration, Incus, Repo, Store}
-  alias Macus.Access.{Closing, Projects}
+  alias Macus.Access.{Closing, Grant, Project, Projects}
   alias Macus.ExOS.{Client, Identity, Key, OwnerGrants, OwnerGrantsDelivery, SeedDelivery}
-  alias Macus.Store.{ExOSAccess, WorkloadRoutes}
+  alias Macus.Store.{Event, ExOSAccess, OwnerGrant, ProjectList, WorkloadRoutes}
 
   alias Macus.TestSupport.{
     AccessProgram,
@@ -412,9 +412,8 @@ defmodule Macus.Access.ClosingTest do
 
   defp records(ctx) do
     run(ctx, fn ->
-      for table <- ~w(agent_project_events agent_grant_events project_list_events
-                      owner_grant_events),
-          do: Repo.query!("SELECT count(*) FROM " <> table).rows
+      for schema <- [Project, Grant, ProjectList, OwnerGrant],
+          do: Repo.aggregate(Event.of(schema), :count)
     end) ++ [run(ctx, &Projects.list/0)]
   end
 

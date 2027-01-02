@@ -311,7 +311,7 @@ There is no command for them. `macus mcp project list` shows how much the agents
 
 ### 9. What is recorded
 
-Every state changes only through Eventful, each kind with its own table of events. An event names who did it: the owner or Macus.
+Every state changes only through Eventful, with its events in the one table of the server ([`add-server-store`](../add-server-store/design.md#5-one-table-of-events), decision 5). An event names who did it: the owner or Macus.
 
 | Record | States |
 | --- | --- |

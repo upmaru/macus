@@ -154,7 +154,7 @@ An entry in exOS's journal can have a `namespace`. exOS gives this word no meani
 
 ### 8. Records
 
-Every state changes only through Eventful, each kind with its own table of events, as for the other records of the server. An event names who did it.
+Every state changes only through Eventful, with its events in the one table of the server ([`add-server-store`](../add-server-store/design.md#5-one-table-of-events), decision 5). An event names who did it.
 
 | Record | States |
 | --- | --- |

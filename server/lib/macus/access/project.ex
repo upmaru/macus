@@ -47,13 +47,10 @@ defmodule Macus.Access.Project do
   @type t :: %__MODULE__{}
 
   defmodule Event do
-    @moduledoc "Append-only events of an agent project."
-    alias Macus.Access.Project
-    alias Macus.Store.Actor
+    @moduledoc "Records the transitions of an agent project in `Macus.Store.Event`."
+    use Eventful, recorder: Macus.Store.Event
 
-    use Eventful, parent: {:agent_project, Project}, actor: {:actor, Actor}
-
-    handle(:transitions, using: Project.Transitions)
+    handle(:transitions, using: Transitions)
   end
 
   defmodule Transitions do

@@ -44,7 +44,7 @@ defmodule Macus.Store.ExOSAccess do
 
   alias Macus.Access.Projects
   alias Macus.Repo
-  alias Macus.Store.{Actor, ExOSCertificate, ExOSReplacement, Governed, ProjectList}
+  alias Macus.Store.{Actor, Event, ExOSCertificate, ExOSReplacement, Governed, ProjectList}
 
   @most_revoked 64
   @highest 9_007_199_254_740_991
@@ -107,8 +107,9 @@ defmodule Macus.Store.ExOSAccess do
   @spec closing() :: [String.t()]
   def closing do
     confirmed =
-      from e in ProjectList.Event,
-        join: l in assoc(e, :project_list),
+      from e in Event.of(ProjectList),
+        join: l in ProjectList,
+        on: l.id == e.record_id,
         where: e.name == "confirm",
         select: max(l.revision)
 
@@ -123,17 +124,12 @@ defmodule Macus.Store.ExOSAccess do
   """
   @spec made_alone() :: DateTime.t() | nil
   def made_alone do
-    with %{current_state: "current", id: id} <- certificate(),
+    with %{current_state: "current"} = present <- certificate(),
          %{name: "name"} = named <-
-           Repo.one(
-             from e in ExOSCertificate.Event,
-               where: e.exos_certificate_id == ^id,
-               order_by: [desc: e.id],
-               limit: 1
-           ),
+           Repo.one(from e in Event.of(present), order_by: [desc: e.id], limit: 1),
          "lose" <-
            Repo.one(
-             from e in ExOSCertificate.Event,
+             from e in Event.of(ExOSCertificate),
                where: e.id < ^named.id,
                order_by: [desc: e.id],
                limit: 1,
@@ -165,8 +161,9 @@ defmodule Macus.Store.ExOSAccess do
     # Only a later list can prove removal. A missing revision compares as NULL,
     # so it can never stand in for an explicit zero before the first list.
     removed =
-      from e in ProjectList.Event,
-        join: l in assoc(e, :project_list),
+      from e in Event.of(ProjectList),
+        join: l in ProjectList,
+        on: l.id == e.record_id,
         where: e.name == "confirm",
         where:
           l.revision >
@@ -174,9 +171,10 @@ defmodule Macus.Store.ExOSAccess do
         where: parent_as(:certificate).fingerprint in l.revoked
 
     Repo.exists?(
-      from e in ExOSCertificate.Event,
+      from e in Event.of(ExOSCertificate),
         as: :ended,
-        join: c in assoc(e, :exos_certificate),
+        join: c in ExOSCertificate,
+        on: c.id == e.record_id,
         as: :certificate,
         where: e.name in ["confirm", "restore"] and not exists(subquery(removed))
     )
@@ -231,7 +229,7 @@ defmodule Macus.Store.ExOSAccess do
 
   defp ask!(owner) do
     request = Repo.insert!(%ExOSReplacement{})
-    {:ok, _} = Governed.created(ExOSReplacement.Event, request, owner, "ask")
+    {:ok, _} = Governed.created(request, owner, "ask")
     request
   end
 
@@ -264,7 +262,7 @@ defmodule Macus.Store.ExOSAccess do
 
   defp named!(nil, named, system) do
     certificate = Repo.insert!(struct!(ExOSCertificate, named))
-    {:ok, _} = Governed.created(ExOSCertificate.Event, certificate, system, "name")
+    {:ok, _} = Governed.created(certificate, system, "name")
   end
 
   defp named!(%{current_state: "gone"} = known, _named, system),
@@ -276,10 +274,10 @@ defmodule Macus.Store.ExOSAccess do
   defp named!(%{current_state: "replaced"} = known, _named, system) do
     last =
       Repo.one(
-        from e in ExOSCertificate.Event,
+        from e in Event.of(ExOSCertificate),
           order_by: [desc: e.id],
           limit: 1,
-          select: {e.exos_certificate_id, e.name}
+          select: {e.record_id, e.name}
       )
 
     # A report without a certificate can have put it back on the revocation
@@ -311,9 +309,9 @@ defmodule Macus.Store.ExOSAccess do
 
   defp asked_by(request) do
     Repo.one!(
-      from e in ExOSReplacement.Event,
+      from e in Event.of(request),
         join: a in assoc(e, :actor),
-        where: e.exos_replacement_id == ^request.id and e.name == "ask",
+        where: e.name == "ask",
         order_by: [desc: e.id],
         limit: 1,
         select: a
@@ -376,7 +374,7 @@ defmodule Macus.Store.ExOSAccess do
       if last, do: move!(last, system, "supersede")
       number = max(report.revision, if(last, do: last.revision, else: 0)) + 1
       list = Repo.insert!(struct!(ProjectList, Map.put(wanted, :revision, number)))
-      {:ok, _} = Governed.created(ProjectList.Event, list, system, "send")
+      {:ok, _} = Governed.created(list, system, "send")
       list
     end
   end
@@ -416,8 +414,9 @@ defmodule Macus.Store.ExOSAccess do
 
     # A restored certificate may have the oldest row but the newest use.
     Repo.all(
-      from e in ExOSCertificate.Event,
-        join: c in assoc(e, :exos_certificate),
+      from e in Event.of(ExOSCertificate),
+        join: c in ExOSCertificate,
+        on: c.id == e.record_id,
         where: c.fingerprint != ^fingerprint,
         group_by: c.fingerprint,
         order_by: [desc: max(e.id)],

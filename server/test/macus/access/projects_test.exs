@@ -5,7 +5,7 @@ defmodule Macus.Access.ProjectsTest do
 
   alias Macus.{Configuration, Repo, Store}
   alias Macus.Access.{Project, Projects}
-  alias Macus.Store.WorkloadRoutes
+  alias Macus.Store.{Event, WorkloadRoutes}
   alias Macus.TestSupport.StoreFixtures
 
   setup do
@@ -107,8 +107,9 @@ defmodule Macus.Access.ProjectsTest do
 
   defp events do
     Repo.all(
-      from e in Project.Event,
-        join: p in assoc(e, :agent_project),
+      from e in Event.of(Project),
+        join: p in Project,
+        on: p.id == e.record_id,
         join: a in assoc(e, :actor),
         order_by: e.id,
         select: {p.name, e.name, a.key}

@@ -12,7 +12,7 @@ defmodule Macus.ExOS.IdentityTest do
 
   alias Macus.{Configuration, Control, Repo, Store}
   alias Macus.ExOS.{Identity, Key, ReaderKey, Seal, Seed, SeedDelivery}
-  alias Macus.Store.{ExOSHost, ExOSReaderKey, Governed}
+  alias Macus.Store.{Event, ExOSHost, ExOSReaderKey, Governed}
   alias Macus.TestSupport.{DexFixtures, HTTPFixture, StoreFixtures}
 
   @none %{"state" => "absent", "sha256" => nil, "reader_key_id" => nil, "host_id" => nil}
@@ -68,7 +68,7 @@ defmodule Macus.ExOS.IdentityTest do
   defp events(ctx, schema) do
     run(ctx, fn ->
       import Ecto.Query
-      Repo.all(from e in Module.concat(schema, Event), order_by: e.id, select: e.name)
+      Repo.all(from e in Event.of(schema), order_by: e.id, select: e.name)
     end)
   end
 
@@ -135,7 +135,8 @@ defmodule Macus.ExOS.IdentityTest do
     test "a stop before its event is written leaves none, and the next start makes one", ctx do
       run(ctx, fn ->
         Repo.query!(
-          "CREATE TRIGGER stop BEFORE INSERT ON exos_host_events BEGIN SELECT RAISE(ABORT, 'stop'); END"
+          "CREATE TRIGGER stop BEFORE INSERT ON events WHEN NEW.record = 'exos_hosts' " <>
+            "BEGIN SELECT RAISE(ABORT, 'stop'); END"
         )
       end)
 
@@ -155,7 +156,7 @@ defmodule Macus.ExOS.IdentityTest do
             "UPDATE exos_hosts SET host_id = '#{@other}'",
             "UPDATE exos_hosts SET key = 'x'",
             "DELETE FROM exos_hosts",
-            "DELETE FROM exos_host_events",
+            "DELETE FROM events",
             "UPDATE exos_reader_keys SET key_id = '#{@unknown}'",
             "DELETE FROM exos_reader_keys",
             "INSERT INTO exos_hosts (key, host_id, current_state, inserted_at, updated_at) " <>

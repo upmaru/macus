@@ -45,12 +45,10 @@ defmodule Macus.Store.ProjectList do
   @type t :: %__MODULE__{}
 
   defmodule Event do
-    @moduledoc "Append-only events of a project list."
-    alias Macus.Store.{Actor, ProjectList}
+    @moduledoc "Records the transitions of a project list in `Macus.Store.Event`."
+    use Eventful, recorder: Macus.Store.Event
 
-    use Eventful, parent: {:project_list, ProjectList}, actor: {:actor, Actor}
-
-    handle(:transitions, using: ProjectList.Transitions)
+    handle(:transitions, using: Transitions)
   end
 
   defmodule Transitions do

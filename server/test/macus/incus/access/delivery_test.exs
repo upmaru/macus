@@ -771,7 +771,8 @@ defmodule Macus.Incus.Access.DeliveryTest do
 
   defp records(ctx) do
     run(ctx, fn ->
-      for table <- ~w(project_lists project_list_events exos_certificates exos_certificate_events),
+      for from <- ["project_lists", "exos_certificates"],
+          table <- [from, "events WHERE record = '#{from}'"],
           do: Repo.query!("SELECT * FROM #{table} ORDER BY id").rows
     end)
   end

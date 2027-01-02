@@ -9,7 +9,7 @@ defmodule Macus.ExOS.OwnProjectsTest do
   alias Macus.{Configuration, Repo, Store}
   alias Macus.Access.{Agents, Grant, Grants, Member, Project, Projects}
   alias Macus.ExOS.{Client, Key, OwnerGrants, OwnerGrantsDelivery, Policy}
-  alias Macus.Store.{BearerTokens, OwnerGrant, WorkloadRoutes}
+  alias Macus.Store.{BearerTokens, Event, OwnerGrant, WorkloadRoutes}
   alias Macus.TestSupport.{ExOSPolicy, ExOSRouter, StoreFixtures}
 
   @reads ~w(incus_instance_get incus_instance_list incus_instance_state_get)
@@ -575,8 +575,9 @@ defmodule Macus.ExOS.OwnProjectsTest do
   defp steps(ctx, name, access) do
     run(ctx, fn ->
       Repo.all(
-        from e in Grant.Event,
-          join: g in assoc(e, :agent_grant),
+        from e in Event.of(Grant),
+          join: g in Grant,
+          on: g.id == e.record_id,
           join: a in assoc(e, :actor),
           where: g.principal == ^("agent:" <> name) and g.access == ^access,
           order_by: [desc: e.id],

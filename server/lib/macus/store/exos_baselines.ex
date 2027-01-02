@@ -64,6 +64,7 @@ defmodule Macus.Store.ExOSBaselines do
 
   alias Macus.Store.{
     Actor,
+    Event,
     ExOSBaseline,
     Governed,
     WorkloadRoutes
@@ -307,12 +308,7 @@ defmodule Macus.Store.ExOSBaselines do
 
   # Why exOS refused `baseline`, as its event has it.
   defp reason(baseline) do
-    event =
-      Repo.one!(
-        from e in ExOSBaseline.Event,
-          where: e.exos_baseline_id == ^baseline.id and e.name == "refuse"
-      )
-
+    event = Repo.one!(from e in Event.of(baseline), where: e.name == "refuse")
     event.metadata.comment
   end
 
@@ -535,7 +531,7 @@ defmodule Macus.Store.ExOSBaselines do
         size: values.size
       })
 
-    {:ok, _} = Governed.created(ExOSBaseline.Event, baseline, system, "send")
+    {:ok, _} = Governed.created(baseline, system, "send")
     %{baseline: baseline, bytes: document.bytes}
   end
 

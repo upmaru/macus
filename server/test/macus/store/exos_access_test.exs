@@ -8,6 +8,7 @@ defmodule Macus.Store.ExOSAccessTest do
 
   alias Macus.Store.{
     Actor,
+    Event,
     ExOSAccess,
     ExOSCertificate,
     ExOSReplacement,
@@ -436,7 +437,7 @@ defmodule Macus.Store.ExOSAccessTest do
         %{list: first} = next!(waiting(%{"certificate" => certificate("b", 2)}))
         assert first.revision == 1
         assert first.revoked == [print("a")]
-        confirmed = Repo.one!(from e in ExOSCertificate.Event, where: e.name == "confirm")
+        confirmed = Repo.one!(from e in Event.of(ExOSCertificate), where: e.name == "confirm")
         assert confirmed.metadata.parameters["after_revision"] == 0
         assert ExOSAccess.removing?()
         next!(ready(1, "b", 2))
@@ -513,7 +514,7 @@ defmodule Macus.Store.ExOSAccessTest do
         refute ExOSAccess.replacing?()
 
         assert Repo.aggregate(
-                 from(e in ExOSCertificate.Event, where: e.name == "restore"),
+                 from(e in Event.of(ExOSCertificate), where: e.name == "restore"),
                  :count
                ) == 2
       end)
@@ -881,11 +882,20 @@ defmodule Macus.Store.ExOSAccessTest do
     end
   end
 
-  test "restore records the return without changing the replaced certificate", ctx do
+  test "restore records the return and counts it, and the certificate stays replaced", ctx do
     run(ctx, fn ->
       certificate = record!(ExOSCertificate, "replaced")
-      assert {:ok, ^certificate} = Governed.transition(certificate, Actor.system(), "restore")
-      assert Repo.get!(ExOSCertificate, certificate.id) == certificate
+      assert {:ok, restored} = Governed.transition(certificate, Actor.system(), "restore")
+      assert restored == Repo.get!(ExOSCertificate, certificate.id)
+      assert restored.lock_version == certificate.lock_version + 1
+
+      assert Map.drop(restored, [:lock_version, :updated_at]) ==
+               Map.drop(certificate, [:lock_version, :updated_at])
+
+      # Somebody else has recorded it since.
+      assert Governed.transition(certificate, Actor.system(), "restore") ==
+               {:error, :state_changed}
+
       assert [{"a", "restore", @system}] = events(ExOSCertificate)
     end)
   end
@@ -944,14 +954,10 @@ defmodule Macus.Store.ExOSAccessTest do
             "UPDATE exos_certificates SET fingerprint = 'x'",
             "UPDATE exos_certificates SET generation = 9",
             "UPDATE exos_certificates SET not_after = '2099-01-01'",
-            "UPDATE project_list_events SET name = 'x'",
-            "UPDATE exos_certificate_events SET name = 'x'",
-            "DELETE FROM project_list_events",
-            "DELETE FROM exos_certificate_events",
+            "UPDATE events SET name = 'x'",
+            "DELETE FROM events",
             "DELETE FROM project_lists",
-            "DELETE FROM exos_certificates",
-            "UPDATE exos_replacement_events SET name = 'x'",
-            "DELETE FROM exos_replacement_events"
+            "DELETE FROM exos_certificates"
           ],
           do: assert({:error, %Exqlite.Error{}} = Repo.query(sql), sql)
 
@@ -1103,17 +1109,18 @@ defmodule Macus.Store.ExOSAccessTest do
 
   defp events(ExOSReplacement) do
     Repo.all(
-      from e in ExOSReplacement.Event,
+      from e in Event.of(ExOSReplacement),
         join: a in assoc(e, :actor),
         order_by: e.id,
-        select: {e.exos_replacement_id, e.name, a.key}
+        select: {e.record_id, e.name, a.key}
     )
   end
 
   defp events(ProjectList) do
     Repo.all(
-      from e in ProjectList.Event,
-        join: l in assoc(e, :project_list),
+      from e in Event.of(ProjectList),
+        join: l in ProjectList,
+        on: l.id == e.record_id,
         join: a in assoc(e, :actor),
         order_by: e.id,
         select: {l.revision, e.name, a.key}
@@ -1122,8 +1129,9 @@ defmodule Macus.Store.ExOSAccessTest do
 
   defp events(ExOSCertificate) do
     Repo.all(
-      from e in ExOSCertificate.Event,
-        join: c in assoc(e, :exos_certificate),
+      from e in Event.of(ExOSCertificate),
+        join: c in ExOSCertificate,
+        on: c.id == e.record_id,
         join: a in assoc(e, :actor),
         order_by: e.id,
         select: {c.fingerprint, e.name, a.key}
@@ -1140,15 +1148,14 @@ defmodule Macus.Store.ExOSAccessTest do
   defp parameters(name) do
     event =
       Repo.one(
-        from e in ProjectList.Event, where: e.name == ^name, order_by: [desc: e.id], limit: 1
+        from e in Event.of(ProjectList), where: e.name == ^name, order_by: [desc: e.id], limit: 1
       )
 
     event.metadata.parameters
   end
 
   defp everything do
-    for table <- ~w(project_lists project_list_events exos_certificates exos_certificate_events
-                    exos_replacements exos_replacement_events),
+    for table <- ~w(project_lists exos_certificates exos_replacements events),
         do: Repo.query!("SELECT * FROM #{table} ORDER BY id").rows
   end
 

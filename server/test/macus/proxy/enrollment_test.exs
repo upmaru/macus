@@ -135,8 +135,9 @@ defmodule Macus.Proxy.EnrollmentTest do
 
     Macus.Store.run(store.state, fn ->
       Macus.Repo.all(
-        from e in Macus.Store.TrustToken.Event,
-          join: t in assoc(e, :trust_token),
+        from e in Macus.Store.Event.of(Macus.Store.TrustToken),
+          join: t in Macus.Store.TrustToken,
+          on: t.id == e.record_id,
           where: t.token_id == ^id,
           order_by: e.id,
           preload: :actor

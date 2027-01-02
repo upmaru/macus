@@ -30,12 +30,10 @@ defmodule Macus.Store.WorkloadRoute do
   @type t :: %__MODULE__{}
 
   defmodule Event do
-    @moduledoc "Append-only events of the workload route."
-    alias Macus.Store.{Actor, WorkloadRoute}
+    @moduledoc "Records the transitions of the workload route in `Macus.Store.Event`."
+    use Eventful, recorder: Macus.Store.Event
 
-    use Eventful, parent: {:workload_route, WorkloadRoute}, actor: {:actor, Actor}
-
-    handle(:transitions, using: WorkloadRoute.Transitions)
+    handle(:transitions, using: Transitions)
   end
 
   defmodule Transitions do

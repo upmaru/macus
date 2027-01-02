@@ -388,7 +388,7 @@ defmodule Macus.Store.Import do
            }
            |> BearerToken.changeset()
            |> Repo.insert() do
-      Governed.created(BearerToken.Event, token, system, "import")
+      Governed.created(token, system, "import")
     end
   end
 
@@ -419,7 +419,7 @@ defmodule Macus.Store.Import do
            }
            |> TrustToken.changeset()
            |> Repo.insert() do
-      Governed.created(TrustToken.Event, token, system, "import")
+      Governed.created(token, system, "import")
     end
   end
 
@@ -432,7 +432,7 @@ defmodule Macus.Store.Import do
              if(attrs.enabled, do: "ready", else: "stopped")
            )
            |> Repo.insert() do
-      Governed.created(DockerEngine.Event, engine, system, "import")
+      Governed.created(engine, system, "import")
     end
   end
 

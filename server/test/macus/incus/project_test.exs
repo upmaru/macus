@@ -681,7 +681,7 @@ defmodule Macus.Incus.ProjectTest do
     record = Repo.insert!(record)
 
     {:ok, _} =
-      Governed.created(Module.concat(record.__struct__, Event), record, Actor.system(), event)
+      Governed.created(record, Actor.system(), event)
 
     record
   end
