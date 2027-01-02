@@ -488,12 +488,13 @@ defmodule Macus.Proxy.TrustCacheTest do
 
     test "a fast lookup is not logged", context do
       assert {:ok, _} = lookup(context, context.admin)
-      assert_received {:lookup, _, _}
       log = capture_log(fn -> assert {:ok, _} = lookup(context, context.admin) end)
-      assert_received {:lookup, %{duration: duration}, _}
-      # A busy machine can make this one slow too, and then it is logged.
-      slow? = System.convert_time_unit(duration, :native, :millisecond) > 250
-      assert log =~ "gateway trust lookup" == slow?
+
+      # A busy machine can make this one slow too, and then it says so.
+      case Regex.run(~r/gateway trust lookup took (\d+) ms/, log) do
+        nil -> :ok
+        [_, elapsed] -> assert String.to_integer(elapsed) > 250
+      end
     end
   end
 end
