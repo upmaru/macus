@@ -54,6 +54,8 @@ All in [`images_test.exs`](../../../../server/test/macus/incus/images_test.exs).
 | A lost answer of Incus | Macus looks and does not ask again. |
 | Connections to the image server | Only for `add`, `update` and the list, and for the list only if there is an image. |
 | An image is removed | exOS is asked at once. The answer says whether it confirmed that within 10 seconds, and the list shows the name until it did. |
+| A document without an answer, or no document of exOS at all | "Not confirmed", because exOS could have the image. |
+| The owner allows a removed image again | It is in the list once, as an allowed one. |
 | The removed version has another name too | The answer has that name. Only versions that no allowed image has are waited for. |
 | An image is removed on the direct path | The answer says that exOS confirms nothing there. |
 | The owner removes the image while an update runs | The update ends, and the image stays removed. |
@@ -76,9 +78,10 @@ In [`opening_test.exs`](../../../../server/test/macus/access/opening_test.exs), 
 
 ## Results
 
-- The whole server suite, in eight parts: 2084 tests, no failure, 1 skipped, and 9 excluded because they need the source of exOS. Of these, 13 are for the reader and 38 for decision 6.
-- The whole Swift suite: 642 tests, no failure, 11 of them for this command. The release build has no warning. The app was not built, and it did not change.
-- 31 guards of the server and 8 of the command were broken one at a time, and a test failed each time. Four of them needed a further test first.
+- The whole server suite, in eight parts: 2300 tests, no failure, with 1 skipped and 9 excluded because they need the source of exOS. Of these, 13 are for the reader, 48 for decision 6 and 33 for an opening at the same time. This was with the changes of `add-agent-repo-projects` for opening and closing projects.
+- The whole Swift suite: 649 tests, no failure, 13 of them for this command. The release build has no warning. The app was not built, and it did not change.
+- 31 guards of the server and 8 of the command were broken one at a time, and a test failed each time. The same was done with 24 and 9 more after the review. Eight of all needed a further test first.
+- While the guards were broken, with other tests at the same time, the test of the list without the image server failed once for a change that does not touch it. It did not fail in 15 more runs under load. The reason is not known.
 - Format and strict OpenSpec validation pass.
 
 ## Repeat with local dependencies
@@ -95,6 +98,7 @@ swift test --filter AgentImagesTests
 - **The owner confirmation of `allow-app-agent-requests` does not say anything about images.** Its list of actions that need the macOS confirmation has no command for images, and neither has the list of those that need none. `add` and `update` give more to agents that may already create. Until that is decided, design decision 5 holds: a question in the terminal, or `--confirm`.
 - **A project with `restricted.images.servers` cannot be used for creates at all.** By the source of Incus 7.0.1 (`AllowInstanceCreation`), Incus compares the server of each create with that setting, and a create from an image in the project names none. So it is refused also if the image server is on the list. Design decision 2 now says so. Not tried on a real Incus.
 - **A project that was being opened could get a name too early.** `Macus.Incus.Project` gave it the newest version, also if exOS did not have that in a baseline yet, and the project could then be opened at once. `Macus.Access.Images.allowed/0` now has the version that the name means. That is recorded with each version.
+- **`macus mcp client images` does not see a list of image servers that the owner sets later.** Only `add` and `update` look at the setting, and the [profile check](task-3.3-profile-check.md) when the owner names the projects.
 - **Between the steps 5 and 6 a new version is refused for a moment.** The name can already mean the new version while the owner grants still have only the old one. This lasts until exOS has the next owner grants, which Macus sends at once. For a new name there is nothing before it either.
 
 ## Still open
