@@ -243,11 +243,13 @@ private func hex256(_ text: String) -> String {
   let state = fixture.state.path
   let certificate = fixture.certificate.path
 
+  let before = Date()
   let human = try await runMacus([
     "--state-dir", state, "server", "trust", "token", "issue", "--name", "laptop",
     "--address", "macus.example.net:8443", "--server-certificate", certificate,
     "--output", fixture.output("human").path,
   ])
+  let after = Date()
   #expect(human.status == 0, "\(human.stderr)")
   let humanToken = try nativeToken(at: fixture.output("human"))
   let humanRecord = fixture.records[0]
@@ -255,10 +257,11 @@ private func hex256(_ text: String) -> String {
   #expect(human.stdout.contains("Trust token issued"))
   #expect(human.stdout.contains("server trust token revoke \(humanID)"))
   #expect(human.stdout.contains("incus remote add"))
-  // The default lifetime is one hour.
-  let created = try #require(GatewayDocument.date(humanRecord["created_at"]))
+  // The default lifetime is one hour from when the command ran. The server notes the
+  // creation by its own clock, so that can be a second later. Times are whole seconds.
   let expires = try #require(GatewayDocument.date(humanRecord["expires_at"]))
-  #expect(expires.timeIntervalSince(created) == 3_600)
+  let hourAgo = expires.addingTimeInterval(-3_600)
+  #expect(hourAgo > before.addingTimeInterval(-1) && hourAgo <= after)
 
   let json = try await runMacus([
     "--json", "--state-dir", state, "server", "trust", "token", "issue", "--name", "phone",
