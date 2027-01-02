@@ -38,7 +38,7 @@ defmodule Macus.Docker.MutationsTest do
 
     send(first.pid, :release)
     assert Task.await(first) == {:ok, :first}
-    assert_receive {:entered, pid}, 500
+    assert_receive {:entered, pid}
     assert pid == second.pid
     assert Task.await(second) == {:ok, :second}
   end
