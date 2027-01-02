@@ -35,7 +35,11 @@ defmodule Macus.Live.AccessLogTest do
   test "new records are pushed in batches of at most 200, the first at once when full",
        context do
     collector = Collector.start!()
+    # All records are there before the process handles any of them.
+    access = Process.whereis(AccessLog)
+    :erlang.suspend_process(access)
     lines = publish(context.prefix, 1..450)
+    :erlang.resume_process(access)
     Collector.await(collector, &(length(&1) == 450))
 
     assert Enum.map(Collector.batches(collector), &length/1) == [200, 200, 50]
