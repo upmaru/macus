@@ -647,19 +647,28 @@ Before the daemon sends a seed, it compares `image_versions` in health with `exo
 
 **The list of agent projects in the server.** `Macus.Store.ExOSAccess` keeps each list and each certificate of exOS as a record with its events. It compares the full report of the VM with the projects that the owner named, and says which list the VM should have. The number of a list rises only if the projects, the generation or the revoked certificates change, so a start of the VM makes no record. `Macus.Incus.Access.List` signs a list for one start of the VM, with the key that signs requests. `server/test/fixtures/access-list-v1.json` is exOS's test vector. `Macus.Incus.Access.Delivery` asks for the full report every 30 seconds and sends the list if it is not in force. It names the same host and gateway as the exOS seed and uses the same signing key, but does not need the reader key. In a release it waits until `Macus.ExOS.SeedDelivery` has found that the data disk has this Mac's host ID or none. For the disk of another installation, or an appliance that cannot name the host of its disk, it asks, records and sends nothing. So no installation sends a list before an image reports its host.
 
-**Which agent has which project.** `Macus.Access.Members` keeps that, `Macus.Access.Projects` changes it for the owner, and `Macus.Access.Requests` keeps what agents asked for. Nothing answers a request or changes one agent yet, except that `macus mcp client remove` takes the agent out of all its projects.
+**Which agent has which project.** `Macus.Access.Members` keeps that, `Macus.Access.Projects` changes it for the owner, and `Macus.Access.Requests` keeps what agents asked for. `Macus.Access.Opening` carries out an answer, but no command of the owner gives one yet. `macus mcp client remove` takes the agent out of all its projects.
 - `Macus.MCP.ProjectRequest` is the operation `macus_project_request`, with which an agent asks. It exists on the exOS route alone, so no agent of an installed Macus is offered it. It is not in `docs/mcp-operations.md`, because it is in no operation document.
 - `Macus.Access.Grants.scope/0` reads the projects of each agent. Each function that writes or compares projects in a grant uses it, so an agent never gets one that the owner did not give to it.
 - An agreement to changes stays without a project. It is then in the store alone, and the next project brings it to exOS.
 - `macus mcp client list` shows the projects of each agent in `projects`. An upgraded store keeps its projects, and none of its agents has one.
 - A repository address is in no event, log or printed record. It can be private.
 
-**Making an agent project in Incus.** `Macus.Incus.Project` makes the project of a record that is `opening`, with its mark, number, profile and images, and takes it away after a cancelled opening. Nothing calls it yet.
+**Making an agent project in Incus.** `Macus.Incus.Project` makes the project of a record that is `opening`, with its mark, number, profile and images, and takes it away after a cancelled opening. `Macus.Access.Opening` calls it.
 - It looks before each request and after it, so it can go on after a stop at any point. Between two requests it checks that the opening was not cancelled.
 - A project of the same name without the mark `user.macus.agent-project`, or with another number, is not touched.
 - `Macus.Access.Images.allowed/0` names the images. Incus copies them from another of its projects. No image server is asked.
 - It deletes only what Macus made, and only if nothing else is in the project. It never uses `force`.
 - Incus gets the name and the number of a project, and never its repository address.
+
+**Opening an agent project.** `Macus.Access.Opening` is one process that goes through the order of [design decision 4](../openspec/changes/add-agent-repo-projects/design.md#4-opening-a-project). It starts after the owner's yes is in the store, looks again after one second, then less and less often up to 30 seconds, and goes one step further each time.
+- `agent_projects.step` says what is there already: nothing, `made` (the project in Incus) or `covered` (the certificate covers it). `Macus.Access.Projects.list/1` follows from it: the list for the certificate has a project from `made` on, and the baseline and the owner grants have it from `covered` on. The three processes that send these documents stayed as they were.
+- A project is `covered` and then `active` only with a fresh report of the VM that has the present list and covers the project. So a new start of the VM in between makes it wait.
+- Until it is `active`, Macus sends no create for it, and answers `project_not_ready` to the agent that is to have it. Other agents get what exOS says.
+- It ends by itself if Incus has somebody else's project of that name, or if no agent of it has a valid token any more. In the first case each agent's request waits for the owner again, and `Opening.name/2` chooses another name. That is possible because Macus never made the project. Once it made one, the name is final.
+- A cancelled opening leaves Incus only after the owner grants, the baseline and the list for the certificate no longer have it.
+- `Opening.status/1` says what each opening waits for (`incus`, `certificate`, `baseline` or `exos`) and which step in Incus did not succeed.
+- On the direct path everything but the owner grants is made. The switch brings those.
 
 **What a project of the owner lacks.** Incus gives a new project an empty profile, so agents could create nothing useful there. When the owner names projects with `macus mcp client projects`, `Macus.Incus.Profile` reads each one and its profile `default`, and the answer has `checks` for those that are not ready.
 - It shows the commands for a missing disk or network. The owner runs them. Macus never changes the profile.

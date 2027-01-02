@@ -3,7 +3,7 @@ defmodule Macus.Store.ExOSBaselines do
   The baselines that Macus made for exOS (`Macus.Store.ExOSBaseline`).
 
   The store is their only source: the agent projects
-  (`Macus.Access.Projects`), and the versions of images
+  (`Macus.Access.Projects.list/1`), and the versions of images
   (`Macus.Access.ImageVersion`) that are `current` or `previous`. `next/3`
   makes the document (`Macus.ExOS.Baseline`) and compares it with the last one.
   What the owner no longer wants can stay in it for a while, as follows.
@@ -196,7 +196,7 @@ defmodule Macus.Store.ExOSBaselines do
   defp values(host, vm, used) do
     size = size!(vm)
     had = had()
-    open = Projects.list()
+    open = Projects.list(:policy)
     closed = for name <- had.projects -- open, used?(used, "projects", name), do: name
     # Too many closed ones let new ones wait. The seed must not.
     {before, new} = Enum.split_with(open, &(&1 in had.projects))
@@ -354,6 +354,14 @@ defmodule Macus.Store.ExOSBaselines do
   @spec last() :: ExOSBaseline.t() | nil
   def last, do: Repo.one(from b in ExOSBaseline, where: b.current_state in @counts)
 
+  @doc "Whether the baseline that counts has the project `name`."
+  @spec has?(String.t()) :: boolean()
+  def has?(name), do: match?(%{}, last()) and name in last().projects
+
+  @doc "Whether exOS uses the baseline that counts, and it has the project `name`."
+  @spec in_force?(String.t()) :: boolean()
+  def in_force?(name), do: match?(%{current_state: "active"}, last()) and has?(name)
+
   defp images, do: Enum.map(listed(), & &1.fingerprint)
 
   defp listed do
@@ -420,7 +428,7 @@ defmodule Macus.Store.ExOSBaselines do
 
           %{
             baseline: Map.update!(baseline, "grants", within),
-            coming: Projects.list() -- latest.projects,
+            coming: Projects.list(:policy) -- latest.projects,
             wanted: wanted
           }
         else
@@ -469,7 +477,7 @@ defmodule Macus.Store.ExOSBaselines do
     {wanted, others} = sorted_versions()
     prints = others |> Enum.map(& &1.fingerprint) |> Enum.uniq()
 
-    for(name <- had.projects -- Projects.list(), do: {"projects", name}) ++
+    for(name <- had.projects -- Projects.list(:policy), do: {"projects", name}) ++
       for(print <- prints -- Enum.map(wanted, & &1.fingerprint), do: {"images", print}) ++
       for {name, most} <- had.limits, now = size[name], most > now, do: {"limits", name}
   end

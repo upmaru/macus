@@ -11,7 +11,7 @@ defmodule Macus.Incus.AccessTest do
   @moduletag :capture_log
 
   alias Macus.{Configuration, Incus, Repo, Store}
-  alias Macus.Access.Projects
+  alias Macus.Access.{Agents, Projects}
   alias Macus.ExOS.Key
   alias Macus.Store.{Event, ExOSCertificate, ExOSReplacement, ProjectList}
   alias Macus.TestSupport.{AccessProgram, HTTPFixture, StoreFixtures}
@@ -181,6 +181,71 @@ defmodule Macus.Incus.AccessTest do
       AccessProgram.change(ctx.vm, mode: %{report(ctx) | projects: names})
       assert reach(ctx) == expected
       assert Incus.Access.missing(ctx.state) == [:incus_access]
+    end
+
+    test "a project that Macus still opens is covered only by the list that has it", ctx do
+      run(ctx, fn ->
+        {:ok, _token, client} = Agents.add(ctx.uid, "claude", true)
+        {:ok, _, _} = Agents.complete(ctx.uid, "claude", client.bearer_token.token_id)
+      end)
+
+      address = %Macus.Access.Source{kind: :repository, address: "github.com/upmaru/macus"}
+
+      {:ok, project} =
+        run(ctx, fn -> Projects.open(ctx.uid, address, "macus", "agent:claude") end)
+
+      # Nothing is there yet, so nothing else waits for it.
+      check!(ctx)
+      assert Incus.Access.missing(ctx.state) == []
+      assert covered(ctx) == ["agents", "builds"]
+      {:ok, _} = run(ctx, fn -> Projects.made(project.id) end)
+      assert Incus.Access.missing(ctx.state) == [:incus_access]
+
+      # The VM cannot add it to the earlier list by naming it, and a new list that the VM
+      # does not take is none.
+      before = report(ctx)
+      AccessProgram.change(ctx.vm, mode: %{before | projects: before.projects ++ ["macus"]})
+      assert "macus" not in covered(ctx)
+      AccessProgram.change(ctx.vm, mode: :ready, answer: :dropped)
+      check!(ctx)
+      assert "macus" not in covered(ctx)
+      # Nor can it now that the new list is on its way.
+      AccessProgram.change(ctx.vm, mode: %{before | projects: before.projects ++ ["macus"]})
+      assert "macus" not in covered(ctx)
+      AccessProgram.change(ctx.vm, mode: :ready)
+      AccessProgram.change(ctx.vm, answer: :given, skip: %{"macus" => "missing"})
+      check!(ctx)
+      assert "macus" not in covered(ctx)
+      AccessProgram.change(ctx.vm, skip: %{})
+      check!(ctx)
+      assert covered(ctx) == ["agents", "builds", "macus"]
+      assert Incus.Access.missing(ctx.state) == []
+
+      # Also not after another start of the VM, and not without an answer.
+      AccessProgram.restart(ctx.vm)
+      assert covered(ctx) == []
+      check!(ctx)
+      assert "macus" in covered(ctx)
+      AccessProgram.change(ctx.vm, runtime: "stopped")
+      assert covered(ctx) == []
+    end
+
+    test "a project counts as covered only by the last list, as an earlier one can arrive late",
+         ctx do
+      assert covered(ctx) == ["agents", "builds"]
+      AccessProgram.change(ctx.vm, answer: :dropped)
+
+      for names <- [["agents"], ["agents", "builds"]] do
+        {:ok, ^names} = run(ctx, fn -> Projects.set(ctx.uid, names) end)
+        check!(ctx)
+        # The VM still has the first one, with both.
+        assert AccessProgram.covered(ctx.vm) == ["agents", "builds"]
+        assert covered(ctx) == []
+      end
+
+      AccessProgram.change(ctx.vm, answer: :given)
+      check!(ctx)
+      assert covered(ctx) == ["agents", "builds"]
     end
 
     test "no all-clear while the earlier list still grants the last project", ctx do
@@ -681,6 +746,8 @@ defmodule Macus.Incus.AccessTest do
     AccessProgram.change(ctx.vm, mode: mode)
     report
   end
+
+  defp covered(ctx), do: run(ctx, fn -> Incus.Access.covered(ctx.state) end)
 
   defp access(ctx) do
     {200, %{"access" => access}} = control(ctx, "GET", "/control/exos-incus-access")

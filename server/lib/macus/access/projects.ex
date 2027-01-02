@@ -7,7 +7,9 @@ defmodule Macus.Access.Projects do
   There are two kinds. The owner names projects of their own with `set/2`, and
   before the first switch only those. While agents use exOS, that can only close
   them, also the last one. Macus makes the others for the address that an
-  agent asked for or that the owner gave (`open/4`). `set/2` leaves those alone.
+  agent asked for or that the owner gave (`open/4`). `Macus.Access.Opening` does that,
+  step by step, and records each step here (`made/1`, `covered/1`, `opened/1`).
+  `set/2` leaves those alone.
 
   Closing one is recorded here at once. From then on Macus signs nothing for an
   agent whose grants at exOS still have the project
@@ -36,16 +38,47 @@ defmodule Macus.Access.Projects do
   @typedoc "The number and the revision of a project."
   @type seen :: {pos_integer(), pos_integer()}
 
-  @doc "The names of the open projects, sorted. One that Macus still has to make is not open."
-  @spec list() :: [String.t()]
-  def list, do: active() |> Enum.map(& &1.name) |> Enum.sort()
+  # Which of those that Macus still opens a document may name, by their step.
+  @steps %{open: [], certificate: ["made", "covered"], policy: ["covered"]}
+
+  @doc """
+  Names of projects, sorted:
+
+    * `:open`: the open ones. One that Macus still opens is not there.
+    * `:certificate`: those for the certificate of exOS, so also those that Macus
+      has made in Incus and still opens.
+    * `:policy`: those for the baseline and the owner grants, so also those that the
+      certificate covers and that Macus still opens.
+  """
+  @spec list(:open | :certificate | :policy) :: [String.t()]
+  def list(which \\ :open) do
+    steps = Map.fetch!(@steps, which)
+
+    Repo.all(
+      from p in Project,
+        where: p.current_state == "active" or (p.current_state == "opening" and p.step in ^steps),
+        select: p.name
+    )
+    |> Enum.sort()
+  end
+
+  @doc "The projects that Macus still opens, oldest first."
+  @spec opening() :: [Project.t()]
+  def opening,
+    do: Repo.all(from p in Project, where: p.current_state == "opening", order_by: p.id)
 
   @doc """
   Every name that was ever given, with its address, for
   `Macus.Incus.Project.Name.choose/3`. It is nil for a project of the owner.
   """
   @spec given() :: %{String.t() => Source.t() | nil}
-  def given, do: Map.new(Repo.all(Project), &{&1.name, address(&1)})
+  def given, do: Map.new(Repo.all(Project), &{&1.name, source(&1)})
+
+  @doc "Whether Macus ever made `project` in Incus. Its name is final then."
+  @spec made?(Project.t()) :: boolean()
+  def made?(%{id: id}) do
+    Repo.exists?(from e in Event.of(%Project{id: id}), where: e.name in ["make", "activate"])
+  end
 
   @doc "The project of `address`, also a closed one, or nil."
   @spec of(Source.t()) :: Project.t() | nil
@@ -61,12 +94,14 @@ defmodule Macus.Access.Projects do
   def named(name),
     do: Repo.one(from p in Project, where: p.name == ^name and p.current_state != "removed")
 
-  defp address(%{address: nil}), do: nil
+  @doc "The address of a project or of a request. It is nil for a project of the owner."
+  @spec source(%{address: String.t() | nil, folder_of: String.t() | nil}) :: Source.t() | nil
+  def source(%{address: nil}), do: nil
 
-  defp address(%{address: address, folder_of: nil}),
+  def source(%{address: address, folder_of: nil}),
     do: %Source{kind: :repository, address: address}
 
-  defp address(%{address: address, folder_of: agent}),
+  def source(%{address: address, folder_of: agent}),
     do: %Source{kind: :folder, address: address, agent: agent}
 
   @doc """
@@ -126,7 +161,8 @@ defmodule Macus.Access.Projects do
   Records that the owner of `uid` opens the project of `address` to the agent
   `principal`. `name` is what the owner was told
   (`Macus.Incus.Project.Name.choose/3`). Macus still has to make it
-  (`opened/1`). A closed one of this address keeps its number and its name.
+  (`Macus.Access.Opening`). A closed one of this address keeps its number, and its
+  name too if Macus ever made it in Incus.
 
   It is `{:error, :changed}` if the address has an open project or another name,
   or if the name is not free any more.
@@ -149,10 +185,7 @@ defmodule Macus.Access.Projects do
   end
 
   defp opening(nil, address, name, owner) do
-    with true <- (is_binary(name) and Regex.match?(@name, name)) || {:error, :invalid_projects},
-         # Of the owner, or for another address. Host names do not tell capital letters apart.
-         taken = Enum.map(Map.keys(given()), &String.downcase/1),
-         false <- String.downcase(name) in taken && {:error, :changed} do
+    with :ok <- free(name) do
       project =
         Repo.insert!(%Project{
           name: name,
@@ -167,49 +200,122 @@ defmodule Macus.Access.Projects do
   end
 
   defp opening(%{current_state: "removed", name: name} = project, _address, name, owner),
-    do: counted(project, owner, "open")
+    do: counted(project, owner, "open", %{step: nil})
+
+  # Incus had a project of somebody else with its name, and Macus made none.
+  defp opening(%{current_state: "removed"} = project, _address, name, owner) do
+    with false <- made?(project) && {:error, :changed},
+         :ok <- free(name),
+         do: counted(project, owner, "open", %{step: nil, name: name})
+  end
 
   defp opening(_project, _address, _name, _owner), do: {:error, :changed}
 
+  # Not of the owner, and for no address. Host names do not tell capital letters apart.
+  defp free(name) do
+    taken = Enum.map(Map.keys(given()), &String.downcase/1)
+
+    cond do
+      not (is_binary(name) and Regex.match?(@name, name)) -> {:error, :invalid_projects}
+      String.downcase(name) in taken -> {:error, :changed}
+      true -> :ok
+    end
+  end
+
+  @doc "Records that Incus has the project of the number `id`. The certificate comes next."
+  @spec made(pos_integer()) :: {:ok, Project.t()} | {:error, term()}
+  def made(id), do: step(id, nil, "make", %{step: "made"})
+
   @doc """
-  Records that Macus made the project of the number `id`, so its agents can use
-  it. That is no change for the owner, so its revision stays.
+  Records that the certificate of exOS covers the project of the number `id`. The
+  baseline and the owner grants come next.
+  """
+  @spec covered(pos_integer()) :: {:ok, Project.t()} | {:error, term()}
+  def covered(id), do: step(id, "made", "cover", %{step: "covered"})
+
+  @doc """
+  Records that the opening of the project with the number `id` is finished, so its
+  agents can use it.
   """
   @spec opened(pos_integer()) :: {:ok, Project.t()} | {:error, term()}
-  def opened(id) do
+  def opened(id), do: step(id, "covered", "activate", %{})
+
+  # That is no change for the owner, so the revision stays.
+  defp step(id, from, event, fields) do
     transaction(Actor.system(), fn system ->
-      with %Project{} = project <- Repo.get(Project, id) || {:error, :not_found},
-           do: Governed.transition(project, system, "activate")
+      case Repo.get(Project, id) do
+        nil -> {:error, :not_found}
+        %{step: step} when step != from -> {:error, :invalid_transition}
+        project -> Governed.transition(project, system, event, fields)
+      end
     end)
+  end
+
+  @doc """
+  Cancels the opening of `project`, because Macus cannot finish it:
+
+    * `:foreign`: Incus has a project of its name that is not Macus's, and Macus never
+      made one. Then the owner is asked again for each agent that was to have it, if that
+      agent may still ask.
+    * `:no_access`: on the exOS route, no agent of it has a valid token any more.
+
+  It is `{:error, :changed}` if that is not so, or if the project is not `opening`.
+  """
+  @spec abandon(Project.t(), :foreign | :no_access) :: {:ok, Project.t()} | {:error, term()}
+  def abandon(%Project{id: id}, reason) do
+    transaction(Actor.system(), fn system ->
+      project = Repo.get!(Project, id)
+      agents = Members.holders(project)
+
+      with true <- project.current_state == "opening" || {:error, :changed},
+           true <- over?(reason, project, agents) || {:error, :changed},
+           {:ok, project} <- close!(project, system, comment: Atom.to_string(reason)) do
+        if reason == :foreign, do: Enum.each(agents, &Requests.again!(project, &1))
+        {:ok, project}
+      end
+    end)
+  end
+
+  defp over?(:foreign, project, _agents), do: not made?(project)
+
+  defp over?(:no_access, _project, agents) do
+    now = DateTime.utc_now()
+    WorkloadRoutes.current() == "exos" and not Enum.any?(agents, &Grants.connected?(&1, now))
   end
 
   @doc """
   The projects whose opening was cancelled and that nobody opened again. Incus can
   still have what Macus made for them (`Macus.Incus.Project.unmake/2`). One that
-  the owner closed after it was open is not there: what is in it stays.
+  the owner closed after it was open is not there: what is in it stays. With a `reason`
+  of `abandon/2`, only those that Macus cancelled for it.
   """
-  @spec cancelled() :: [Project.t()]
-  def cancelled do
+  @spec cancelled(:foreign | :no_access | nil) :: [Project.t()]
+  def cancelled(reason \\ nil) do
     last = from e in Event.of(Project), group_by: e.record_id, select: max(e.id)
 
-    Repo.all(
-      from p in Project,
-        join: e in Event,
-        on: e.record_id == p.id,
-        where: e.id in subquery(last) and e.name == "cancel",
-        order_by: p.id
+    from(p in Project,
+      join: e in Event,
+      on: e.record_id == p.id,
+      where: e.id in subquery(last) and e.name == "cancel",
+      order_by: p.id,
+      select: {p, e}
     )
+    |> Repo.all()
+    |> Enum.filter(fn {_project, event} ->
+      reason == nil or event.metadata.comment == Atom.to_string(reason)
+    end)
+    |> Enum.map(&elem(&1, 0))
   end
 
   @doc "Closes the project for all agents, or cancels its opening. Nothing in it is changed."
   @spec close(non_neg_integer(), seen()) :: {:ok, Project.t()} | {:error, term()}
   def close(uid, seen), do: change(uid, seen, &close!/2)
 
-  defp close!(project, owner) do
+  defp close!(project, actor, opts \\ []) do
     event = if project.current_state == "opening", do: "cancel", else: "remove"
 
-    with {:ok, project} <- counted(project, owner, event) do
-      Members.end_all!(project, owner)
+    with {:ok, project} <- counted(project, actor, event, %{}, opts) do
+      Members.end_all!(project, actor)
       Requests.follow!(project)
       {:ok, project}
     end
@@ -250,22 +356,31 @@ defmodule Macus.Access.Projects do
          do: {:ok, count!(project)}
   end
 
-  @doc "Takes the agent `principal` out of the project."
+  @doc """
+  Takes the agent `principal` out of the project. If Macus still opens it and nobody
+  else is to have it, the opening is cancelled.
+  """
   @spec dismiss(non_neg_integer(), seen(), String.t()) ::
           {:ok, Project.t()} | {:error, term()}
   def dismiss(uid, seen, principal) do
     change(uid, seen, fn project, owner ->
-      with :ok <- Members.end_one!(project, principal, owner),
-           do: {:ok, count!(project)}
+      with :ok <- Members.end_one!(project, principal, owner), do: left!(project, owner)
     end)
   end
+
+  # Nobody would use what Macus still makes.
+  defp left!(%{current_state: "opening"} = project, owner),
+    do:
+      if(Members.holders(project) == [], do: close!(project, owner), else: {:ok, count!(project)})
+
+  defp left!(project, _owner), do: {:ok, count!(project)}
 
   @doc "Takes `principal`, whose agent client the owner removed, out of all its projects."
   @spec leave_all!(String.t(), Actor.t()) :: :ok
   def leave_all!(principal, owner) do
     for project <- Members.of(principal) do
       :ok = Members.end_one!(project, principal, owner)
-      count!(project)
+      {:ok, _project} = left!(project, owner)
     end
 
     :ok
@@ -278,9 +393,10 @@ defmodule Macus.Access.Projects do
     project
   end
 
-  defp counted(project, owner, event, fields \\ %{}),
-    do:
-      Governed.transition(project, owner, event, Map.put(fields, :revision, project.revision + 1))
+  defp counted(project, actor, event, fields, opts \\ []) do
+    fields = Map.put(fields, :revision, project.revision + 1)
+    Governed.transition(project, actor, event, fields, opts)
+  end
 
   defp change(uid, {id, revision}, fun) do
     change(uid, fn owner ->

@@ -569,7 +569,7 @@ defmodule Macus.ControlTest do
 
   defp made!(ctx, name) do
     number = opening!(ctx, name)
-    {:ok, _} = store(ctx, fn -> Projects.opened(number) end)
+    {:ok, _} = store(ctx, fn -> StoreFixtures.opened(number) end)
     number
   end
 

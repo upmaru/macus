@@ -22,7 +22,8 @@ defmodule Macus.TestSupport.ExOSPolicy do
     * `:held`, neither, until `arrive/1` delivers it as a slow network would;
     * `{:refused, status, code}`.
 
-  With `get: :lost` a `GET` has no answer.
+  With `get: :lost` a `GET` has no answer. With `silent: true` that also is so after the
+  next `PUT` without an answer, as when the connection to exOS is gone from then on.
 
   The host is `"vz"` and agents use the target `"vz-1"`. As in exOS (`served/2` in
   `owner_grants.ex` and `designated/3` in `store.ex` at commit `3d76c74`), both
@@ -50,6 +51,7 @@ defmodule Macus.TestSupport.ExOSPolicy do
       held: [],
       put: :answered,
       get: :ok,
+      silent: false,
       stopped: nil
     }
 
@@ -209,6 +211,8 @@ defmodule Macus.TestSupport.ExOSPolicy do
   defp serve(policy, %{method: "PUT", path: "/policy/owner-grants"} = request) do
     authorized(request.claims, "policy.write", fn ->
       Agent.get_and_update(policy, fn state ->
+        state = if state.silent, do: %{state | get: :lost, silent: false}, else: state
+
         case state.put do
           {:refused, status, code} ->
             {refuse(status, code), state}

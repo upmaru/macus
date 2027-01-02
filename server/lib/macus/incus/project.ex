@@ -34,9 +34,9 @@ defmodule Macus.Incus.Project do
   The address of the repository gets into no request and no error. An error can have a
   name from the settings in Incus, but no value.
 
-  Both run in the caller's `Macus.Store.run/2` and need a client of the owner's. Nothing
-  calls them yet. Two calls for one project at the same time do no harm, but one of them
-  can end with an error.
+  Both run in the caller's `Macus.Store.run/2` and need a client of the owner's.
+  `Macus.Access.Opening` calls them, one after another. Two calls for one project at the
+  same time do no harm, but one of them can end with an error.
   """
 
   alias Macus.Access.{Images, Projects}
@@ -99,6 +99,22 @@ defmodule Macus.Incus.Project do
     case Repo.get(Macus.Access.Project, id) do
       %{current_state: "opening"} = project -> {:ok, project}
       _ -> {:error, :not_opening}
+    end
+  end
+
+  @doc """
+  The names of all projects that Incus has, for `Macus.Incus.Project.Name.choose/3`,
+  without the one that Macus made for the record `id`.
+  """
+  @spec present(Incus.t(), pos_integer() | nil) :: {:ok, [String.t()]} | {:error, :unavailable}
+  def present(%Incus{} = client, id) do
+    with {:ok, projects} <- list(client, "GetProjects") do
+      names =
+        for %{"name" => name} = project <- projects,
+            id == nil or get_in(project, ["config", @mark]) != Integer.to_string(id),
+            do: name
+
+      {:ok, names}
     end
   end
 

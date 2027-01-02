@@ -36,6 +36,14 @@ defmodule Macus.TestSupport.StoreFixtures do
   end
 
   @doc """
+  Finishes the opening of the project `id`, as if each step had succeeded. Runs in the
+  caller's `Macus.Store.run/2` and returns what the last step does.
+  """
+  def opened(id) do
+    with {:ok, _} <- Projects.made(id), {:ok, _} <- Projects.covered(id), do: Projects.opened(id)
+  end
+
+  @doc """
   The owner gives the agent `name`, which is connected already, each open project
   of `names` that it does not have. By default these are all.
   """
