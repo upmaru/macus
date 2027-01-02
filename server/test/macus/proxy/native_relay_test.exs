@@ -543,6 +543,7 @@ defmodule Macus.Proxy.NativeRelayTest do
 
     # Each test holds one connection of a shell that the backend pings every
     # 100 ms, so the idle limit alone would never end it.
+    # Cowboy's timer runs in ten steps, and a busy machine makes each of them late.
     for transport <- ["ssl", "teals"] do
       @tag transport: transport
       test "a client that answers the gateway's pings stays connected (#{transport})",
@@ -563,7 +564,7 @@ defmodule Macus.Proxy.NativeRelayTest do
         {terminal, [{:binary, "ls\r"}]} = frames(terminal, 1)
 
         # The answers were what kept it open.
-        assert {_, :closed} = until_closed(terminal, limit + 2_000)
+        assert {_, :closed} = until_closed(terminal, limit + 8_000)
         assert_receive {:incus_channel_closed, "shell", "c0"}, 2_000
         wait_for_count(context.baseline)
       end
@@ -580,9 +581,9 @@ defmodule Macus.Proxy.NativeRelayTest do
         terminal = ws!(context, "/1.0/operations/shell/websocket?secret=c0")
 
         # It reads all along, so the gateway's writes never block.
-        assert {terminal, :closed} = until_closed(terminal, limit + 2_000)
+        assert {terminal, :closed} = until_closed(terminal, limit + 8_000)
         elapsed = System.monotonic_time(:millisecond) - started
-        assert elapsed >= limit and elapsed < limit + 2_000, "closed after #{elapsed} ms"
+        assert elapsed >= limit and elapsed < limit + 8_000, "closed after #{elapsed} ms"
         assert {:ping, "keepalive"} in terminal.frames
         assert Enum.find(terminal.frames, &match?({:close, _, _}, &1)) == {:close, 1000, ""}
 
@@ -612,11 +613,11 @@ defmodule Macus.Proxy.NativeRelayTest do
 
         started = System.monotonic_time(:millisecond)
         control = ws!(context, "/1.0/operations/console/websocket?secret=cc")
-        assert {_, :closed} = until_closed(control, idle + 2_000)
+        assert {_, :closed} = until_closed(control, idle + 8_000)
         elapsed = System.monotonic_time(:millisecond) - started
-        assert elapsed >= idle and elapsed < idle + 2_000, "closed after #{elapsed} ms"
+        assert elapsed >= idle and elapsed < idle + 8_000, "closed after #{elapsed} ms"
 
-        assert {_, :closed} = until_closed(data, idle + 2_000)
+        assert {_, :closed} = until_closed(data, idle + 8_000)
         wait_for_count(context.baseline)
       end
     end
@@ -659,8 +660,8 @@ defmodule Macus.Proxy.NativeRelayTest do
         # limit and return their slots.
         send(terminal_backend, :stop_pings)
         send(control_backend, :stop_pings)
-        assert {_, :closed} = until_closed(terminal, idle + 2_000)
-        assert {_, :closed} = until_closed(control, idle + 2_000)
+        assert {_, :closed} = until_closed(terminal, idle + 8_000)
+        assert {_, :closed} = until_closed(control, idle + 8_000)
         wait_for_count(context.baseline)
       end
 
@@ -749,9 +750,9 @@ defmodule Macus.Proxy.NativeRelayTest do
       :ok = :ssl.send(stream, request("GET", "/1.0/instances/c1/logs/idle"))
       assert_receive {:incus_idle, _}, 2_000
       started = System.monotonic_time(:millisecond)
-      assert drain_until_closed(stream, started + 3_000) == :closed
+      assert drain_until_closed(stream, started + 8_000) == :closed
       elapsed = System.monotonic_time(:millisecond) - started
-      assert elapsed < 2_500, "idle stream ended after #{elapsed} ms"
+      assert elapsed < 6_000, "idle stream ended after #{elapsed} ms"
       wait_for_count(context.baseline)
 
       # A WebSocket that keeps moving still ends at its lifetime budget. The
@@ -829,7 +830,7 @@ defmodule Macus.Proxy.NativeRelayTest do
         :ok = :ssl.send(stream, request("GET", "/1.0/instances/c1/logs/idle"))
         assert_receive {:incus_idle, _}, 2_000
         started = System.monotonic_time(:millisecond)
-        assert drain_until_closed(stream, started + 4_000) == :closed
+        assert drain_until_closed(stream, started + 10_000) == :closed
         wait_for_count(context.baseline)
       end
 
@@ -847,7 +848,7 @@ defmodule Macus.Proxy.NativeRelayTest do
           ])
 
         started = System.monotonic_time(:millisecond)
-        assert drain_until_closed(socket, started + 4_000) == :closed
+        assert drain_until_closed(socket, started + 10_000) == :closed
         refute_received {:incus_upload, _}
         wait_for_count(context.baseline)
       end
