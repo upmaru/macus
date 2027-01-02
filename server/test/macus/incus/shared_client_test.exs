@@ -549,13 +549,12 @@ defmodule Macus.Incus.SharedClientTest do
       {:ok, client} = IncusHost.client(context(@all))
       {:ok, events} = Events.subscribe(client, types: ["overflow"])
       # The guest sends 256 events at once; the subscription holds 64.
-      Process.sleep(500)
+      ref = events.ref
+      assert_receive {^ref, :error, %Opsmaru.Incus.Error{kind: :overflow}}
       {delivered, {:error, %Opsmaru.Incus.Error{kind: kind}}} = drain(events, 0)
       assert delivered < 256
-      # The channel tells its owner why it ended; a later read finds it closed.
+      # The channel told its owner why it ended; a later read finds it closed.
       assert kind in [:overflow, :channel_closed]
-      ref = events.ref
-      assert_received {^ref, :error, %Opsmaru.Incus.Error{kind: :overflow}}
       assert_receive {:incus_ws_closed, _}, 2_000
     end
   end

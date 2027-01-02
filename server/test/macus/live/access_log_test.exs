@@ -59,8 +59,11 @@ defmodule Macus.Live.AccessLogTest do
       for pattern <- patterns, do: :erlang.trace_pattern(pattern, false, [:local])
     end)
 
+    # The burst is there before the process handles any of it.
+    :erlang.suspend_process(access)
     started = System.monotonic_time()
     [first | rest] = lines = publish(context.prefix, 1..30)
+    :erlang.resume_process(access)
     Collector.await(collector, &(&1 != []))
     waited = System.monotonic_time() - started
     batch_ms = AccessLog.batch_ms()

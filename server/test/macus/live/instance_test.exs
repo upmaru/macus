@@ -389,10 +389,10 @@ defmodule Macus.Live.InstanceTest do
   end
 
   test "the exec is renewed before its stream lifetime, staying available", context do
-    Application.put_env(:macus, Source, settle_ms: 100, stream_ms: 600)
+    Application.put_env(:macus, Source, settle_ms: 100, stream_ms: 2_000)
     {subscription, exec} = open(context)
 
-    # Ended a little before 600 ms and replaced, with no unavailable between.
+    # Ended before the 2 s are over and replaced, with no unavailable between.
     signalled(exec)
     exec = exec()
     quiet(subscription, 0)

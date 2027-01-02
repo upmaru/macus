@@ -3,7 +3,8 @@ defmodule Macus.TestSupport.LiveFixtureSource do
   A `Macus.Live.Source` driven by the test. `init/2` reports
   `{:source_started, key, observer, at}` to `opts[:test]`, and answers with
   `opts[:init]` (a function of the start count returning `:ok`, `:raise`,
-  `{:error, reason}`, `{:value, value}` or `{:sleep, ms}`, default `:ok`).
+  `{:error, reason}`, `{:value, value}` or `:wait`, which waits for the
+  message `:start`, default `:ok`).
   Sending `{:emit, result}` to the observer returns `result` from
   `handle_info/2`, where `:raise` raises and `:exit` exits. `terminate/1`
   reports `{:source_stopped, key, at}`. Each `at` is the monotonic time in
@@ -36,9 +37,8 @@ defmodule Macus.TestSupport.LiveFixtureSource do
       {:value, value} ->
         {:value, value, state}
 
-      {:sleep, ms} ->
-        Process.sleep(ms)
-        {:ok, state}
+      :wait ->
+        receive do: (:start -> {:ok, state})
     end
   end
 

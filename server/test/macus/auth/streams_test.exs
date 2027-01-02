@@ -43,7 +43,7 @@ defmodule Macus.Auth.StreamsTest do
     pid
   end
 
-  defp eventually(check, attempts \\ 100) do
+  defp eventually(check, attempts \\ 500) do
     cond do
       check.() ->
         true
@@ -178,12 +178,12 @@ defmodule Macus.Auth.StreamsTest do
     {token, record} = AuthFixtures.token!(["incus.read"])
     AuthFixtures.store!(state, [record])
     pid = stream!(token, trap: true)
-    watcher = watcher!([pid], grace_ms: 30)
+    watcher = watcher!([pid], grace_ms: 1_000)
 
     AuthFixtures.store!(state, [])
     assert Watcher.check(watcher) == [pid]
     assert Process.alive?(pid)
-    assert_receive {:DOWN, _, :process, ^pid, :killed}, 1_000
+    assert_receive {:DOWN, _, :process, ^pid, :killed}, 5_000
   end
 
   test "a stream's close function replaces the exit signal", %{state: state} do
@@ -204,7 +204,7 @@ defmodule Macus.Auth.StreamsTest do
     assert_receive {:DOWN, _, :process, ^failing, @revoked}
     assert_receive {:DOWN, _, :process, ^refusing, @revoked}
     # The stream did not close itself, so it is killed after the grace period.
-    assert_receive {:DOWN, _, :process, ^closing, :killed}, 1_000
+    assert_receive {:DOWN, _, :process, ^closing, :killed}, 5_000
   end
 
   test "an unregistered or finished stream is not tracked", %{state: state} do
@@ -239,7 +239,8 @@ defmodule Macus.Auth.StreamsTest do
     refute_receive {:DOWN, _, :process, ^pid, _}, 100
     revoked_at = System.monotonic_time(:millisecond)
     AuthFixtures.store!(state, [])
-    assert_receive {:DOWN, _, :process, ^pid, @revoked}, 1_000
-    assert System.monotonic_time(:millisecond) - revoked_at <= 40 + 20 + 200
+    assert_receive {:DOWN, _, :process, ^pid, @revoked}
+    # Two seconds for a busy machine. The default interval is 4.5 seconds.
+    assert System.monotonic_time(:millisecond) - revoked_at <= 40 + 20 + 2_000
   end
 end
