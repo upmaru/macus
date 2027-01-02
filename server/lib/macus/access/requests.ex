@@ -135,6 +135,24 @@ defmodule Macus.Access.Requests do
     request
   end
 
+  @doc """
+  Asks the owner once more for `principal`, whose `project` Macus could not open under
+  the name that the owner agreed to. An agent that may not ask now gets no request. It
+  can ask itself later, also if it has `most/0` others.
+  """
+  @spec again!(Project.t(), String.t()) :: :ok
+  def again!(project, principal) do
+    now = DateTime.utc_now()
+    mine = Enum.filter(waiting(), &(&1.principal == principal))
+    address = Projects.source(project)
+
+    if Grants.may_change?(principal, now) and length(mine) < @most and
+         not Enum.any?(mine, &same?(&1, address)),
+       do: insert!(principal, address, project, now)
+
+    :ok
+  end
+
   # What the owner agrees to with it.
   defp about(nil), do: %{kind: "open", agent_project_id: nil}
   defp about(%{current_state: "removed", id: id}), do: %{kind: "open", agent_project_id: id}
@@ -169,9 +187,7 @@ defmodule Macus.Access.Requests do
   end
 
   defp carry_out(%{kind: "open"} = request, name, owner) do
-    kind = if request.folder_of, do: :folder, else: :repository
-    address = %Source{kind: kind, address: request.address, agent: request.folder_of}
-    Projects.open!(address, name, request.principal, owner)
+    Projects.open!(Projects.source(request), name, request.principal, owner)
   end
 
   defp carry_out(%{kind: "join"} = request, name, owner) do

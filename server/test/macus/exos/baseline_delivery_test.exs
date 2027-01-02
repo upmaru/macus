@@ -582,7 +582,7 @@ defmodule Macus.ExOS.BaselineDeliveryTest do
       run(ctx, fn ->
         {:ok, _, _} = Agents.add(ctx.uid, "claude", false, [])
         {:ok, project} = Projects.open(ctx.uid, later, "later", "agent:claude")
-        {:ok, _} = Projects.opened(project.id)
+        {:ok, _} = StoreFixtures.opened(project.id)
       end)
 
       BaselineAppliance.run!(ctx.vm, @host)

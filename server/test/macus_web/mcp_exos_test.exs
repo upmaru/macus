@@ -1504,7 +1504,7 @@ defmodule MacusWeb.MCPExOSTest do
 
       # Macus makes it, and exOS then has to confirm the access.
       assert project(ctx.token, repository("upmaru/macus")) == waiting
-      {:ok, _} = run(ctx, fn -> Projects.opened(made.id) end)
+      {:ok, _} = run(ctx, fn -> StoreFixtures.opened(made.id) end)
       assert project(ctx.token, repository("upmaru/macus")) == waiting
       confirmed!(ctx)
 
@@ -1588,7 +1588,7 @@ defmodule MacusWeb.MCPExOSTest do
 
       # While it is made, open, and closed again.
       assert project(codex, repository("upmaru/macus")) == free
-      {:ok, _} = run(ctx, fn -> Projects.opened(made.id) end)
+      {:ok, _} = run(ctx, fn -> StoreFixtures.opened(made.id) end)
       confirmed!(ctx)
       assert project(ctx.token, repository("upmaru/macus"))["state"] == "active"
       assert project(codex, repository("upmaru/macus")) == free

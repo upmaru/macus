@@ -439,6 +439,21 @@ defmodule Macus.Incus.Access do
     %{view | reach: reach}
   end
 
+  @doc """
+  The projects that the certificate covers at this moment, by a fresh report about the
+  list that counts (`Macus.Store.ExOSAccess.list/0`). Also one that Macus still opens can
+  be there. It is empty if anything about it is unclear.
+  """
+  @spec covered(Configuration.t()) :: [String.t()]
+  def covered(state) do
+    with {:ok, %{"state" => "ready", "revision" => revision} = report} <- present(state),
+         %{revision: ^revision, projects: projects} <- ExOSAccess.list() do
+      in_force(report, projects)
+    else
+      _ -> []
+    end
+  end
+
   defp present(state) do
     case Incus.Access.Delivery.registered(state) do
       %{} = delivery -> checked(state, delivery)
@@ -449,7 +464,7 @@ defmodule Macus.Incus.Access do
   @doc """
   What the switch of agents to exOS still needs here: `:incus_connection` if this
   Macus gives exOS no access at all, and `:incus_access` until the certificate is
-  in use and covers every agent project.
+  in use and covers every agent project, also one that Macus still opens.
   """
   @spec missing(Configuration.t()) :: [:incus_connection | :incus_access]
   def missing(state) do
@@ -467,7 +482,7 @@ defmodule Macus.Incus.Access do
   # access to a closed project. Compare the whole report before filtering it.
   defp ready?({:ok, %{"state" => "ready", "revision" => revision, "projects" => names} = report})
        when is_list(names) do
-    projects = Projects.list()
+    projects = Projects.list(:certificate)
 
     match?(%{revision: ^revision, projects: ^projects}, ExOSAccess.list()) and
       Enum.sort(names) == projects and Map.get(report, "skipped", []) == []
