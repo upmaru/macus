@@ -38,7 +38,7 @@ All in [`opening_test.exs`](../../../../server/test/macus/access/opening_test.ex
 | A data disk from before the opening | After it was finished, nothing is made again. The status of the certificate names the project. The owner closes and opens it again. If the disk comes back before the end, the opening makes it again, because the owner's yes still counts. |
 | The policy code of exOS | [`check-exos-policy.exs`](../../../../Integration/scripts/check-exos-policy.exs): each step of an opening, alone and while another project closes, is a pair of documents that exOS takes. The opposite order is refused. A create that waits elsewhere can be approved at each step. One in the new project can be approved only at the last step, and only for its agent. |
 
-**The size of the disk.** opsmaru_incus 0.2.13 does not state it, and exOS refuses every create for that alone. So the last check adds the size by hand to the planned create, and shows that the plan without it is refused. In the unit tests the copy of the policy rules decides only about agent, operation and project.
+**The size of the disk.** With opsmaru_incus 0.2.13 the last check had to add it by hand, because that version does not state it. It was repeated on 2027-01-02 with 0.2.15 and exOS [`586100d`](https://github.com/upmaru/exos/tree/586100dc919c1d1cfad1faee212d5cdcdb571a4a), and uses the size that the planner states. In the unit tests the copy of the policy rules decides only about agent, operation and project.
 
 ## Further cases
 
@@ -71,6 +71,5 @@ mix run --no-start ../Integration/scripts/check-exos-policy.exs /path/to/exos
 ## Still open
 
 - **Task 3.1:** the owner's commands, with the confirmation of a person before each that gives an agent more. They call `Macus.Access.Opening`. After that `project_requests` in the switch becomes a check.
-- **Task 1.3:** a create that the baseline allows as a whole, with a release of opsmaru_incus that states the disk.
 - **On the direct path** an agent cannot make a request. If the name is taken there, only `Opening.status/1` shows it, which no command prints yet.
 - **Task 4.1:** a real Incus, VM and exOS.

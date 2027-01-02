@@ -674,7 +674,7 @@ Before the daemon sends a seed, it compares `image_versions` in health with `exo
 - It shows the commands for a missing disk or network. The owner runs them. Macus never changes the profile.
 - It names settings and devices that the baseline does not allow, and `restricted.images.servers` if a restricted project has a value there. Incus then refuses every create from an image in the project, whatever is on the list. It never shows a value.
 - It reads for at most 5 seconds and then finishes the project that it is at. Without an answer of Incus the state is `unknown`, and the projects are named all the same.
-- It does not judge the size of the disk.
+- It does not judge the size of the disk. Without a size in the profile, exOS refuses each create that does not name one itself. The check shows no command for that, because Incus applies a new size in a profile at once to the instances that use it.
 
 **Closing an agent project.** There are two commands, which are not in the help before the switch is published:
 - `macus mcp client projects` names the projects that the owner made themselves, and closes their others. It never closes one that Macus made. If it names one, the server refuses and changes nothing.
