@@ -30,39 +30,54 @@ defmodule Macus.Docker.ReadinessTest do
     {name, calls}
   end
 
-  test "a refresh that a put or an invalidation made obsolete stores nothing" do
+  # An observer that answers `fun.(n)` once the test sends it `:answer`.
+  defp held!(fun) do
     test = self()
 
-    {name, calls} =
-      start!(fn n ->
-        send(test, {:observing, n})
-        Process.sleep(200)
-        {:ok, Map.put(snapshot(5_000), :from, {:refresh, n})}
-      end)
+    start!(fn n ->
+      send(test, {:observing, n, self()})
+      receive do: (:answer -> fun.(n))
+    end)
+  end
+
+  # Lets a held refresh end, and waits until the cache has its result.
+  defp answer!(name, refresh) do
+    monitor = Process.monitor(refresh)
+    send(refresh, :answer)
+    assert_receive {:DOWN, ^monitor, :process, ^refresh, :normal}
+    :sys.get_state(name)
+  end
+
+  test "a refresh that a put or an invalidation made obsolete stores nothing" do
+    {name, calls} = held!(fn n -> {:ok, Map.put(snapshot(60_000), :from, {:refresh, n})} end)
 
     # A put while a refresh runs: the refresh's result is discarded and its
     # waiter gets the lifecycle's snapshot.
-    waiter = Task.async(fn -> Readiness.check(name, 2_000) end)
-    assert_receive {:observing, 1}
-    :ok = Readiness.put(name, Map.put(snapshot(5_000), :from, :lifecycle))
+    waiter = Task.async(fn -> Readiness.check(name) end)
+    assert_receive {:observing, 1, refresh}
+    :ok = Readiness.put(name, Map.put(snapshot(60_000), :from, :lifecycle))
+    answer!(name, refresh)
     assert {:ok, %{from: :lifecycle}} = Task.await(waiter)
-    Process.sleep(250)
     assert {:ok, %{from: :lifecycle}, true} = Readiness.current(name)
     assert :counters.get(calls, 1) == 1
 
     # An invalidation while a refresh runs: that refresh cannot restore a
     # snapshot; a new one observes again.
     :ok = Readiness.invalidate(name)
-    assert_receive {:observing, 2}
+    assert_receive {:observing, 2, refresh}
     :ok = Readiness.invalidate(name)
     assert Readiness.current(name) == :none
-    assert_receive {:observing, 3}, 1_000
-    Process.sleep(250)
+    answer!(name, refresh)
+    assert_receive {:observing, 3, refresh}
+    assert Readiness.current(name) == :none
+    answer!(name, refresh)
     assert {:ok, %{from: {:refresh, 3}}, true} = Readiness.current(name)
   end
 
   test "an engine failure in a Docker exchange invalidates the snapshot" do
-    {name, calls} = start!(fn _ -> {:ok, snapshot(5_000)} end, exchange_events: true)
+    test = self()
+    observe = fn n -> send(test, {:observing, n}) && {:ok, snapshot(60_000)} end
+    {name, calls} = start!(observe, exchange_events: true)
     assert {:ok, _} = Readiness.check(name)
     stop = [:opsmaru_containers, :docker, :exchange, :stop]
 
@@ -70,20 +85,22 @@ defmodule Macus.Docker.ReadinessTest do
     assert {:ok, _, true} = Readiness.current(name)
 
     :telemetry.execute(stop, %{}, %{reason: :upstream_failed})
-    Process.sleep(50)
+    assert_receive {:observing, 2}
     assert :counters.get(calls, 1) == 2
   end
 
   test "a fresh snapshot answers without observing; an expired one refreshes once" do
-    {name, calls} = start!(fn _ -> {:ok, snapshot(150)} end)
+    {name, calls} = start!(fn _ -> {:ok, snapshot(60_000)} end)
 
     assert {:ok, _} = Readiness.check(name)
     assert {:ok, _} = Readiness.check(name)
     assert :counters.get(calls, 1) == 1
 
-    Process.sleep(200)
+    :ok = Readiness.put(name, snapshot(50))
+    Process.sleep(100)
     assert {:ok, _snapshot, false} = Readiness.current(name)
     assert {:ok, _} = Readiness.check(name)
+    assert {:ok, _snapshot, true} = Readiness.current(name)
     assert :counters.get(calls, 1) == 2
   end
 
@@ -105,18 +122,21 @@ defmodule Macus.Docker.ReadinessTest do
 
   test "a stopped engine is named, remembered briefly and observed again after" do
     {name, calls} =
-      start!(fn
-        n when n < 3 -> {:error, :engine_stopped}
-        _ -> {:ok, snapshot(10_000)}
-      end)
+      start!(
+        fn
+          n when n < 3 -> {:error, :engine_stopped}
+          _ -> {:ok, snapshot(10_000)}
+        end,
+        failure_ttl: 1_000
+      )
 
     assert Readiness.check(name) == {:error, :engine_stopped}
     assert Readiness.check(name) == {:error, :engine_stopped}
     assert :counters.get(calls, 1) == 1
 
-    Process.sleep(250)
+    Process.sleep(1_050)
     assert Readiness.check(name) == {:error, :engine_stopped}
-    Process.sleep(250)
+    Process.sleep(1_050)
     assert {:ok, _} = Readiness.check(name)
     assert :counters.get(calls, 1) == 3
   end
