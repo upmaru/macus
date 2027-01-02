@@ -16,6 +16,7 @@ defmodule MacusWeb.MCPExOSTest do
   alias Macus.TestSupport.{
     AccessProgram,
     AuthFixtures,
+    BaselineAppliance,
     DexFixtures,
     ExOSIntake,
     ExOSPolicy,
@@ -2766,6 +2767,117 @@ defmodule MacusWeb.MCPExOSTest do
     end
   end
 
+  # Design decision 8 of `deliver-exos-baseline`: neither public health nor any answer to a
+  # token has a part of what the owner is told about the list for exOS.
+  for route <- ["direct", "exos"] do
+    test "no answer to a token says anything about the list for exOS: #{route}", ctx do
+      StoreFixtures.projects!(ctx.state, ctx.uid, ["secret-a", "secret-b"])
+
+      if unquote(route) == "exos",
+        do: {:ok, 1} = run(ctx, fn -> WorkloadRoutes.change(ctx.uid, "exos") end)
+
+      token = agent!(ctx, "claude", false)
+      every = token!(ctx, "ci", Macus.Auth.Token.scopes())
+      {vm, program} = appliance!(ctx)
+
+      owner = fn ->
+        Store.run(ctx.state, fn -> Macus.ExOS.Baseline.Status.show(ctx.state, ctx.uid) end)
+      end
+
+      assert %{"state" => "active", "projects" => ["secret-a", "secret-b"]} = owner.()
+      fine = answers([token, every])
+      # These are whole answers, and not the same refusal twice.
+      assert for({200, body} <- fine, body =~ "runtime", do: body) |> length() > 4
+
+      # Now almost everything is wrong.
+      names = %{"projects" => %{"secret-b" => ["grants/secret-entry"]}}
+
+      run(ctx, fn ->
+        {:ok, ["secret-a"]} = Projects.set(ctx.uid, ["secret-a"])
+
+        Macus.Repo.transaction(fn ->
+          Macus.Store.OwnerGrants.seen!(7, "sha256:7", names)
+        end)
+      end)
+
+      AccessProgram.change(program, skip: %{"secret-a" => "missing"})
+
+      for change <- [[], [report: nil], [supported: false], [get: %{status: 503, body: %{}}]] do
+        BaselineAppliance.set!(vm, change)
+        shown = owner.()
+        text = Jason.encode!(shown)
+        assert text =~ "secret-b is closed to your agents" and text =~ "grants/secret-entry"
+        assert answers([token, every]) == fine
+      end
+
+      for {_status, body} <- fine,
+          word <- ["secret", "baseline", "your list", "exos_baseline"],
+          do: refute(body =~ word)
+    end
+  end
+
+  # What a token gets from the runtime and from `/mcp`, byte for byte.
+  defp answers(tokens) do
+    runtime =
+      for token <- tokens, path <- ~w(status health config) do
+        conn =
+          Plug.Test.conn(:get, "/runtime/" <> path)
+          |> Plug.Conn.put_req_header("authorization", "Bearer " <> token)
+          |> MacusWeb.Endpoint.call(MacusWeb.Endpoint.init([]))
+
+        {conn.status, conn.resp_body}
+      end
+
+    host = &%{"cassette" => "macus", "operation_id" => &1, "input" => %{}}
+
+    calls =
+      for(words <- ["runtime", "project", "exOS"], do: {"search", %{"query" => words}}) ++
+        for operation <- ["macus_runtime_status", "macus_runtime_health"],
+            do: {"execute", host.(operation)}
+
+    mcp =
+      for token <- tokens, {name, arguments} <- calls do
+        params = %{"name" => name, "arguments" => arguments}
+        conn = posted("tools/call", params, token, name)
+        {conn.status, conn.resp_body}
+      end
+
+    tools = for token <- tokens, do: posted("tools/list", %{}, token, nil)
+    runtime ++ mcp ++ for(conn <- tools, do: {conn.status, conn.resp_body})
+  end
+
+  # An appliance on which exOS uses the list, and the certificate covers the projects.
+  defp appliance!(ctx) do
+    {:ok, key} = Key.load(ctx.state, ctx.uid)
+    program = start_supervised!(%{id: :vm, start: {AccessProgram, :start_link, [key]}})
+    vm = BaselineAppliance.start!(ctx.state, &AccessProgram.answer(program, &1))
+    seed = BaselineAppliance.get(vm, :seed)
+    BaselineAppliance.set!(vm, seed: Map.put(seed, "state", "installed"))
+    BaselineAppliance.run!(vm, "vz")
+    run(ctx, fn -> Macus.Store.ExOSIdentity.adopt_host!("vz") end)
+    {:ok, client} = Macus.Runtime.Client.new(ctx.state, ctx.uid)
+    opts = [client: client, interval_ms: 3_600_000]
+    access = opts ++ [state: ctx.state, seed: {__MODULE__, :seed, [key]}]
+    start_supervised!({Macus.Incus.Access.Delivery, access})
+    until(fn -> AccessProgram.covered(program) != [] end)
+    name = {SeedDelivery, Configuration.gateway_dir(ctx.state)}
+
+    deliver = [
+      seed: {__MODULE__, :no_seed, []},
+      compare: {__MODULE__, :same_host, []},
+      baseline: {Macus.ExOS.BaselineDelivery, :bring_in_line, [ctx.state]},
+      name: {:via, Registry, {Store.registry(), name}}
+    ]
+
+    pid = start_supervised!({SeedDelivery, opts ++ deliver})
+    :sys.get_state(pid)
+    BaselineAppliance.look(vm)
+    {vm, program}
+  end
+
+  def no_seed, do: :error
+  def same_host(_installed), do: :ok
+
   describe "the owner's switch and rollback" do
     setup ctx do
       StoreFixtures.projects!(ctx.state, ctx.uid)
@@ -2782,11 +2894,12 @@ defmodule MacusWeb.MCPExOSTest do
       Application.delete_env(:macus, Macus.ExOS.Switch)
       # exOS runs and answers, and the projects are named.
       codes =
-        ~w(incus_connection reader_key instance_reads owner_approvals project_requests
+        ~w(incus_connection exos_baseline reader_key instance_reads owner_approvals project_requests
            journal_checkpoint live_data app_texts)
 
       assert missing(ctx) == codes
       refused!(ctx, "This Macus does not let exOS use Incus yet.")
+      refused!(ctx, "exOS does not use your present list of projects for agents yet.")
       refused!(ctx, "You cannot answer yet when an agent asks you for a project.")
       refused!(ctx, "Macus has not verified exOS's journal yet.")
       refused!(ctx, "The Macus app would still describe what agents could do before the switch.")
@@ -2839,6 +2952,43 @@ defmodule MacusWeb.MCPExOSTest do
       AccessProgram.change(vm, answer: :dropped)
       AccessProgram.restart(vm)
       assert "incus_access" in missing(ctx)
+    end
+
+    test "refuses the switch until exOS uses the list with every project", ctx do
+      Application.delete_env(:macus, Macus.ExOS.Switch)
+      StoreFixtures.projects!(ctx.state, ctx.uid, ["agents", "builds"])
+      {vm, _program} = appliance!(ctx)
+      refute "exos_baseline" in missing(ctx)
+      refute "incus_access" in missing(ctx)
+      bytes = BaselineAppliance.get(vm, :file)
+
+      refused =
+        BaselineAppliance.fixture("refused", %{
+          ["target"] => "vz",
+          ["document", "sha256"] => BaselineAppliance.sha256(bytes)
+        })
+
+      for broken <- [
+            # exOS has not read it, or refuses it.
+            [report: nil],
+            [report: refused],
+            # It is gone, or nobody says.
+            [file: nil],
+            [get: %{status: 503, body: %{}}],
+            [supported: false]
+          ] do
+        whole = for {name, _} <- broken, do: {name, BaselineAppliance.get(vm, name)}
+        BaselineAppliance.set!(vm, broken)
+        assert "exos_baseline" in missing(ctx)
+        refused!(ctx, "exOS does not use your present list of projects for agents yet.")
+        BaselineAppliance.set!(vm, whole)
+        refute "exos_baseline" in missing(ctx)
+      end
+
+      # Another project, which the last list does not have.
+      StoreFixtures.projects!(ctx.state, ctx.uid, ["agents", "builds", "more"])
+      assert "exos_baseline" in missing(ctx)
+      refused!(ctx, "macus doctor says why")
     end
 
     test "refuses the switch without projects", ctx do
@@ -3375,6 +3525,11 @@ defmodule MacusWeb.MCPExOSTest do
   end
 
   defp rpc(method, params, token, name \\ nil) do
+    conn = posted(method, params, token, name)
+    %{status: conn.status, body: Jason.decode!(conn.resp_body)}
+  end
+
+  defp posted(method, params, token, name) do
     meta = %{
       "io.modelcontextprotocol/protocolVersion" => @version,
       "io.modelcontextprotocol/clientCapabilities" => %{},
@@ -3398,8 +3553,7 @@ defmodule MacusWeb.MCPExOSTest do
           reduce: Plug.Test.conn(:post, "/mcp", Jason.encode!(body)),
           do: (conn -> Plug.Conn.put_req_header(conn, header, value))
 
-    conn = MacusWeb.Endpoint.call(conn, MacusWeb.Endpoint.init([]))
-    %{status: conn.status, body: Jason.decode!(conn.resp_body)}
+    MacusWeb.Endpoint.call(conn, MacusWeb.Endpoint.init([]))
   end
 
   defp put_env(key, value) do
