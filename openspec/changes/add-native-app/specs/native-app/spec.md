@@ -23,7 +23,7 @@ Macus SHALL provide an optional Apple Silicon application built from a pinned Ru
 
 ### Requirement: Gateway-only connection
 
-The application SHALL reach the runtime and Incus only through the selected state's published HTTPS gateway, including its live channel, with the published certificate pinned and the same state ownership checks as the CLI. It MUST NOT open the private runtime or Incus Unix sockets, run the `macus` or `incus` executables or any host VM command, or create or repair state. It SHALL serve only state directories of the current user on the local Mac.
+The application SHALL reach the runtime and Incus only through the selected state's published HTTPS gateway, including its live channel, with the published certificate pinned and the same state ownership checks as the CLI. It MUST NOT open the private runtime or Incus Unix sockets, run the `incus` executable or any host VM command, or create or repair state. It MUST NOT run the `macus` executable except for explicit owner actions defined in their own specs (such as `add-app-distribution`, `add-policy-drafts` and `add-agent-provisioning`, running only the app's own bundled `macus` executable — keeping `AGENTS.md` reconciled via `add-app-distribution` task 1.1). It SHALL serve only state directories of the current user on the local Mac.
 
 #### Scenario: Server not set up
 
@@ -170,7 +170,7 @@ The application SHALL show the selected state's gateway access records, newest l
 
 ### Requirement: Read-only boundary
 
-Apart from the owner's own input to an instance terminal and the application's own enrollment, the application MUST NOT create, start, stop, delete or configure instances or other Incus resources, transfer files, or start, stop, restart, reset, upgrade or reconfigure the runtime or gateway, and MUST NOT issue or revoke credentials for other clients.
+Apart from the owner's own input to an instance terminal, explicit owner actions invoking the bundled `macus` as defined in their own specs (such as `add-app-distribution`, `add-policy-drafts` and `add-agent-provisioning`), and the application's own enrollment, the application MUST NOT create, start, stop, delete or configure instances or other Incus resources, transfer files, or start, stop, restart, reset, upgrade or reconfigure the runtime or gateway, and MUST NOT issue or revoke credentials for other clients.
 
 #### Scenario: No workload controls
 
