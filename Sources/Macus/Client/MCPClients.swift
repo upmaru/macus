@@ -182,6 +182,51 @@ struct AgentProjects: Sendable, Equatable {
   /// Closed by the command, and confirmed by everyone who has to.
   let closed: [String]
   let closing: [Closing]
+  /// The named projects that are not ready for agents. Only the answer to a change has them.
+  let checks: [Check]
+
+  /// What a project lacks before agents can create containers in it.
+  struct Check: Sendable, Equatable {
+    struct Problem: Sendable, Equatable {
+      let code: String
+      let message: String
+    }
+
+    let project: String
+    /// Nil if Incus gave the server no answer, so nobody knows whether anything is wrong.
+    let problems: [Problem]?
+    /// What the owner can run to add what is missing.
+    let commands: [String]
+
+    init?(_ record: [String: Any]) {
+      guard let project = jsonString(record["project"]),
+        let commands = record["commands"] as? [String],
+        let problems = record["problems"] as? [[String: Any]]
+      else { return nil }
+      self.project = project
+      self.commands = commands
+      switch jsonString(record["state"]) {
+      case "unknown": self.problems = nil
+      case "not_ready":
+        let known = problems.compactMap { problem -> Problem? in
+          guard let code = jsonString(problem["code"]), let text = jsonString(problem["message"])
+          else { return nil }
+          return Problem(code: code, message: text)
+        }
+        guard !known.isEmpty, known.count == problems.count else { return nil }
+        self.problems = known
+      default: return nil
+      }
+    }
+
+    var jsonObject: [String: Any] {
+      [
+        "project": project, "state": problems == nil ? "unknown" : "not_ready",
+        "problems": (problems ?? []).map { ["code": $0.code, "message": $0.message] },
+        "commands": commands,
+      ]
+    }
+  }
 
   /// A project that the owner closed and that somebody has not confirmed yet.
   struct Closing: Sendable, Equatable {
@@ -217,8 +262,11 @@ struct AgentProjects: Sendable, Equatable {
     guard let open = response["projects"] as? [String],
       let made = (response["made_by_macus"] ?? [String]()) as? [String],
       let closed = (response["closed"] ?? [String]()) as? [String],
-      let closing = Closing.list(response["closing"])
+      let closing = Closing.list(response["closing"]),
+      let records = (response["checks"] ?? [[String: Any]]()) as? [[String: Any]]
     else { return nil }
+    checks = records.compactMap(Check.init)
+    guard checks.count == records.count else { return nil }
     self.open = open
     madeByMacus = made
     self.closed = closed
@@ -595,6 +643,7 @@ enum MCPClientCommand: Sendable {
         if !projects.madeByMacus.isEmpty { object["made_by_macus"] = projects.madeByMacus }
         if !projects.closed.isEmpty { object["closed"] = projects.closed }
         if !projects.closing.isEmpty { object["closing"] = projects.closing.map(\.jsonObject) }
+        if !projects.checks.isEmpty { object["checks"] = projects.checks.map(\.jsonObject) }
         streams.writeOutput(try jsonText(object))
       } else {
         presentation.agentProjects(projects, changed: names != nil)
@@ -693,6 +742,22 @@ extension HumanPresentation {
     }
     closing(projects.closing)
     runningCreates(in: projects.closed + projects.closing.map(\.project))
+    for check in projects.checks { self.check(check) }
+  }
+
+  private func check(_ check: AgentProjects.Check) {
+    let project = terminalSafe(check.project)
+    guard let problems = check.problems else {
+      text(
+        "\n  Macus could not check whether agents can create containers in \(project), because Incus gave\n  no answer. When the runtime runs, run this command again.\n"
+      )
+      return
+    }
+    text("\n  Agents cannot create containers in \(project) yet.\n")
+    for problem in problems { text("    \(terminalSafe(problem.message))\n") }
+    guard !check.commands.isEmpty else { return }
+    text("  To add what is missing:\n")
+    for command in check.commands { text("    \(terminalSafe(command))\n") }
   }
 
   func closedProject(_ project: ClosedAgentProject) {

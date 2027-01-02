@@ -1205,6 +1205,77 @@ func aProjectIsNotCalledClosedBeforeEveryoneHasConfirmed(sides: [String], who: S
   #expect(refused.error.contains("macus mcp project close PROJECT"))
 }
 
+@Test func theOwnerSeesWhatANamedProjectLacks() async throws {
+  let fixture = try ClientFixture()
+  defer { fixture.remove() }
+  let disk =
+    "incus profile device add macus:default root disk path=/ pool=default size=2GiB --project agents"
+  let network =
+    "incus profile device add macus:default eth0 nic network=incusbr0 name=eth0 --project agents"
+  let problems = [
+    ["code": "no_disk", "message": "Its profile has no disk."],
+    ["code": "no_network", "message": "Its profile has no network."],
+  ]
+  let empty: [String: Any] = [
+    "project": "agents", "state": "not_ready", "problems": problems, "commands": [disk, network],
+  ]
+  let setting: [String: Any] = [
+    "project": "builds", "state": "not_ready", "commands": [String](),
+    "problems": [
+      [
+        "code": "setting",
+        "message": "Its profile has settings that exOS does not allow: security.nesting.",
+      ]
+    ],
+  ]
+  let unknown: [String: Any] = [
+    "project": "notes", "state": "unknown", "problems": [[String: Any]](),
+    "commands": [String](),
+  ]
+  fixture.server.setChecks([empty, setting, unknown])
+  let shown = await fixture.cli("projects", "agents", "builds", "notes")
+  #expect(
+    shown.output == """
+      Projects for agents
+        agents
+        builds
+        notes
+
+        Agents cannot create containers in agents yet.
+          Its profile has no disk.
+          Its profile has no network.
+        To add what is missing:
+          \(disk)
+          \(network)
+
+        Agents cannot create containers in builds yet.
+          Its profile has settings that exOS does not allow: security.nesting.
+
+        Macus could not check whether agents can create containers in notes, because Incus gave
+        no answer. When the runtime runs, run this command again.
+
+      """)
+  #expect(shown.status == 0)
+
+  let json = try jsonObject(
+    Data(await fixture.cli("projects", "agents", "builds", "notes", "--json").output.utf8))
+  #expect(
+    json["checks"] as? NSArray == [empty, setting, unknown] as NSArray)
+  // Only naming them checks them.
+  #expect(!(await fixture.cli("projects").output.contains("cannot create")))
+
+  // An answer that is not understood is not taken for a project that is ready.
+  for damaged in [
+    ["project": "agents"], empty.merging(["state": "fine"]) { $1 },
+    empty.merging(["problems": [[String: Any]]()]) { $1 },
+    empty.merging(["problems": [["code": "no_disk"]]]) { $1 },
+  ] {
+    fixture.server.setChecks([damaged])
+    let answer = await fixture.cli("projects", "agents")
+    #expect(answer.status == 1 && answer.output.isEmpty)
+  }
+}
+
 @Test func theOwnerClosesOneProjectByName() async throws {
   let fixture = try ClientFixture()
   defer { fixture.remove() }

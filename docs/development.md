@@ -661,6 +661,12 @@ Before the daemon sends a seed, it compares `image_versions` in health with `exo
 - It deletes only what Macus made, and only if nothing else is in the project. It never uses `force`.
 - Incus gets the name and the number of a project, and never its repository address.
 
+**What a project of the owner lacks.** Incus gives a new project an empty profile, so agents could create nothing useful there. When the owner names projects with `macus mcp client projects`, `Macus.Incus.Profile` reads each one and its profile `default`, and the answer has `checks` for those that are not ready.
+- It shows the commands for a missing disk or network. The owner runs them. Macus never changes the profile.
+- It names settings and devices that the baseline does not allow, and an image server that the project leaves out. It never shows a value.
+- It reads for at most 5 seconds and then finishes the project that it is at. Without an answer of Incus the state is `unknown`, and the projects are named all the same.
+- It does not judge the size of the disk.
+
 **Closing an agent project.** There are two commands, which are not in the help before the switch is published:
 - `macus mcp client projects` names the projects that the owner made themselves, and closes their others. It never closes one that Macus made. If it names one, the server refuses and changes nothing.
 - `macus mcp project close PROJECT` closes exactly one of either kind. The command reads its number and revision first and sends them, so the server refuses if the project was changed or closed meanwhile. It also refuses a project that Macus is still making. There is no `--json` form yet.

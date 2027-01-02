@@ -25,6 +25,7 @@ final class ControlServerFixture: @unchecked Sendable {
   private var projects: [String] = []
   /// Projects that Macus made, which naming others does not close.
   private var made: [String] = []
+  private var checks: [[String: Any]] = []
   /// Who has not confirmed a closed project yet.
   private var waitingFor: [String] = []
   private var closing: [[String: Any]] = []
@@ -93,6 +94,13 @@ final class ControlServerFixture: @unchecked Sendable {
   func make(_ names: String...) {
     lock.lock()
     made += names
+    lock.unlock()
+  }
+
+  /// What the answer to naming projects says about them.
+  func setChecks(_ checks: [[String: Any]]) {
+    lock.lock()
+    self.checks = checks
     lock.unlock()
   }
 
@@ -339,7 +347,7 @@ final class ControlServerFixture: @unchecked Sendable {
       return mustJSON(
         200,
         [
-          "projects": (projects + made).sorted(), "made_by_macus": made,
+          "projects": (projects + made).sorted(), "made_by_macus": made, "checks": checks,
           "closed": waitingFor.isEmpty && route == "exos" ? gone : [],
           "closing": closing,
         ])
