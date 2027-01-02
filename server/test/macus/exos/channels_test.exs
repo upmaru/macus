@@ -131,8 +131,9 @@ defmodule Macus.ExOS.ChannelsTest do
     end
 
     test "that is never answered leaves nothing behind when it is tried again", ctx do
-      websocket(ctx, fn _socket -> Process.sleep(:infinity) end)
-      channels = channels(ctx)
+      websocket(ctx, &discard/1)
+      # No heartbeat, which would not be answered either and end the connection.
+      channels = channels(ctx, heartbeat: 60_000)
       :ok = Channels.subscribe(channels, @activity, @read)
       # The socket has time to open. Only the joins are given up soon.
       wait_until(fn -> :sys.get_state(channels).last_ref == 1 end)
@@ -640,6 +641,11 @@ defmodule Macus.ExOS.ChannelsTest do
       )
 
     router
+  end
+
+  # Reads, so that the sender never waits for room, and answers nothing.
+  defp discard(socket) do
+    with {:ok, _} <- :gen_tcp.recv(socket, 0), do: discard(socket)
   end
 
   defp text(text) when byte_size(text) < 126, do: [<<0x81, byte_size(text)>>, text]
