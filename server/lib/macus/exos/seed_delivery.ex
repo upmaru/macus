@@ -125,6 +125,9 @@ defmodule Macus.ExOS.SeedDelivery do
 
   @impl true
   def init(opts) do
+    if dir = delivers_to(opts[:name], opts[:baseline]),
+      do: BaselineDelivery.register(dir, Keyword.fetch!(opts, :client))
+
     state = %{
       client: Keyword.fetch!(opts, :client),
       seed: Keyword.fetch!(opts, :seed),
@@ -143,6 +146,13 @@ defmodule Macus.ExOS.SeedDelivery do
     {:ok, state, {:continue, :check}}
   end
 
+  # The gateway directory for which this process also delivers a baseline.
+  defp delivers_to({:via, Registry, {_registry, {__MODULE__, dir}}}, baseline)
+       when baseline != nil,
+       do: dir
+
+  defp delivers_to(_name, _baseline), do: nil
+
   @impl true
   def handle_continue(:check, state), do: {:noreply, check(state)}
 
@@ -156,6 +166,10 @@ defmodule Macus.ExOS.SeedDelivery do
     if state.timer, do: Process.cancel_timer(state.timer)
     {outcome, host, baseline} = compare(state)
     if baseline != state.had, do: BaselineDelivery.log(baseline)
+
+    if dir = delivers_to(state.name, state.baseline),
+      do: BaselineDelivery.saw(dir, state.client, baseline)
+
     if outcome != state.outcome, do: log(outcome)
     publish(state.name, {outcome, host})
     failed? = failure?(outcome) or baseline == :failed

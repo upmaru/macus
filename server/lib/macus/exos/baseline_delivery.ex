@@ -24,6 +24,9 @@ defmodule Macus.ExOS.BaselineDelivery do
   The size of the VM comes from its configuration. That can only change while the
   VM is off, and the daemon answers here only while it runs.
 
+  `registered/1` and `look/3` are for what the owner is told
+  (`Macus.ExOS.Baseline.Status`). They change nothing.
+
   The baseline and the report name projects or come from the VM. Neither they nor
   a part of them is logged. A reason of exOS is logged only if it is a known one.
   """
@@ -39,6 +42,7 @@ defmodule Macus.ExOS.BaselineDelivery do
   # Longer than the daemon waits for the VM. It asks for the state before it
   # sends a baseline, 30 s for each.
   @timeout 75_000
+  @status_timeout 3_000
   @mib 1_048_576
   @gib 1024 * @mib
   @sha256 ~r/\A[0-9a-f]{64}\z/
@@ -60,6 +64,13 @@ defmodule Macus.ExOS.BaselineDelivery do
           | :unsupported
           | :not_ready
           | :failed
+
+  @typedoc """
+  The client of the process that delivers, and since when its checks have found the same:
+  `{word, monotonic ms}` with `active`, `waiting`, `refused`, `unsupported`, `unknown` or
+  `off`. It is nil before the first check.
+  """
+  @type registered :: %{client: Client.t(), seen: {String.t(), integer()} | nil}
 
   @doc "`bring_in_line/2` for the served state, as `Macus.ExOS.SeedDelivery` calls it."
   @spec bring_in_line(Client.t()) :: outcome()
@@ -107,8 +118,68 @@ defmodule Macus.ExOS.BaselineDelivery do
   @spec seed_may_follow?(outcome() | nil) :: boolean()
   def seed_may_follow?(outcome), do: outcome not in [:not_ready, :failed]
 
-  defp found(client) do
-    case client |> Runtime.exos_policy(timeout_ms: @timeout) |> answer() do
+  # `Macus.ExOS.SeedDelivery` makes the checks, so the entry belongs to its process.
+  defp key(dir), do: {__MODULE__, dir}
+
+  @doc "What the process that delivers says about itself, or nil without one. Does not wait."
+  @spec registered(Configuration.t()) :: registered() | nil
+  def registered(state) do
+    case Registry.lookup(Store.registry(), key(Configuration.gateway_dir(state))) do
+      [{_pid, registered}] -> registered
+      [] -> nil
+    end
+  end
+
+  @doc false
+  # The calling process delivers for the state with the gateway directory `dir`.
+  def register(dir, client) do
+    {:ok, _} = Registry.register(Store.registry(), key(dir), %{client: client, seen: nil})
+    :ok
+  end
+
+  @doc false
+  # Keeps the time of a word that stays. A stopped runtime is no reason to wait for exOS, so
+  # the time begins again with its start.
+  def saw(dir, client, outcome) do
+    word = word(outcome, client)
+
+    Registry.update_value(Store.registry(), key(dir), fn
+      %{seen: {^word, _since}} = value -> value
+      value -> %{value | seen: {word, System.monotonic_time(:millisecond)}}
+    end)
+
+    :ok
+  end
+
+  defp word(:active, _client), do: "active"
+  defp word({:refused, _reason}, _client), do: "refused"
+  defp word(:unsupported, _client), do: "unsupported"
+  defp word(outcome, _client) when outcome in [:stored, :delivered, :failed], do: "waiting"
+
+  defp word(outcome, client) when outcome in [nil, :not_ready],
+    do: if(Runtime.stopped?(client, @status_timeout), do: "off", else: "unknown")
+
+  @doc """
+  What exOS says now about the baseline that Macus made last
+  (`Macus.Store.ExOSBaselines.judge/2`). Waits `timeout` ms for each of two answers at most
+  and records and sends nothing. `:unknown` means that there was none that says it. The
+  caller has to know that the host of the data disk is verified. Runs in its
+  `Macus.Store.run/2`.
+  """
+  @spec look(Configuration.t(), Client.t(), pos_integer()) ::
+          :active | :waiting | {:refused, String.t()} | :unsupported | :off | :unknown
+  def look(state, client, timeout) do
+    with {:ok, found} <- found(client, timeout),
+         {:ok, %{host: host}} <- Identity.names(state) do
+      ExOSBaselines.judge(host, found)
+    else
+      :unsupported -> :unsupported
+      _ -> if Runtime.stopped?(client, timeout), do: :off, else: :unknown
+    end
+  end
+
+  defp found(client, timeout \\ @timeout) do
+    case client |> Runtime.exos_policy(timeout_ms: timeout) |> answer() do
       :unclear -> :not_ready
       found -> found
     end

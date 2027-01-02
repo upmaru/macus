@@ -67,6 +67,7 @@ defmodule Macus.Store.ExOSBaselines do
     Event,
     ExOSBaseline,
     Governed,
+    OwnerGrant,
     WorkloadRoutes
   }
 
@@ -187,6 +188,37 @@ defmodule Macus.Store.ExOSBaselines do
           if there? and baseline.id == latest.id, do: :stored, else: {:send, bytes}
       end
     end)
+  end
+
+  @doc """
+  What `found` says about the last baseline for the host ID `host`, as `reconcile/3` judges
+  it. It records nothing. `:waiting` is everything that is neither in force nor refused for
+  good, also a new baseline that is still to be sent.
+  """
+  @spec judge(String.t(), found()) :: :active | :waiting | {:refused, String.t()}
+  def judge(host, %{sha256: sha256, report: report}) do
+    latest = latest()
+    report = report(report, host)
+
+    if latest != nil and "sha256:#{sha256}" == latest.digest do
+      case said(report, latest) do
+        :active when latest.current_state in @counts ->
+          :active
+
+        nil when latest.current_state == "refused" ->
+          {:refused, reason(latest)}
+
+        {:refused, reason} when latest.current_state in ["sent", "stored", "refused"] ->
+          if reason in @overtaken and highest(report) >= latest.revision,
+            do: :waiting,
+            else: {:refused, reason}
+
+        _ ->
+          :waiting
+      end
+    else
+      :waiting
+    end
   end
 
   defp system!, do: Actor.system() || Repo.rollback(:no_system_actor)
@@ -521,6 +553,62 @@ defmodule Macus.Store.ExOSBaselines do
         entries = names && others(names[kind][value], kind, value),
         entries not in [nil, []],
         do: %{kind: @kinds[kind], value: value, entries: entries}
+  end
+
+  @doc """
+  The entries of the owner's document in exOS that go beyond the baseline in force, and that
+  Macus did not write. exOS refuses every document with one of them. Macus changes none, and
+  the baseline does not get longer for them. That happens with a new store or an older data
+  disk.
+
+  It compares what Macus saw of the document: its projects, images and limits. `:unknown`
+  means that exOS refused the last document of Macus for this, and that it is none of those.
+  """
+  @spec beyond() :: [String.t()] | :unknown
+  def beyond do
+    with %{current_state: "active"} = baseline <- last(),
+         %{names: %{} = names} = document <- Store.OwnerGrants.active() do
+      images = images()
+
+      entries =
+        for(
+          {name, entries} <- names["projects"] || %{},
+          name not in baseline.projects,
+          entry <- entries,
+          do: entry
+        ) ++
+          for(
+            {name, entries} <- names["images"] || %{},
+            name not in images,
+            entry <- entries,
+            do: entry
+          ) ++
+          for {name, %{"others" => most, "entries" => entries}} <- names["limits"] || %{},
+              most > (baseline.limits[name] || most),
+              entry <- entries,
+              do: entry
+
+      case Enum.uniq(entries) do
+        [] -> if outside?(document), do: :unknown, else: []
+        entries -> entries |> Enum.sort() |> Enum.take(3)
+      end
+    else
+      _ -> []
+    end
+  end
+
+  # Whether exOS refused the last document of Macus for an entry beyond the baseline, and has
+  # had no other document since.
+  defp outside?(document) do
+    last = from g in OwnerGrant, where: g.from_macus, order_by: [desc: g.id], limit: 1
+
+    with %{current_state: "refused"} = refused <- Repo.one(last),
+         :gt <- DateTime.compare(refused.updated_at, document.updated_at) do
+      event = from e in Event.of(refused), where: e.name == "refuse", order_by: [desc: e.id]
+      match?(%{metadata: %{comment: "policy_outside_baseline"}}, Repo.one(limit(event, 1)))
+    else
+      _ -> false
+    end
   end
 
   defp others(%{"others" => most, "entries" => entries}, "limits", name),

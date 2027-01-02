@@ -423,6 +423,8 @@ defmodule Macus.ExOS.BaselineOrderTest do
         assert has(ctx, {:project, "builds"}) == {false, true}
         assert document(ctx)["approvers"] == before
         assert "approvers/1" in Enum.map(ExOSPolicy.beyond(ctx.policy), & &1["entry"])
+        # The owner sees which one.
+        assert "approvers/1" in run(ctx, &ExOSBaselines.beyond/0)
 
         case unquote(way) do
           :corrected ->
@@ -445,6 +447,7 @@ defmodule Macus.ExOS.BaselineOrderTest do
 
         assert counts(ctx).documents > sent
         assert ExOSPolicy.beyond(ctx.policy) == []
+        assert run(ctx, &ExOSBaselines.beyond/0) == []
         assert allowed(ctx, "claude") == ["agents"]
         assert document(ctx)["approvers"] == Enum.take(before, length(document(ctx)["approvers"]))
       end
@@ -889,6 +892,7 @@ defmodule Macus.ExOS.BaselineOrderTest do
   # its changes in the project that no test closes. The owner can approve them.
   defp safe!(ctx) do
     assert ExOSPolicy.beyond(ctx.policy) == []
+    assert run(ctx, &ExOSBaselines.beyond/0) == []
     # Nor did Macus ever try it.
     assert "policy_outside_baseline" not in answers(ctx)
     assert run(ctx, fn -> Grants.agreed?("agent:claude") end)
