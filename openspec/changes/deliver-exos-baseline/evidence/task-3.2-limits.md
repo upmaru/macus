@@ -31,7 +31,6 @@ An answer that is late, not whole or not there gives "not known", and never zero
 ## Not done
 
 - No real exOS has refused a create for these numbers. That is task 4.1.
-- Design decision 7 says that `macus mcp project list` shows these numbers. There is no such command. They are in `macus doctor`.
 
 ## Repeat with local dependencies
 

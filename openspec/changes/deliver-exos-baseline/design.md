@@ -296,7 +296,7 @@ Macus asks Incus for copies and aliases on the path that the owner's requests ta
 
 ### 7. The limits of the VM
 
-There is no command for them. `macus mcp project list` shows how much the agents' containers have now and the most that they can have. Who wants more changes the VM. If the VM is made smaller than what its containers have, nothing is stopped. Until there is room again, exOS refuses each create.
+There is no command for them. `macus doctor` shows how much the agents' containers have now and the most that they can have. Who wants more changes the VM. If the VM is made smaller than what its containers have, nothing is stopped. Until there is room again, exOS refuses each create.
 
 ### 8. What the owner sees
 
