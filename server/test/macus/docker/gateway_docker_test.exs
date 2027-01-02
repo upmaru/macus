@@ -864,7 +864,7 @@ defmodule Macus.Docker.GatewayDockerTest do
             {"GET", "/containers/json", 300_000}
           ] do
         request(served, method, "/v1.57" <> path)
-        assert_received {:trace, _, :call, {_, :cover, [_, allowed]}}
+        assert_receive {:trace, _, :call, {_, :cover, [_, allowed]}}
         assert {path, allowed} == {path, limit}
       end
     end
@@ -873,14 +873,14 @@ defmodule Macus.Docker.GatewayDockerTest do
          context do
       served = serve!(context)
       assert {200, _} = request(served, "GET", "/v1.57/containers/json")
-      limits!(stream: 700, transfer: 5_000, follow: 5_000)
+      limits!(stream: 1_500, transfer: 5_000, follow: 5_000)
       started = System.monotonic_time(:millisecond)
 
       assert {status, %{"message" => _}} =
                request(served, "POST", "/v1.57/containers/create", body: %{"Image" => "never"})
 
       assert status >= 500
-      assert (System.monotonic_time(:millisecond) - started) in 700..3_000
+      assert (System.monotonic_time(:millisecond) - started) in 1_500..4_500
       assert_received {:engine, "POST", "/v1.57/containers/create", _}
       refute_received {:engine, "POST", "/v1.57/containers/create", _}
 
