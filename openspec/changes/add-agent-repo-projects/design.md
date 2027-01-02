@@ -209,7 +209,7 @@ A request has a `revision` of its own. It goes up when the request is about some
 | `macus mcp project approve ID`, `deny ID` | Answers one. `approve` shows what will happen and needs [Touch ID or the password](../allow-app-agent-requests/design.md#9-the-owners-confirmation). So do `open`, `add`, `address` and a larger normal |
 | `macus mcp project open ADDRESS --agent NAME` | Opens one without a request |
 | `macus mcp project add PROJECT --agent NAME`, `remove` | Lets another agent in, or takes one out |
-| `macus mcp project close PROJECT` | Closes it for all agents, as [`add-exos-incus-certificate`](../add-exos-incus-certificate/design.md#3-closing-a-project-while-requests-run) describes |
+| `macus mcp project close PROJECT` | Closes it for all agents, as [`add-exos-incus-certificate`](../add-exos-incus-certificate/design.md#3-closing-a-project-while-requests-run) describes. While Macus still opens it, this cancels the opening, as [decision 4](#4-opening-a-project) describes |
 | `macus mcp project address PROJECT ADDRESS` | Another address for the same project |
 | `macus mcp project normal`, `automatic` | [Decision 6](#6-what-is-normal-for-an-agent) |
 

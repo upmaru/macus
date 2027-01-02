@@ -829,7 +829,8 @@ private func parse(_ arguments: [String]) throws -> Invocation {
     // Not in the help yet: it has no effect before agents use exOS.
     let names = Array(positionals.dropFirst(3))
     guard names.isEmpty || !none else {
-      throw UsageError(message: "--none closes every project for agents, so name none with it")
+      throw UsageError(
+        message: "--none closes every project that you made for agents, so name none with it")
     }
     command = .mcpClient(.projects(names.isEmpty && !none ? nil : names))
   } else if positionals.prefix(3) == ["mcp", "client", "images"] {
@@ -840,6 +841,21 @@ private func parse(_ arguments: [String]) throws -> Invocation {
           "Use mcp client images, or mcp client images with add NAME, update [NAME] or remove NAME")
     }
     command = .mcpClient(.images(images, confirmed: confirm))
+  } else if positionals.prefix(2) == ["mcp", "project"] {
+    // Not in the help yet either.
+    guard positionals.count == 4, positionals[2] == "close" else {
+      throw UsageError(message: "Use mcp project close PROJECT")
+    }
+    guard MCPClients.isProjectName(positionals[3]) else {
+      throw UsageError(
+        message:
+          "A project name is 1 to 255 letters, digits, dots, underscores or hyphens, not starting with a dot or hyphen"
+      )
+    }
+    guard !json else {
+      throw UsageError(message: "mcp project close has no --json form yet")
+    }
+    command = .mcpClient(.closeProject(name: positionals[3]))
   } else if positionals.prefix(3) == ["mcp", "client", "route"], positionals.count <= 4 {
     // Not in the help yet either: agents cannot use exOS before all that it needs is built.
     let route = positionals.dropFirst(3).first.map(AgentRoute.init)
@@ -1007,7 +1023,7 @@ private func parse(_ arguments: [String]) throws -> Invocation {
     }
   case .mcpClient:
     guard timeout == nil else {
-      throw UsageError(message: "mcp client commands do not accept --timeout")
+      throw UsageError(message: "mcp client and mcp project commands do not accept --timeout")
     }
   case .exosReaderKeyReplace:
     guard timeout == nil else {

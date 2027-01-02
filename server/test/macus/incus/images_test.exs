@@ -316,7 +316,7 @@ defmodule Macus.Incus.ImagesTest do
 
       # One that the owner names has nothing yet. In the other one it is as if the image
       # had come after Macus looked which ones to put there.
-      run(ctx, fn -> {:ok, _} = Projects.set(ctx.uid, ["macus", "mine"]) end)
+      run(ctx, fn -> {:ok, _} = Projects.set(ctx.uid, ["mine"]) end)
       ProjectIncus.put!(ctx.incus, ["mine"], ProjectIncus.project())
       ProjectIncus.put!(ctx.incus, ["macus", "images"], %{})
       ProjectIncus.put!(ctx.incus, ["macus", "aliases"], %{})

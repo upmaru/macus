@@ -46,7 +46,8 @@ Evidence is recorded in three separate kinds: fixtures on any Mac (1 to 3), the 
   - [Evidence](evidence/task-3.1-images.md), on fixtures. Nothing connected to the real image server or a real Incus. The command is not in the help before 3.5.
 - [ ] 3.2 The limits of the VM in the baseline and in the status. Requires 1.1. Verification: the numbers for a VM in its default setting, for one with 1 CPU and 1 GiB, for a larger one, and for one that became smaller than what its containers have.
   - The baseline takes the size from the configuration of the VM since 2.3. The status and the other cases are open.
-- [ ] 3.3 The check of a project's profile when the owner names it. Verification: tests of each case in design decision 2, and the shown commands run against a scripted Incus.
+- [x] 3.3 The check of a project's profile when the owner names it. Verification: tests of each case in design decision 2, and the shown commands run against a scripted Incus.
+  - [Evidence](evidence/task-3.3-profile-check.md), on fixtures. The locked opsmaru_incus 0.2.13 does not state the size of a disk, so the evidence names what to repeat with a release that does. Status and doctor come with 3.4.
 - [ ] 3.4 Status, doctor and the condition of the switch. Verification: human and JSON output for each row of design decision 8, a switch refused for each missing part, and no name of a project or an image in an answer to a token.
 - [ ] 3.5 Describe the commands, the choices and a lost store in `docs/mcp.md`, `docs/cli.md` and `docs/server.md`. They are published with the switch. Correct what design decision 12 of `route-workloads-through-exos` says about a wider baseline.
 - [ ] 3.6 Run `Integration/scripts/check.sh` and strict OpenSpec validation. For each guard in 1 to 3, break it once and confirm that a test fails.

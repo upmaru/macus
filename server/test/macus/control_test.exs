@@ -3,8 +3,10 @@ defmodule Macus.ControlTest do
 
   import Bitwise
 
-  alias Macus.{Configuration, Control}
-  alias Macus.TestSupport.{DexFixtures, StoreFixtures}
+  alias Macus.{Configuration, Control, Repo}
+  alias Macus.Access.{Agents, Grant, Member, Members, Project, Projects, Source}
+  alias Macus.Store.Event
+  alias Macus.TestSupport.{DexFixtures, ProjectIncus, StoreFixtures}
 
   @server String.duplicate("a", 64)
   @client String.duplicate("c", 64)
@@ -319,14 +321,22 @@ defmodule Macus.ControlTest do
     named = %{"projects" => ["agents"]}
 
     # Agents reach every project directly, so none is called closed.
-    assert {200, %{"projects" => ["agents"], "closed" => [], "closing" => []}} ==
+    empty = %{"made_by_macus" => [], "closed" => [], "closing" => []}
+
+    # The runtime is off, so nobody can say whether agents can create there.
+    check = %{"project" => "agents", "state" => "unknown", "problems" => [], "commands" => []}
+
+    assert {200, empty |> Map.put("checks", [check]) |> Map.merge(named)} ==
              request(ctx.path, "POST", projects, named)
 
-    assert {200, %{"projects" => [], "closed" => [], "closing" => []}} ==
+    assert {200, Map.merge(empty, %{"projects" => [], "checks" => []})} ==
              request(ctx.path, "POST", projects, %{"projects" => []})
 
     assert {200, _} = request(ctx.path, "POST", projects, named)
-    assert {200, Map.put(named, "closing", [])} == request(ctx.path, "GET", projects)
+
+    assert {200, empty |> Map.delete("closed") |> Map.merge(named)} ==
+             request(ctx.path, "GET", projects)
+
     assert {200, %{"grants" => []}} = request(ctx.path, "GET", "/control/agent-grants")
 
     Macus.Store.run(ctx.state, fn ->
@@ -372,6 +382,268 @@ defmodule Macus.ControlTest do
 
     assert Enum.map(events, & &1["name"]) == ["request", "activate", "withdraw"]
   end
+
+  describe "with projects of both kinds open" do
+    setup ctx do
+      start_control!(ctx.store)
+      {:ok, _, _} = store(ctx, fn -> Agents.add(ctx.uid, "claude", false) end)
+      {200, _} = name(ctx, ["agents", "builds"])
+      %{number: made!(ctx, "macus")}
+    end
+
+    for route <- ["direct", "exos"] do
+      test "naming some closes none that Macus made, on the route #{route}", ctx do
+        route!(ctx, unquote(route))
+
+        assert {200, %{"projects" => ["agents", "macus"], "made_by_macus" => ["macus"]}} =
+                 name(ctx, ["agents"])
+
+        # The owner saw a list without it.
+        made!(ctx, "later")
+        made = ["later", "macus"]
+
+        assert {200, %{"projects" => ["agents" | ^made], "made_by_macus" => ^made}} =
+                 name(ctx, ["agents"])
+
+        # As --none.
+        assert {200, %{"projects" => ^made, "made_by_macus" => ^made}} = name(ctx, [])
+
+        assert {200, %{"projects" => ^made, "made_by_macus" => ^made}} =
+                 request(ctx.path, "GET", "/control/agent-projects")
+
+        assert owners(ctx, "claude") == made
+      end
+
+      test "the name of one that Macus made changes nothing, on the route #{route}", ctx do
+        route!(ctx, unquote(route))
+        before = records(ctx)
+
+        # Also beside a name that is not open, and together with all that are.
+        for names <- [
+              ["macus"],
+              ["agents", "macus"],
+              ["agents", "builds", "macus"],
+              ["macus", "x"]
+            ] do
+          assert {409, %{"error" => %{"message" => message}}} = name(ctx, names)
+          assert message =~ "macus mcp project close PROJECT"
+          assert message =~ "Nothing was changed"
+          assert records(ctx) == before
+        end
+
+        # Its name stays its own after it is closed.
+        assert {200, _} = close(ctx, ctx.number, 1)
+        before = records(ctx)
+        assert {409, _} = name(ctx, ["agents", "macus"])
+        assert records(ctx) == before
+      end
+
+      test "one is closed by its number, and no other, on the route #{route}", ctx do
+        route!(ctx, unquote(route))
+        made!(ctx, "later")
+
+        assert shown(ctx, "macus") == %{
+                 "number" => ctx.number,
+                 "revision" => 1,
+                 "name" => "macus",
+                 "state" => "active",
+                 "made_by_macus" => true,
+                 "agents" => ["claude"]
+               }
+
+        assert {200, answer} = close(ctx, ctx.number, 1)
+
+        # Here exOS never had anything of it.
+        assert answer == %{
+                 "project" => "macus",
+                 "cancelled" => false,
+                 "closing" => [],
+                 "workload_route" => unquote(route)
+               }
+
+        assert open(ctx) == ["agents", "builds", "later"]
+        assert owners(ctx, "claude") == ["later"]
+
+        # One of the owner's own closes in the same way.
+        assert %{"made_by_macus" => false, "agents" => []} = agents = shown(ctx, "agents")
+        assert {200, _} = close(ctx, agents["number"], agents["revision"])
+        assert open(ctx) == ["builds", "later"]
+      end
+    end
+
+    test "the owner learns what agents lack in those that are named, and in no other", ctx do
+      {incus, _client} = ProjectIncus.start!(ctx.state.state_dir)
+      disk = %{"type" => "disk", "path" => "/", "pool" => "default"}
+      profile = %{"config" => %{}, "devices" => %{"root" => disk}}
+
+      ProjectIncus.reset!(incus, %{
+        "agents" => ProjectIncus.project(%{"profile" => profile}),
+        "builds" => ProjectIncus.project(),
+        "macus" => ProjectIncus.project()
+      })
+
+      assert {200, %{"checks" => [check]}} = name(ctx, ["agents"])
+
+      assert check == %{
+               "project" => "agents",
+               "state" => "not_ready",
+               "problems" => [
+                 %{"code" => "no_network", "message" => "Its profile has no network."}
+               ],
+               "commands" => [
+                 "incus profile device add macus:default eth0 nic network=incusbr0 name=eth0 --project agents"
+               ]
+             }
+
+      # Nothing is read for a command that only closes or is refused.
+      read = length(ProjectIncus.log(incus))
+      assert {200, %{"checks" => []}} = name(ctx, [])
+      assert {409, %{"error" => _} = refused} = name(ctx, ["macus"])
+      refute Map.has_key?(refused, "checks")
+      assert length(ProjectIncus.log(incus)) == read
+      assert ProjectIncus.writes(incus) == []
+    end
+
+    test "a number or a revision that is not the present one closes nothing", ctx do
+      # Another agent came in after the owner had looked.
+      {:ok, _, _} = store(ctx, fn -> Agents.add(ctx.uid, "codex", false) end)
+      StoreFixtures.access!(ctx.state, ctx.uid, "codex", ["macus"])
+      before = records(ctx)
+
+      for {number, revision, status} <- [
+            {ctx.number, 1, 409},
+            {ctx.number, 3, 409},
+            {ctx.number, nil, 400},
+            {ctx.number, "2", 400},
+            {"#{ctx.number}x", 2, 400},
+            {"macus", 2, 400},
+            {ctx.number + 1_000, 2, 404}
+          ] do
+        assert {^status, %{"error" => _}} = close(ctx, number, revision)
+        assert records(ctx) == before
+      end
+
+      assert {200, _} = close(ctx, ctx.number, 2)
+      # A second time it is closed already.
+      assert {409, %{"error" => %{"message" => message}}} = close(ctx, ctx.number, 2)
+      assert message =~ "changed or closed since you looked at it"
+      assert {404, _} = request(ctx.path, "GET", "/control/agent-projects/macus")
+    end
+
+    test "one of the owner's that was closed and named again is another one", ctx do
+      %{"number" => number, "revision" => revision} = shown(ctx, "builds")
+      {200, _} = name(ctx, ["agents"])
+      {200, _} = name(ctx, ["agents", "builds"])
+      assert {409, _} = close(ctx, number, revision)
+      assert "builds" in open(ctx)
+      assert shown(ctx, "builds")["number"] != number
+    end
+
+    for route <- ["direct", "exos"], step <- [nil, "made", "covered"] do
+      test "an opening with the step #{inspect(step)} is cancelled, on the route #{route}", ctx do
+        route!(ctx, unquote(route))
+        number = opening!(ctx, "later", unquote(step))
+
+        # The owner sees who is to get it, before that agent has it.
+        assert shown(ctx, "later") == %{
+                 "number" => number,
+                 "revision" => 1,
+                 "name" => "later",
+                 "state" => "opening",
+                 "made_by_macus" => true,
+                 "agents" => ["claude"]
+               }
+
+        # Naming others does not cancel it, and its name is taken already.
+        assert {200, _} = name(ctx, ["agents", "builds"])
+        before = records(ctx)
+        assert {409, _} = name(ctx, ["later"])
+
+        # Neither does another revision.
+        for revision <- [0, 2], do: assert({409, _} = close(ctx, number, revision))
+        assert records(ctx) == before
+
+        assert close(ctx, number, 1) ==
+                 {200,
+                  %{
+                    "project" => "later",
+                    "cancelled" => true,
+                    "closing" => [],
+                    "workload_route" => unquote(route)
+                  }}
+
+        assert store(ctx, fn -> Enum.map(Projects.cancelled(), & &1.id) end) == [number]
+        assert open(ctx) == ["agents", "builds", "macus"]
+        assert owners(ctx, "claude") == ["macus"]
+        assert {404, _} = request(ctx.path, "GET", "/control/agent-projects/later")
+        # A lost answer, and the same again.
+        assert {409, _} = close(ctx, number, 1)
+      end
+    end
+
+    test "one that opens after the owner looked is closed, and not called cancelled", ctx do
+      number = opening!(ctx, "later", "covered")
+      assert %{"state" => "opening", "revision" => 1} = shown(ctx, "later")
+      {:ok, %{revision: 1}} = store(ctx, fn -> Projects.opened(number) end)
+      assert {200, %{"cancelled" => false}} = close(ctx, number, 1)
+      assert store(ctx, &Projects.cancelled/0) == []
+
+      # Another one that was cancelled says nothing about this one.
+      other = opening!(ctx, "other")
+      assert {200, %{"cancelled" => true}} = close(ctx, other, 1)
+      assert {200, %{"cancelled" => false}} = close(ctx, ctx.number, 1)
+    end
+  end
+
+  defp name(ctx, names),
+    do: request(ctx.path, "POST", "/control/agent-projects", %{"projects" => names})
+
+  defp close(ctx, number, revision) do
+    path = "/control/agent-projects/#{number}/close"
+    request(ctx.path, "POST", path, %{"revision" => revision})
+  end
+
+  defp shown(ctx, name) do
+    {200, %{"project" => project}} =
+      request(ctx.path, "GET", "/control/agent-projects/#{name}")
+
+    project
+  end
+
+  defp made!(ctx, name) do
+    number = opening!(ctx, name)
+    {:ok, _} = store(ctx, fn -> StoreFixtures.opened(number) end)
+    number
+  end
+
+  defp opening!(ctx, name, step \\ nil) do
+    address = %Source{kind: :repository, address: "github.com/upmaru/" <> name}
+
+    store(ctx, fn ->
+      {:ok, %{id: id}} = Projects.open(ctx.uid, address, name, "agent:claude")
+      if step, do: {:ok, _} = Projects.made(id)
+      if step == "covered", do: {:ok, _} = Projects.covered(id)
+      id
+    end)
+  end
+
+  defp route!(_ctx, "direct"), do: :ok
+
+  defp route!(ctx, route),
+    do: {:ok, _} = store(ctx, fn -> Macus.Store.WorkloadRoutes.change(ctx.uid, route) end)
+
+  defp open(ctx), do: store(ctx, &Projects.list/0)
+  defp owners(ctx, name), do: store(ctx, fn -> Members.projects("agent:" <> name) end)
+
+  # Everything that a change of the projects would touch, with its events.
+  defp records(ctx) do
+    store(ctx, fn ->
+      for schema <- [Project, Member, Grant],
+          do: {Repo.all(schema), Repo.aggregate(Event.of(schema), :count)}
+    end)
+  end
+
+  defp store(ctx, fun), do: Macus.Store.run(ctx.state, fun)
 
   test "without a running store requests are 503", ctx do
     start_control!(ctx.store)

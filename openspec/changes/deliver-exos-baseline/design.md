@@ -117,9 +117,11 @@ What follows:
 - **A new project is not ready for creates.** Without a root disk and a network in its profile, no useful container can be made. Macus sets both up in the [projects that it makes](../add-agent-repo-projects/design.md#4-opening-a-project). When the owner names a project that they made themselves, Macus checks the profile and shows the commands that are missing:
 
   ```text
-  incus profile device add default root disk path=/ pool=default size=2GiB --project agents
-  incus profile device add default eth0 nic network=incusbr0 name=eth0 --project agents
+  incus profile device add macus:default root disk path=/ pool=default size=2GiB --project agents
+  incus profile device add macus:default eth0 nic network=incusbr0 name=eth0 --project agents
   ```
+
+  `macus:` is the remote of this Macus. Without it, the commands would go to whichever Incus the owner chose as default.
 
 - **All three limits have to be known.** exOS refuses a create that does not say how much CPU, memory and disk it needs. The agent names them, or the profile has them. The size of the disk comes with a new release of opsmaru_incus. **Until exOS uses that release, it refuses every create.**
 - **A profile with other keys** makes every create in that project fail. The check names the key.

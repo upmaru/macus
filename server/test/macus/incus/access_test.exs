@@ -107,12 +107,14 @@ defmodule Macus.Incus.AccessTest do
                shown["problems"]
 
       assert text =~ "exOS cannot use builds: it is not restricted."
+      assert text =~ "macus mcp project close builds"
       assert [%{"message" => "exOS can use Incus in: agents."}] = shown["notes"]
 
       AccessProgram.change(ctx.vm, skip: %{"agents" => "missing", "builds" => "SECRET"})
       shown = access(ctx)
       assert ["project_missing", "project_other"] = codes(shown)
       assert hd(shown["problems"])["message"] =~ "there is no such project"
+      assert hd(shown["problems"])["message"] =~ "macus mcp project close agents"
       refute inspect(shown) =~ "SECRET"
     end
 

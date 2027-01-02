@@ -473,7 +473,8 @@ enum MCPBridgeCommand {
       default: positionals.append(argument)
       }
       // Another command: its own parser has the say.
-      if let first = positionals.first, first != "mcp" || positionals.dropFirst().first == "client"
+      if let first = positionals.first,
+        first != "mcp" || ["client", "project"].contains(positionals.dropFirst().first)
       {
         return nil
       }
