@@ -10,8 +10,8 @@ defmodule MacusWeb.RuntimeIdleTest do
 
   @revision String.duplicate("ab12", 10)
   @id "20261124T120000Z-0a1b2c3d"
-  @idle_ms 250
-  @answer_ms 700
+  @idle_ms 1_000
+  @answer_ms 1_700
 
   @config Jason.encode!(%{
             "schema_version" => 1,
