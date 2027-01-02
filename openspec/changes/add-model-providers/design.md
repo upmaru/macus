@@ -39,7 +39,7 @@ Budgets are per agent per day, per agent total, and an overall daily cap, each i
 
 ### 5. Read-only view
 
-`GET /runtime/models` (bearer `runtime.read`) returns providers, kinds, fingerprints, enabled models, prices, budgets, spend today and in total per agent, and sign-in slots with their holder, state and expiry. The `models` topic on `/live` pushes usage and budget changes. The app's Models page renders both and shows the `macus models` command for each change.
+`GET /runtime/models` (bearer `runtime.read`) returns providers, kinds, fingerprints, enabled models, prices, budgets, spend today and in total per agent, and sign-in slots with their holder, state, `last_checked_at` (cached when unattached) and optional `expires_at`. The `models` topic on `/live` pushes usage and budget changes. The app's Models page renders both and shows the `macus models` command for each change.
 
 ### 6. Local model bridge
 
