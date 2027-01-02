@@ -6,7 +6,7 @@ defmodule Macus.ControlTest do
   alias Macus.{Configuration, Control, Repo}
   alias Macus.Access.{Agents, Grant, Member, Members, Project, Projects, Source}
   alias Macus.Store.Event
-  alias Macus.TestSupport.{DexFixtures, StoreFixtures}
+  alias Macus.TestSupport.{DexFixtures, ProjectIncus, StoreFixtures}
 
   @server String.duplicate("a", 64)
   @client String.duplicate("c", 64)
@@ -323,9 +323,13 @@ defmodule Macus.ControlTest do
     # Agents reach every project directly, so none is called closed.
     empty = %{"made_by_macus" => [], "closed" => [], "closing" => []}
 
-    assert {200, Map.merge(empty, named)} == request(ctx.path, "POST", projects, named)
+    # The runtime is off, so nobody can say whether agents can create there.
+    check = %{"project" => "agents", "state" => "unknown", "problems" => [], "commands" => []}
 
-    assert {200, Map.put(empty, "projects", [])} ==
+    assert {200, empty |> Map.put("checks", [check]) |> Map.merge(named)} ==
+             request(ctx.path, "POST", projects, named)
+
+    assert {200, Map.merge(empty, %{"projects" => [], "checks" => []})} ==
              request(ctx.path, "POST", projects, %{"projects" => []})
 
     assert {200, _} = request(ctx.path, "POST", projects, named)
@@ -464,6 +468,39 @@ defmodule Macus.ControlTest do
         assert {200, _} = close(ctx, agents["number"], agents["revision"])
         assert open(ctx) == ["builds", "later"]
       end
+    end
+
+    test "the owner learns what agents lack in those that are named, and in no other", ctx do
+      {incus, _client} = ProjectIncus.start!(ctx.state.state_dir)
+      disk = %{"type" => "disk", "path" => "/", "pool" => "default"}
+      profile = %{"config" => %{}, "devices" => %{"root" => disk}}
+
+      ProjectIncus.reset!(incus, %{
+        "agents" => ProjectIncus.project(%{"profile" => profile}),
+        "builds" => ProjectIncus.project(),
+        "macus" => ProjectIncus.project()
+      })
+
+      assert {200, %{"checks" => [check]}} = name(ctx, ["agents"])
+
+      assert check == %{
+               "project" => "agents",
+               "state" => "not_ready",
+               "problems" => [
+                 %{"code" => "no_network", "message" => "Its profile has no network."}
+               ],
+               "commands" => [
+                 "incus profile device add macus:default eth0 nic network=incusbr0 name=eth0 --project agents"
+               ]
+             }
+
+      # Nothing is read for a command that only closes or is refused.
+      read = length(ProjectIncus.log(incus))
+      assert {200, %{"checks" => []}} = name(ctx, [])
+      assert {409, %{"error" => _} = refused} = name(ctx, ["macus"])
+      refute Map.has_key?(refused, "checks")
+      assert length(ProjectIncus.log(incus)) == read
+      assert ProjectIncus.writes(incus) == []
     end
 
     test "a number or a revision that is not the present one closes nothing", ctx do

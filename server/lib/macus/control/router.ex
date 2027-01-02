@@ -28,7 +28,7 @@ defmodule Macus.Control.Router do
                                              and which of them Macus made
       POST /control/agent-projects           name those of the owner {projects} and close
                                              the owner's others; after a switch it only
-                                             closes
+                                             closes. Says what agents lack in them
       GET  /control/agent-projects/:name     the open project of this name
       POST /control/agent-projects/:number/close
                                              close this one {revision}
@@ -240,14 +240,16 @@ defmodule Macus.Control.Router do
 
   post "/control/agent-projects" do
     run(conn, fn store ->
-      with {:ok, change} <-
-             Closing.change(store.state, store.uid, conn.body_params["projects"]) do
+      names = conn.body_params["projects"]
+
+      with {:ok, change} <- Closing.change(store.state, store.uid, names) do
         {:ok, 200,
          %{
            "projects" => change.projects,
            "made_by_macus" => made(change.projects),
            "closed" => change.closed,
-           "closing" => change.closing
+           "closing" => change.closing,
+           "checks" => Incus.Profile.check(store.state, store.uid, names)
          }}
       end
     end)
