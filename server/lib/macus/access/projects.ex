@@ -6,8 +6,8 @@ defmodule Macus.Access.Projects do
 
   There are two kinds. The owner names projects of their own with `set/2`, and
   before the first switch only those. While agents use exOS, that can only close
-  projects, also the last one. Macus makes the others for the address that an
-  agent asked for or that the owner gave (`open/4`).
+  them, also the last one. Macus makes the others for the address that an
+  agent asked for or that the owner gave (`open/4`). `set/2` leaves those alone.
 
   Closing one is recorded here at once. From then on Macus signs nothing for an
   agent whose grants at exOS still have the project
@@ -56,6 +56,11 @@ defmodule Macus.Access.Projects do
     )
   end
 
+  @doc "The project called `name` that is not closed, or nil. Only one can have the name."
+  @spec named(String.t()) :: Project.t() | nil
+  def named(name),
+    do: Repo.one(from p in Project, where: p.name == ^name and p.current_state != "removed")
+
   defp address(%{address: nil}), do: nil
 
   defp address(%{address: address, folder_of: nil}),
@@ -65,8 +70,9 @@ defmodule Macus.Access.Projects do
     do: %Source{kind: :folder, address: address, agent: agent}
 
   @doc """
-  Makes `names` the agent projects, as the owner of `uid`, and closes every
-  other one. An empty list closes all. Returns them as `list/0` does.
+  Makes `names` the agent projects that the owner of `uid` made themselves, and
+  closes every other one of theirs. An empty list closes all of these. A project
+  that Macus made stays open. Returns all open ones as `list/0` does.
 
   In the same transaction, the access of each agent to a closed project ends, and
   its grant at exOS that has no project left starts to be withdrawn. These change
@@ -74,18 +80,18 @@ defmodule Macus.Access.Projects do
 
     * `{:error, :projects_in_use}`: `names` has a new one, and agents use exOS.
     * `{:error, :name_taken}`: Macus gave one of the names to a project that it
-      made and that is not open.
+      made, open or not.
   """
   @spec set(non_neg_integer(), term()) :: {:ok, [String.t()]} | {:error, term()}
   def set(uid, names) do
     with :ok <- valid(names) do
       change(uid, fn owner ->
-        before = active()
+        before = own()
         new = names -- Enum.map(before, & &1.name)
 
-        with true <-
+        with false <- taken?(new) && {:error, :name_taken},
+             true <-
                (new == [] or WorkloadRoutes.current() == "direct") || {:error, :projects_in_use},
-             false <- taken?(new) && {:error, :name_taken},
              :ok <- each(before, &(&1.name in names or close!(&1, owner))),
              :ok <- each(new, &name(&1, owner)),
              true <- count() <= @most || {:error, :too_many_projects},
@@ -106,6 +112,7 @@ defmodule Macus.Access.Projects do
   end
 
   defp active, do: Repo.all(from p in Project, where: p.current_state == "active")
+  defp own, do: Enum.filter(active(), &is_nil(&1.address))
 
   defp count,
     do: Repo.aggregate(from(p in Project, where: p.current_state != "removed"), :count)

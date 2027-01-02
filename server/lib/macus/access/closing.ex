@@ -23,7 +23,7 @@ defmodule Macus.Access.Closing do
   """
 
   alias Macus.{Configuration, Incus, Repo, Runtime}
-  alias Macus.Access.{Grants, Projects}
+  alias Macus.Access.{Grants, Project, Projects}
   alias Macus.ExOS.OwnerGrantsDelivery
   alias Macus.Runtime.{Client, Response}
   alias Macus.Store.{ExOSAccess, WorkloadRoutes}
@@ -37,7 +37,7 @@ defmodule Macus.Access.Closing do
   @type waiting :: %{required(String.t()) => String.t() | [String.t(), ...]}
 
   @doc """
-  Makes `names` the agent projects (`Macus.Access.Projects.set/2`) and waits
+  Makes `names` the projects of the owner (`Macus.Access.Projects.set/2`) and waits
   up to `:wait_ms` (10 seconds) for both sides. `closed` are the projects that
   this change or an earlier one closed and that are confirmed now. `closing` is
   what is still outstanding, as in `waiting/2`. `projects` are those that are open
@@ -50,14 +50,38 @@ defmodule Macus.Access.Closing do
           {:ok, %{projects: [String.t()], closed: [String.t()], closing: [waiting()]}}
           | {:error, term()}
   def change(state, uid, names, opts \\ []) do
-    env = Application.get_env(:macus, __MODULE__, [])
-    wait_ms = opts[:wait_ms] || env[:wait_ms] || @wait_ms
     before = Projects.list() ++ names(waiting(state, uid))
 
     with {:ok, _projects} <- Projects.set(uid, names) do
-      {projects, closing} = state |> settle(uid, wait_ms) |> present()
+      {projects, closing} = state |> settle(uid, wait_ms(opts)) |> present()
       {:ok, %{projects: projects, closed: closed(before, projects, closing), closing: closing}}
     end
+  end
+
+  @doc """
+  Closes the one project that the owner saw (`Macus.Access.Projects.close/2`), made by
+  Macus or by the owner, and waits as `change/4` does. `closing` is what is still
+  outstanding of this project. On the route `direct` agents still reach it without
+  exOS. `{:error, :opening}`: Macus has not finished making it.
+  """
+  @spec close(Configuration.t(), non_neg_integer(), Projects.seen(), keyword()) ::
+          {:ok, %{project: String.t(), closing: [waiting()], route: String.t()}}
+          | {:error, term()}
+  def close(state, uid, {id, _revision} = seen, opts \\ []) do
+    # An open one of this revision cannot be `opening` again.
+    opening? = match?(%{current_state: "opening"}, Repo.get(Project, id))
+
+    with false <- opening? && {:error, :opening},
+         {:ok, %{name: name}} <- Projects.close(uid, seen) do
+      {_projects, closing} = state |> settle(uid, wait_ms(opts)) |> present()
+      closing = Enum.filter(closing, &(&1["project"] == name))
+      {:ok, %{project: name, closing: closing, route: WorkloadRoutes.current()}}
+    end
+  end
+
+  defp wait_ms(opts) do
+    env = Application.get_env(:macus, __MODULE__, [])
+    opts[:wait_ms] || env[:wait_ms] || @wait_ms
   end
 
   defp closed(before, projects, closing) do

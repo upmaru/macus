@@ -266,10 +266,10 @@ defmodule Macus.Incus.Access do
     message =
       case reason do
         "missing" ->
-          "exOS cannot use #{name}: there is no such project. Make a restricted project with this name, or close it with macus mcp client projects."
+          "exOS cannot use #{name}: there is no such project. Make a restricted project with this name, or close it with macus mcp project close #{name}."
 
         "unrestricted" ->
-          "exOS cannot use #{name}: it is not restricted. Set restricted=true for the project, or close it with macus mcp client projects."
+          "exOS cannot use #{name}: it is not restricted. Set restricted=true for the project, or close it with macus mcp project close #{name}."
 
         "other" ->
           "exOS cannot use #{name}, for a reason that this version of Macus does not know. Update Macus."

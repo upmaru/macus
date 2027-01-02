@@ -290,6 +290,27 @@ defmodule Macus.Store.ProjectRecordsTest do
       end)
     end
 
+    test "stays open when the owner names their own, and its name changes nothing", ctx do
+      run(ctx, fn ->
+        {:ok, project} = Projects.open(ctx.uid, @repository, "macus", @claude)
+
+        # Neither its opening nor the open project ends.
+        for state <- ["opening", "active"] do
+          if state == "active", do: {:ok, _} = Projects.opened(project.id)
+          before = steps(Project)
+          assert Projects.set(ctx.uid, ["agents", "macus"]) == {:error, :name_taken}
+          assert Projects.set(ctx.uid, ["macus"]) == {:error, :name_taken}
+          assert {:ok, _} = Projects.set(ctx.uid, ["agents"])
+          assert steps(Project) == before
+          assert %{current_state: ^state, revision: 1} = Projects.named("macus")
+        end
+
+        assert Projects.set(ctx.uid, []) == {:ok, ["macus"]}
+        assert Members.projects(@claude) == ["macus"]
+        assert {Projects.named("agents"), Projects.named("macus").revision} == {nil, 1}
+      end)
+    end
+
     test "can be one of 64, with those that are still made", ctx do
       run(ctx, fn ->
         for n <- 1..62, do: project!(name: "p#{n}")
