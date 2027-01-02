@@ -752,7 +752,12 @@ defmodule Macus.Control.Router do
   def describe({:incus, {project, :server_refused}}),
     do:
       {409, "conflict",
-       "The project #{project} does not allow images from #{Catalog.host()}. Add that server to its setting restricted.images.servers, or remove the setting. Nothing was changed"}
+       "The project #{project} does not allow images from #{Catalog.host()}, and Macus keeps the images there. Add that server to its setting restricted.images.servers, or remove the setting. Nothing was changed"}
+
+  def describe({:incus, {project, :creates_refused}}),
+    do:
+      {409, "conflict",
+       "Agents cannot create containers in the project #{project}. It has the setting restricted.images.servers, and then Incus refuses each container from an image that is already there, whatever the setting says. Remove it with incus project unset macus:#{project} restricted.images.servers, or close the project to agents. Nothing was changed"}
 
   def describe({:incus, {project, _reason}}),
     do:

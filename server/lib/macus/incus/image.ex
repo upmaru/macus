@@ -19,11 +19,15 @@ defmodule Macus.Incus.Image do
 
   ## From where
 
-  Only `:server` makes Incus connect to the image server, and only a command of the
-  owner asks for it. With `:incus` Incus takes the image from another of its projects.
-  The file is there once. A project with `restricted.images.servers` refuses each image
-  that does not come from a server on its list, also one that Incus has (7.0.1,
-  `AllowImageDownload`).
+  Only `:server` makes Incus connect to the image server. Only a command of the owner
+  asks for it, and only for `default`. With `:incus` Incus takes the image from another of
+  its projects. The file is there once.
+
+  A restricted project can have a list in `restricted.images.servers`. By the source of
+  Incus 7.0.1, which nobody tried here, it then takes an image only from a server on the
+  list (`AllowImageDownload`), and refuses every create from an image that it has, because
+  such a create names no server (`AllowInstanceCreation`). So an agent project must have
+  none (`usable/2`).
   """
 
   alias Macus.Access.Images.Catalog
@@ -57,20 +61,24 @@ defmodule Macus.Incus.Image do
   def default, do: %{name: @default, id: nil}
 
   @doc """
-  From where `place` can take an image that Incus has. `{:error, :server_refused}`: the
-  settings of the project do not allow the image server.
+  Whether the setting `restricted.images.servers` of `place` lets Macus do its part:
+
+    * `{:error, :creates_refused}`: an agent project has a list, so Incus refuses each
+      create in it from an image that is there.
+    * `{:error, :server_refused}`: `default` has one without the image server.
   """
-  @spec source(Incus.t(), place()) ::
-          {:ok, :incus | :server} | {:error, reason() | :server_refused}
-  def source(client, place) do
+  @spec usable(Incus.t(), place()) ::
+          :ok | {:error, reason() | :creates_refused | :server_refused}
+  def usable(client, place) do
     case read(client, "GetProject", %{"name" => place.name}) do
       {:ok, %{"config" => %{} = config}, _etag} ->
         servers = config["restricted.images.servers"] || ""
         restricted? = String.downcase(config["restricted"] || "") in ["true", "1", "yes", "on"]
 
         cond do
-          not restricted? or servers == "" -> {:ok, :incus}
-          Catalog.host() in split(servers) -> {:ok, :server}
+          not restricted? or servers == "" -> :ok
+          place.id != nil -> {:error, :creates_refused}
+          Catalog.host() in split(servers) -> :ok
           true -> {:error, :server_refused}
         end
 

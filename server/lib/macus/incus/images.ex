@@ -96,7 +96,8 @@ defmodule Macus.Incus.Images do
           | :plan_gone
           | :images_changed
           | {:catalog, Catalog.reason() | {:no_image | :no_container, String.t()}}
-          | {:incus, :unavailable | {String.t(), Image.reason() | :server_refused}}
+          | {:incus,
+             :unavailable | {String.t(), Image.reason() | :creates_refused | :server_refused}}
           | {:alias_taken, String.t(), String.t()}
           | {:not_copied, String.t(), String.t(), Image.reason()}
 
@@ -387,15 +388,15 @@ defmodule Macus.Incus.Images do
     end
   end
 
-  # Whether each project can get the images, and from where, before anything changes.
+  # Whether each project can get and use the images, before anything changes.
   defp checked(plan, state) do
     with {:ok, client} <- client(state) do
       result =
         each(places(), fn place ->
-          with {:ok, from} <- Image.source(client, place),
+          with :ok <- Image.usable(client, place),
                {:ok, %{aliases: aliases}} <- Image.find(client, place),
                nil <- place.id && Enum.find(plan.names, &(aliases[&1] && not aliases[&1].ours)) do
-            {:ok, Map.put(place, :from, from)}
+            {:ok, place}
           else
             {:error, reason} -> {:error, {:incus, {place.name, reason}}}
             name -> {:error, {:alias_taken, place.name, name}}
@@ -475,7 +476,7 @@ defmodule Macus.Incus.Images do
 
     copied =
       each(pairs, fn {%{name: name, version: %{fingerprint: fingerprint}}, place} ->
-        from = if place.name == Image.default().name, do: :server, else: place.from
+        from = if place.name == Image.default().name, do: :server, else: :incus
 
         with {:error, reason} <-
                Image.copy(client, place, fingerprint, {from, max(limit - now(), 1)}),
@@ -549,12 +550,9 @@ defmodule Macus.Incus.Images do
 
   # Without the image server.
   defp held(client, place, found, fingerprint) do
-    if found.images[fingerprint] do
-      :ok
-    else
-      with {:ok, :incus} <- Image.source(client, place),
-           do: Image.copy(client, place, fingerprint, {:incus, 60_000})
-    end
+    if found.images[fingerprint],
+      do: :ok,
+      else: Image.copy(client, place, fingerprint, {:incus, 60_000})
   end
 
   defp sweep(client, place, gone) do

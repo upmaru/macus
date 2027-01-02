@@ -380,27 +380,54 @@ defmodule Macus.Incus.ImagesTest do
       assert [%{waiting: :projects, projects: ["tools"]}] = show(ctx)
     end
 
-    test "stops at a project that does not allow the image server", ctx do
+    test "stops at a project in which Incus refuses each create", ctx do
+      config = &%{"restricted" => &1, "restricted.images.servers" => &2}
+
+      for restricted <- ["true", "1"], servers <- ["example.com", @host, " "] do
+        ProjectIncus.put!(ctx.incus, ["builds", "config"], config.(restricted, servers))
+        assert {409, %{"error" => %{"message" => message}}} = plan(ctx, %{"add" => "debian/13"})
+        assert message =~ "Agents cannot create containers in the project builds"
+        assert message =~ "incus project unset macus:builds restricted.images.servers"
+        refute message =~ "Add that server"
+      end
+
+      assert writes(ctx) == []
+
+      # Without the restriction the setting means nothing.
+      ProjectIncus.put!(ctx.incus, ["builds", "config"], config.("false", "example.com"))
+      {200, %{"plan" => id}} = plan(ctx, %{"add" => "debian/13"})
+
+      # Or if it comes only after the question.
+      ProjectIncus.put!(ctx.incus, ["builds", "config"], config.("true", @host))
+      assert confirm(ctx, id) == {:error, {:incus, {"builds", :creates_refused}}}
+      assert writes(ctx) == []
+      assert versions(ctx) == []
+      ProjectIncus.put!(ctx.incus, ["builds", "config"], config.("true", ""))
+      do!(ctx, %{"add" => "debian/13"})
+      assert ProjectIncus.asked(ctx.incus) == [{"default", print("a")}]
+    end
+
+    test "needs the image server only where Macus keeps the images", ctx do
       config = &%{"restricted" => "true", "restricted.images.servers" => &1}
-      ProjectIncus.put!(ctx.incus, ["builds", "config"], config.("example.com, other.example"))
+      ProjectIncus.put!(ctx.incus, ["default", "config"], config.("example.com, other.example"))
+      config = &%{"restricted" => "true", "restricted.images.servers" => &1}
       assert {409, %{"error" => %{"message" => message}}} = plan(ctx, %{"add" => "debian/13"})
-      assert message =~ "The project builds does not allow images from #{@host}"
+      assert message =~ "The project default does not allow images from #{@host}"
       assert message =~ "restricted.images.servers"
       assert writes(ctx) == []
 
-      # With the server on its list, Incus has to ask it there again. The file is there once.
-      ProjectIncus.put!(ctx.incus, ["builds", "config"], config.("example.com, #{@host}"))
+      ProjectIncus.put!(ctx.incus, ["default", "config"], config.("example.com, #{@host}"))
       do!(ctx, %{"add" => "debian/13"})
       assert letters(ctx, "builds") == ["a"]
-      assert ProjectIncus.asked(ctx.incus) == [{"default", print("a")}, {"builds", print("a")}]
-      assert ProjectIncus.downloads(ctx.incus) == [print("a")]
+      assert ProjectIncus.asked(ctx.incus) == [{"default", print("a")}]
+    end
 
-      # Without a command Macus does not do that.
-      asked = ProjectIncus.asked(ctx.incus)
-      ProjectIncus.put!(ctx.incus, ["builds", "images"], %{})
-      listed!(ctx)
-      assert ProjectIncus.asked(ctx.incus) == asked
-      assert [%{waiting: :projects, projects: ["builds"]}] = show(ctx)
+    test "counts `default` as a project of agents if the owner named it", ctx do
+      run(ctx, fn -> {:ok, _} = Projects.set(ctx.uid, ["default"]) end)
+      config = %{"restricted" => "true", "restricted.images.servers" => @host}
+      ProjectIncus.put!(ctx.incus, ["default", "config"], config)
+      assert {409, %{"error" => %{"message" => message}}} = plan(ctx, %{"add" => "debian/13"})
+      assert message =~ "Agents cannot create containers in the project default"
     end
 
     test "says which project or what of Incus is missing", ctx do
