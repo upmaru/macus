@@ -6,8 +6,8 @@ The checks use fixtures that are joined: isolated stores, a scripted Incus, a te
 
 | Part | Source |
 | --- | --- |
-| opsmaru_incus | 0.2.13, as in the lock file |
-| Policy code of exOS, only in the opt-in policy check | [`7649a5f`](https://github.com/upmaru/exos/tree/7649a5fc4378ba329d46af54f590a2266b63d7e8) |
+| opsmaru_incus | 0.2.15, as in the lock file. The first run was with 0.2.13 |
+| Policy code of exOS, only in the opt-in policy check | [`586100d`](https://github.com/upmaru/exos/tree/586100dc919c1d1cfad1faee212d5cdcdb571a4a). The first run was with [`7649a5f`](https://github.com/upmaru/exos/tree/7649a5fc4378ba329d46af54f590a2266b63d7e8) |
 
 ## How it works
 
