@@ -184,7 +184,7 @@ defmodule MacusWeb.ActivityChannelTest do
 
     test "is replaced now and then, which shows what a changed grant hides", ctx do
       switch!(ctx, "exos")
-      configure(refresh_ms: 300)
+      configure(refresh_ms: 2_000)
       Hub.page(1)
       commit(1, "a", "running")
       commit(2, "b", "running")
@@ -196,11 +196,13 @@ defmodule MacusWeb.ActivityChannelTest do
       commit(3, "c", "recorded")
       assert transitions(1) == [{3, "c", "recorded"}]
       Hub.answered([fn -> commit(4, "b", "succeeded") end])
+      # The first refresh left time for the above. The later ones come sooner.
+      configure(refresh_ms: 300)
 
-      assert_push "remove", removed, 2_000
+      assert_push "remove", removed, 5_000
       assert %{"v" => 1, "executions" => ["a"]} = removed
       assert transitions(1) == [{4, "b", "succeeded"}]
-      wait_until(fn -> length(logged(:snapshot)) >= 8 end)
+      wait_until(fn -> length(logged(:snapshot)) >= 8 end, 1_000)
       refute_push _, _, 50
       assert [_] = logged(:join)
       assert_nothing_submitted()
