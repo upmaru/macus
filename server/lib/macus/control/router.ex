@@ -311,6 +311,9 @@ defmodule Macus.Control.Router do
   end
 
   get "/control/agent-images" do
+    # An image server that does not answer must not cost the owner the list.
+    :ok = MacusWeb.IdleTimeout.cover(conn, Catalog.longest())
+
     run(conn, fn store ->
       with {:ok, entries} <- Incus.Images.show(store.state),
            {:ok, newer, problem} <- on_server(store.state) do

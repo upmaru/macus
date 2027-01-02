@@ -181,6 +181,26 @@ defmodule Macus.ExOS.Baseline.StatusTest do
     assert missing(ctx) == []
   end
 
+  test "an answer does not count for a list that Macus made meanwhile", ctx do
+    exos(ctx)
+    active(ctx)
+    before = BaselineAppliance.get(ctx.vm, :file)
+
+    # Long after exOS has answered, and while Incus has not.
+    ProjectIncus.meanwhile!(ctx.incus, 1, fn ->
+      Process.sleep(500)
+      configure!(ctx, 4, 3072, 16)
+      check!(ctx)
+    end)
+
+    shown = show(ctx)
+    assert BaselineAppliance.get(ctx.vm, :file) != before
+    assert %{"state" => "waiting", "projects" => [], "limits" => nil, "use" => nil} = shown
+    BaselineAppliance.look(ctx.vm)
+    check!(ctx)
+    assert %{"state" => "active", "limits" => %{"memory_bytes" => 2_147_483_648}} = show(ctx)
+  end
+
   describe "not in force" do
     setup [:exos, :delivering]
 
@@ -650,9 +670,13 @@ defmodule Macus.ExOS.Baseline.StatusTest do
   end
 
   defp resize!(ctx, cpus, memory, disk) do
+    configure!(ctx, cpus, memory, disk)
+    deliver!(ctx)
+  end
+
+  defp configure!(ctx, cpus, memory, disk) do
     config = %{"cpu_count" => cpus, "memory_mib" => memory, "data_disk_gib" => disk}
     BaselineAppliance.set!(ctx.vm, config: config)
-    deliver!(ctx)
   end
 
   defp check!(ctx) do

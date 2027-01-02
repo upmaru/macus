@@ -62,8 +62,10 @@ defmodule Macus.ExOS.Baseline.Status do
           profiles: {:unknown, fn -> Incus.Profile.check(state, uid, open, all_ms: @ask_ms) end}
         )
 
-      # It can have changed while we asked.
-      last = ExOSBaselines.last()
+      # Macus can have made another one while we asked. The answers are not about that one.
+      now = ExOSBaselines.last()
+      found = if same?(now, last), do: found, else: %{found | look: later(found.look)}
+      last = now
       images = Incus.Images.show(state)
       exos? = WorkloadRoutes.current() == "exos"
       active? = found.look == :active and last != nil
@@ -108,8 +110,9 @@ defmodule Macus.ExOS.Baseline.Status do
     ready? =
       Store.run(state, fn ->
         with %{client: client} <- BaselineDelivery.registered(state),
+             %{projects: projects} = last <- ExOSBaselines.last(),
              :active <- look(state, client),
-             %{projects: projects} <- ExOSBaselines.last() do
+             true <- same?(ExOSBaselines.last(), last) do
           Projects.list(:certificate) -- projects == []
         else
           _ -> false
@@ -132,6 +135,12 @@ defmodule Macus.ExOS.Baseline.Status do
 
     if SeedDelivery.verification(state) == before, do: found, else: :unverified
   end
+
+  defp same?(%{id: id}, %{id: id}), do: true
+  defp same?(one, other), do: one == other
+
+  defp later(:active), do: :waiting
+  defp later(found), do: found
 
   # Each question by itself, so that one without an answer does not hold up the others.
   defp together(state, questions) do

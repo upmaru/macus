@@ -719,6 +719,38 @@ defmodule Macus.Incus.ImagesTest do
     assert Enum.count(names, &(&1 == "list")) == 2
   end
 
+  test "the list is there when the image server takes longer than a connection may wait", ctx do
+    do!(ctx, %{"add" => "debian/13"})
+    {:ok, silent} = :gen_tcp.listen(0, ip: {127, 0, 0, 1}, active: false)
+    {:ok, port} = :inet.port(silent)
+    opts = [address: "127.0.0.1", port: port, timeout_ms: 1_500]
+    images!(%{ctx | server: %{ctx.server | opts: opts}})
+
+    [spec] = Macus.Control.child_specs(ctx.store)
+    start_supervised!(spec)
+    listener = {Macus.Control, Configuration.gateway_dir(ctx.state)}
+    options = :ranch.get_protocol_options(listener)
+    # The catalog has as long as the connection, so there is no time left for the answer.
+    assert options.idle_timeout <= Images.Catalog.longest()
+    :ok = :ranch.set_protocol_options(listener, %{options | idle_timeout: 300})
+
+    path = Macus.Control.path(ctx.state)
+    {:ok, socket} = :gen_tcp.connect({:local, path}, 0, [:binary, active: false])
+    request = "GET /control/agent-images HTTP/1.1\r\nhost: localhost\r\nconnection: close\r\n\r\n"
+    :ok = :gen_tcp.send(socket, request)
+    assert "HTTP/1.1 200 " <> _ = answer = read(socket, "")
+    [_head, body] = String.split(answer, "\r\n\r\n", parts: 2)
+    assert %{"images" => [%{"name" => "debian/13"}]} = body = Jason.decode!(body)
+    assert body["image_server_problem"] =~ @host
+  end
+
+  defp read(socket, read) do
+    case :gen_tcp.recv(socket, 0, 10_000) do
+      {:ok, data} -> read(socket, read <> data)
+      {:error, :closed} -> read
+    end
+  end
+
   test "the list is there without the image server and without Incus", ctx do
     do!(ctx, %{"add" => "debian/13"})
     ImageServer.answer!(ctx.server, "/streams/v1/index.json", %{raw: ""})
