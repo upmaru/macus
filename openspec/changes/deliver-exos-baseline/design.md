@@ -123,7 +123,7 @@ What follows:
 
   `macus:` is the remote of this Macus. Without it, the commands would go to whichever Incus the owner chose as default.
 
-- **All three limits have to be known.** exOS refuses a create that does not say how much CPU, memory and disk it needs. The agent names them, or the profile has them. The size of the disk comes with a new release of opsmaru_incus. **Until exOS uses that release, it refuses every create.**
+- **All three limits have to be known.** exOS refuses a create that does not say how much CPU, memory and disk it needs. The agent names them, or the profile has them. opsmaru_incus states the size of the disk since 0.2.15. The provider of exOS makes the plan that counts. **Until the exOS in the appliance has that release too, it refuses every create.**
 - **A profile with other keys** makes every create in that project fail. The check names the key.
 - **The project has its own list of images,** unless `features.images=false`. So Macus adds each image to every agent project. The file is there once.
 - **A restricted project** allows managed disks and networks by default, which is what this profile has. Its owner can also limit image servers with `restricted.images.servers`. Then Macus says that the server is missing there.

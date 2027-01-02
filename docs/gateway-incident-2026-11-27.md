@@ -10,8 +10,8 @@ incusd 7.0.1, host `incus` CLI 7.5.1). Evidence: the spike's
 Both faults are in opsmaru_incus. Macus makes the first more likely. Neither
 depends on the Docker work.
 
-**Status on 2026-12-27:** opsmaru_incus 0.2.13 fixes fault 2, and Macus locks
-that version. Fault 1 (upmaru/opsmaru-incus#112) is unchanged in 0.2.13. The
+**Status on 2027-01-02:** opsmaru_incus 0.2.13 fixes fault 2, and Macus now
+locks 0.2.15. Fault 1 (upmaru/opsmaru-incus#112) is unchanged in 0.2.15. The
 rest of this page describes the state when it was written.
 
 ## Fault 1: a slow trust answer becomes `403 unauthorized` or `revoked`
@@ -84,7 +84,7 @@ them apart needs timing around the callback, proposed below.
 `server/test/macus/proxy/gateway_incident_test.exs` drives opsmaru's
 `Policy` and `Lease` with Macus's real host policy and trust store. A
 pass-through host delays Macus's answer the way a slow filesystem does. These
-tests pass on 0.2.10 to 0.2.13 and pin the defect:
+tests pass on 0.2.10 to 0.2.15 and pin the defect:
 
 - a trusted certificate whose lookup overruns gets `403`, `:unauthorized`,
   `:not_sent` after the budget;

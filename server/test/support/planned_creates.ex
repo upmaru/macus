@@ -7,20 +7,17 @@ defmodule Macus.TestSupport.PlannedCreates do
   module does not, because `Macus.Incus.Evidence` counts the calls of compiled
   modules as calls that Macus makes, and Macus never plans a create.
 
-  Each case has the profile `default` of the agent project and a request. It says
-  which fields of the baseline's grant for creates refuse it, as design decision 2
-  of `deliver-exos-baseline` names them, with the values that are not listed.
-  `:disk` is what the case does with the disk: its size `:fits`, is `:too_large`
-  or `:unknown`.
-
-  opsmaru_incus states the size of the disk only in a version after 0.2.14. An
-  older one states none, and exOS then refuses every create for the limit
-  `disk_bytes`. `refused/2` takes that into account.
+  Each case has the profile `default` of the agent project and a request.
+  `:refused` says which fields of the baseline's grant for creates refuse it, as
+  design decision 2 of `deliver-exos-baseline` names them, with the values that are
+  not listed. `:disk` is the size that the plan states for the disk, and `nil` if
+  it is not known. Without either, the create fits and has the disk of the profile.
   """
 
   alias Macus.TestSupport.IncusBackend
   alias Opsmaru.Incus.{Connection, Context}
 
+  @gib 1_073_741_824
   @listed String.duplicate("a1", 32)
   @other String.duplicate("b2", 32)
   @owner {:macus, "planned-creates"}
@@ -28,6 +25,7 @@ defmodule Macus.TestSupport.PlannedCreates do
   @root %{"type" => "disk", "path" => "/", "pool" => "default", "size" => "2GiB"}
   @nic %{"type" => "nic", "network" => "incusbr0", "name" => "eth0"}
   @profile %{"config" => %{}, "devices" => %{"root" => @root, "eth0" => @nic}}
+  @unsized %{"root" => Map.delete(@root, "size"), "eth0" => @nic}
   @input %{
     "project" => "agents",
     "name" => "web",
@@ -43,8 +41,14 @@ defmodule Macus.TestSupport.PlannedCreates do
   def cases do
     [
       {"the appliance's profile", %{}},
-      {"a disk of its own size", %{input: device("root", %{@root | "size" => "10GiB"})}},
-      {"an empty profile", %{profile: profile(%{}, %{}), disk: :unknown}},
+      {"a disk of its own size",
+       %{input: device("root", %{@root | "size" => "10GiB"}), disk: 10 * @gib}},
+      {"a size in the request for a profile without one",
+       %{profile: profile(%{}, @unsized), input: device("root", @root)}},
+      {"a profile without the size of the disk",
+       %{profile: profile(%{}, @unsized), disk: nil, refused: %{limits: ["disk_bytes"]}}},
+      {"an empty profile",
+       %{profile: profile(%{}, %{}), disk: nil, refused: %{limits: ["disk_bytes"]}}},
       {"a profile with another key",
        %{
          profile: profile(%{"security.nesting" => "true"}, @profile["devices"]),
@@ -58,15 +62,20 @@ defmodule Macus.TestSupport.PlannedCreates do
       {"a disk in the profile that is too large",
        %{
          profile: profile(%{}, %{"root" => %{@root | "size" => "25GiB"}, "eth0" => @nic}),
-         disk: :too_large
+         disk: 25 * @gib,
+         refused: %{limits: ["disk_bytes"]}
        }},
       {"a disk in the request that is too large",
-       %{input: device("root", %{@root | "size" => "25GiB"}), disk: :too_large}},
+       %{
+         input: device("root", %{@root | "size" => "25GiB"}),
+         disk: 25 * @gib,
+         refused: %{limits: ["disk_bytes"]}
+       }},
       {"a virtual machine",
        %{
          input: %{"type" => "virtual-machine"},
-         refused: %{instance_types: ["virtual-machine"]},
-         disk: :unknown
+         disk: nil,
+         refused: %{instance_types: ["virtual-machine"], limits: ["disk_bytes"]}
        }},
       {"a host path",
        %{
@@ -89,19 +98,11 @@ defmodule Macus.TestSupport.PlannedCreates do
   defp device(name, device), do: %{"devices" => %{name => device}}
   defp config(key, value), do: %{"config" => Map.put(@input["config"], key, value)}
 
-  @doc "Whether the planner that runs states the size of the disk in `effects`."
-  def states_disk?(effects), do: Map.has_key?(effects["limits"], "disk_bytes")
+  @doc "The size that the plan of `case` states for the disk, or `nil`."
+  def disk(case), do: Map.get(case, :disk, 2 * @gib)
 
-  @doc "The fields that refuse the case, for a planner that states the disk or does not."
-  def refused(case, states_disk?) do
-    refused = Map.get(case, :refused, %{})
-
-    if states_disk? and Map.get(case, :disk, :fits) == :fits do
-      refused
-    else
-      Map.update(refused, :limits, ["disk_bytes"], &Enum.sort(["disk_bytes" | &1]))
-    end
-  end
+  @doc "The fields that refuse `case`."
+  def refused(case), do: Map.get(case, :refused, %{})
 
   @doc """
   Starts the scripted Incus of `case` with a socket in the private directory

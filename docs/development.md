@@ -162,7 +162,7 @@ mise exec -- mix test
 
 `server/mix.lock` records released dependencies, including Phoenix 1.8.18,
 Plug.Cowboy 2.9.0, Cowboy 2.21.0, Mint 1.12.2, TamaMCP 0.2.1,
-`opsmaru_incus` 0.2.13, `opsmaru_containers` 0.5.4, `teals` 0.3.0 (a rustls
+`opsmaru_incus` 0.2.15, `opsmaru_containers` 0.5.4, `teals` 0.3.0 (a rustls
 NIF, fetched precompiled through `rustler_precompiled` and checked against the
 checksums in its Hex package) and `tama_dex` 0.3.0 (which brings the exqlite
 SQLite NIF). All dependencies are released Hex packages; Hex is the only
@@ -674,7 +674,7 @@ Before the daemon sends a seed, it compares `image_versions` in health with `exo
 - It shows the commands for a missing disk or network. The owner runs them. Macus never changes the profile.
 - It names settings and devices that the baseline does not allow, and `restricted.images.servers` if a restricted project has a value there. Incus then refuses every create from an image in the project, whatever is on the list. It never shows a value.
 - It reads for at most 5 seconds and then finishes the project that it is at. Without an answer of Incus the state is `unknown`, and the projects are named all the same.
-- It does not judge the size of the disk.
+- It does not judge the size of the disk. Without a size in the profile, exOS refuses each create that does not name one itself. The check shows no command for that, because Incus applies a new size in a profile at once to the instances that use it.
 
 **Closing an agent project.** There are two commands, which are not in the help before the switch is published:
 - `macus mcp client projects` names the projects that the owner made themselves, and closes their others. It never closes one that Macus made. If it names one, the server refuses and changes nothing.
