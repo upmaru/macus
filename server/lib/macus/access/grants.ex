@@ -37,7 +37,7 @@ defmodule Macus.Access.Grants do
 
   import Ecto.Query
 
-  alias Macus.Access.{Grant, Members, Projects, Requests}
+  alias Macus.Access.{Grant, Images, Members, Projects, Requests}
   alias Macus.{Repo, Store}
   alias Macus.Store.{Actor, Event, Governed, WorkloadRoutes}
 
@@ -335,7 +335,8 @@ defmodule Macus.Access.Grants do
 
   @doc """
   The grant that Macus asks exOS for when `principal` gets this access, in its own
-  projects. It is not stored.
+  projects. One for changes names the images that the owner allows at that time. It is
+  not stored.
   """
   @spec wanted(String.t(), String.t()) :: Grant.t()
   def wanted(principal, access) do
@@ -344,6 +345,7 @@ defmodule Macus.Access.Grants do
       access: access,
       operations: @operations[access],
       projects: Members.projects(principal),
+      images: if(access == "changes", do: Enum.map(Images.current(), & &1.name), else: []),
       route_count: WorkloadRoutes.count()
     }
   end

@@ -8,6 +8,11 @@ defmodule Macus.TestSupport.ProjectIncus do
     * A new project has an empty profile `default`.
     * An image comes from any other project that has it. If none has it, the operation
       fails.
+    * With `simplestreams` it comes from the image server, which here is the list of
+      `offer!/2`. `downloads/1` says what came from there. Incus asks the server also for
+      an image that it has, but loads the file only once.
+    * A restricted project with `restricted.images.servers` takes no other image, also none
+      without a server.
     * A project with an image or anything else in it is not deleted, and nothing here
       knows `force`.
     * A write with an old ETag is refused.
@@ -43,7 +48,17 @@ defmodule Macus.TestSupport.ProjectIncus do
   end
 
   defp world(projects),
-    do: %{projects: projects, log: [], stop: nil, count: 0, operation: nil, version: 0}
+    do: %{
+      projects: projects,
+      log: [],
+      stop: nil,
+      count: 0,
+      operation: nil,
+      version: 0,
+      offered: [],
+      asked: [],
+      downloads: []
+    }
 
   @doc "Begins again with `projects`, and forgets the requests."
   def reset!(incus, projects), do: Agent.update(incus, fn _ -> world(projects) end)
@@ -75,6 +90,16 @@ defmodule Macus.TestSupport.ProjectIncus do
   @doc "The requests so far, as `{method, path, project, body}`."
   def log(incus), do: Agent.get(incus, &Enum.reverse(&1.log))
   def writes(incus), do: Enum.reject(log(incus), &(elem(&1, 0) == "GET"))
+
+  @doc "The image server has these fingerprints from now on."
+  def offer!(incus, fingerprints),
+    do: Agent.update(incus, &%{&1 | offered: fingerprints})
+
+  @doc "The fingerprints whose files came from the image server."
+  def downloads(incus), do: Agent.get(incus, &Enum.reverse(&1.downloads))
+
+  @doc "Those that Incus asked the image server for, in which project."
+  def asked(incus), do: Agent.get(incus, &Enum.reverse(&1.asked))
 
   def stop_at!(incus, number, how) do
     test = self()
@@ -219,12 +244,25 @@ defmodule Macus.TestSupport.ProjectIncus do
     %{"source" => %{"fingerprint" => fingerprint} = source} = body = body(request)
 
     # As imageDownload of Incus, which needs no server only with this protocol.
-    if source["protocol"] != "direct" or source["server"] != "", do: raise("no such server")
+    server? = %{"direct" => false, "simplestreams" => true}[source["protocol"]]
+    server = if server?, do: "https://images.linuxcontainers.org", else: ""
+    if source["server"] != server, do: raise("no such server")
+    if server? and source["image_type"] != "container", do: raise("no container")
+    known = known(world, fingerprint)
+    world = if server?, do: update_in(world.asked, &[{name, fingerprint} | &1]), else: world
 
-    known =
-      Enum.find_value(world.projects, fn {_, project} -> project["images"][fingerprint] end)
+    {world, known} =
+      if server? and known == nil and fingerprint in world.offered,
+        do: {update_in(world.downloads, &[fingerprint | &1]), image()},
+        else: {world, known}
 
     cond do
+      refused?(project["config"], server) ->
+        {:write, accepted(), %{world | operation: "Image server isn't allowed in this project"}}
+
+      server? and fingerprint not in world.offered ->
+        {:write, accepted(), %{world | operation: "The requested image couldn't be found"}}
+
       project["images"][fingerprint] ->
         {:write, accepted(), %{world | operation: ""}}
 
@@ -287,6 +325,25 @@ defmodule Macus.TestSupport.ProjectIncus do
     else
       missing()
     end
+  end
+
+  defp inside({"DELETE", ["images", "aliases", alias]}, project, name, _request, world) do
+    if project["aliases"][alias],
+      do:
+        {:write, {:sync, %{}}, update_in(world.projects[name]["aliases"], &Map.delete(&1, alias))},
+      else: missing()
+  end
+
+  defp known(world, fingerprint),
+    do: Enum.find_value(world.projects, fn {_, project} -> project["images"][fingerprint] end)
+
+  # AllowImageDownload
+  defp refused?(config, server) do
+    servers = config["restricted.images.servers"] || ""
+    host = String.replace_prefix(server, "https://", "")
+
+    config["restricted"] == "true" and servers != "" and
+      host not in (servers |> String.split(",") |> Enum.map(&String.trim/1))
   end
 
   defp image(project, fingerprint) do

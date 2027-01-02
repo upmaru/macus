@@ -354,7 +354,9 @@ defmodule Macus.Store.ExOSBaselines do
   @spec last() :: ExOSBaseline.t() | nil
   def last, do: Repo.one(from b in ExOSBaseline, where: b.current_state in @counts)
 
-  defp images, do: Enum.map(listed(), & &1.fingerprint)
+  @doc "The versions of images that a baseline made now has, newest first."
+  @spec images() :: [String.t()]
+  def images, do: Enum.map(listed(), & &1.fingerprint)
 
   defp listed do
     Repo.all(

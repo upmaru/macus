@@ -27,6 +27,12 @@ defmodule Macus.Control.Router do
       GET  /control/agent-projects           the projects agents may use through exOS
       POST /control/agent-projects           name them {projects} and close all others;
                                              after a switch it only closes
+      GET  /control/agent-images             the images agents may use, and whether the
+                                             image server has newer versions
+      POST /control/agent-images/plan        what the owner would allow {add: NAME} or
+                                             {update: NAME | null}; changes nothing
+      POST /control/agent-images             allow exactly that {plan, confirm}
+      POST /control/agent-images/remove      take one away {name}
       GET  /control/exos-incus-access        what exOS can use in Incus, for the owner
       POST /control/exos-incus-certificate/replace
                                              replace its certificate {confirm}
@@ -51,10 +57,11 @@ defmodule Macus.Control.Router do
 
   import Ecto.Query
 
-  alias Macus.Access.{Agents, Closing, Grant, Grants}
+  alias Macus.Access.{Agents, Closing, Grant, Grants, Images}
+  alias Macus.Access.Images.Catalog
   alias Macus.Auth.Token
   alias Macus.Docker.State
-  alias Macus.ExOS.{Identity, OwnerGrantsDelivery, Switch}
+  alias Macus.ExOS.{Identity, OwnerGrantsDelivery, SeedDelivery, Switch}
   alias Macus.{Incus, Repo, Store}
 
   alias Macus.Store.{
@@ -68,6 +75,9 @@ defmodule Macus.Control.Router do
     TrustToken,
     TrustTokens
   }
+
+  # How long a command waits for exOS after an image is allowed. The rest goes on alone.
+  @settle_ms 20_000
 
   plug :match
 
@@ -241,6 +251,83 @@ defmodule Macus.Control.Router do
            "closed" => change.closed,
            "closing" => change.closing
          }}
+      end
+    end)
+  end
+
+  get "/control/agent-images" do
+    run(conn, fn store ->
+      with {:ok, entries} <- Incus.Images.show(store.state) do
+        # Without the image server the rest is still right.
+        {newer, problem} =
+          case Incus.Images.newer(store.state) do
+            {:ok, newer} -> {newer, nil}
+            {:error, reason} -> {%{}, elem(describe(reason), 2)}
+          end
+
+        images =
+          for entry <- entries,
+              do: Map.put(image(entry), "newer", newer(newer, entry.name, problem))
+
+        {:ok, 200, %{"images" => images, "image_server_problem" => problem}}
+      end
+    end)
+  end
+
+  post "/control/agent-images/plan" do
+    :ok = MacusWeb.IdleTimeout.cover(conn, Incus.Images.longest())
+
+    run(conn, fn store ->
+      request =
+        case conn.body_params do
+          %{"add" => name} -> {:add, name}
+          %{"update" => name} -> {:update, name}
+          _ -> {:add, nil}
+        end
+
+      with {:ok, plan} <- Incus.Images.plan(store.state, request) do
+        images =
+          for %{name: name, version: version, before: before} <- plan.images,
+              do:
+                version
+                |> version()
+                |> Map.merge(%{
+                  "name" => name,
+                  "size" => version.size,
+                  "replaces" => before && DateTime.to_iso8601(before)
+                })
+
+        {:ok, 200,
+         %{
+           "plan" => plan.id,
+           "images" => images,
+           "names" => plan.names,
+           "agents" => for("agent:" <> name <- plan.agents, do: name),
+           "gone" => plan.left
+         }}
+      end
+    end)
+  end
+
+  post "/control/agent-images" do
+    :ok = MacusWeb.IdleTimeout.cover(conn, Incus.Images.longest() + @settle_ms)
+
+    run(conn, fn store ->
+      with %{"confirm" => true, "plan" => id} when is_binary(id) <- conn.body_params,
+           {:ok, entries} <- Incus.Images.confirm(store.state, id, @settle_ms) do
+        {:ok, 200, %{"images" => Enum.map(entries, &image/1)}}
+      else
+        {:error, reason} -> {:error, reason}
+        _ -> {:error, :images_not_confirmed}
+      end
+    end)
+  end
+
+  post "/control/agent-images/remove" do
+    run(conn, fn store ->
+      with {:ok, name} <- Images.remove!(store.uid, conn.body_params["name"]) do
+        SeedDelivery.kick(store.state)
+        {:ok, 200, %{"removed" => name}}
       end
     end)
   end
@@ -461,6 +548,28 @@ defmodule Macus.Control.Router do
     reply(conn, status, error(code, message))
   end
 
+  defp image(entry) do
+    Map.merge(version(entry), %{
+      "name" => entry.name,
+      "agents" => entry.agents,
+      "waiting_for" => entry.waiting && Atom.to_string(entry.waiting),
+      "projects" => entry.projects
+    })
+  end
+
+  defp version(%{fingerprint: fingerprint, released_at: at}),
+    do: %{"fingerprint" => fingerprint, "released_at" => DateTime.to_iso8601(at)}
+
+  defp newer(newer, name, nil) do
+    case newer[name] do
+      nil -> %{"state" => "none"}
+      :gone -> %{"state" => "gone"}
+      version -> Map.put(version(version), "state", "available")
+    end
+  end
+
+  defp newer(_newer, _name, _problem), do: %{"state" => "unknown"}
+
   defp shown(clients, store) do
     clients |> Agents.shown(fn -> view(store) end) |> local_access(store)
   end
@@ -565,6 +674,100 @@ defmodule Macus.Control.Router do
 
   def describe(:certificate_not_confirmed),
     do: {400, "invalid_request", "The replacement was not confirmed. Nothing was changed"}
+
+  def describe(:invalid_image),
+    do:
+      {400, "invalid_request",
+       "An image is named as on #{Catalog.host()}, such as debian/13. Nothing was changed"}
+
+  def describe(:unknown_image),
+    do: {404, "not_found", "Your agents have no image of this name. Nothing was changed"}
+
+  def describe(:no_images),
+    do: {409, "conflict", "You have not allowed any image for agents yet. Nothing was changed"}
+
+  def describe(:too_many_images),
+    do:
+      {409, "conflict",
+       "At most #{Images.most()} images can be allowed. Remove one first. Nothing was changed"}
+
+  def describe(:images_not_confirmed),
+    do: {400, "invalid_request", "The images were not confirmed. Nothing was changed"}
+
+  def describe(:plan_gone),
+    do:
+      {409, "conflict",
+       "It took too long to confirm, or the Macus server started again. Nothing was changed. Run the command again"}
+
+  def describe(:images_changed),
+    do:
+      {409, "conflict",
+       "The images or the agents changed meanwhile, so this is not what you were asked. No agent can use the new versions. Run the command again"}
+
+  def describe(:images_not_running),
+    do:
+      {503, "images_unavailable",
+       "The Macus server is still starting. Nothing was changed; retry"}
+
+  def describe(:images_busy),
+    do:
+      {409, "conflict",
+       "Another command about images is still running. Nothing was changed; retry later"}
+
+  def describe(:images_unknown),
+    do:
+      {503, "images_unavailable",
+       "It is not known whether your agents have the new versions. Look at the images before you try again"}
+
+  def describe({:catalog, {:no_image, name}}),
+    do: {404, "not_found", "#{Catalog.host()} has no image #{name}. Nothing was changed"}
+
+  def describe({:catalog, {:no_container, name}}),
+    do:
+      {409, "conflict",
+       "#{Catalog.host()} has #{name}, but not as a container for ARM64, so it cannot run on this Mac. Nothing was changed"}
+
+  def describe({:catalog, reason}) do
+    problem =
+      case reason do
+        :unreachable -> "does not answer"
+        :untrusted -> "has no valid certificate"
+        :redirected -> "wants to send Macus to another address, which it does not follow"
+        :too_large -> "sent more than Macus reads"
+        :too_slow -> "took too long"
+        :no_catalog -> "gave an answer that is no list of images"
+      end
+
+    {503, "image_server", "#{Catalog.host()} #{problem}. Nothing was changed"}
+  end
+
+  def describe({:incus, :unavailable}),
+    do: {503, "incus_unavailable", "Incus does not answer. Nothing was changed"}
+
+  def describe({:incus, {project, :missing}}),
+    do:
+      {409, "conflict",
+       "Incus has no project #{project}, which is open to agents. Nothing was changed"}
+
+  def describe({:incus, {project, :server_refused}}),
+    do:
+      {409, "conflict",
+       "The project #{project} does not allow images from #{Catalog.host()}. Add that server to its setting restricted.images.servers, or remove the setting. Nothing was changed"}
+
+  def describe({:incus, {project, _reason}}),
+    do:
+      {503, "incus_unavailable",
+       "Incus did not say what is in the project #{project}. Nothing was changed"}
+
+  def describe({:alias_taken, project, name}),
+    do:
+      {409, "conflict",
+       "The project #{project} has an alias #{name} that Macus did not make, and Macus never moves it. Delete or rename it. Nothing was changed"}
+
+  def describe({:not_copied, name, project, _reason}),
+    do:
+      {503, "incus_unavailable",
+       "Incus did not get #{name} for the project #{project}. The image server may not have this version any more, or the disk is full. Agents keep the versions that they had, and Macus deletes what it copied"}
 
   def describe(:invalid_route), do: {400, "invalid_request", "route is exos or direct"}
 
