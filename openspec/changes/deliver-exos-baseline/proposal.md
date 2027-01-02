@@ -36,6 +36,6 @@ The baseline also needs values that nobody has chosen yet: which images agents m
 - `Macus.ExOS.OwnerGrantsDelivery` no longer ends an access that it can narrow. It builds on closing a project in `add-exos-incus-certificate`.
 - One private route of the daemon and one more request to the guest helper.
 - One new command, `macus mcp client images`. It is published with the switch.
-- The limit for the disk needs a release of opsmaru_incus that reports its size.
+- The limit for the disk needs opsmaru_incus 0.2.15 or later, which reports its size, also in exOS.
 - A new appliance image, with the policy settings of exOS.
 - **A new connection to the internet:** the server on the Mac reads the catalog of `images.linuxcontainers.org` when the owner uses `macus mcp client images`. It sends nothing about the Mac or the agents beyond the request itself.

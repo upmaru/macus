@@ -14,7 +14,9 @@ defmodule Macus.Incus.Profile do
   of a setting or a device, and never a value.
 
   It does not look at amounts. An agent names its limits itself, and can ask for a disk
-  of another size than the one in the profile.
+  of another size than the one in the profile. If neither has a size, exOS refuses the
+  create. There is no command for that, because Incus would apply a new size in the
+  profile at once to the instances that use it.
 
   Projects that Macus makes get their profile from `Macus.Incus.Project`.
   """

@@ -15,7 +15,7 @@ defmodule Macus.Proxy.GatewayIncidentTest do
   # only the injected delay overruns it, never the baseline admission or the
   # rechecks before it.
   #
-  # These tests pin the behaviour of opsmaru_incus 0.2.10 to 0.2.13. Each
+  # These tests pin the behaviour of opsmaru_incus 0.2.10 to 0.2.15. Each
   # `# Defect:` assertion is what a fix must invert: a host callback that
   # overruns is not evidence that the certificate is untrusted or was removed
   # (upmaru/opsmaru-incus#112).

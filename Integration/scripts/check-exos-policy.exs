@@ -1,30 +1,12 @@
 # From server, with a trusted exOS checkout:
 # MIX_ENV=test mix run --no-start ../Integration/scripts/check-exos-policy.exs /path/to/exos
 # Load just the policy code in this VM. Neither application starts.
-#
-# A trusted checkout of upmaru/opsmaru-incus as a second argument replaces the
-# planner of the installed version, for example with one that is not released yet.
-# Its creates are planned over a private socket against a scripted Incus.
-{source, planner} =
-  case System.argv() do
-    [source] -> {source, nil}
-    [source, planner] -> {source, planner}
-  end
+# The creates are planned over a private socket against a scripted Incus.
+[source] = System.argv()
 
 for file <-
       ~w(canonical_json policy/request policy/grant policy/document policy/containment policy/approval policy) do
   Code.require_file(Path.join([source, "lib/exos", file <> ".ex"]))
-end
-
-if planner do
-  Code.put_compiler_option(:ignore_module_conflict, true)
-
-  files =
-    for file <- ~w(instance_plan instance_plan/effects),
-        do: Path.join([planner, "lib/opsmaru/incus/operations", file <> ".ex"])
-
-  {:ok, _, _} = Kernel.ParallelCompiler.compile(files, return_diagnostics: true)
-  Code.put_compiler_option(:ignore_module_conflict, false)
 end
 
 {:ok, _} = Application.ensure_all_started(:cowboy)
@@ -310,8 +292,7 @@ defmodule Macus.PolicyCheck do
 
     for {name, planned} <- PlannedCreates.cases() do
       effects = effects!(root, planned)
-      states_disk? = PlannedCreates.states_disk?(effects)
-      refused = PlannedCreates.refused(planned, states_disk?)
+      refused = PlannedCreates.refused(planned)
       request = create(effects)
       creates = Enum.at(bounds.grants, 1)
 
@@ -452,8 +433,6 @@ defmodule Macus.PolicyCheck do
       request = create(effects)
       codex = %{request | principal: "agent:codex"}
 
-      # opsmaru_incus 0.2.13 states no disk, and that alone refuses the create.
-      stated = &%{&1 | limits: Map.put(&1.limits, "disk_bytes", 2_147_483_648)}
       entries = fn policy -> Enum.filter(policy.document["grants"], &of?(&1, "agent:codex")) end
 
       for policy <- [first, second, third, last] do
@@ -467,20 +446,17 @@ defmodule Macus.PolicyCheck do
         assert allowed(policy, bounds, target) == agents
 
         # A create that waits in another project can be approved at every step.
-        waits = stated.(%{request | namespace: "agents"})
+        waits = %{request | namespace: "agents"}
         assert Policy.approver?(effective, "macus:owner", waits)
         assert {:approval_required, _} = Policy.evaluate(effective, waits, nil, 1)
 
         # One in the new project gets that far only at the last step, for its agent.
-        assert {:deny, _} = Policy.evaluate(effective, stated.(codex), nil, 1)
-        answer = Policy.evaluate(effective, stated.(request), nil, 1)
+        assert {:deny, _} = Policy.evaluate(effective, codex, nil, 1)
+        answer = Policy.evaluate(effective, request, nil, 1)
 
         if policy == last,
           do: assert({:approval_required, _} = answer),
           else: assert({:deny, _} = answer)
-
-        unless PlannedCreates.states_disk?(effects),
-          do: assert({:deny, _} = Policy.evaluate(effective, request, nil, 1))
 
         # Byte for byte.
         assert JSON.encode!(entries.(policy)) == JSON.encode!(entries.(first))
