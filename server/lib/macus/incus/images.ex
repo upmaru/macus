@@ -494,6 +494,8 @@ defmodule Macus.Incus.Images do
   # Steps 5 and 7.
 
   defp compared({fingerprints, current, places, gone} = key, state) do
+    # From now on a project that Macus opens gets these too.
+    Images.listed!(fingerprints)
     images = Enum.filter(current, &(&1.fingerprint in fingerprints))
 
     lacking =
@@ -539,7 +541,7 @@ defmodule Macus.Incus.Images do
   defp bring(client, place, found, %{name: name, fingerprint: fingerprint}) do
     with :ok <- held(client, place, found, fingerprint),
          # The owner can have removed it just now.
-         true <- {name, fingerprint} in Images.allowed() || :ok do
+         true <- Enum.any?(Images.current(), &still?(&1, name, fingerprint)) || :ok do
       cond do
         place.id == nil -> :ok
         match?(%{ours: true, target: ^fingerprint}, found.aliases[name]) -> :ok
@@ -547,6 +549,9 @@ defmodule Macus.Incus.Images do
       end
     end
   end
+
+  defp still?(image, name, fingerprint),
+    do: image.name == name and image.fingerprint == fingerprint
 
   # Without the image server.
   defp held(client, place, found, fingerprint) do

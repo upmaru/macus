@@ -42,6 +42,7 @@ defmodule Macus.Access.OpeningTest do
     BaselineAppliance,
     ExOSPolicy,
     ExOSRouter,
+    ImageServer,
     PlannedCreates,
     ProjectIncus,
     StoreFixtures
@@ -692,6 +693,170 @@ defmodule Macus.Access.OpeningTest do
     end
   end
 
+  # What `Macus.Incus.Images` and an opening do at the same time. Here the other projects
+  # of the agents are in Incus too.
+  describe "with the commands for images" do
+    setup ctx do
+      for name <- ["agents", "builds"],
+          do: ProjectIncus.put!(ctx.incus, [name], ProjectIncus.project())
+
+      server = ImageServer.start!(Path.dirname(gateway(ctx)))
+      client = {__MODULE__, :client, [ctx.owners]}
+      opts = [state: ctx.state, uid: ctx.uid, client: client, catalog: server.opts]
+      start_supervised!({Incus.Images, opts})
+      # `codex` gets other versions too.
+      ctx = Map.merge(ctx, %{server: server, before: nil})
+      for step <- [:baseline, :agents], do: images_step!(ctx, step)
+      ctx
+    end
+
+    test "an opening gets the images without the image server, and nothing is left", ctx do
+      project = ask_and_approve!(ctx, "claude", "secret-owner/macus", "macus")
+
+      until!(ctx, fn -> record(ctx, project).current_state == "active" end)
+      assert named(ctx, "macus") == %{"debian/13" => @image}
+      writes = ProjectIncus.writes(ctx.incus)
+
+      for _ <- 1..2, step <- @steps, do: images_step!(ctx, step)
+      assert ProjectIncus.writes(ctx.incus) == writes
+      assert [%{waiting: nil, projects: []}] = shown(ctx)
+      assert ImageServer.asked(ctx.server) == []
+      assert ProjectIncus.asked(ctx.incus) == []
+      finished!(ctx, project, [@claude])
+    end
+
+    # 0 to 14 steps after the owner agreed. By then the project is open.
+    for order <- [:forward, :backward], number <- 0..14 do
+      test "an update after #{number} steps of an opening, #{order}, names nothing early", ctx do
+        steps = if unquote(order) == :forward, do: @steps, else: Enum.reverse(@steps)
+        project = ask_and_approve!(ctx, "claude", "secret-owner/macus", "macus")
+
+        {before, later} =
+          steps |> List.duplicate(9) |> Enum.concat() |> Enum.split(unquote(number))
+
+        for step <- before, do: images_step!(ctx, step)
+        update!(ctx, %{"debian/13" => "c"}, {:update, nil})
+        for step <- later, do: images_step!(ctx, step)
+
+        finished!(ctx, project, [@claude])
+        c = String.duplicate("c", 64)
+        for name <- ["agents", "macus"], do: assert(named(ctx, name) == %{"debian/13" => c})
+        assert c in images_of(document(ctx)["grants"], "macus")
+        assert [%{waiting: nil}] = shown(ctx)
+        # Only the command asked for it, and only for `default`.
+        assert ProjectIncus.asked(ctx.incus) == [{"default", c}]
+      end
+    end
+
+    test "a cancelled opening leaves the images in `default`", ctx do
+      project = ask_and_approve!(ctx, "claude", "secret-owner/macus", "macus")
+      until!(ctx, fn -> record(ctx, project).step == "covered" end)
+      update!(ctx, %{"debian/13" => "c", "alpine/3.23" => "d"}, {:update, nil})
+      update!(ctx, %{"debian/13" => "c", "alpine/3.23" => "d"}, {:add, "alpine/3.23"})
+      # exOS uses the baseline with them, and the opening has added them.
+      for step <- [:baseline, :look, :baseline, :open], do: images_step!(ctx, step)
+      assert map_size(made(ctx)["macus"]["images"]) == 3
+      assert map_size(named(ctx, "macus")) == 2
+      kept = made(ctx)["default"]
+
+      project = record(ctx, project)
+      assert project.current_state == "opening"
+      seen = {project.id, project.revision}
+      run(ctx, fn -> {:ok, _} = Opening.close(ctx.state, ctx.uid, seen) end)
+      for _ <- 1..5, step <- @steps, do: images_step!(ctx, step)
+      refute is_map_key(made(ctx), "macus")
+      assert made(ctx)["default"] == kept
+      assert map_size(kept["images"]) == 3
+      assert Enum.map(shown(ctx), & &1.waiting) == [nil, nil]
+    end
+
+    test "no image is called ready while an open project lacks it", ctx do
+      project = ask_and_approve!(ctx, "claude", "secret-owner/macus", "macus")
+      until!(ctx, fn -> run(ctx, fn -> Members.confirmed?(project) end) end)
+      images_step!(ctx, :baseline)
+      assert [%{waiting: nil}] = shown(ctx)
+      update!(ctx, %{"alpine/3.23" => "d"}, {:add, "alpine/3.23"})
+      # It is open before exOS has the new baseline.
+      step!(ctx, :open)
+      assert record(ctx, project).current_state == "active"
+      assert named(ctx, "macus") == %{"debian/13" => @image}
+
+      assert [%{name: "alpine/3.23", waiting: :baseline}, %{waiting: :projects} = debian] =
+               shown(ctx)
+
+      assert debian.projects == ["macus"]
+
+      # Incus does not take it for this project at first.
+      setting = ["macus", "config", "restricted.images.servers"]
+      ProjectIncus.put!(ctx.incus, setting, "example.com")
+      for step <- [:baseline, :look, :baseline], do: images_step!(ctx, step)
+      assert [%{waiting: :projects, projects: ["macus"]}, %{waiting: nil}] = shown(ctx)
+      ProjectIncus.drop!(ctx.incus, setting)
+      for step <- [:baseline, :agents], do: images_step!(ctx, step)
+      assert [%{waiting: nil}, %{waiting: nil}] = shown(ctx)
+      assert Map.keys(named(ctx, "macus")) == ["alpine/3.23", "debian/13"]
+    end
+
+    # The image server has these versions, and the owner confirms the plan.
+    defp update!(ctx, versions, request) do
+      products =
+        for {name, letter} <- versions,
+            do: ImageServer.product(name, %{"20270101_05:24" => letter})
+
+      ImageServer.publish!(ctx.server, products)
+      letters = Map.values(versions)
+      ProjectIncus.offer!(ctx.incus, Enum.map(letters, &String.duplicate(&1, 64)))
+
+      run(ctx, fn ->
+        {:ok, %{id: id}} = Incus.Images.plan(ctx.state, request)
+        {:ok, _entries} = Incus.Images.confirm(ctx.state, id, 0)
+      end)
+
+      names!(ctx)
+    end
+
+    # A step, and what `Macus.Incus.Images` does because of it.
+    defp images_step!(ctx, step) do
+      step!(ctx, step)
+      compared!(ctx)
+      names!(ctx)
+    end
+
+    defp compared!(ctx) do
+      [{pid, _}] = Registry.lookup(Store.registry(), {Incus.Images, gateway(ctx)})
+      :sys.get_state(pid)
+    end
+
+    # Whatever is done in which order, a name means only a version that exOS has in its
+    # baseline, in each project that is open or about to be.
+    defp names!(ctx) do
+      listed = images_of(ExOSPolicy.bounds(ctx.policy)["grants"])
+
+      for {_name, print} <- Enum.flat_map(made(ctx), fn {name, _} -> named(ctx, name) end),
+          do: assert(print in listed)
+
+      :ok
+    end
+
+    defp images_of(grants, project \\ nil) do
+      for %{"images" => images} = grant <- grants,
+          project == nil or project in grant["namespaces"],
+          print <- images,
+          uniq: true,
+          do: print
+    end
+
+    defp named(ctx, project),
+      do: Map.new(made(ctx)[project]["aliases"], fn {name, entry} -> {name, entry["target"]} end)
+
+    defp shown(ctx) do
+      run(ctx, fn ->
+        {:ok, entries} = Incus.Images.show(ctx.state)
+        entries
+      end)
+    end
+  end
+
   def no_seed, do: :error
 
   def deliver_and_look(ctx, client, rounds \\ 5) do
@@ -1152,6 +1317,7 @@ defmodule Macus.Access.OpeningTest do
       )
 
     {:ok, version} = Governed.transition(version, Actor.system(), "take")
+    {:ok, version} = Governed.transition(version, Actor.system(), "list")
     version
   end
 

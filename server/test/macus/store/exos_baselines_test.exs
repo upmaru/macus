@@ -224,10 +224,11 @@ defmodule Macus.Store.ExOSBaselinesTest do
     Image => {~w(active removed), ~w(add remove), %{{"active", "remove"} => "removed"}},
     ImageVersion => {
       ~w(copying current previous dropped failed),
-      ~w(copy take fail replace drop),
+      ~w(copy take fail list replace drop),
       %{
         {"copying", "take"} => "current",
         {"copying", "fail"} => "failed",
+        {"current", "list"} => "current",
         {"current", "replace"} => "previous",
         {"previous", "drop"} => "dropped"
       }

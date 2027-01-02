@@ -687,7 +687,9 @@ defmodule Macus.Incus.ProjectTest do
         "copy"
       )
 
-    if event, do: move!(version, event), else: version
+    version = if event, do: move!(version, event), else: version
+    # exOS uses a baseline with it.
+    if event == "take", do: move!(version, "list"), else: version
   end
 
   defp created!(record, event) do

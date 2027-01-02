@@ -21,7 +21,7 @@ defmodule Macus.Access.Images do
   alias Macus.Access.{Grant, Grants, Image, ImageVersion}
   alias Macus.Access.Images.Catalog
   alias Macus.Repo
-  alias Macus.Store.{Actor, Governed}
+  alias Macus.Store.{Actor, Event, Governed}
 
   @most 16
   # As the image server writes them, such as `debian/13` or `alpine/3.23/cloud`.
@@ -40,11 +40,48 @@ defmodule Macus.Access.Images do
 
   @doc """
   The name of each allowed image with the fingerprint of the version that the name
-  means now, sorted by name. An image that the owner removed is not there, although
-  exOS can still have its versions for a while.
+  means now, sorted by name. That is the newest one of which `listed!/1` recorded that
+  exOS has it in its baseline, so after an update it is the earlier one for a while. An
+  image without such a version is not there yet, and one that the owner removed not any
+  more, although exOS can still have its versions.
   """
   @spec allowed() :: [{String.t(), String.t()}]
-  def allowed, do: for(%{name: name} = image <- current(), do: {name, image.fingerprint})
+  def allowed do
+    from([v, i] in active(),
+      where: v.id in subquery(named()),
+      order_by: [i.name, desc: v.id],
+      select: {i.name, v.fingerprint}
+    )
+    |> Repo.all()
+    |> Enum.uniq_by(&elem(&1, 0))
+  end
+
+  # The versions of the allowed images that a baseline lists.
+  defp active do
+    from v in ImageVersion,
+      join: i in assoc(v, :agent_image),
+      where: v.current_state in ["current", "previous"] and i.current_state == "active"
+  end
+
+  defp named, do: from(e in Event.of(ImageVersion), where: e.name == "list", select: e.record_id)
+
+  @doc """
+  Records that exOS uses a baseline with the versions `fingerprints`, for each present
+  version of an image that is one of them. From then on its name means it.
+  """
+  @spec listed!([String.t()]) :: :ok
+  def listed!(fingerprints) do
+    Repo.transaction(fn ->
+      new =
+        from [v, _i] in active(),
+          where: v.current_state == "current" and v.fingerprint in ^fingerprints,
+          where: v.id not in subquery(named())
+
+      for version <- Repo.all(new), do: move!(version, Actor.system(), "list")
+    end)
+
+    :ok
+  end
 
   @doc "The allowed images with their present versions, sorted by name."
   @spec current() :: [
@@ -67,12 +104,7 @@ defmodule Macus.Access.Images do
   @spec newer?(String.t(), Catalog.version()) :: boolean()
   def newer?(name, version) do
     listed =
-      Repo.all(
-        from v in ImageVersion,
-          join: i in assoc(v, :agent_image),
-          where: i.name == ^name and i.current_state == "active",
-          where: v.current_state in ["current", "previous"]
-      )
+      Repo.all(from [v, i] in active(), where: i.name == ^name)
 
     Enum.all?(listed, fn listed ->
       listed.fingerprint != version.fingerprint and
