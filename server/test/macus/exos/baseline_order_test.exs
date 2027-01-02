@@ -491,11 +491,17 @@ defmodule Macus.ExOS.BaselineOrderTest do
 
   def no_seed, do: :error
 
-  # exOS reads the file within five seconds, and the next check comes soon after it.
-  def deliver_and_look(ctx, client) do
-    with :delivered <- BaselineDelivery.bring_in_line(ctx.state, client) do
+  # exOS reads each file within five seconds, and the next check comes soon after it.
+  # The store can change meanwhile, so that the next check delivers another file. exOS
+  # reads that one too.
+  def deliver_and_look(ctx, client, rounds \\ 5) do
+    outcome = BaselineDelivery.bring_in_line(ctx.state, client)
+
+    if outcome in [:delivered, :stored] and rounds > 0 do
       look(ctx)
-      BaselineDelivery.bring_in_line(ctx.state, client)
+      deliver_and_look(ctx, client, rounds - 1)
+    else
+      outcome
     end
   end
 
