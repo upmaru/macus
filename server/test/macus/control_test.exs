@@ -456,6 +456,7 @@ defmodule Macus.ControlTest do
         # Here exOS never had anything of it.
         assert answer == %{
                  "project" => "macus",
+                 "cancelled" => false,
                  "closing" => [],
                  "workload_route" => unquote(route)
                }
@@ -538,17 +539,59 @@ defmodule Macus.ControlTest do
       assert shown(ctx, "builds")["number"] != number
     end
 
-    test "one that Macus is still making is not closed", ctx do
-      number = opening!(ctx, "later")
-      assert %{"state" => "opening", "made_by_macus" => true} = shown(ctx, "later")
-      assert {409, %{"error" => %{"message" => message}}} = close(ctx, number, 1)
-      assert message =~ "has not finished making this project"
-      assert shown(ctx, "later")["state"] == "opening"
+    for route <- ["direct", "exos"], step <- [nil, "made", "covered"] do
+      test "an opening with the step #{inspect(step)} is cancelled, on the route #{route}", ctx do
+        route!(ctx, unquote(route))
+        number = opening!(ctx, "later", unquote(step))
 
-      # Naming others does not cancel it, and its name is taken already.
-      assert {200, _} = name(ctx, [])
-      assert {409, _} = name(ctx, ["later"])
-      assert shown(ctx, "later")["state"] == "opening"
+        # The owner sees who is to get it, before that agent has it.
+        assert shown(ctx, "later") == %{
+                 "number" => number,
+                 "revision" => 1,
+                 "name" => "later",
+                 "state" => "opening",
+                 "made_by_macus" => true,
+                 "agents" => ["claude"]
+               }
+
+        # Naming others does not cancel it, and its name is taken already.
+        assert {200, _} = name(ctx, ["agents", "builds"])
+        before = records(ctx)
+        assert {409, _} = name(ctx, ["later"])
+
+        # Neither does another revision.
+        for revision <- [0, 2], do: assert({409, _} = close(ctx, number, revision))
+        assert records(ctx) == before
+
+        assert close(ctx, number, 1) ==
+                 {200,
+                  %{
+                    "project" => "later",
+                    "cancelled" => true,
+                    "closing" => [],
+                    "workload_route" => unquote(route)
+                  }}
+
+        assert store(ctx, fn -> Enum.map(Projects.cancelled(), & &1.id) end) == [number]
+        assert open(ctx) == ["agents", "builds", "macus"]
+        assert owners(ctx, "claude") == ["macus"]
+        assert {404, _} = request(ctx.path, "GET", "/control/agent-projects/later")
+        # A lost answer, and the same again.
+        assert {409, _} = close(ctx, number, 1)
+      end
+    end
+
+    test "one that opens after the owner looked is closed, and not called cancelled", ctx do
+      number = opening!(ctx, "later", "covered")
+      assert %{"state" => "opening", "revision" => 1} = shown(ctx, "later")
+      {:ok, %{revision: 1}} = store(ctx, fn -> Projects.opened(number) end)
+      assert {200, %{"cancelled" => false}} = close(ctx, number, 1)
+      assert store(ctx, &Projects.cancelled/0) == []
+
+      # Another one that was cancelled says nothing about this one.
+      other = opening!(ctx, "other")
+      assert {200, %{"cancelled" => true}} = close(ctx, other, 1)
+      assert {200, %{"cancelled" => false}} = close(ctx, ctx.number, 1)
     end
   end
 
@@ -573,10 +616,15 @@ defmodule Macus.ControlTest do
     number
   end
 
-  defp opening!(ctx, name) do
+  defp opening!(ctx, name, step \\ nil) do
     address = %Source{kind: :repository, address: "github.com/upmaru/" <> name}
-    {:ok, %{id: id}} = store(ctx, fn -> Projects.open(ctx.uid, address, name, "agent:claude") end)
-    id
+
+    store(ctx, fn ->
+      {:ok, %{id: id}} = Projects.open(ctx.uid, address, name, "agent:claude")
+      if step, do: {:ok, _} = Projects.made(id)
+      if step == "covered", do: {:ok, _} = Projects.covered(id)
+      id
+    end)
   end
 
   defp route!(_ctx, "direct"), do: :ok

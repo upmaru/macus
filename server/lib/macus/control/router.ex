@@ -29,9 +29,11 @@ defmodule Macus.Control.Router do
       POST /control/agent-projects           name those of the owner {projects} and close
                                              the owner's others; after a switch it only
                                              closes. Says what agents lack in them
-      GET  /control/agent-projects/:name     the open project of this name
+      GET  /control/agent-projects/:name     the project of this name that is open or that
+                                             Macus still opens
       POST /control/agent-projects/:number/close
-                                             close this one {revision}
+                                             close this one {revision}, or cancel its
+                                             opening
       GET  /control/exos-incus-access        what exOS can use in Incus, for the owner
       POST /control/exos-incus-certificate/replace
                                              replace its certificate {confirm}
@@ -267,8 +269,7 @@ defmodule Macus.Control.Router do
              "name" => name,
              "state" => project.current_state,
              "made_by_macus" => project.address != nil,
-             "agents" =>
-               for({"agent:" <> agent, names} <- Members.agents(), name in names, do: agent)
+             "agents" => for("agent:" <> agent <- Members.holders(project), do: agent)
            }
          }}
       end
@@ -283,6 +284,7 @@ defmodule Macus.Control.Router do
         {:ok, 200,
          %{
            "project" => done.project,
+           "cancelled" => done.cancelled,
            "closing" => done.closing,
            "workload_route" => done.route
          }}
@@ -603,11 +605,6 @@ defmodule Macus.Control.Router do
     do:
       {409, "conflict",
        "The project was changed or closed since you looked at it. Nothing was changed now. Look at it again"}
-
-  def describe(:opening),
-    do:
-      {409, "conflict",
-       "Macus has not finished making this project, and it cannot be closed before that. Nothing was changed"}
 
   def describe(:too_many_projects),
     do:

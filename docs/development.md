@@ -678,7 +678,9 @@ Before the daemon sends a seed, it compares `image_versions` in health with `exo
 
 **Closing an agent project.** There are two commands, which are not in the help before the switch is published:
 - `macus mcp client projects` names the projects that the owner made themselves, and closes their others. It never closes one that Macus made. If it names one, the server refuses and changes nothing.
-- `macus mcp project close PROJECT` closes exactly one of either kind. The command reads its number and revision first and sends them, so the server refuses if the project was changed or closed meanwhile. It also refuses a project that Macus is still making. There is no `--json` form yet.
+- `macus mcp project close PROJECT` closes exactly one of either kind. The command reads its number and revision first and sends them, so the server refuses if the project was changed or closed meanwhile. If Macus is still opening the project, this cancels the opening. There is no `--json` form yet.
+
+The answer says `cancelled` from the event that the store recorded, not from what the command read before. A project can become `active` in between, and its revision stays the same. After a cancelled opening `Macus.Access.Closing` wakes `Macus.Access.Opening`, which takes the project out of Incus later, and only if nothing but Macus's own things are in it.
 
 `Macus.Access.Closing` records the shorter list of projects and starts both deliveries at once: the list to the VM and the grants to exOS. Neither waits for the other. A project counts as closed when the VM has confirmed a list without it and exOS has confirmed grants without it. Until then `closing` in the answers of the private routes `/control/agent-projects` and `/control/agent-clients` names it with `waiting_for` (`incus`, `exos` or both).
 - What is outstanding follows from the records, so it survives a restart: a project in a list that the VM may still have, or in a grant that exOS has not confirmed to be narrower. Until exOS confirms, the server signs no request for the agents concerned.

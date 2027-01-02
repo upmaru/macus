@@ -279,6 +279,8 @@ struct ClosedAgentProject: Sendable, Equatable {
   let name: String
   /// The agents that had it.
   let agents: [String]
+  /// Macus was still opening it, and now takes what it made out of Incus.
+  let cancelled: Bool
   let closing: [AgentProjects.Closing]
   /// Without exOS, agents reach every project, closed or not.
   let usesExOS: Bool
@@ -466,19 +468,27 @@ struct MCPClients: Sendable {
     do {
       done = try await control.request(
         "POST", "/control/agent-projects/\(number)/close", body: ["revision": revision])
-    } catch let error as RuntimeError where error == control.notRunning || error.code == .timeout {
+    } catch let error as RuntimeError
+      where ![.conflict, .notFound, .invalidRequest].contains(error.code)
+    {
       // The request may have arrived.
-      throw RuntimeError(
-        error.code,
-        "The Macus server gave no answer, and it is not known whether \(name) was closed. Look with macus mcp client projects"
-      )
+      throw unknownOutcome(of: name, error.code)
     }
     guard jsonString(done["project"]) == name,
+      let cancelled = jsonBool(done["cancelled"]),
       let closing = AgentProjects.Closing.list(done["closing"]),
       let route = jsonString(done["workload_route"]).flatMap(AgentRoute.init)
-    else { throw malformed }
+    else { throw unknownOutcome(of: name, .io) }
     return ClosedAgentProject(
-      name: name, agents: agents, closing: closing, usesExOS: route == .exos)
+      name: name, agents: agents, cancelled: cancelled, closing: closing,
+      usesExOS: route == .exos)
+  }
+
+  private func unknownOutcome(of name: String, _ code: RuntimeError.Code) -> RuntimeError {
+    RuntimeError(
+      code,
+      "The Macus server gave no clear answer, and it is not known whether \(name) was closed. To find out, run the command again: it says so if \(name) is not open any more"
+    )
   }
 
   /// A name of a project as the server takes it. It is also a part of the path of a request.
@@ -764,13 +774,28 @@ extension HumanPresentation {
     heading("Project for agents")
     field("Name", project.name)
     field("Agents", project.agents.isEmpty ? "None" : project.agents.joined(separator: ", "))
-    if !project.usesExOS {
+    if project.cancelled {
+      text(
+        """
+
+          Macus was still opening it, and that is cancelled. Macus takes the project out of Incus again,
+          if nothing but Macus's own things are in it. It can still be there for a while. To look:
+            incus project list macus:
+
+        """)
+      if !project.usesExOS {
+        text("\n  Agents do not use exOS, so they reach it directly as long as it is in Incus.\n")
+      }
+    } else if !project.usesExOS {
       text("\n  It is off your list. Agents do not use exOS, so they still reach it directly.\n")
     } else if project.closing.isEmpty {
       text("\n  It is closed to all agents. Nothing in there was stopped, changed or deleted.\n")
     }
     closing(project.closing)
-    if project.usesExOS || !project.closing.isEmpty { runningCreates(in: [project.name]) }
+    // Macus sends no create for a project that it still opens.
+    if !project.cancelled, project.usesExOS || !project.closing.isEmpty {
+      runningCreates(in: [project.name])
+    }
   }
 
   /// Incus also refuses exOS's question about a create that it is still working on in a project

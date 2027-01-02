@@ -1324,6 +1324,50 @@ func aProjectIsNotCalledClosedBeforeEveryoneHasConfirmed(sides: [String], who: S
   #expect(waiting.output.contains("incus list macus: --project builds"))
 }
 
+@Test func theOwnerCancelsAnOpening() async throws {
+  let fixture = try ClientFixture()
+  defer { fixture.remove() }
+  fixture.server.make("macus", "notes", "other-macus", "later")
+  fixture.server.setOpening(read: true, closed: true)
+  let cancelled = """
+      Agents: claude, codex
+
+      Macus was still opening it, and that is cancelled. Macus takes the project out of Incus again,
+      if nothing but Macus's own things are in it. It can still be there for a while. To look:
+        incus project list macus:
+
+    """
+  // Without exOS an agent needs no opening.
+  let direct = await fixture.mcp(["project", "close", "notes"])
+  #expect(direct.status == 0)
+  #expect(
+    direct.output == "Project for agents\n  Name: notes\n" + cancelled + """
+
+        Agents do not use exOS, so they reach it directly as long as it is in Incus.
+
+      """)
+
+  fixture.server.setRoute("exos")
+  #expect(
+    await fixture.mcp(["project", "close", "macus"]).output
+      == "Project for agents\n  Name: macus\n" + cancelled)
+
+  // It opened after the command had read it, and what is in it stays.
+  fixture.server.setOpening(read: true, closed: false)
+  let closed = await fixture.mcp(["project", "close", "other-macus"])
+  #expect(closed.output.contains("It is closed to all agents. Nothing in there was stopped"))
+  #expect(!closed.output.contains("cancelled"))
+
+  fixture.server.setOpening(read: false, closed: true)
+  fixture.server.setWaiting(for: ["incus"])
+  let waiting = await fixture.mcp(["project", "close", "later"])
+  #expect(waiting.output.contains("that is cancelled"))
+  #expect(waiting.output.contains("Not closed yet: later. Incus has not confirmed it."))
+  for text in ["Nothing in there", "It is closed", "exOS was still creating"] {
+    #expect(!waiting.output.contains(text))
+  }
+}
+
 @Test func aProjectThatIsNotClosedIsNotCalledClosed() async throws {
   let fixture = try ClientFixture()
   defer { fixture.remove() }
@@ -1340,14 +1384,29 @@ func aProjectIsNotCalledClosedBeforeEveryoneHasConfirmed(sides: [String], who: S
   let changed = await fixture.mcp(["project", "close", "macus"])
   #expect(changed.status == 1 && changed.output.isEmpty && changed.error.contains("It was changed"))
 
-  // No answer says neither that it is closed nor that it is open, and nothing is sent again.
-  let before = fixture.server.requests().count
-  fixture.server.intercept = { method, _ in method == "POST" ? Data() : nil }
-  let lost = await fixture.mcp(["project", "close", "macus"])
-  #expect(lost.status == 1 && lost.output.isEmpty)
-  #expect(lost.error.contains("it is not known whether macus was closed"))
-  #expect(!lost.error.lowercased().contains("nothing was changed"))
-  #expect(fixture.server.requests().count == before + 2)
+  // Without a clear answer it is neither closed nor open, and nothing is sent again.
+  let answer: [String: Any] = [
+    "project": "macus", "cancelled": true, "closing": [Any](), "workload_route": "exos",
+  ]
+  let unclear = [
+    Data(), Data("HTTP/1.1 200 OK\r\ncontent-length: 50\r\n\r\n{".utf8),
+    mustJSON(503, errorObject(code: "unavailable", message: "The store is not running")),
+    mustJSON(200, answer.filter { $0.key != "cancelled" }),
+    mustJSON(200, answer.merging(["project": "other"]) { $1 }),
+  ]
+  for state in [true, false] {
+    fixture.server.setOpening(read: state, closed: state)
+    for data in unclear {
+      let before = fixture.server.requests().count
+      fixture.server.intercept = { method, _ in method == "POST" ? data : nil }
+      let lost = await fixture.mcp(["project", "close", "macus"])
+      #expect(lost.status == 1 && lost.output.isEmpty)
+      #expect(lost.error.contains("it is not known whether macus was closed"))
+      #expect(!lost.error.lowercased().contains("nothing was changed"))
+      #expect(!lost.error.contains("cancelled"))
+      #expect(fixture.server.requests().count == before + 2)
+    }
+  }
 
   let sent = fixture.server.requests().count
   for arguments in [

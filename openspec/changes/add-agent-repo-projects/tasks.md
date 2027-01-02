@@ -43,7 +43,7 @@ Three kinds of evidence are kept apart: fixtures on any Mac (1 to 3), the real p
   - With it, replace `project_requests` in `Macus.ExOS.Switch` with a check. Until then an agent could ask and nobody could answer. `Macus.Access.Opening` has the functions that the commands call, and `status/1` for what is not finished.
   - Decision 4 says that the switch no longer needs a project, and `Macus.ExOS.Switch` still asks for one (`agent_projects`). One of the two has to change before the switch is published.
 - [x] 3.2 Limit `macus mcp client projects` to projects that the owner made. Requires 1.1. Verification: with projects of both kinds open, the command with names, with `--none` and over the control socket directly closes none that Macus made, also one that was opened between two calls. With the name of one that Macus made, it changes nothing. `macus mcp project close` closes exactly the named one.
-  - [Evidence](evidence/task-3.2-close-by-name.md), on fixtures. Not built: cancelling a project that Macus is still making, and the `--json` form of `close`, which is task 3.2 of [`allow-app-agent-requests`](../allow-app-agent-requests/tasks.md).
+  - [Evidence](evidence/task-3.2-close-by-name.md), on fixtures. `close` also cancels an opening. Not built: its `--json` form, which is task 3.2 of [`allow-app-agent-requests`](../allow-app-agent-requests/tasks.md).
 
 ## 4. Hardware
 

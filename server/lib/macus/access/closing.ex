@@ -23,7 +23,7 @@ defmodule Macus.Access.Closing do
   """
 
   alias Macus.{Configuration, Incus, Repo, Runtime}
-  alias Macus.Access.{Grants, Project, Projects}
+  alias Macus.Access.{Grants, Opening, Projects}
   alias Macus.ExOS.OwnerGrantsDelivery
   alias Macus.Runtime.{Client, Response}
   alias Macus.Store.{ExOSAccess, WorkloadRoutes}
@@ -62,21 +62,40 @@ defmodule Macus.Access.Closing do
   Closes the one project that the owner saw (`Macus.Access.Projects.close/2`), made by
   Macus or by the owner, and waits as `change/4` does. `closing` is what is still
   outstanding of this project. On the route `direct` agents still reach it without
-  exOS. `{:error, :opening}`: Macus has not finished making it.
+  exOS.
+
+  `cancelled` is true if Macus was still opening it. Then `Macus.Access.Opening` takes
+  the project out of Incus, if only what Macus made is in it. That comes after both
+  sides, so it can be there after this returns.
   """
   @spec close(Configuration.t(), non_neg_integer(), Projects.seen(), keyword()) ::
-          {:ok, %{project: String.t(), closing: [waiting()], route: String.t()}}
+          {:ok,
+           %{
+             project: String.t(),
+             cancelled: boolean(),
+             closing: [waiting()],
+             route: String.t()
+           }}
           | {:error, term()}
-  def close(state, uid, {id, _revision} = seen, opts \\ []) do
-    # An open one of this revision cannot be `opening` again.
-    opening? = match?(%{current_state: "opening"}, Repo.get(Project, id))
-
-    with false <- opening? && {:error, :opening},
-         {:ok, %{name: name}} <- Projects.close(uid, seen) do
+  def close(state, uid, seen, opts \\ []) do
+    with {:ok, {name, cancelled?}} <- closed!(uid, seen) do
+      if cancelled?, do: Opening.kick(state)
       {_projects, closing} = state |> settle(uid, wait_ms(opts)) |> present()
       closing = Enum.filter(closing, &(&1["project"] == name))
-      {:ok, %{project: name, closing: closing, route: WorkloadRoutes.current()}}
+      route = WorkloadRoutes.current()
+      {:ok, %{project: name, cancelled: cancelled?, closing: closing, route: route}}
     end
+  end
+
+  # The opening can end while the owner decides, and that does not change the revision.
+  # So the event of this change says which of the two it was.
+  defp closed!(uid, {id, _revision} = seen) do
+    Repo.transaction(fn ->
+      case Projects.close(uid, seen) do
+        {:ok, %{name: name}} -> {name, Enum.any?(Projects.cancelled(), &(&1.id == id))}
+        {:error, reason} -> Repo.rollback(reason)
+      end
+    end)
   end
 
   defp wait_ms(opts) do

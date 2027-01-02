@@ -271,7 +271,9 @@ defmodule Macus.Access.ClosingTest do
     end
 
     test "that is named alone closes, and the others stay", ctx do
-      assert alone(ctx, "builds") == {:ok, %{project: "builds", closing: [], route: "exos"}}
+      assert alone(ctx, "builds") ==
+               {:ok, %{project: "builds", cancelled: false, closing: [], route: "exos"}}
+
       assert AccessProgram.covered(ctx.vm) == ["agents"]
       assert granted(ctx) == ["agents"]
       assert run(ctx, &Projects.list/0) == ["agents"]

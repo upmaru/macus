@@ -26,6 +26,8 @@ final class ControlServerFixture: @unchecked Sendable {
   /// Projects that Macus made, which naming others does not close.
   private var made: [String] = []
   private var checks: [[String: Any]] = []
+  /// Whether Macus still opens a project, when the command reads it and when it closes it.
+  private var opening = (read: false, closed: false)
   /// Who has not confirmed a closed project yet.
   private var waitingFor: [String] = []
   private var closing: [[String: Any]] = []
@@ -94,6 +96,12 @@ final class ControlServerFixture: @unchecked Sendable {
   func make(_ names: String...) {
     lock.lock()
     made += names
+    lock.unlock()
+  }
+
+  func setOpening(read: Bool, closed: Bool) {
+    lock.lock()
+    opening = (read, closed)
     lock.unlock()
   }
 
@@ -307,7 +315,8 @@ final class ControlServerFixture: @unchecked Sendable {
         200,
         [
           "project": [
-            "number": number + 1, "revision": 7, "name": name, "state": "active",
+            "number": number + 1, "revision": 7, "name": name,
+            "state": opening.read ? "opening" : "active",
             "made_by_macus": made.contains(name),
             "agents": made.contains(name) ? ["claude", "codex"] : [String](),
           ] as [String: Any]
@@ -324,7 +333,11 @@ final class ControlServerFixture: @unchecked Sendable {
       made.removeAll { $0 == name }
       closing = waitingFor.isEmpty ? [] : [["project": name, "waiting_for": waitingFor]]
       return mustJSON(
-        200, ["project": name, "closing": closing, "workload_route": route])
+        200,
+        [
+          "project": name, "cancelled": opening.closed, "closing": closing,
+          "workload_route": route,
+        ])
     case ("POST", ["control", "agent-projects"]):
       guard let named = request["projects"] as? [String] else { return invalid("Give projects") }
       if !Set(named).isDisjoint(with: made) {
