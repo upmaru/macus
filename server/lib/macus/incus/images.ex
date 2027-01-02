@@ -294,8 +294,11 @@ defmodule Macus.Incus.Images do
 
   # What the process publishes, so that nobody waits for it.
   defp seen(state) do
-    case Registry.lookup(Store.registry(), key(state)) do
-      [{_pid, %{} = seen}] -> {:ok, seen}
+    # The registry can still have a process that has just ended.
+    with [{pid, %{} = seen}] <- Registry.lookup(Store.registry(), key(state)),
+         true <- Process.alive?(pid) do
+      {:ok, seen}
+    else
       _ -> {:error, :images_not_running}
     end
   end

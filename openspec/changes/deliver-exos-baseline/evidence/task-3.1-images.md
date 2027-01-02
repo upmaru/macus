@@ -81,7 +81,7 @@ In [`opening_test.exs`](../../../../server/test/macus/access/opening_test.exs), 
 - The whole server suite, in eight parts: 2300 tests, no failure, with 1 skipped and 9 excluded because they need the source of exOS. Of these, 13 are for the reader, 48 for decision 6 and 33 for an opening at the same time. This was with the changes of `add-agent-repo-projects` for opening and closing projects.
 - The whole Swift suite: 649 tests, no failure, 13 of them for this command. The release build has no warning. The app was not built, and it did not change.
 - 31 guards of the server and 8 of the command were broken one at a time, and a test failed each time. The same was done with 24 and 9 more after the review. Eight of all needed a further test first.
-- While the guards were broken, with other tests at the same time, the test of the list without the image server failed once for a change that does not touch it. It did not fail in 15 more runs under load. The reason is not known.
+- The test of the list without the image server failed once in 160 runs. The registry can still have the process that looks after the images for a moment after it ended, and the command then gave half an answer. It now says that the server is still starting. After the change it passed 252 of 252 runs.
 - Format and strict OpenSpec validation pass.
 
 ## Repeat with local dependencies

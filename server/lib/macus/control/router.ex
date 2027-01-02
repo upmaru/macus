@@ -310,14 +310,8 @@ defmodule Macus.Control.Router do
 
   get "/control/agent-images" do
     run(conn, fn store ->
-      with {:ok, entries} <- Incus.Images.show(store.state) do
-        # Without the image server the rest is still right.
-        {newer, problem} =
-          case Incus.Images.newer(store.state) do
-            {:ok, newer} -> {newer, nil}
-            {:error, reason} -> {%{}, elem(describe(reason), 2)}
-          end
-
+      with {:ok, entries} <- Incus.Images.show(store.state),
+           {:ok, newer, problem} <- on_server(store.state) do
         images =
           for entry <- entries,
               do: Map.put(image(entry), "newer", newer(newer, entry.name, problem))
@@ -628,6 +622,15 @@ defmodule Macus.Control.Router do
 
   defp version(%{fingerprint: fingerprint, released_at: at}),
     do: %{"fingerprint" => fingerprint, "released_at" => DateTime.to_iso8601(at)}
+
+  # Without the image server the rest of the list is still right.
+  defp on_server(state) do
+    case Incus.Images.newer(state) do
+      {:ok, newer} -> {:ok, newer, nil}
+      {:error, {:catalog, _} = reason} -> {:ok, %{}, elem(describe(reason), 2)}
+      {:error, reason} -> {:error, reason}
+    end
+  end
 
   defp newer(newer, name, nil) do
     case newer[name] do
