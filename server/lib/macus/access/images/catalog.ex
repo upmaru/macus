@@ -74,7 +74,7 @@ defmodule Macus.Access.Images.Catalog do
     with {:ok, conn} <- connect(opts, limit),
          left = Keyword.get(opts, :most_bytes, @most_bytes),
          {:ok, body, conn, left} <- get(conn, @index, left, limit),
-         {:ok, path} <- path(body),
+         {:ok, path} <- path(conn, body),
          {:ok, conn} <- again(conn, opts, limit),
          {:ok, body, conn, _left} <- get(conn, path, left, limit) do
       HTTP.close(conn)
@@ -166,13 +166,13 @@ defmodule Macus.Access.Images.Catalog do
   defp left(limit), do: max(limit - now(), 0)
 
   # Where the index says that the images are. Only a file of the same server.
-  defp path(body) do
+  defp path(conn, body) do
     with {:ok, %{"index" => %{} = index}} <- Jason.decode(body),
          path when is_binary(path) <- Enum.find_value(index, &images_path/1),
          true <- path =~ @path do
       {:ok, "/" <> path}
     else
-      _ -> {:error, :no_catalog}
+      _ -> ended(conn, :no_catalog)
     end
   end
 
