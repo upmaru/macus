@@ -232,6 +232,12 @@ func aTerminalAsksBeforeAnythingChanges(answer: String?) async throws {
   #expect(none.output.contains("You have not allowed any yet."))
 }
 
+@Test func anImageThatCannotBeReadIsNotLeftOut() async throws {
+  let list = try await run(images) { _, _ in mustJSON(200, ["images": [["name": "debian/13"]]]) }
+  #expect(list.status == 1 && list.output.isEmpty)
+  #expect(list.error.contains("malformed list of images"))
+}
+
 @Test func anImageIsRemovedWithoutAQuestion() async throws {
   let removed = try await run(images + ["remove", "debian/13"]) { _, _ in
     mustJSON(200, ["removed": "debian/13"])

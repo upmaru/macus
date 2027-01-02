@@ -6,9 +6,9 @@ defmodule Macus.Incus.Images do
 
   ## A command that allows more
 
-  1. `plan/3` reads the catalog of the image server (`Macus.Access.Images.Catalog`) and
+  1. `plan/2` reads the catalog of the image server (`Macus.Access.Images.Catalog`) and
      says which exact versions the owner would get and for which agents. Nothing changes.
-  2. The owner confirms this plan, and no other: `confirm/4` has its number.
+  2. The owner confirms this plan, and no other: `confirm/3` has its number.
   3. Incus gets each version into its project `default` and into each open agent project.
      If that fails anywhere, the versions are given up and nothing else has changed.
   4. Then they count in the store, and the next baseline lists them
@@ -25,7 +25,7 @@ defmodule Macus.Incus.Images do
   Only 1 and 3 make a connection to the image server, Macus in 1 and Incus in 3, and
   only a command of the owner starts them. After a stop, nothing that was being copied
   goes on. A project that takes images only from that server cannot get one in the
-  comparison. `show/2` names it, and the next command gives it the image.
+  comparison. `show/1` names it, and the next command gives it the image.
 
   ## What is the owner's
 
@@ -119,7 +119,7 @@ defmodule Macus.Incus.Images do
   defp name(state), do: {:via, Registry, {Store.registry(), key(state)}}
   defp key(state), do: {__MODULE__, Configuration.gateway_dir(state)}
 
-  @doc "The longest that `confirm/4` takes without `wait_ms`, in ms."
+  @doc "The longest that `confirm/3` takes without `wait_ms`, in ms."
   @spec longest() :: pos_integer()
   def longest, do: @copy_ms + @margin_ms
 
