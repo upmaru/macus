@@ -166,8 +166,7 @@ defmodule Macus.Access.Images do
   def take!(uid, ids, confirmed) do
     as_owner(uid, fn owner ->
       for id <- ids do
-        version = ImageVersion |> Repo.get!(id) |> Repo.preload(:agent_image)
-        if version.agent_image.current_state != "active", do: Repo.rollback(:changed)
+        version = Repo.get!(ImageVersion, id)
 
         with %{} = current <-
                Repo.get_by(ImageVersion,
@@ -190,6 +189,7 @@ defmodule Macus.Access.Images do
     if Enum.sort(Enum.map(agreements, & &1.principal)) != Enum.sort(confirmed.agents),
       do: Repo.rollback(:changed)
 
+    # Only the names of images that were not removed.
     allowed = Enum.map(current(), & &1.name)
     if confirmed.names -- allowed != [], do: Repo.rollback(:changed)
 

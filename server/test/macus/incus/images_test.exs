@@ -52,11 +52,11 @@ defmodule Macus.Incus.ImagesTest do
   end
 
   # Starts the process again, as a new server would.
-  defp images!(ctx, client \\ nil) do
+  defp images!(ctx, client \\ nil, more \\ []) do
     _ = stop_supervised(Macus.Incus.Images)
     client = {__MODULE__, :client, [client || ctx.client]}
     opts = [state: ctx.state, uid: ctx.uid, client: client, catalog: ctx.server.opts]
-    start_supervised!({Macus.Incus.Images, opts})
+    start_supervised!({Macus.Incus.Images, opts ++ more})
   end
 
   def client(:none), do: {:error, :runtime_not_ready}
@@ -190,6 +190,13 @@ defmodule Macus.Incus.ImagesTest do
       end
 
       assert confirm(ctx, "another") == {:error, :plan_gone}
+      assert writes(ctx) == []
+    end
+
+    test "and a plan does not wait for ever", ctx do
+      images!(ctx, nil, plan_ms: 0)
+      {200, %{"plan" => id}} = plan(ctx, %{"add" => "debian/13"})
+      assert confirm(ctx, id) == {:error, :plan_gone}
       assert writes(ctx) == []
     end
 
@@ -590,6 +597,19 @@ defmodule Macus.Incus.ImagesTest do
       assert aliases(ctx, "tools") == %{"mine" => "b"}
     end
 
+    test "gets no name any more, also if it is removed during the look", ctx do
+      do!(ctx, %{"add" => "debian/13"})
+
+      # Two requests for `default`, and then the first one for a project.
+      ProjectIncus.meanwhile!(ctx.incus, 3, fn ->
+        {200, _} = control(ctx, :post, "/remove", %{"name" => "debian/13"})
+      end)
+
+      listed!(ctx)
+      for project <- ~w(agents builds tools), do: assert(aliases(ctx, project) == %{})
+      refute Enum.any?(writes(ctx), fn {_method, path, _} -> path =~ "aliases" end)
+    end
+
     test "is not touched in a project that is closed", ctx do
       do!(ctx, %{"add" => "debian/13"})
       listed!(ctx)
@@ -828,6 +848,20 @@ defmodule Macus.Incus.ImagesTest do
       assert writes(ctx) |> Enum.count(&(elem(&1, 0) == "POST" and elem(&1, 1) == "images")) == 4
       {plan, _} = do!(ctx, %{"add" => "alpine/3.23"})
       assert plan["agents"] == ["claude", "codex"]
+    end
+
+    test "nor one that may create only during the copies", ctx do
+      {200, %{"plan" => id}} = plan(ctx, %{"add" => "alpine/3.23"})
+
+      answer =
+        with_grants(ctx, fn ->
+          ProjectIncus.meanwhile!(ctx.incus, 8 + 2, fn -> connect!(ctx, "codex", true) end)
+          confirm(ctx, id)
+        end)
+
+      assert answer == {:error, :images_changed}
+      assert [%{name: "debian/13"}] = show(ctx)
+      for project <- ~w(default agents builds tools), do: assert(letters(ctx, project) == ["a"])
     end
 
     test "an agent that comes later agrees to the images of that time", ctx do

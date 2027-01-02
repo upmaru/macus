@@ -108,8 +108,9 @@ defmodule Macus.Incus.Images do
     do: [{__MODULE__, state: state, uid: uid}]
 
   @doc """
-  Options: `:state`, `:uid`, and for tests `:client` (`{module, function, args}`) and
-  `:catalog`, the options of `Macus.Access.Images.Catalog.read/1`.
+  Options: `:state`, `:uid`, and for tests `:client` (`{module, function, args}`),
+  `:catalog`, the options of `Macus.Access.Images.Catalog.read/1`, and `:plan_ms`, how
+  long a plan can be confirmed.
   """
   @spec start_link(keyword()) :: GenServer.on_start()
   def start_link(opts),
@@ -254,6 +255,7 @@ defmodule Macus.Incus.Images do
       uid: Keyword.fetch!(opts, :uid),
       client: Keyword.get(opts, :client, {Macus.Live, :incus_client, ["macus"]}),
       plans: %{},
+      plan_ms: Keyword.get(opts, :plan_ms, @plan_ms),
       # The last comparison that found or made everything as it should be.
       done: nil,
       seen: %{catalog: Keyword.get(opts, :catalog, []), listed: [], places: [], lacking: %{}}
@@ -280,7 +282,7 @@ defmodule Macus.Incus.Images do
       {:ok, plan} ->
         plans = Map.reject(state.plans, fn {_id, {_plan, until}} -> until < now() end)
         kept = Map.put(plan, :current, run(state, &Images.current/0))
-        plans = Map.put(plans, plan.id, {kept, now() + @plan_ms})
+        plans = Map.put(plans, plan.id, {kept, now() + state.plan_ms})
         {:reply, {:ok, plan}, %{state | plans: plans}}
 
       error ->
