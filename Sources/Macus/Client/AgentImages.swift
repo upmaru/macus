@@ -15,6 +15,8 @@ enum AgentImages: Sendable, Equatable {
   /// It waits up to 15 minutes for the files, and then a moment for exOS.
   private static let confirmTimeout = 1_100
   private static let path = "/control/agent-images"
+  fileprivate static let direct =
+    "Agents reach Incus directly now, so this limits nothing for them before they use exOS."
 
   /// Nil if the command has no such form.
   init?(arguments: [String]) {
@@ -79,6 +81,16 @@ enum AgentImages: Sendable, Equatable {
     let agents: [String]
     /// Images that the server does not have any more.
     let gone: [String]
+    let route: AgentRoute
+  }
+
+  /// What became of an image that the owner took away.
+  struct Removed {
+    let name: String
+    /// Nil while agents reach Incus directly, because exOS decides nothing for them then.
+    let confirmed: Bool?
+    /// The allowed images with the same version.
+    let same: [String]
   }
 
   func run(
@@ -90,20 +102,23 @@ enum AgentImages: Sendable, Equatable {
       let control = ControlClient(stateDirectory: directory, timeout: Self.planTimeout)
       let response = try await control.request("GET", Self.path)
       let images = try Self.images(response)
+      guard let removing = response["removing"] as? [String] else { throw Self.malformed }
       if json {
         streams.writeOutput(try jsonText(response))
       } else {
         presentation.images(
-          images, problem: jsonString(response["image_server_problem"]), directory: directory)
+          images, removing: removing, problem: jsonString(response["image_server_problem"]),
+          directory: directory)
       }
     case .remove(let name):
       let response = try await Self.send(
         "/remove", ["name": name], timeout: 30, directory: directory,
         unknown: "whether your agents can still use \(name)")
+      let removed = try Self.removed(name, response)
       if json {
         streams.writeOutput(try jsonText(response))
       } else {
-        presentation.removedImage(name)
+        presentation.removedImage(removed, directory: directory)
       }
     case .add, .update:
       try await allow(
@@ -154,7 +169,7 @@ enum AgentImages: Sendable, Equatable {
         try jsonText(
           ["changed": true, "gone": plan.gone].merging(response) { first, _ in first }))
     } else {
-      presentation.allowed(images, gone: plan.gone, directory: directory)
+      presentation.allowed(images, plan: plan, directory: directory)
     }
   }
 
@@ -168,11 +183,12 @@ enum AgentImages: Sendable, Equatable {
     let control = ControlClient(stateDirectory: directory, timeout: Self.planTimeout)
     let response = try await control.request("POST", Self.path + "/plan", body: body)
     guard let names = response["names"] as? [String], let agents = response["agents"] as? [String],
-      let gone = response["gone"] as? [String]
+      let gone = response["gone"] as? [String],
+      let route = jsonString(response["route"]).flatMap(AgentRoute.init)
     else { throw Self.malformed }
     return Plan(
       id: jsonString(response["plan"]), images: try Self.images(response), names: names,
-      agents: agents, gone: gone)
+      agents: agents, gone: gone, route: route)
   }
 
   /// A request that changes something. Without an answer it can have been done.
@@ -197,6 +213,15 @@ enum AgentImages: Sendable, Equatable {
     let images = objects.compactMap(Image.init)
     guard images.count == objects.count else { throw malformed }
     return images
+  }
+
+  private static func removed(_ name: String, _ response: [String: Any]) throws -> Removed {
+    guard let route = jsonString(response["route"]).flatMap(AgentRoute.init),
+      let same = response["same_version"] as? [String]
+    else { throw malformed }
+    let confirmed = jsonBool(response["confirmed_by_exos"])
+    if route == .exos, confirmed == nil { throw malformed }
+    return Removed(name: name, confirmed: route == .exos ? confirmed : nil, same: same)
   }
 
   private static var malformed: RuntimeError {
@@ -231,7 +256,8 @@ extension AgentImages.Plan {
   }
 
   fileprivate var who: String {
-    agents.isEmpty
+    if route == .direct { return AgentImages.direct }
+    return agents.isEmpty
       ? "No agent may ask for changes yet. Those that you allow it later can use them."
       : "For these agents, which may ask for changes: \(agents.joined(separator: ", "))."
   }
@@ -244,10 +270,13 @@ extension AgentImages.Plan {
 }
 
 extension HumanPresentation {
-  fileprivate func images(_ images: [AgentImages.Image], problem: String?, directory: URL) {
+  fileprivate func images(
+    _ images: [AgentImages.Image], removing: [String], problem: String?, directory: URL
+  ) {
     heading("Images for agents")
     if images.isEmpty {
-      text("  You have not allowed any yet.\n")
+      text("  You have not allowed any.\n")
+      self.removing(removing)
       next([AgentImages.add("debian/13").command(directory)])
       return
     }
@@ -265,6 +294,7 @@ extension HumanPresentation {
       field("Agents", image.agents.isEmpty ? "None" : image.agents.joined(separator: ", "))
       field("State", state(image))
     }
+    self.removing(removing)
     if let problem { text("\n  \(terminalSafe(problem))\n") }
     if images.contains(where: { $0.newer?.state == "available" }) {
       next([AgentImages.update(nil).command(directory)])
@@ -293,13 +323,21 @@ extension HumanPresentation {
     gone(plan.gone)
   }
 
-  fileprivate func allowed(_ images: [AgentImages.Image], gone: [String], directory: URL) {
+  fileprivate func allowed(
+    _ images: [AgentImages.Image], plan: AgentImages.Plan, directory: URL
+  ) {
     let ready = images.allSatisfy { $0.waiting == nil }
-    heading(ready ? "\nAgents can use these images now" : "\nAgents cannot use all of this yet")
+    let direct = plan.route == .direct
+    heading(
+      !ready
+        ? "\nNot all of this is ready yet"
+        : direct ? "\nThe images are ready" : "\nAgents can use these images now")
     for image in images { field(image.name, "\(image.date) (\(image.hash)). \(state(image))") }
-    self.gone(gone)
+    self.gone(plan.gone)
     if !ready {
-      text("\n  Macus goes on by itself. Until then your agents keep what they had.\n")
+      text(
+        "\n  Macus goes on by itself.\(direct ? "" : " Until then your agents keep what they had.")\n"
+      )
       next([AgentImages.list.command(directory)])
     }
   }
@@ -317,9 +355,29 @@ extension HumanPresentation {
     )
   }
 
-  fileprivate func removedImage(_ name: String) {
-    heading("Image removed")
-    field("Name", name)
-    text("  Agents cannot ask for new containers from it. Those that exist stay.\n")
+  fileprivate func removedImage(_ image: AgentImages.Removed, directory: URL) {
+    heading(image.confirmed == false ? "Image not removed everywhere yet" : "Image removed")
+    field("Name", image.name)
+    switch image.confirmed {
+    case true?: text("  Agents cannot ask for new containers from it. Those that exist stay.\n")
+    case false?:
+      text(
+        "  exOS has not confirmed it yet. Until then agents may still ask for new containers from it.\n  Containers that exist stay. Macus keeps trying.\n"
+      )
+    case nil: text("  Containers that exist stay. \(AgentImages.direct)\n")
+    }
+    if !image.same.isEmpty {
+      text(
+        "\n  You also allow the same version as \(terminalSafe(image.same.joined(separator: ", "))), and that stays.\n"
+      )
+    }
+    if image.confirmed == false { next([AgentImages.list.command(directory)]) }
+  }
+
+  private func removing(_ names: [String]) {
+    if names.isEmpty { return }
+    text(
+      "\n  Removed, but exOS has not confirmed it yet: \(terminalSafe(names.joined(separator: ", "))). Until then agents may still ask for new containers from it.\n"
+    )
   }
 }

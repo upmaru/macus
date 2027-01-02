@@ -10,7 +10,8 @@ private let second = String(repeating: "c", count: 64)
 
 /// As `Macus.Control.Router` answers, which `Macus.Incus.ImagesTest` checks.
 private func plan(
-  id: Any = "plan-1", agents: [String] = ["claude"], gone: [String] = [], replaces: Any = NSNull()
+  id: Any = "plan-1", agents: [String] = ["claude"], gone: [String] = [],
+  replaces: Any = NSNull(), route: String = "exos"
 ) -> Data {
   let version: [String: Any] = [
     "name": "debian/13", "fingerprint": second, "released_at": "2027-01-01T05:24:00.000000Z",
@@ -19,6 +20,7 @@ private func plan(
   let images: [Any] = id is NSNull ? [] : [version]
   let plan: [String: Any] = [
     "plan": id, "images": images, "names": ["debian/13"], "agents": agents, "gone": gone,
+    "route": route,
   ]
   return mustJSON(200, plan)
 }
@@ -156,7 +158,7 @@ func aTerminalAsksBeforeAnythingChanges(answer: String?) async throws {
       asked == path + "/plan" ? plan() : body
     }
     #expect(done.status == 0)
-    #expect(done.output.contains("Agents cannot use all of this yet"))
+    #expect(done.output.contains("Not all of this is ready yet"))
     #expect(done.output.contains("debian/13: 2027-01-01 (cccccccccccc). \(text)\n"))
     #expect(done.output.contains("Macus goes on by itself."))
     #expect(done.output.contains("  macus --state-dir STATE mcp client images\n"))
@@ -191,7 +193,9 @@ func aTerminalAsksBeforeAnythingChanges(answer: String?) async throws {
     "state": "available", "fingerprint": first, "released_at": "2027-01-02T05:24:00.000000Z",
   ]
   let body = mustJSON(
-    200, ["images": [image(newer: newer)], "image_server_problem": NSNull()] as [String: Any])
+    200,
+    ["images": [image(newer: newer)], "image_server_problem": NSNull(), "removing": [String]()]
+      as [String: Any])
   let list = try await run(images) { _, _ in body }
   #expect(list.status == 0)
   #expect(
@@ -219,38 +223,104 @@ func aTerminalAsksBeforeAnythingChanges(answer: String?) async throws {
       200,
       [
         "images": [image(newer: ["state": state], agents: [])], "image_server_problem": problem,
+        "removing": ["alpine/3.23"],
       ] as [String: Any])
     let list = try await run(images) { _, _ in body }
     #expect(list.output.contains("  Newer version: \(text)\n  Agents: None\n"))
+    #expect(
+      list.output.contains(
+        "  Removed, but exOS has not confirmed it yet: alpine/3.23. Until then agents may still ask for new containers from it.\n"
+      ))
     #expect(list.output.contains(problem) && !list.output.contains("Next steps"))
     let json = try await run(images + ["--json"]) { _, _ in body }
     let object = try jsonObject(Data(json.output.utf8))
     #expect((object["images"] as? [[String: Any]])?.first?["fingerprint"] as? String == second)
   }
 
-  let none = try await run(images) { _, _ in mustJSON(200, ["images": [Any]()]) }
-  #expect(none.output.contains("You have not allowed any yet."))
+  let none = try await run(images) { _, _ in
+    mustJSON(200, ["images": [Any](), "removing": ["alpine/3.23"]] as [String: Any])
+  }
+  #expect(none.output.contains("You have not allowed any."))
+  #expect(none.output.contains("exOS has not confirmed it yet: alpine/3.23."))
 }
 
 @Test func anImageThatCannotBeReadIsNotLeftOut() async throws {
-  let list = try await run(images) { _, _ in mustJSON(200, ["images": [["name": "debian/13"]]]) }
+  let list = try await run(images) { _, _ in
+    mustJSON(200, ["images": [["name": "debian/13"]], "removing": [String]()] as [String: Any])
+  }
   #expect(list.status == 1 && list.output.isEmpty)
   #expect(list.error.contains("malformed list of images"))
 }
 
+private func removed(
+  route: String = "exos", confirmed: Any = true, same: [String] = []
+) -> Data {
+  mustJSON(
+    200,
+    [
+      "removed": "debian/13", "route": route, "confirmed_by_exos": confirmed,
+      "same_version": same,
+    ] as [String: Any])
+}
+
 @Test func anImageIsRemovedWithoutAQuestion() async throws {
-  let removed = try await run(images + ["remove", "debian/13"]) { _, _ in
-    mustJSON(200, ["removed": "debian/13"])
-  }
-  #expect(removed.status == 0)
+  let done = try await run(images + ["remove", "debian/13"]) { _, _ in removed() }
+  #expect(done.status == 0)
   #expect(
-    removed.output == """
+    done.output == """
       Image removed
         Name: debian/13
         Agents cannot ask for new containers from it. Those that exist stay.
 
       """)
-  #expect(removed.requests == ["POST \(path)/remove {\"name\":\"debian/13\"}"])
+  #expect(done.requests == ["POST \(path)/remove {\"name\":\"debian/13\"}"])
+}
+
+@Test func anImageThatExOSCanStillAllowIsNotCalledRemoved() async throws {
+  let waiting = try await run(images + ["remove", "debian/13"]) { _, _ in
+    removed(confirmed: false, same: ["debian/trixie"])
+  }
+  #expect(waiting.status == 0)
+  #expect(
+    waiting.output == """
+      Image not removed everywhere yet
+        Name: debian/13
+        exOS has not confirmed it yet. Until then agents may still ask for new containers from it.
+        Containers that exist stay. Macus keeps trying.
+
+        You also allow the same version as debian/trixie, and that stays.
+
+      Next steps
+        macus --state-dir STATE mcp client images
+
+      """)
+  let json = try await run(images + ["remove", "debian/13", "--json"]) { _, _ in
+    removed(confirmed: false)
+  }
+  #expect(try jsonObject(Data(json.output.utf8))["confirmed_by_exos"] as? Bool == false)
+
+  // An answer without the fact is not taken for a yes.
+  for answer in [removed(confirmed: NSNull()), mustJSON(200, ["removed": "debian/13"])] {
+    let unclear = try await run(images + ["remove", "debian/13"]) { _, _ in answer }
+    #expect(unclear.status == 1 && unclear.output.isEmpty)
+  }
+}
+
+@Test func onTheDirectPathNothingIsPromised() async throws {
+  let limit =
+    "Agents reach Incus directly now, so this limits nothing for them before they use exOS."
+  let gone = try await run(images + ["remove", "debian/13"]) { _, _ in
+    removed(route: "direct", confirmed: NSNull())
+  }
+  #expect(gone.output.contains("  Containers that exist stay. \(limit)\n"))
+  #expect(!gone.output.contains("cannot") && !gone.output.contains("confirmed"))
+
+  let added = try await run(images + ["add", "debian/13", "--confirm"]) { _, asked in
+    asked == path + "/plan"
+      ? plan(agents: [], route: "direct") : mustJSON(200, ["images": [image(agents: [])]])
+  }
+  #expect(added.output.contains(limit) && added.output.contains("\nThe images are ready\n"))
+  #expect(!added.output.contains("No agent may") && !added.output.contains("Agents can use"))
 }
 
 @Test func theCommandForImagesTakesNothingElse() async throws {
