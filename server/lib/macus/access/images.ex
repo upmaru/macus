@@ -20,8 +20,8 @@ defmodule Macus.Access.Images do
 
   alias Macus.Access.{Grant, Grants, Image, ImageVersion}
   alias Macus.Access.Images.Catalog
-  alias Macus.Repo
-  alias Macus.Store.{Actor, Event, Governed}
+  alias Macus.{Repo, Store}
+  alias Macus.Store.{Actor, Event, Governed, WorkloadRoutes}
 
   @most 16
   # As the image server writes them, such as `debian/13` or `alpine/3.23/cloud`.
@@ -263,7 +263,7 @@ defmodule Macus.Access.Images do
 
   @doc """
   Takes the image `name` away from all agents, as the owner of `uid`. It leaves the
-  agreements at once, and the owner grants and the baseline follow.
+  agreements at once, and the owner grants and the baseline follow (`leaving/0`).
   """
   @spec remove!(non_neg_integer(), term()) ::
           {:ok, String.t()} | {:error, :no_owner_actor | :unknown_image}
@@ -281,6 +281,61 @@ defmodule Macus.Access.Images do
 
       name
     end)
+  end
+
+  @doc """
+  The names that the owner removed and that exOS can still allow, sorted, while agents use
+  exOS. Its owner grants name a version that no allowed image has too, or Macus does not
+  know whether they do. One that the owner allowed again with another version is there too.
+  """
+  @spec leaving() :: [String.t()]
+  def leaving do
+    kept = Repo.all(from [v, _i] in active(), select: v.fingerprint)
+
+    removed =
+      Repo.all(
+        from v in ImageVersion,
+          join: i in assoc(v, :agent_image),
+          where: v.current_state in ["current", "previous"] and i.current_state != "active",
+          where: v.fingerprint not in ^kept,
+          select: {i.name, v.fingerprint}
+      )
+
+    there? = in_grants()
+    names = for {name, print} <- removed, there?.(print), do: name
+    names |> Enum.uniq() |> Enum.sort()
+  end
+
+  defp in_grants do
+    document = Store.OwnerGrants.active()
+
+    cond do
+      WorkloadRoutes.current() != "exos" -> fn _print -> false end
+      document == nil or Store.OwnerGrants.open?() -> fn _print -> true end
+      true -> &is_map_key(document.names["images"] || %{}, &1)
+    end
+  end
+
+  @doc """
+  The allowed images that have a version of the removed image `name` too. Two names of the
+  image server can mean the same one.
+  """
+  @spec same(String.t()) :: [String.t()]
+  def same(name) do
+    removed =
+      from v in ImageVersion,
+        join: i in assoc(v, :agent_image),
+        where: i.name == ^name and i.current_state != "active",
+        where: v.current_state in ["current", "previous"],
+        select: v.fingerprint
+
+    Repo.all(
+      from [v, i] in active(),
+        where: v.fingerprint in subquery(removed),
+        distinct: true,
+        order_by: i.name,
+        select: i.name
+    )
   end
 
   defp as_owner(uid, fun) do

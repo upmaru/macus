@@ -27,12 +27,14 @@ defmodule Macus.Control.Router do
       GET  /control/agent-projects           the projects agents may use through exOS
       POST /control/agent-projects           name them {projects} and close all others;
                                              after a switch it only closes
-      GET  /control/agent-images             the images agents may use, and whether the
-                                             image server has newer versions
+      GET  /control/agent-images             the images agents may use, whether the image
+                                             server has newer versions, and the removed
+                                             ones that exOS can still allow
       POST /control/agent-images/plan        what the owner would allow {add: NAME} or
                                              {update: NAME | null}; changes nothing
       POST /control/agent-images             allow exactly that {plan, confirm}
-      POST /control/agent-images/remove      take one away {name}
+      POST /control/agent-images/remove      take one away {name}, and whether exOS has
+                                             confirmed it
       GET  /control/exos-incus-access        what exOS can use in Incus, for the owner
       POST /control/exos-incus-certificate/replace
                                              replace its certificate {confirm}
@@ -61,7 +63,7 @@ defmodule Macus.Control.Router do
   alias Macus.Access.Images.Catalog
   alias Macus.Auth.Token
   alias Macus.Docker.State
-  alias Macus.ExOS.{Identity, OwnerGrantsDelivery, SeedDelivery, Switch}
+  alias Macus.ExOS.{Identity, OwnerGrantsDelivery, Switch}
   alias Macus.{Incus, Repo, Store}
 
   alias Macus.Store.{
@@ -73,7 +75,8 @@ defmodule Macus.Control.Router do
     RouteGate,
     SetupRun,
     TrustToken,
-    TrustTokens
+    TrustTokens,
+    WorkloadRoutes
   }
 
   # How long a command waits for exOS after an image is allowed. The rest goes on alone.
@@ -269,7 +272,12 @@ defmodule Macus.Control.Router do
           for entry <- entries,
               do: Map.put(image(entry), "newer", newer(newer, entry.name, problem))
 
-        {:ok, 200, %{"images" => images, "image_server_problem" => problem}}
+        {:ok, 200,
+         %{
+           "images" => images,
+           "removing" => Images.leaving() -- Enum.map(entries, & &1.name),
+           "image_server_problem" => problem
+         }}
       end
     end)
   end
@@ -300,6 +308,7 @@ defmodule Macus.Control.Router do
         {:ok, 200,
          %{
            "plan" => plan.id,
+           "route" => WorkloadRoutes.current(),
            "images" => images,
            "names" => plan.names,
            "agents" => for("agent:" <> name <- plan.agents, do: name),
@@ -325,9 +334,14 @@ defmodule Macus.Control.Router do
 
   post "/control/agent-images/remove" do
     run(conn, fn store ->
-      with {:ok, name} <- Images.remove!(store.uid, conn.body_params["name"]) do
-        SeedDelivery.kick(store.state)
-        {:ok, 200, %{"removed" => name}}
+      with {:ok, removed} <- Incus.Images.remove(store.state, store.uid, conn.body_params["name"]) do
+        {:ok, 200,
+         %{
+           "removed" => removed.name,
+           "route" => WorkloadRoutes.current(),
+           "confirmed_by_exos" => removed.confirmed,
+           "same_version" => removed.same
+         }}
       end
     end)
   end

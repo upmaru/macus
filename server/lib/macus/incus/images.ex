@@ -24,8 +24,16 @@ defmodule Macus.Incus.Images do
 
   Only 1 and 3 make a connection to the image server, Macus in 1 and Incus in 3, and
   only a command of the owner starts them. After a stop, nothing that was being copied
-  goes on. A project that takes images only from that server cannot get one in the
-  comparison. `show/1` names it, and the next command gives it the image.
+  goes on.
+
+  A project that Macus still opens is not one of these. `Macus.Access.Opening` gives it
+  each image in the version that its name means (`Macus.Access.Images.allowed/0`), and
+  once it is open the comparison adds what came since.
+
+  ## Less
+
+  `remove/4` records what the owner takes away and then waits a moment for exOS. The
+  baseline and Incus follow by themselves.
 
   ## What is the owner's
 
@@ -41,7 +49,7 @@ defmodule Macus.Incus.Images do
   alias Macus.Access.{Images, Members, Projects}
   alias Macus.Access.Images.Catalog
   alias Macus.{Configuration, Repo, Store}
-  alias Macus.ExOS.SeedDelivery
+  alias Macus.ExOS.{OwnerGrantsDelivery, SeedDelivery}
   alias Macus.Incus.Image
   alias Macus.Store.WorkloadRoutes
 
@@ -53,6 +61,9 @@ defmodule Macus.Incus.Images do
   @margin_ms 120_000
   @plan_ms 600_000
   @again_ms 600_000
+  # As `Macus.Access.Closing`.
+  @confirm_ms 10_000
+  @poll_ms 50
 
   @typedoc "What an owner asks for. Without a name, `update` is for all images."
   @type request :: {:add, String.t()} | {:update, String.t() | nil}
@@ -160,6 +171,50 @@ defmodule Macus.Incus.Images do
       wait(state, names, limit)
     else
       entries
+    end
+  end
+
+  @doc """
+  Takes the image `name` away from agents and waits up to `:wait_ms` (10 seconds) until
+  the owner grants of exOS have no version any more that only this image needs.
+
+    * `confirmed`: whether that is so. It is nil while agents do not use exOS, because
+      they reach Incus directly and exOS decides nothing for them.
+    * `same`: the allowed images with the same version. Agents can still use those.
+
+  Runs in the caller's `Macus.Store.run/2`. `config :macus, Macus.Incus.Images,
+  wait_ms: ...` changes the time.
+  """
+  @spec remove(Configuration.t(), non_neg_integer(), term(), keyword()) ::
+          {:ok, %{name: String.t(), confirmed: boolean() | nil, same: [String.t()]}}
+          | {:error, :no_owner_actor | :unknown_image}
+  def remove(state, uid, name, opts \\ []) do
+    env = Application.get_env(:macus, __MODULE__, [])
+    wait_ms = opts[:wait_ms] || env[:wait_ms] || @confirm_ms
+
+    with {:ok, name} <- Images.remove!(uid, name) do
+      same = Images.same(name)
+      deadline = now() + wait_ms
+      SeedDelivery.kick(state)
+      # Also after a document that it was sending already, which can have the image.
+      OwnerGrantsDelivery.settle(state, wait_ms)
+      left? = left?(name, deadline)
+      confirmed = if WorkloadRoutes.current() == "exos", do: left?
+      {:ok, %{name: name, confirmed: confirmed, same: same}}
+    end
+  end
+
+  defp left?(name, deadline) do
+    cond do
+      name not in Images.leaving() ->
+        true
+
+      now() >= deadline ->
+        false
+
+      true ->
+        Process.sleep(@poll_ms)
+        left?(name, deadline)
     end
   end
 

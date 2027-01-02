@@ -108,6 +108,13 @@ defmodule Macus.Incus.ImagesTest do
     end)
   end
 
+  # Without a wait, because the test runs each process itself.
+  defp remove(ctx, name, wait_ms \\ 0) do
+    opts = [wait_ms: wait_ms]
+    {:ok, removed} = run(ctx, fn -> Macus.Incus.Images.remove(ctx.state, ctx.uid, name, opts) end)
+    removed
+  end
+
   # exOS uses a baseline with every version that counts in the store, or with `letters`.
   # Comes back when the process has compared.
   defp listed!(ctx, letters \\ nil) do
@@ -858,14 +865,90 @@ defmodule Macus.Incus.ImagesTest do
     test "a removed image leaves the agreement at once, and the baseline last", ctx do
       do!(ctx, %{"add" => "alpine/3.23"})
       for _ <- 1..3, do: both!(ctx)
-      assert {200, _} = control(ctx, :post, "/remove", %{"name" => "debian/13"})
+      # Nobody asks exOS, so Macus does not say that it is done.
+      assert remove(ctx, "debian/13") == %{name: "debian/13", confirmed: false, same: []}
+      assert {200, %{"removing" => ["debian/13"]} = list} = control(ctx, :get, "")
+      assert [%{"name" => "alpine/3.23"}] = list["images"]
       assert agreement(ctx).images == ["alpine/3.23"]
       grants!(ctx)
       assert granted(ctx) == ["b"]
+      assert {200, %{"removing" => []}} = control(ctx, :get, "")
       assert letters(ctx, "agents") == ["a", "b"]
       for _ <- 1..4, do: both!(ctx)
       assert letters(ctx, "agents") == ["b"]
       assert aliases(ctx, "agents") == %{"alpine/3.23" => "b"}
+    end
+
+    test "the owner is told that exOS confirmed it, or that it did not", ctx do
+      do!(ctx, %{"add" => "alpine/3.23"})
+      for _ <- 1..3, do: both!(ctx)
+
+      # This process looks only once an hour, so it was woken.
+      with_grants(ctx, fn ->
+        assert {200, answer} = control(ctx, :post, "/remove", %{"name" => "debian/13"})
+
+        assert answer == %{
+                 "removed" => "debian/13",
+                 "route" => "exos",
+                 "confirmed_by_exos" => true,
+                 "same_version" => []
+               }
+
+        assert granted(ctx) == ["b"]
+
+        # exOS can have taken the document, and nobody knows.
+        ExOSPolicy.set(ctx.policy, put: :held)
+        assert %{confirmed: false} = remove(ctx, "alpine/3.23", 300)
+        assert "alpine/3.23" in run(ctx, &Images.leaving/0)
+      end)
+
+      ExOSPolicy.set(ctx.policy, put: :answered)
+      for _ <- 1..3, do: grants!(ctx)
+      assert run(ctx, &Images.leaving/0) == []
+    end
+
+    test "a removed image that another name has too is not waited for", ctx do
+      publish!(ctx, %{"debian/13" => %{@second => "c"}, "debian/trixie" => %{@second => "c"}})
+      do!(ctx, %{"update" => nil})
+      do!(ctx, %{"add" => "debian/trixie"})
+      for _ <- 1..3, do: both!(ctx)
+      assert granted(ctx) == ["a", "c"]
+
+      # The version before is only of the removed one, so exOS has to lose that one.
+      assert remove(ctx, "debian/13") ==
+               %{name: "debian/13", confirmed: false, same: ["debian/trixie"]}
+
+      for _ <- 1..3, do: both!(ctx)
+      assert granted(ctx) == ["c"]
+      assert run(ctx, &Images.leaving/0) == []
+      assert aliases(ctx, "agents") == %{"debian/trixie" => "c"}
+
+      # The other way round nothing of it has to leave.
+      do!(ctx, %{"add" => "debian/13"})
+      for _ <- 1..3, do: both!(ctx)
+
+      assert remove(ctx, "debian/trixie") ==
+               %{name: "debian/trixie", confirmed: true, same: ["debian/13"]}
+
+      assert granted(ctx) == ["c"]
+      assert %{confirmed: false, same: []} = remove(ctx, "debian/13")
+    end
+
+    test "an image that is allowed again is not shown as removed", ctx do
+      assert %{confirmed: false} = remove(ctx, "debian/13")
+      publish!(ctx, %{"debian/13" => %{@second => "c"}})
+      do!(ctx, %{"add" => "debian/13"})
+      assert granted(ctx) == ["a"]
+      assert run(ctx, &Images.leaving/0) == ["debian/13"]
+      assert {200, %{"images" => [_], "removing" => []}} = control(ctx, :get, "")
+    end
+
+    test "on the direct path exOS confirms nothing, and nobody waits", ctx do
+      run(ctx, fn -> {:ok, 2} = WorkloadRoutes.change(ctx.uid, "direct") end)
+      assert granted(ctx) == ["a"]
+      assert {200, answer} = control(ctx, :post, "/remove", %{"name" => "debian/13"})
+      assert %{"route" => "direct", "confirmed_by_exos" => nil} = answer
+      assert {200, %{"removing" => []}} = control(ctx, :get, "")
     end
 
     test "another agent that may create meanwhile was not in the question", ctx do
