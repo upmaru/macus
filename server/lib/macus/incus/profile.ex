@@ -57,7 +57,7 @@ defmodule Macus.Incus.Profile do
   def check(state, uid, names, opts) do
     deadline = now() + Keyword.get(opts, :all_ms, @all_ms)
 
-    case connect(state, uid) do
+    case connect(state, uid, @request_ms) do
       {:ok, client} ->
         for name <- names,
             result = if(now() < deadline, do: problems(client, name), else: :unknown),
@@ -71,12 +71,15 @@ defmodule Macus.Incus.Profile do
 
   defp now, do: System.monotonic_time(:millisecond)
 
-  defp connect(state, uid) do
+  @doc "The owner's Incus, where each request waits `timeout` ms."
+  @spec connect(Configuration.t(), non_neg_integer(), pos_integer()) ::
+          {:ok, Incus.t()} | {:error, term()}
+  def connect(state, uid, timeout) do
     socket = Configuration.incus_socket(state)
     owner = {:macus, Auth.owner_key(uid)}
     ready? = fn -> PrivatePath.private_entry(socket, uid, :socket) == :ok end
     context = Context.new!(owner: owner, identity: {:macus, :owner}, ready?: ready?)
-    Incus.connect(Connection.unix!(socket, owner: owner, timeout: @request_ms), context)
+    Incus.connect(Connection.unix!(socket, owner: owner, timeout: timeout), context)
   end
 
   defp finding(name, :unknown),

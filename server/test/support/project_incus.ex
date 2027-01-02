@@ -38,7 +38,7 @@ defmodule Macus.TestSupport.ProjectIncus do
     socket = Path.join(root, "incus.sock")
 
     IncusBackend.start!(socket, self(),
-      extensions: ["projects"],
+      extensions: ["projects", "instance_all_projects"],
       script: &if(&1.path != "/1.0", do: answer(incus, &1))
     )
 
@@ -57,7 +57,8 @@ defmodule Macus.TestSupport.ProjectIncus do
       version: 0,
       offered: [],
       asked: [],
-      downloads: []
+      downloads: [],
+      instances: []
     }
 
   @doc "Begins again with `projects`, and forgets the requests."
@@ -86,6 +87,9 @@ defmodule Macus.TestSupport.ProjectIncus do
 
   def drop!(incus, path),
     do: Agent.update(incus, &(pop_in(&1, [:projects | path]) |> elem(1)))
+
+  @doc "The instances of all projects, as Incus lists them with their profiles applied."
+  def instances!(incus, instances), do: Agent.update(incus, &%{&1 | instances: instances})
 
   @doc "The requests so far, as `{method, path, project, body}`."
   def log(incus), do: Agent.get(incus, &Enum.reverse(&1.log))
@@ -214,6 +218,11 @@ defmodule Macus.TestSupport.ProjectIncus do
   defp request({"GET", ["operations", @operation], _}, _request, world) do
     {status, code} = if world.operation == "", do: {"Success", 200}, else: {"Failure", 400}
     {:sync, operation(status, code, world.operation)}
+  end
+
+  defp request({"GET", ["instances"], _}, request, world) do
+    %{"all-projects" => "true", "recursion" => "1"} = query(request)
+    {:sync, world.instances}
   end
 
   # Everything else is in a project.

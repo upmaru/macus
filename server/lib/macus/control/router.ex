@@ -43,6 +43,8 @@ defmodule Macus.Control.Router do
       POST /control/agent-images/remove      take one away {name}, and whether exOS has
                                              confirmed it
       GET  /control/exos-incus-access        what exOS can use in Incus, for the owner
+      GET  /control/exos-baseline            whether exOS uses the list of projects, images
+                                             and limits, and what the owner can do
       POST /control/exos-incus-certificate/replace
                                              replace its certificate {confirm}
       GET  /control/agent-route              the path of agents to instances, and what a
@@ -70,7 +72,7 @@ defmodule Macus.Control.Router do
   alias Macus.Access.Images.Catalog
   alias Macus.Auth.Token
   alias Macus.Docker.State
-  alias Macus.ExOS.{Identity, OwnerGrantsDelivery, Switch}
+  alias Macus.ExOS.{Baseline, Identity, OwnerGrantsDelivery, Switch}
   alias Macus.{Incus, Repo, Store}
 
   alias Macus.Store.{
@@ -392,6 +394,12 @@ defmodule Macus.Control.Router do
 
   get "/control/exos-incus-access" do
     run(conn, fn store -> {:ok, 200, %{"access" => Incus.Access.show(store.state)}} end)
+  end
+
+  get "/control/exos-baseline" do
+    run(conn, fn store ->
+      {:ok, 200, %{"baseline" => Baseline.Status.show(store.state, store.uid)}}
+    end)
   end
 
   post "/control/exos-incus-certificate/replace" do
