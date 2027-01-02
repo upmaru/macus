@@ -537,35 +537,31 @@ defmodule Macus.Incus.ProjectTest do
   end
 
   describe "a create in the project" do
-    test "is planned with its profile and image, and the baseline refuses only the disk", ctx do
+    test "is planned with its profile and image, and the baseline allows all of it", ctx do
       assert make(ctx) == :ok
-      {input, opts} = PlannedCreates.in_project(ctx.client, "macus")
-      assert {:ok, %{"plan" => plan, "effects" => effects}} = InstancePlan.prepare(input, opts)
+      %{"plan" => plan, "effects" => effects} = planned(ctx)
       assert {plan["project"], plan["image"]["fingerprint"]} == {"macus", @image}
       assert effects["profiles"] == ["default"]
       assert effects["networks"] == ["incusbr0"]
-
-      {:ok, baseline} =
-        Baseline.build(
-          %{
-            host: %{host: "vz", target: "vz-1", gateway: "macus"},
-            vm: %{cpus: 4, memory_bytes: 4 * @gib, disk_bytes: 32 * @gib},
-            projects: ["macus"],
-            images: [@image]
-          },
-          1
-        )
-
-      [_, creates] = Jason.decode!(baseline.bytes)["grants"]
-
-      # opsmaru_incus 0.2.13 does not state the size of the disk. Once a release does,
-      # this line fails, and then the baseline has to allow all of it.
-      refute PlannedCreates.states_disk?(effects)
-      assert PlannedCreates.violations(effects, creates) == %{limits: ["disk_bytes"]}
+      assert effects["limits"]["disk_bytes"] == 2 * @gib
+      assert PlannedCreates.violations(effects, creates()) == %{}
     end
 
-    # The opt-in script `check-exos-policy.exs` shows with exOS's own code and a planner
-    # that states the disk that a create with these effects fits.
+    test "is refused without a size of the disk in the profile, unless the agent names one",
+         ctx do
+      unsized = Map.delete(@root, "size")
+      reset!(ctx, %{"macus" => put_in(made(ctx.id), ["profile", "devices", "root"], unsized)})
+      %{"effects" => effects} = planned(ctx)
+      assert effects["limits"]["disk_bytes"] == nil
+      assert PlannedCreates.violations(effects, creates()) == %{limits: ["disk_bytes"]}
+
+      %{"effects" => effects} = planned(ctx, %{"devices" => %{"root" => @root}})
+      assert effects["limits"]["disk_bytes"] == 2 * @gib
+      assert PlannedCreates.violations(effects, creates()) == %{}
+    end
+
+    # The opt-in script `check-exos-policy.exs` shows with exOS's own code that a create
+    # with these effects fits.
     test "has the effects of one with the appliance's profile", ctx do
       assert make(ctx) == :ok
       root = folder("plan")
@@ -589,10 +585,32 @@ defmodule Macus.Incus.ProjectTest do
     test "would have no disk and no network with the profile that Incus makes", ctx do
       empty = put_in(made(ctx.id), ["profile", "devices"], %{})
       reset!(ctx, %{"macus" => empty})
-      {input, opts} = PlannedCreates.in_project(ctx.client, "macus")
-      assert {:ok, %{"effects" => effects}} = InstancePlan.prepare(input, opts)
+      %{"effects" => effects} = planned(ctx)
       assert {effects["networks"], effects["devices"]} == {[], []}
     end
+  end
+
+  defp planned(ctx, more \\ %{}) do
+    {input, opts} = PlannedCreates.in_project(ctx.client, "macus")
+    assert {:ok, planned} = InstancePlan.prepare(Map.merge(input, more), opts)
+    planned
+  end
+
+  # What the baseline allows for a create in this project.
+  defp creates do
+    {:ok, baseline} =
+      Baseline.build(
+        %{
+          host: %{host: "vz", target: "vz-1", gateway: "macus"},
+          vm: %{cpus: 4, memory_bytes: 4 * @gib, disk_bytes: 32 * @gib},
+          projects: ["macus"],
+          images: [@image]
+        },
+        1
+      )
+
+    [_, creates] = Jason.decode!(baseline.bytes)["grants"]
+    creates
   end
 
   # The scripted Incus.
