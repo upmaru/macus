@@ -22,6 +22,9 @@ defmodule Macus.Incus.Access do
 
   A VM that waits for the list, or whose program does not answer, is a problem
   only after a minute. Every start of the VM is like that for a moment.
+
+  A project that Macus has made and still opens is a problem as long as the certificate
+  does not cover it. It is never in `projects` or in the note that exOS can use Incus.
   """
 
   alias Macus.{Configuration, Incus, Runtime, Store}
@@ -61,7 +64,7 @@ defmodule Macus.Incus.Access do
         _ -> {:ok, report}
       end
     else
-      _ -> if stopped?(client, timeout_ms), do: :off, else: :unavailable
+      _ -> if Runtime.stopped?(client, timeout_ms), do: :off, else: :unavailable
     end
   end
 
@@ -74,7 +77,7 @@ defmodule Macus.Incus.Access do
       case host do
         :ok -> read(client, @shown_ms)
         # A stopped runtime allows a local request without asking the guest.
-        :not_ready -> if stopped?(client, @shown_ms), do: :off, else: :host_unverified
+        :not_ready -> if Runtime.stopped?(client, @shown_ms), do: :off, else: :host_unverified
       end
 
     case Incus.Access.Delivery.registered(state) do
@@ -97,17 +100,6 @@ defmodule Macus.Incus.Access do
     )
   end
 
-  # A failed report also happens during startup or an upgrade.
-  defp stopped?(client, timeout_ms) do
-    with {:ok, %Response{status: 200, body: body}} <-
-           Runtime.status(client, timeout_ms: timeout_ms),
-         {:ok, %{"state" => "stopped"}} <- Jason.decode(body) do
-      true
-    else
-      _ -> false
-    end
-  end
-
   @doc """
   What the owner sees, or nil if this Macus gives exOS no access to Incus. Runs
   in the caller's `Macus.Store.run/2`.
@@ -118,6 +110,8 @@ defmodule Macus.Incus.Access do
       read = checked(state, delivery)
       report = report(read)
       projects = Projects.list()
+      made = Projects.list(:certificate)
+      opening = made -- projects
       expires_at = expires_at(report)
       covered = in_force(report, projects)
 
@@ -125,11 +119,11 @@ defmodule Macus.Incus.Access do
         "state" => word(read),
         "reason" => reason(report),
         "projects" => covered,
-        "skipped" => skipped(report, projects),
+        "skipped" => skipped(report, made),
         "certificate" => certificate(report, expires_at),
         "replacement_outstanding" => ExOSAccess.replacing?(),
-        "problems" => problems(read, seen, projects, expires_at),
-        "notes" => notes(read, covered, projects)
+        "problems" => problems(read, seen, {projects, opening}, expires_at),
+        "notes" => notes(read, covered, made)
       }
     end
   end
@@ -184,12 +178,13 @@ defmodule Macus.Incus.Access do
   defp problems(problem, _seen, _projects, _expires_at)
        when problem in [:other_host, :host_unverified], do: [host_problem(problem)]
 
-  defp problems(read, seen, projects, expires_at) do
+  defp problems(read, seen, {projects, opening}, expires_at) do
     report = report(read)
 
     [
       state(word(read), reason(report), seen),
       for(entry <- skipped(report, projects), do: left_out(entry)),
+      opening(read, opening),
       ending(reason(report), expires_at),
       if(ExOSAccess.replacing?(), do: outstanding(word(read)), else: []),
       corrected(report)
@@ -276,6 +271,41 @@ defmodule Macus.Incus.Access do
       end
 
     Map.merge(entry("project_" <> reason, message), %{"project" => name})
+  end
+
+  # What Macus still opens and the certificate does not cover. The words for the state say
+  # it already if exOS cannot use Incus at all, and a stopped VM covers nothing.
+  defp opening(read, opening) do
+    report = report(read)
+    left_out = Map.new(skipped(report, opening), &{&1["project"], &1["reason"]})
+    word = word(read)
+
+    for name <- opening -- in_force(report, opening),
+        word in ["ready", "waiting", "unavailable"] do
+      {code, why} =
+        case {left_out[name], word} do
+          {nil, "unavailable"} ->
+            {"project_not_known", "It is not known whether exOS can use this project."}
+
+          {nil, _word} ->
+            {"project_opening", "exOS cannot use this project yet."}
+
+          {"missing", _word} ->
+            {"project_missing", "exOS cannot use it, because there is no such project in Incus."}
+
+          {"unrestricted", _word} ->
+            {"project_unrestricted", "exOS cannot use it, because it is not restricted."}
+
+          {_other, _word} ->
+            {"project_other",
+             "exOS cannot use it, for a reason that this version of Macus does not know."}
+        end
+
+      message =
+        "Macus is still opening #{name}. #{why} If this stays, run macus runtime restart, or cancel it with macus mcp project close #{name}."
+
+      Map.merge(entry(code, message), %{"project" => name})
+    end
   end
 
   # `not_valid` has said it already.
@@ -373,8 +403,8 @@ defmodule Macus.Incus.Access do
   # What it means for agents.
 
   @doc """
-  What the certificate allows in each agent project, in the words of
-  `t:Macus.ExOS.OwnerGrantsDelivery.reach/0`.
+  What the certificate allows in each agent project, also in one that Macus has made and
+  still opens, in the words of `t:Macus.ExOS.OwnerGrantsDelivery.reach/0`.
 
     * `working`: the certificate covers it.
     * `waiting`: the VM does not have the present list yet.
@@ -384,7 +414,7 @@ defmodule Macus.Incus.Access do
   """
   @spec coverage(read()) :: %{String.t() => OwnerGrantsDelivery.reach()}
   def coverage(read) do
-    projects = Projects.list()
+    projects = Projects.list(:certificate)
     report = report(read)
     covered = in_force(report, projects)
     left_out = for %{"project" => name} <- skipped(report, projects), do: name
@@ -424,7 +454,8 @@ defmodule Macus.Incus.Access do
 
   @doc """
   `view`, what exOS's policy allows, limited to what its certificate for Incus
-  covers. An agent can do something only where both agree.
+  covers. An agent can do something only where both agree. A project of which the
+  coverage is not known is never `working`.
   """
   @spec limit(OwnerGrantsDelivery.view(), Configuration.t()) :: OwnerGrantsDelivery.view()
   def limit(view, state) do
@@ -432,7 +463,7 @@ defmodule Macus.Incus.Access do
 
     reach = fn principal, access ->
       Map.new(view.reach.(principal, access), fn {name, state} ->
-        {name, Enum.find(@worst, &(&1 in [state, coverage[name]])) || "unknown"}
+        {name, Enum.find(@worst, "unknown", &(&1 in [state, coverage[name] || "unknown"]))}
       end)
     end
 

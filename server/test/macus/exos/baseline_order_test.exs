@@ -24,6 +24,7 @@ defmodule Macus.ExOS.BaselineOrderTest do
   alias Macus.Store.{
     Actor,
     BearerToken,
+    BearerTokens,
     Event,
     ExOSBaseline,
     ExOSBaselines,
@@ -67,13 +68,14 @@ defmodule Macus.ExOS.BaselineOrderTest do
 
     policy = start_supervised!({ExOSPolicy, []})
     path = Configuration.exos_socket(state)
-    start_supervised!({ExOSRouter, path: path, seed: seed, handler: ExOSPolicy.handler(policy)})
+    router = [path: path, seed: seed]
+    start_supervised!({ExOSRouter, [{:handler, ExOSPolicy.handler(policy)} | router]})
     vm = BaselineAppliance.start!(state)
     BaselineAppliance.run!(vm, "vz")
     {:ok, runtime} = Macus.Runtime.Client.new(state, uid)
 
     ctx = %{state: state, uid: uid, store: store, client: client, policy: policy, vm: vm}
-    ctx = Map.put(ctx, :runtime, runtime)
+    ctx = Map.merge(ctx, %{runtime: runtime, router: router})
 
     run(ctx, fn ->
       for {name, letter} <- [{"debian/13", "a"}, {"alpine/3.23", "b"}],
@@ -782,10 +784,612 @@ defmodule Macus.ExOS.BaselineOrderTest do
   end
 
   test "an agreement without names of images never gets another version", ctx do
+    # As all were before the command for images.
+    run(ctx, fn -> Repo.update_all(Grant, set: [images: []]) end)
     change!(ctx, :replace)
     finish!(ctx)
     assert images(ctx) == prints(~w(b))
     assert bounds(ctx)["images"] == prints(~w(b c d))
+  end
+
+  # What a data disk of before the change brings back, and what the agent has then:
+  # its projects, its images and its limits.
+  @since %{
+    "a project was closed" => {:close, {["agents"], ~w(a b), @config}},
+    "an image was removed" => {:remove, {["agents", "builds"], ~w(a), @config}},
+    "an image was updated" => {:replace, {["agents", "builds"], ~w(b c d), @config}},
+    "the VM was made smaller" => {{:resize, @smaller}, {["agents", "builds"], ~w(a b), @smaller}}
+  }
+
+  describe "a data disk from before" do
+    for {title, {change, has}} <- @since do
+      test "#{title}: the agent keeps its token, and exOS gets a narrower entry", ctx do
+        old = document(ctx)
+        kept = kept(ctx)
+        change!(ctx, unquote(Macro.escape(change)))
+        finish!(ctx)
+        bounds = ExOSPolicy.bounds(ctx.policy)
+        restore!(ctx, old)
+        assert "grants/macus:changes:claude:1" in beyond(ctx)
+
+        agents!(ctx)
+        narrowed!(ctx, kept, unquote(Macro.escape(has)))
+        # Nobody else is in it, and the baseline names no agent at all.
+        assert changes(ctx)["principals"] == ["agent:claude"]
+        assert Enum.all?(ExOSPolicy.bounds(ctx.policy)["grants"], &(&1["principals"] == []))
+        # The baseline is the same one, and another round finds nothing to do.
+        assert ExOSPolicy.bounds(ctx.policy) == bounds
+        counts = counts(ctx)
+        finish!(ctx)
+        assert counts(ctx) == counts
+      end
+
+      test "#{title}, while the baseline still allows it", ctx do
+        # An entry of the owner for somebody else keeps all of it in the baseline.
+        mine = %{changes(ctx) | "id" => "mine", "principals" => ["agent:other"]}
+        write!(ctx, &%{&1 | "grants" => &1["grants"] ++ [mine]})
+        old = document(ctx)
+        kept = kept(ctx)
+        change!(ctx, unquote(Macro.escape(change)))
+        finish!(ctx)
+        restore!(ctx, old)
+        assert beyond(ctx) == []
+
+        agents!(ctx)
+        narrowed!(ctx, kept, unquote(Macro.escape(has)))
+        assert mine in document(ctx)["grants"]
+      end
+
+      for fault <- [:grants_lost, :grants_unavailable, :grants_held, :refused] do
+        test "#{title}: #{fault}, and a stop of the server", ctx do
+          old = document(ctx)
+          kept = kept(ctx)
+          change!(ctx, unquote(Macro.escape(change)))
+          finish!(ctx)
+          restore!(ctx, old)
+          fault!(ctx, unquote(fault))
+
+          # At no time exOS has more than the old entry or than the new one.
+          for _ <- 1..2 do
+            agents!(ctx)
+            restart!(ctx)
+            assert changes(ctx)["namespaces"] -- ["agents", "builds"] == []
+            assert kept(ctx) == kept
+          end
+
+          fault!(ctx, nil)
+          ExOSPolicy.arrive(ctx.policy)
+          assert kept(ctx) == kept
+          for _ <- 1..2, do: agents!(ctx)
+          narrowed!(ctx, kept, unquote(Macro.escape(has)))
+        end
+      end
+    end
+
+    test "all of them at once, in one document", ctx do
+      old = document(ctx)
+      kept = kept(ctx)
+      for change <- [:close, :replace, {:resize, @smaller}], do: change!(ctx, change)
+      finish!(ctx)
+      change!(ctx, :remove)
+      finish!(ctx)
+      restore!(ctx, old)
+      before = counts(ctx).documents
+      agents!(ctx)
+      assert counts(ctx).documents == before + 1
+      narrowed!(ctx, kept, {["agents"], ~w(c d), @smaller})
+    end
+
+    test "gives nothing more in the document that narrows, and the rest after it", ctx do
+      # Since then the owner has added an image and made the VM larger.
+      old = document(ctx)
+      kept = kept(ctx)
+      change!(ctx, :close)
+      change!(ctx, {:resize, @larger})
+
+      run(ctx, fn ->
+        "fedora/44" |> image!() |> version!("f")
+        owner = Actor.owner(ctx.uid)
+        names = ["alpine/3.23", "debian/13", "fedora/44"]
+        {:ok, _} = Governed.transition(agreement(), owner, "widen", %{images: names})
+      end)
+
+      finish!(ctx)
+      restore!(ctx, old)
+      ExOSPolicy.set(ctx.policy, put: :held)
+      agents!(ctx)
+      [held] = Agent.get(ctx.policy, & &1.held)
+      [entry] = for %{"id" => "macus:changes:" <> _} = e <- Jason.decode!(held)["grants"], do: e
+      assert entry == %{changes(ctx) | "namespaces" => ["agents"]}
+
+      ExOSPolicy.set(ctx.policy, put: :answered)
+      ExOSPolicy.arrive(ctx.policy)
+      agents!(ctx)
+      narrowed!(ctx, kept, {["agents"], ~w(a b f), @larger})
+    end
+
+    test "is one comparison also if more follows", ctx do
+      old = document(ctx)
+      kept = kept(ctx)
+      change!(ctx, :close)
+      change!(ctx, {:resize, @larger})
+      finish!(ctx)
+      restore!(ctx, old)
+      before = counts(ctx).documents
+      agents!(ctx)
+      assert counts(ctx).documents == before + 2
+      narrowed!(ctx, kept, {["agents"], ~w(a b), @larger})
+    end
+
+    test "a project was opened: changes there need the owner, and reads do not", ctx do
+      old = document(ctx)
+      change!(ctx, :open)
+      finish!(ctx)
+      assert allowed(ctx, "claude") == ["agents", "builds", "later"]
+      kept = kept(ctx)
+      restore!(ctx, old)
+      for _ <- 1..2, do: agents!(ctx)
+      narrowed!(ctx, kept, {["agents", "builds"], ~w(a b), @config})
+      assert reach(ctx, "claude", "look")["later"] == "working"
+      assert reach(ctx, "claude", "changes")["later"] == "refused"
+
+      with_access(ctx, fn -> connect!(ctx, "claude", true) end)
+      assert allowed(ctx, "claude") == ["agents", "builds", "later"]
+      assert reach(ctx, "claude", "changes")["later"] == "working"
+      safe!(ctx)
+    end
+
+    test "while another baseline is on its way", ctx do
+      old = document(ctx)
+      kept = kept(ctx)
+      change!(ctx, :close)
+      finish!(ctx)
+      # exOS has not read the one for the larger VM yet.
+      change!(ctx, {:resize, @larger})
+      assert deliver(ctx) != :active
+      restore!(ctx, old)
+      agents!(ctx)
+      narrowed!(ctx, kept, {["agents"], ~w(a b), @config})
+      finish!(ctx)
+      narrowed!(ctx, kept, {["agents"], ~w(a b), @larger})
+    end
+
+    test "an agent was removed: it goes from exOS and gets nothing", ctx do
+      old = document(ctx)
+      run(ctx, fn -> {:ok, _} = Agents.remove(ctx.uid, "codex") end)
+      change!(ctx, :close)
+      finish!(ctx)
+      restore!(ctx, old)
+      kept = kept(ctx)
+      agents!(ctx)
+      assert ExOSPolicy.allowed(ctx.policy, "agent:codex") == []
+      refute Enum.any?(document(ctx)["grants"], &("agent:codex" in &1["principals"]))
+      narrowed!(ctx, kept, {["agents"], ~w(a b), @config})
+    end
+  end
+
+  describe "while exOS has not confirmed the narrower entry" do
+    test "Macus signs nothing for the agent that has a closed project there", ctx do
+      old = document(ctx)
+      change!(ctx, :close)
+      finish!(ctx)
+      restore!(ctx, old)
+      refute outstanding?(ctx, "claude")
+      ExOSPolicy.set(ctx.policy, put: {:refused, 503, "policy_unavailable"})
+      agents!(ctx)
+      assert outstanding?(ctx, "claude")
+      refute outstanding?(ctx, "codex")
+      assert run(ctx, &Grants.closing/0) == ["builds"]
+      # Also after a stop, and if nobody knows what became of the document.
+      restart!(ctx)
+      ExOSPolicy.set(ctx.policy, put: :held)
+      agents!(ctx)
+      assert outstanding?(ctx, "claude")
+      ExOSPolicy.set(ctx.policy, put: :answered)
+      agents!(ctx)
+      refute outstanding?(ctx, "claude")
+      assert run(ctx, &Grants.closing/0) == []
+    end
+  end
+
+  test "a project that a document on its way still has stays in the record", ctx do
+    # The disk is from before the agent got `builds`.
+    mine? = &("agent:claude" in &1["principals"])
+    before = &if(mine?.(&1), do: %{&1 | "namespaces" => ["agents"]}, else: &1)
+    old = changed(document(ctx), Enum.map(document(ctx)["grants"], before))
+    kept = kept(ctx)
+
+    # A document with `builds` is on its way.
+    connect_later!(ctx)
+    ExOSPolicy.set(ctx.policy, put: :held)
+    agents!(ctx)
+    restore!(ctx, old)
+    agents!(ctx)
+    assert run(ctx, fn -> agreement().projects end) |> Enum.sort() == ["agents", "builds"]
+
+    # So Macus signs nothing for the agent once the project is closed.
+    change!(ctx, :close)
+    assert outstanding?(ctx, "claude")
+    agents!(ctx)
+    assert outstanding?(ctx, "claude")
+    ExOSPolicy.set(ctx.policy, put: :answered)
+    ExOSPolicy.arrive(ctx.policy)
+    agents!(ctx)
+    narrowed!(ctx, kept, {["agents"], ~w(a b), @config})
+  end
+
+  describe "the access ends, and the owner has to agree again," do
+    setup ctx do
+      old = document(ctx)
+      change!(ctx, :close)
+      finish!(ctx)
+      %{old: old, entry: changes(ctx)}
+    end
+
+    test "without the agreement in the store", ctx do
+      :ok = drop_store!(ctx)
+      StoreFixtures.projects!(ctx.state, ctx.uid, ["agents", "builds"])
+      renew!(ctx)
+      run(ctx, fn -> {:ok, 1} = WorkloadRoutes.change(ctx.uid, "exos") end)
+      restore!(ctx, ctx.old)
+      agents!(ctx)
+      ended!(ctx, ["agents"])
+    end
+
+    test "with one for an earlier route", ctx do
+      run(ctx, fn ->
+        {:ok, _} = WorkloadRoutes.change(ctx.uid, "direct")
+        {:ok, _} = WorkloadRoutes.change(ctx.uid, "exos")
+      end)
+
+      restore!(ctx, ctx.old)
+      for _ <- 1..2, do: agents!(ctx)
+      ended!(ctx)
+    end
+
+    for {name, change} <- [
+          {"a token that was taken back", :revoke},
+          {"a token whose time is over", :expire}
+        ] do
+      test "with #{name}", ctx do
+        end_token!(ctx, unquote(change))
+        restore!(ctx, ctx.old)
+        for _ <- 1..2, do: agents!(ctx)
+        ended!(ctx)
+      end
+    end
+
+    for {name, change} <- [
+          {"token ends", :expire},
+          {"route changes", :route},
+          {"agreement turns out to be for another route", :agreement}
+        ] do
+      test "if the #{name} while exOS is asked", ctx do
+        restore!(ctx, ctx.old)
+        handler = ExOSPolicy.handler(ctx.policy)
+        test = self()
+
+        router!(ctx, fn request ->
+          answer = handler.(request)
+          # After Macus has looked at its tokens.
+          if request.method == "GET", do: end_token!(ctx, unquote(change))
+          if request.method == "PUT", do: send(test, {:sent, Jason.decode!(request.body)})
+          answer
+        end)
+
+        agents!(ctx)
+        # Not even for a moment exOS got a narrower entry.
+        assert_received {:sent, document}
+        refute_entry(document)
+        assert allowed(ctx, "claude") == []
+        router!(ctx, handler)
+        run(ctx, fn -> WorkloadRoutes.change(ctx.uid, "exos") end)
+        for _ <- 1..2, do: agents!(ctx)
+        ended!(ctx)
+      end
+    end
+
+    test "without an entry in exOS", ctx do
+      restore!(ctx, without(ctx.old))
+      for _ <- 1..2, do: agents!(ctx)
+      ended!(ctx)
+    end
+
+    test "with an entry of an earlier agreement", ctx do
+      run(ctx, fn -> {:ok, _} = Agents.remove(ctx.uid, "claude") end)
+      agents!(ctx)
+
+      # The same name, and the same number of the entry.
+      with_access(ctx, fn ->
+        connect!(ctx, "claude", false)
+        StoreFixtures.access!(ctx.state, ctx.uid, "claude", ["agents"])
+        connect!(ctx, "claude", true)
+      end)
+
+      finish!(ctx)
+      assert changes(ctx)["id"] == ctx.entry["id"]
+      present = document(ctx)
+      restore!(ctx, ctx.old)
+      for _ <- 1..2, do: agents!(ctx)
+      ended!(ctx)
+
+      # One of the present agreement is none.
+      assert present["revision"] > ctx.old["revision"]
+      assert allowed(ctx, "claude") == ["agents"]
+      present = document(ctx)
+      change!(ctx, :open)
+      finish!(ctx)
+      kept = kept(ctx)
+      restore!(ctx, present)
+      agents!(ctx)
+      assert kept(ctx) == kept
+    end
+
+    for {name, change} <- [
+          {"that names another agent", %{"principals" => ["agent:other"]}},
+          {"that names another agent too", %{"principals" => ["agent:claude", "agent:other"]}},
+          {"without its operation", %{"operations" => ["incus_instance_delete"]}},
+          {"without any operation", %{"operations" => []}}
+        ] do
+      test "with an entry #{name}", ctx do
+        # Both as it would be today and with what goes too far.
+        for entry <- [ctx.entry, %{ctx.entry | "namespaces" => ["agents", "builds"]}] do
+          entry = Map.merge(entry, unquote(Macro.escape(change)))
+          old = without(ctx.old)
+          restore!(ctx, %{old | "grants" => old["grants"] ++ [entry]})
+          for _ <- 1..2, do: agents!(ctx)
+          refute Enum.any?(document(ctx)["grants"], &("agent:other" in &1["principals"]))
+          ended!(ctx)
+        end
+      end
+    end
+
+    # Changes are gone, the reads are there, and the same command brings it back.
+    defp ended!(ctx, projects \\ ["agents"]) do
+      assert allowed(ctx, "claude") == []
+      refute Enum.any?(document(ctx)["grants"], &match?(%{"id" => "macus:changes:" <> _}, &1))
+      refute run(ctx, fn -> Grants.agreed?("agent:claude") end)
+      refute outstanding?(ctx, "claude")
+      # Nothing of it comes back by itself.
+      for _ <- 1..2, do: agents!(ctx)
+      assert allowed(ctx, "claude") == []
+
+      with_access(ctx, fn ->
+        connect!(ctx, "claude", false)
+        StoreFixtures.access!(ctx.state, ctx.uid, "claude", projects)
+        connect!(ctx, "claude", true)
+      end)
+
+      assert allowed(ctx, "claude") == projects
+      assert beyond(ctx) == []
+    end
+  end
+
+  describe "without any project left" do
+    for fault <- [nil, :grants_lost, :grants_held] do
+      test "the entry goes and the agreement stays: #{inspect(fault)}", ctx do
+        old = document(ctx)
+        kept = kept(ctx)
+        for name <- ["agents", "builds"], do: dismiss!(ctx, "claude", name)
+        agents!(ctx)
+        assert allowed(ctx, "claude") == []
+        restore!(ctx, old)
+        fault!(ctx, unquote(fault))
+        agents!(ctx)
+        restart!(ctx)
+        fault!(ctx, nil)
+        ExOSPolicy.arrive(ctx.policy)
+        for _ <- 1..2, do: agents!(ctx)
+        refute Enum.any?(document(ctx)["grants"], &("agent:claude" in &1["principals"]))
+        assert kept(ctx) == kept
+        assert run(ctx, fn -> agreement().projects end) == []
+
+        # The next project brings it back to exOS, with the same token.
+        admit!(ctx, "claude", "agents")
+        finish!(ctx)
+        narrowed!(ctx, kept, {["agents"], ~w(a b), @config})
+      end
+
+      test "it also stays if the agent has another project: #{inspect(fault)}", ctx do
+        # The disk is from before the agent got `agents`, and `builds` was closed since.
+        mine? = &("agent:claude" in &1["principals"])
+        before = &if(mine?.(&1), do: %{&1 | "namespaces" => ["builds"]}, else: &1)
+        old = changed(document(ctx), Enum.map(document(ctx)["grants"], before))
+
+        kept = kept(ctx)
+        change!(ctx, :close)
+        finish!(ctx)
+        restore!(ctx, old)
+        fault!(ctx, unquote(fault))
+        agents!(ctx)
+        restart!(ctx)
+        fault!(ctx, nil)
+        ExOSPolicy.arrive(ctx.policy)
+        for _ <- 1..3, do: agents!(ctx)
+        # Macus makes no entry from what it remembers.
+        assert allowed(ctx, "claude") == []
+        assert kept(ctx) == kept
+        assert reach(ctx, "claude", "look") == %{"agents" => "working"}
+        assert reach(ctx, "claude", "changes") == %{"agents" => "refused"}
+
+        with_access(ctx, fn -> connect!(ctx, "claude", true) end)
+        assert allowed(ctx, "claude") == ["agents"]
+        safe!(ctx)
+      end
+    end
+  end
+
+  describe "an entry of the owner beyond the baseline" do
+    setup ctx do
+      mine = %{changes(ctx) | "id" => "mine", "principals" => ["agent:other"]}
+      plain = document(ctx)
+      old = changed(plain, plain["grants"] ++ [mine])
+      %{old: old, mine: mine, kept: kept(ctx)}
+    end
+
+    test "does not make the baseline longer, and is named until it is corrected", ctx do
+      for change <- [:close, :remove, {:resize, @smaller}], do: change!(ctx, change)
+      finish!(ctx)
+      bounds = ExOSPolicy.bounds(ctx.policy)
+      assert outside(ctx) == []
+      restore!(ctx, ctx.old)
+
+      # exOS refuses each document of Macus. Nothing opens and nothing is signed for the
+      # agent that has a closed project there. It keeps its token and its agreement.
+      for _ <- 1..3 do
+        agents!(ctx)
+        assert deliver(ctx) == :active
+      end
+
+      assert ExOSPolicy.bounds(ctx.policy) == bounds
+      assert document(ctx) == ctx.old
+      assert outstanding?(ctx, "claude")
+      assert kept(ctx) == ctx.kept
+      assert waiting(ctx) == []
+
+      assert outside(ctx) == [
+               {"project", "builds", ["grants/mine"]},
+               {"image", print("b"), ["grants/mine"]},
+               {"limit", "cpu", ["grants/mine"]},
+               {"limit", "disk_bytes", ["grants/mine"]},
+               {"limit", "memory_bytes", ["grants/mine"]}
+             ]
+
+      assert "grants/mine" in beyond(ctx)
+
+      # After a part of it is corrected, only the rest is named.
+      partly = %{ctx.mine | "namespaces" => ["agents"], "limits" => limits_of(@smaller)}
+      restore!(ctx, edited(ctx, partly, 1))
+      agents!(ctx)
+      assert outside(ctx) == [{"image", print("b"), ["grants/mine"]}]
+
+      restore!(ctx, edited(ctx, %{partly | "images" => prints(~w(a))}, 2))
+      agents!(ctx)
+      assert outside(ctx) == []
+      assert beyond(ctx) == []
+      has!(ctx, ctx.kept, {["agents"], ~w(a), @smaller})
+    end
+
+    test "can be an approver, also with a lost store", ctx do
+      :ok = drop_store!(ctx)
+      StoreFixtures.projects!(ctx.state, ctx.uid)
+      renew!(ctx)
+      # Macus has not looked yet.
+      assert outside(ctx) == []
+      run(ctx, fn -> {:ok, 1} = WorkloadRoutes.change(ctx.uid, "exos") end)
+      agents!(ctx)
+      assert {"project", "builds", ["approvers/1"]} in outside(ctx)
+      assert "approvers/1" in beyond(ctx)
+    end
+  end
+
+  # exOS has `document` again, as after a restored data disk.
+  defp restore!(ctx, document),
+    do: ExOSPolicy.set(ctx.policy, current: document, used: used(document))
+
+  # Another one from that time. Macus did not send exactly this one, so it has no
+  # approver entry for the closed project, which would be the owner's.
+  defp changed(document, grants),
+    do: %{document | "grants" => grants, "approvers" => Enum.take(document["approvers"], 1)}
+
+  # Without what the agent may ask for.
+  defp without(document),
+    do: changed(document, Enum.reject(document["grants"], &(&1["operations"] == [@create])))
+
+  # The restored document with another entry of the owner, as they would correct it.
+  defp edited(ctx, mine, more) do
+    old = ctx.old
+    grants = List.delete(old["grants"], ctx.mine) ++ [mine]
+    %{old | "grants" => grants, "revision" => old["revision"] + more}
+  end
+
+  # What the agent keeps: its tokens, and the agreement in force.
+  defp kept(ctx), do: {tokens(ctx, "claude"), run(ctx, fn -> agreement().id end)}
+
+  defp agreement do
+    Repo.one!(
+      from g in Grant,
+        where: g.principal == "agent:claude" and g.access == "changes",
+        where: g.current_state == "active"
+    )
+  end
+
+  # The entry of the agent has exactly this, and nothing else is different for it.
+  defp narrowed!(ctx, kept, has) do
+    safe!(ctx)
+    has!(ctx, kept, has)
+  end
+
+  defp has!(ctx, kept, {projects, images, config}) do
+    assert kept(ctx) == kept
+    assert allowed(ctx, "claude") == projects
+    assert images(ctx) == prints(images)
+    assert limits(ctx) == limits_of(config)
+    assert run(ctx, fn -> agreement().projects end) |> Enum.sort() == projects
+    refute outstanding?(ctx, "claude")
+    for project <- projects, do: assert(reach(ctx, "claude", "changes")[project] == "working")
+  end
+
+  defp limits_of(config) do
+    %{
+      "cpu" => config["cpu_count"],
+      "memory_bytes" => (config["memory_mib"] - 1024) * 1_048_576,
+      "disk_bytes" => div(config["data_disk_gib"] * @gib * 3, 4)
+    }
+  end
+
+  defp outstanding?(ctx, name),
+    do: run(ctx, fn -> Grants.outstanding?("agent:" <> name) end)
+
+  defp beyond(ctx), do: Enum.map(ExOSPolicy.beyond(ctx.policy), & &1["entry"])
+
+  # What status is to name.
+  defp outside(ctx) do
+    for %{kind: kind, value: value, entries: entries} <- run(ctx, &ExOSBaselines.outside/0),
+        do: {kind, value, entries}
+  end
+
+  defp refute_entry(document) do
+    refute Enum.any?(document["grants"], &match?(%{"id" => "macus:changes:claude" <> _}, &1))
+
+    receive do
+      {:sent, document} -> refute_entry(document)
+    after
+      0 -> :ok
+    end
+  end
+
+  # As if the check of the store before had not seen it.
+  defp end_token!(ctx, :agreement) do
+    run(ctx, fn ->
+      claude = from g in Grant, where: g.principal == "agent:claude" and g.access == "changes"
+      Repo.update_all(claude, set: [route_count: 99])
+    end)
+  end
+
+  defp end_token!(ctx, how) do
+    run(ctx, fn ->
+      for token <- Repo.all(from t in BearerToken, where: t.principal == "agent:claude"),
+          token.current_state == "active" do
+        case how do
+          :revoke ->
+            {:ok, _, _} = BearerTokens.revoke(ctx.uid, token.token_id)
+
+          :expire ->
+            Repo.update!(Ecto.Changeset.change(token, expires_at: ~U[2026-01-01 00:00:00Z]))
+
+          :route ->
+            {:ok, _} = WorkloadRoutes.change(ctx.uid, "direct")
+        end
+      end
+    end)
+  end
+
+  # Another one behind the same socket.
+  defp router!(ctx, handler) do
+    _ = stop_supervised(ExOSRouter)
+    File.rm!(ctx.router[:path])
+    start_supervised!({ExOSRouter, [{:handler, handler} | ctx.router]})
   end
 
   # What a row needs before it, so that the agreement names the images.
@@ -833,6 +1437,13 @@ defmodule Macus.ExOS.BaselineOrderTest do
     end)
   end
 
+  defp dismiss!(ctx, agent, name) do
+    run(ctx, fn ->
+      project = Repo.get_by!(Project, name: name, current_state: "active")
+      {:ok, _} = Projects.dismiss(ctx.uid, {project.id, project.revision}, "agent:" <> agent)
+    end)
+  end
+
   defp close!(ctx, name) do
     run(ctx, fn ->
       project = Repo.get_by!(Project, name: name, current_state: "active")
@@ -845,7 +1456,13 @@ defmodule Macus.ExOS.BaselineOrderTest do
       put: Map.get(%{baseline_lost: :lost, baseline_gone: %{raw: ""}}, fault, :ok)
     )
 
-    puts = %{grants_lost: :lost, grants_unavailable: :unavailable, grants_held: :held}
+    puts = %{
+      grants_lost: :lost,
+      grants_unavailable: :unavailable,
+      grants_held: :held,
+      refused: {:refused, 409, "policy_busy"}
+    }
+
     ExOSPolicy.set(ctx.policy, put: Map.get(puts, fault, :answered))
   end
 
@@ -887,6 +1504,7 @@ defmodule Macus.ExOS.BaselineOrderTest do
   # its changes in the project that no test closes. The owner can approve them.
   defp safe!(ctx) do
     assert ExOSPolicy.beyond(ctx.policy) == []
+    assert outside(ctx) == []
     # Nor did Macus ever try it.
     assert "policy_outside_baseline" not in answers(ctx)
     assert run(ctx, fn -> Grants.agreed?("agent:claude") end)

@@ -224,10 +224,11 @@ defmodule Macus.Store.ExOSBaselinesTest do
     Image => {~w(active removed), ~w(add remove), %{{"active", "remove"} => "removed"}},
     ImageVersion => {
       ~w(copying current previous dropped failed),
-      ~w(copy take fail replace drop),
+      ~w(copy take fail list replace drop),
       %{
         {"copying", "take"} => "current",
         {"copying", "fail"} => "failed",
+        {"current", "list"} => "current",
         {"current", "replace"} => "previous",
         {"previous", "drop"} => "dropped"
       }
@@ -496,6 +497,66 @@ defmodule Macus.Store.ExOSBaselinesTest do
         end
       end)
     end
+  end
+
+  describe "what the owner has beyond the baseline" do
+    setup :store
+
+    # The entries of the owner in `names`. Entries of Macus have no name there.
+    test "is each project, image and limit that it lacks, and stops when it is gone", ctx do
+      limit = &%{"most" => &1, "others" => &2, "entries" => &3}
+
+      run(ctx, fn ->
+        assert ExOSBaselines.outside() == []
+        seen!(1, %{"projects" => %{"closed" => ["grants/mine"]}})
+        # Without a baseline of Macus there is nothing to compare with.
+        assert ExOSBaselines.outside() == []
+
+        {:ok, _} = Projects.set(ctx.uid, ["agents"])
+        "debian/13" |> image!() |> version!("a") |> move!("take")
+        next = next!()
+        most = Enum.at(document(next)["grants"], 1)["limits"]
+
+        seen!(2, %{
+          "projects" => %{
+            "agents" => ["grants/mine"],
+            "closed" => ["grants/mine", "approvers/1"],
+            "gone" => []
+          },
+          "images" => %{
+            print("a") => ["grants/mine"],
+            print("b") => ["grants/mine"],
+            print("c") => []
+          },
+          "limits" => %{
+            # Only an entry of Macus is higher.
+            "cpu" => limit.(64, most["cpu"], ["grants/mine"]),
+            "memory_bytes" => limit.(most["memory_bytes"], 0, []),
+            "disk_bytes" =>
+              limit.(most["disk_bytes"] + 1, most["disk_bytes"] + 1, ["grants/big"]),
+            "processes" => limit.(1, 1, ["grants/mine"])
+          }
+        })
+
+        assert ExOSBaselines.outside() == [
+                 %{kind: "project", value: "closed", entries: ["grants/mine", "approvers/1"]},
+                 %{kind: "image", value: print("b"), entries: ["grants/mine"]},
+                 %{kind: "limit", value: "disk_bytes", entries: ["grants/big"]},
+                 %{kind: "limit", value: "processes", entries: ["grants/mine"]}
+               ]
+
+        # It changes nothing in the baseline.
+        assert next!().bytes == next.bytes
+        seen!(3, %{"projects" => %{"agents" => ["grants/mine"]}})
+        assert ExOSBaselines.outside() == []
+        # Nor is it there without any document.
+        Store.OwnerGrants.seen!(0, nil, %{})
+        assert ExOSBaselines.outside() == []
+      end)
+    end
+
+    defp seen!(revision, names),
+      do: Store.OwnerGrants.seen!(revision, "sha256:#{revision}", names)
   end
 
   defp projects(next), do: hd(document(next)["grants"])["namespaces"]

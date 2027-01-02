@@ -6,6 +6,9 @@ public struct MacusStreams: Sendable {
 
   public var stdoutIsTTY = false
   public var stderrIsTTY = false
+  public var stdinIsTTY = false
+  /// One line that the owner types, or nil at the end of the input.
+  public var readAnswer: @Sendable () -> String? = { nil }
 
   public static let standard = MacusStreams(
     writeOutput: { text in
@@ -15,7 +18,9 @@ public struct MacusStreams: Sendable {
       try? FileHandle.standardError.write(contentsOf: Data(text.utf8))
     },
     stdoutIsTTY: isatty(STDOUT_FILENO) == 1,
-    stderrIsTTY: isatty(STDERR_FILENO) == 1
+    stderrIsTTY: isatty(STDERR_FILENO) == 1,
+    stdinIsTTY: isatty(STDIN_FILENO) == 1,
+    readAnswer: { readLine() }
   )
 }
 
@@ -828,6 +833,14 @@ private func parse(_ arguments: [String]) throws -> Invocation {
         message: "--none closes every project that you made for agents, so name none with it")
     }
     command = .mcpClient(.projects(names.isEmpty && !none ? nil : names))
+  } else if positionals.prefix(3) == ["mcp", "client", "images"] {
+    // Not in the help yet: it has no effect before agents use exOS.
+    guard let images = AgentImages(arguments: Array(positionals.dropFirst(3))) else {
+      throw UsageError(
+        message:
+          "Use mcp client images, or mcp client images with add NAME, update [NAME] or remove NAME")
+    }
+    command = .mcpClient(.images(images, confirmed: confirm))
   } else if positionals.prefix(2) == ["mcp", "project"] {
     // Not in the help yet either.
     guard positionals.count == 4, positionals[2] == "close" else {
@@ -884,6 +897,7 @@ private func parse(_ arguments: [String]) throws -> Invocation {
   }
   if confirm, case .runtimeBackupsPrune = command {
   } else if confirm, case .mcpClient(.route(.some, _)) = command {
+  } else if confirm, case .mcpClient(.images(let images, _)) = command, images.allowsMore {
   } else if confirm, case .exosReaderKeyReplace = command {
   } else if confirm, case .exosCertificateReplace = command {
   } else if confirm {
@@ -1058,14 +1072,15 @@ private func execute(
       "GET", "/runtime/status", directory: directory, timeout: timeout, transport: gateway)
     let identity = try await ExosIdentityView.read(directory: directory, timeout: timeout)
     let access = try await ExosAccessView.read(directory: directory, timeout: timeout)
+    let baseline = try await ExosBaselineView.read(directory: directory, timeout: timeout)
     if json {
-      streams.writeOutput(
-        try jsonText(access.added(to: identity.added(to: jsonObject(response.body)))))
+      let object = access.added(to: identity.added(to: try jsonObject(response.body)))
+      streams.writeOutput(try jsonText(baseline.added(to: object)))
     } else {
       presentation.runtime(
         try jsonObject(response.body), directory: directory,
-        exosIdentity: identity.lines(everything: false), exosAccess: access.lines(everything: false)
-      )
+        exosIdentity: identity.lines(everything: false),
+        exosAccess: access.lines(everything: false) + baseline.lines(everything: false))
     }
   case .runtimeStart:
     let response = try await gatewayRequest(
@@ -1312,6 +1327,7 @@ private func doctor(
   }
   let identity = try await ExosIdentityView.read(directory: directory, timeout: timeout)
   let access = try await ExosAccessView.read(directory: directory, timeout: timeout)
+  let baseline = try await ExosBaselineView.read(directory: directory, timeout: timeout)
   let report: [String: Any] = [
     "capabilities": capabilities ?? NSNull(),
     "health": health ?? NSNull(),
@@ -1321,12 +1337,13 @@ private func doctor(
     ],
   ]
   if json {
-    streams.writeOutput(try jsonText(access.added(to: identity.added(to: report))))
+    let object = access.added(to: identity.added(to: report))
+    streams.writeOutput(try jsonText(baseline.added(to: object)))
   } else {
     presentation.doctor(
       status: status, capabilities: capabilities, health: health,
       directory: directory, exosIdentity: identity.lines(everything: true),
-      exosAccess: access.lines(everything: true),
+      exosAccess: access.lines(everything: true) + baseline.lines(everything: true),
       error: readinessError(status: status, capabilities: capabilities, health: health),
       observations: observations)
     if let dockerReport { presentation.docker(dockerReport) }

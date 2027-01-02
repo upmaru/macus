@@ -138,9 +138,11 @@ defmodule Macus.Incus.SharedClientTest do
       http_clients = for {file, source} <- sources, source =~ ~r/Mint\.|:ssl\.connect/, do: file
       raw_dials = for {file, source} <- sources, source =~ ":gen_tcp.connect", do: {file, source}
 
-      # Both speak HTTP on a private Unix socket: the runtime's and exOS's.
+      # Two speak HTTP on a private Unix socket: the runtime's and exOS's.
       # The Channels client upgrades a connection that the exOS client opened.
+      # The catalog is public, and its reader knows nothing of Incus.
       assert http_clients == [
+               "lib/macus/access/images/catalog.ex",
                "lib/macus/exos/channels.ex",
                "lib/macus/exos/client.ex",
                "lib/macus/runtime/client.ex"

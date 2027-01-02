@@ -230,6 +230,75 @@ defmodule Macus.Incus.AccessTest do
       assert covered(ctx) == []
     end
 
+    test "a project that Macus still opens and the certificate does not cover is a problem",
+         ctx do
+      {:ok, []} = run(ctx, fn -> Projects.set(ctx.uid, []) end)
+      check!(ctx)
+      project = opening!(ctx, "macus")
+
+      # The VM leaves it out at the step `made`.
+      for {reason, text} <- [
+            {"missing", "there is no such project in Incus"},
+            {"unrestricted", "it is not restricted"},
+            {"SECRET", "a reason that this version of Macus does not know"}
+          ] do
+        AccessProgram.change(ctx.vm, skip: %{"macus" => reason})
+        check!(ctx)
+        code = if reason == "SECRET", do: "project_other", else: "project_" <> reason
+        problem = uncovered!(ctx, code, "refused")
+        assert problem["message"] =~ text
+        assert problem["message"] =~ "macus mcp project close macus"
+        refute inspect(access(ctx)) =~ "SECRET"
+      end
+
+      # Nothing else is wrong once the certificate covers it.
+      AccessProgram.change(ctx.vm, skip: %{})
+      assert covered(ctx) == ["macus"]
+      assert %{"problems" => [], "notes" => [], "projects" => []} = access(ctx)
+      {:ok, _} = run(ctx, fn -> Projects.covered(project.id) end)
+      assert %{"problems" => [], "notes" => []} = access(ctx)
+      assert reach(ctx, ["macus"]) == %{"macus" => "working"}
+
+      # The VM starts again at the step `covered`, and has no list.
+      AccessProgram.restart(ctx.vm)
+      uncovered!(ctx, "project_opening", "waiting")
+      # It has one, but leaves the project out now.
+      AccessProgram.change(ctx.vm, skip: %{"macus" => "missing"})
+      check!(ctx)
+      uncovered!(ctx, "project_missing", "refused")
+      # It names the project twice.
+      AccessProgram.change(ctx.vm, mode: %{report(ctx) | projects: ["macus"]})
+      uncovered!(ctx, "project_missing", "refused")
+      # There is no answer.
+      AccessProgram.change(ctx.vm, mode: 503)
+      problem = uncovered!(ctx, "project_not_known", "unknown")
+      assert problem["message"] =~ "It is not known whether exOS can use this project."
+
+      AccessProgram.change(ctx.vm, mode: :ready, runtime: "stopped")
+      assert %{"state" => "off", "problems" => [], "notes" => []} = access(ctx)
+      assert reach(ctx, ["macus"]) == %{"macus" => "unknown"}
+    end
+
+    test "a project that Macus still opens waits for a list that has not arrived", ctx do
+      AccessProgram.change(ctx.vm, answer: :dropped)
+      opening!(ctx, "macus")
+      check!(ctx)
+      assert %{"state" => "ready", "projects" => ["agents", "builds"]} = shown = access(ctx)
+
+      assert [%{"code" => "project_opening", "project" => "macus", "message" => text}] =
+               shown["problems"]
+
+      assert text =~ "Macus is still opening macus. exOS cannot use this project yet."
+      assert [%{"message" => "exOS can use Incus in: agents, builds."}] = shown["notes"]
+      assert %{"macus" => "waiting", "agents" => "working"} = reach(ctx, ["agents", "macus"])
+
+      # The VM cannot add it to the earlier list by naming it.
+      report = report(ctx)
+      AccessProgram.change(ctx.vm, mode: %{report | projects: report.projects ++ ["macus"]})
+      assert ["project_opening"] = codes(access(ctx))
+      assert %{"macus" => "waiting"} = reach(ctx, ["macus"])
+    end
+
     test "a project counts as covered only by the last list, as an earlier one can arrive late",
          ctx do
       assert covered(ctx) == ["agents", "builds"]
@@ -689,9 +758,38 @@ defmodule Macus.Incus.AccessTest do
     end
   end
 
-  defp reach(ctx) do
+  test "a project of which Macus knows no coverage never works", ctx do
+    deliver!(ctx, 3_600_000)
+    check!(ctx)
+    assert reach(ctx, ["agents", "other"]) == %{"agents" => "working", "other" => "unknown"}
+  end
+
+  # A project that Macus has made and still opens.
+  defp opening!(ctx, name) do
     run(ctx, fn ->
-      working = Map.new(Projects.list(), &{&1, "working"})
+      {:ok, _token, client} = Agents.add(ctx.uid, "claude", true)
+      {:ok, _, _} = Agents.complete(ctx.uid, "claude", client.bearer_token.token_id)
+      address = %Macus.Access.Source{kind: :repository, address: "example.com/fixture/" <> name}
+      {:ok, project} = Projects.open(ctx.uid, address, name, "agent:claude")
+      {:ok, project} = Projects.made(project.id)
+      project
+    end)
+  end
+
+  # The project `macus` is the one problem, and nothing says that it works.
+  defp uncovered!(ctx, code, reach) do
+    shown = access(ctx)
+    assert shown["projects"] == [] and shown["notes"] == []
+    assert [%{"code" => ^code, "project" => "macus"} = problem] = shown["problems"]
+    assert reach(ctx, ["macus"]) == %{"macus" => reach}
+    assert covered(ctx) == []
+    assert Incus.Access.missing(ctx.state) == [:incus_access]
+    problem
+  end
+
+  defp reach(ctx, names \\ nil) do
+    run(ctx, fn ->
+      working = Map.new(names || Projects.list(), &{&1, "working"})
       view = %{answers: true, reach: fn "p", "look" -> working end}
       Incus.Access.limit(view, ctx.state).reach.("p", "look")
     end)

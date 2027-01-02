@@ -24,3 +24,6 @@ config :macus, Macus.Live, revocation_interval: :manual
 
 # Store expiry runs only when a test asks for it.
 config :macus, Macus.Store, expiry_interval: :manual
+
+# No test reaches the real image server. Those with a scripted one say where it is.
+config :macus, Macus.Access.Images.Catalog, address: "127.0.0.1", port: 1, cacerts: []

@@ -25,7 +25,7 @@ defmodule Macus.ExOS.Switch do
 
   alias Macus.{Configuration, Incus, Store}
   alias Macus.Access.{Grants, Projects}
-  alias Macus.ExOS.{Client, Identity, OwnerGrantsDelivery}
+  alias Macus.ExOS.{Baseline, Client, Identity, OwnerGrantsDelivery}
   alias Macus.Store.RouteGate
 
   # Codes of what does not exist yet, with the task that builds it.
@@ -54,6 +54,7 @@ defmodule Macus.ExOS.Switch do
           | :own_projects
           | :incus_connection
           | :incus_access
+          | :exos_baseline
           | :reader_key
           | :signing_key
           | :other_host
@@ -73,8 +74,10 @@ defmodule Macus.ExOS.Switch do
         apply(module, function, [state | args])
 
       nil ->
-        connection() ++
-          projects(state) ++ Incus.Access.missing(state) ++ reader_key(state) ++ @not_built
+        # Both ask the VM, and the owner's command waits for them.
+        baseline = Task.async(fn -> Baseline.Status.missing(state) end)
+        found = connection() ++ projects(state) ++ Incus.Access.missing(state)
+        found ++ Task.await(baseline, :infinity) ++ reader_key(state) ++ @not_built
     end
   end
 
@@ -127,6 +130,9 @@ defmodule Macus.ExOS.Switch do
 
   def describe(:incus_access),
     do: "exOS cannot use Incus in every project for agents yet. macus doctor says why."
+
+  def describe(:exos_baseline),
+    do: "exOS does not use your present list of projects for agents yet. macus doctor says why."
 
   def describe(:reader_key),
     do: "Macus has no key to read what exOS records, and without one exOS runs nothing."

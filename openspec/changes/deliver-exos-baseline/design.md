@@ -123,10 +123,10 @@ What follows:
 
   `macus:` is the remote of this Macus. Without it, the commands would go to whichever Incus the owner chose as default.
 
-- **All three limits have to be known.** exOS refuses a create that does not say how much CPU, memory and disk it needs. The agent names them, or the profile has them. The size of the disk comes with a new release of opsmaru_incus. **Until exOS uses that release, it refuses every create.**
+- **All three limits have to be known.** exOS refuses a create that does not say how much CPU, memory and disk it needs. The agent names them, or the profile has them. opsmaru_incus states the size of the disk since 0.2.15. The provider of exOS makes the plan that counts. **Until the exOS in the appliance has that release too, it refuses every create.**
 - **A profile with other keys** makes every create in that project fail. The check names the key.
 - **The project has its own list of images,** unless `features.images=false`. So Macus adds each image to every agent project. The file is there once.
-- **A restricted project** allows managed disks and networks by default, which is what this profile has. Its owner can also limit image servers with `restricted.images.servers`. Then Macus says that the server is missing there.
+- **A restricted project** allows managed disks and networks by default, which is what this profile has. Its owner can also limit image servers with `restricted.images.servers`. **Then agents cannot create there at all,** whatever servers are in it: a create from an image that the project has names no server, so its host is empty and never on the list. Macus says so, and that the setting has to be removed. This was read in the source of Incus 7.0.1 (`AllowInstanceCreation`) and not tried. In the project `default`, if it is not for agents, the image server on the list is enough, because only the download counts there (`AllowImageDownload`).
 
 ### 3. The way into the VM
 
@@ -261,6 +261,8 @@ Macus does it only if all of this is true. Otherwise it ends the access, as toda
 
 An agent without any image left keeps its agreement and can create nothing until the owner picks one.
 
+**The narrower entry goes alone for this agent.** What the owner gave to it since then, such as another image or a larger VM, comes with the document after it, by the rules above. Changes in a project that the old entry does not have do not come back by themselves, although the agreement in the store has it. The owner agrees again to bring them back, with `macus mcp client add NAME --allow-changes`, which also replaces the token. Reads come back without the owner.
+
 **Entries of the owner that are too much after a restore** make exOS refuse every document of Macus. The baseline does not grow because of them. Agents keep what both documents allow, and nothing more opens. Macus cannot narrow or end an agent's access in exOS in that time, so it signs nothing for an agent that needs it. Status says: "exOS takes no changes for your agents, because your own entry `NAME` goes beyond your list." The owner corrects that entry.
 
 ### 6. Images
@@ -282,9 +284,11 @@ An agent without any image left keeps its agreement and can create nothing until
 6. The owner grants get the new versions.
 7. Macus deletes versions that it copied itself and that no list names any more. It never deletes an image that the owner copied.
 
+`remove` waits up to 10 seconds until the owner grants in exOS have no version any more that only this image needs. Otherwise it says that exOS has not confirmed it yet, and `images` shows the name until then. Two names can mean the same version. Then the command names the other one, which stays. While agents use the direct path, exOS confirms nothing, and the command says that.
+
 An alias of the same name that Macus did not make is never moved. The command says so and stops. At most 16 names are possible. An alias of Macus has the description `Made by Macus for agents`.
 
-**Incus has to keep each allowed version somewhere, also while there is no agent project,** for example in its project `default`. A project that is opened later takes its images only from another project and asks no image server ([opening a project](../add-agent-repo-projects/design.md#4-opening-a-project)). A project that is being opened while `add` or `update` runs needs the new version too.
+**Incus has to keep each allowed version somewhere, also while there is no agent project,** for example in its project `default`. A project that is opened later takes its images only from another project and asks no image server ([opening a project](../add-agent-repo-projects/design.md#4-opening-a-project)). A project that is being opened while `add` or `update` runs needs the new version too. While Macus opens it, it gets the version that the name means at that time. Macus records for each version that exOS uses a baseline with it, and only then the name means it, in a project that is being opened too. Once the project is open, it gets what came since.
 
 **The reader is part of Macus and not of opsmaru_incus,** because stage 3 of `route-workloads-through-exos` removes that library from the server, and the check of the release refuses it. The catalog is a public JSON file over HTTPS, so the reader needs no Incus client. It uses Mint, which the server already has, and the certificate authorities of macOS. It only reads this one server, follows no redirect to another one, and has a limit for the size and the time of an answer.
 
@@ -292,7 +296,7 @@ Macus asks Incus for copies and aliases on the path that the owner's requests ta
 
 ### 7. The limits of the VM
 
-There is no command for them. `macus mcp project list` shows how much the agents' containers have now and the most that they can have. Who wants more changes the VM. If the VM is made smaller than what its containers have, nothing is stopped. Until there is room again, exOS refuses each create.
+There is no command for them. `macus doctor` shows how much the agents' containers have now and the most that they can have. Who wants more changes the VM. If the VM is made smaller than what its containers have, nothing is stopped. Until there is room again, exOS refuses each create.
 
 ### 8. What the owner sees
 
@@ -321,7 +325,7 @@ Every state changes only through Eventful, with its events in the one table of t
 | **Owner grants document**, by its revision and hash: whether Macus sent it, the projects whose approver entry in it is from Macus, and, once exOS had it, what it names and the entries that Macus did not write | `sent` → `active`, `refused`, `unanswered`; `unanswered` → `active`, `superseded`; `active` → `replaced`; `replaced`, `refused`, `superseded` → `active`. One that Macus did not send begins as `active` |
 | **Image**: name | `active` → `removed` |
 | **Version of an image**: hash, date, whether Macus copied it | `copying` → `current` → `previous` → `dropped`; `copying` → `failed` |
-| **Agreement of an agent** (exists): also the image names that the owner agreed to. Its projects are [records of their own](../add-agent-repo-projects/design.md#8-records) | Its state does not change. The event `widen` records what the owner gave in addition, with a confirmation that names the agent, and `narrow` what was taken away. For another project `widen` is followed by `activate` once exOS has it |
+| **Agreement of an agent** (exists): also the image names that the owner agreed to. Its projects are [records of their own](../add-agent-repo-projects/design.md#8-records) | Its state does not change. The event `widen` records what the owner gave in addition, with a confirmation that names the agent, and `narrow` what was taken away. For another project `widen` is followed by `activate` once exOS has it. `see` records that exOS has the agreement in other projects than the record says, as after a restored data disk |
 
 At most one owner grants document is `active`, and it is what exOS had when Macus looked last. Without one Macus has not looked yet. That exOS has no document is a record of its own, with the revision 0 and no hash. A document that exOS has again, for example from a backup, goes back to `active` in the same record.
 

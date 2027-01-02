@@ -2416,6 +2416,7 @@ defmodule Macus.ExOS.OwnerGrantsDeliveryTest do
     assert Governed.graph(Grant.Transitions) == [
              {"active", "active", "activate"},
              {"active", "active", "narrow"},
+             {"active", "active", "see"},
              {"active", "active", "widen"},
              {"active", "withdrawing", "withdraw"},
              {"requested", "active", "activate"},

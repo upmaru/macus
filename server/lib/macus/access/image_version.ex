@@ -18,7 +18,8 @@ defmodule Macus.Access.ImageVersion do
 
   Graph (`Transitions`): `copying` → `current` (take) or `failed` (fail),
   `current` → `previous` (replace), and `previous` → `dropped` (drop). Each image
-  has at most one `current` version.
+  has at most one `current` version. It is recorded once (list) that exOS uses a
+  baseline with the current one. Only then may the name mean it.
   """
 
   use Ecto.Schema
@@ -65,6 +66,11 @@ defmodule Macus.Access.ImageVersion do
 
     ImageVersion
     |> transition([from: "copying", to: "failed", via: "fail"], fn changes ->
+      transit(changes)
+    end)
+
+    ImageVersion
+    |> transition([from: "current", to: "current", via: "list"], fn changes ->
       transit(changes)
     end)
 

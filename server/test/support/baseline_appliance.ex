@@ -29,6 +29,7 @@ defmodule Macus.TestSupport.BaselineAppliance do
     seed: @none,
     disk: %{active: nil, used: %{}},
     get: :ok,
+    after_get: nil,
     put: :ok,
     seen: []
   }
@@ -147,10 +148,17 @@ defmodule Macus.TestSupport.BaselineAppliance do
     do: %{status: 200, body: get(agent, :config)}
 
   defp answer(agent, %{method: "GET", target: "/exos/policy"}) do
-    case get(agent, :get) do
-      :ok -> %{status: 200, body: Agent.get(agent, &state/1)}
-      %{} = scripted -> scripted
-    end
+    answer =
+      case get(agent, :get) do
+        :ok -> %{status: 200, body: Agent.get(agent, &state/1)}
+        %{} = scripted -> scripted
+      end
+
+    # What happens once before the answer arrives.
+    if meanwhile = Agent.get_and_update(agent, &{&1.after_get, %{&1 | after_get: nil}}),
+      do: meanwhile.()
+
+    answer
   end
 
   # `put`: `:ok`, `:lost` once it is stored, or an answer without storing it.

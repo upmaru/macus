@@ -16,7 +16,7 @@ defmodule Macus.Store.OwnerGrants do
   import Ecto.Query
 
   alias Macus.Repo
-  alias Macus.Store.{Actor, Governed, OwnerGrant}
+  alias Macus.Store.{Actor, Event, Governed, OwnerGrant}
 
   @open ["sent", "unanswered"]
 
@@ -61,6 +61,27 @@ defmodule Macus.Store.OwnerGrants do
   @doc "The number after the last document that Macus sent. Each later one has at least this."
   @spec after_sent() :: pos_integer()
   def after_sent, do: (Repo.aggregate(sent(), :max, :revision) || 0) + 1
+
+  @doc """
+  Whether a document of `revision` is from before the owner agreed to `grant`. Each
+  document with that agreement has a higher revision than all that Macus sent
+  before it. An entry of the same name in an earlier one is from an earlier agreement.
+  """
+  @spec before?(non_neg_integer(), Macus.Access.Grant.t()) :: boolean()
+  def before?(revision, grant) do
+    # Without its first event nothing says when the owner agreed.
+    case Repo.aggregate(Event.of(grant), :min, :id) do
+      nil -> true
+      agreed -> revision <= (agreed |> sent_before() |> Repo.aggregate(:max, :revision) || 0)
+    end
+  end
+
+  defp sent_before(event) do
+    from g in sent(),
+      join: e in subquery(Event.of(OwnerGrant)),
+      on: e.record_id == g.id,
+      where: e.name == "send" and e.id < ^event
+  end
 
   @doc """
   Records a document that is about to be sent. `approvers` are the projects for

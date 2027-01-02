@@ -5,13 +5,27 @@ defmodule Macus.Runtime do
   implementation remain entirely in Swift.
   """
 
-  alias Macus.Runtime.Client
+  alias Macus.Runtime.{Client, Response}
 
   for endpoint <- [:status, :capabilities, :health, :config, :progress] do
     path = "/runtime/#{endpoint}"
 
     def unquote(endpoint)(client, opts \\ []),
       do: Client.request(client, "GET", unquote(path), "", opts)
+  end
+
+  @doc """
+  Whether the daemon says that the runtime is stopped. A request that fails does not
+  mean that, because it also happens during a start or an upgrade.
+  """
+  @spec stopped?(Client.t(), pos_integer()) :: boolean()
+  def stopped?(client, timeout_ms) do
+    with {:ok, %Response{status: 200, body: body}} <- status(client, timeout_ms: timeout_ms),
+         {:ok, %{"state" => "stopped"}} <- Jason.decode(body) do
+      true
+    else
+      _ -> false
+    end
   end
 
   def create(client, config, opts \\ []),

@@ -261,6 +261,9 @@ defmodule MacusWeb.RuntimeTest do
           # Nor has what the owner alone sees and does about it.
           "/control/exos-incus-access",
           "/runtime/control/exos-incus-access",
+          "/control/exos-baseline",
+          "/runtime/exos-baseline",
+          "/runtime/control/exos-baseline",
           "/control/exos-incus-certificate/replace",
           "/runtime/exos-incus-certificate/replace"
         ],

@@ -67,6 +67,7 @@ defmodule Macus.Store.ExOSBaselines do
     Event,
     ExOSBaseline,
     Governed,
+    OwnerGrant,
     WorkloadRoutes
   }
 
@@ -91,9 +92,9 @@ defmodule Macus.Store.ExOSBaselines do
   What may be in the owner grants now. `baseline` is the one of exOS without what
   the owner no longer wants, and without any grant or approver while another one is
   on its way. `wanted` is nil if Macus has made no baseline. Otherwise it has the
-  `images` that an entry may keep, by name the `versions` that it can get, and the
-  `limits` of the VM. With `last` exOS uses the last baseline that Macus made, so an
-  entry can get more.
+  `images` that an entry may keep, by name the `versions` that it can get, by version
+  the `names` under which the owner ever allowed it, and the `limits` of the VM. With
+  `last` exOS uses the last baseline that Macus made, so an entry can get more.
 
   `coming` says what a baseline on its way can still bring, so its absence is no
   refusal: `:all` if exOS has not said anything about the last one, and otherwise the
@@ -108,6 +109,7 @@ defmodule Macus.Store.ExOSBaselines do
             | %{
                 images: [String.t()],
                 versions: %{String.t() => [String.t()]},
+                names: %{String.t() => [String.t()]},
                 limits: Baseline.limits(),
                 last: boolean()
               }
@@ -187,6 +189,37 @@ defmodule Macus.Store.ExOSBaselines do
           if there? and baseline.id == latest.id, do: :stored, else: {:send, bytes}
       end
     end)
+  end
+
+  @doc """
+  What `found` says about the last baseline for the host ID `host`, as `reconcile/3` judges
+  it. It records nothing. `:waiting` is everything that is neither in force nor refused for
+  good, also a new baseline that is still to be sent.
+  """
+  @spec judge(String.t(), found()) :: :active | :waiting | {:refused, String.t()}
+  def judge(host, %{sha256: sha256, report: report}) do
+    latest = latest()
+    report = report(report, host)
+
+    if latest != nil and "sha256:#{sha256}" == latest.digest do
+      case said(report, latest) do
+        :active when latest.current_state in @counts ->
+          :active
+
+        nil when latest.current_state == "refused" ->
+          {:refused, reason(latest)}
+
+        {:refused, reason} when latest.current_state in ["sent", "stored", "refused"] ->
+          if reason in @overtaken and highest(report) >= latest.revision,
+            do: :waiting,
+            else: {:refused, reason}
+
+        _ ->
+          :waiting
+      end
+    else
+      :waiting
+    end
   end
 
   defp system!, do: Actor.system() || Repo.rollback(:no_system_actor)
@@ -362,7 +395,9 @@ defmodule Macus.Store.ExOSBaselines do
   @spec in_force?(String.t()) :: boolean()
   def in_force?(name), do: match?(%{current_state: "active"}, last()) and has?(name)
 
-  defp images, do: Enum.map(listed(), & &1.fingerprint)
+  @doc "The versions of images that a baseline made now has, newest first."
+  @spec images() :: [String.t()]
+  def images, do: Enum.map(listed(), & &1.fingerprint)
 
   defp listed do
     Repo.all(
@@ -419,6 +454,7 @@ defmodule Macus.Store.ExOSBaselines do
         wanted = %{
           images: images,
           versions: versions,
+          names: names(),
           limits: latest.size,
           last: last?
         }
@@ -451,6 +487,17 @@ defmodule Macus.Store.ExOSBaselines do
 
     {kept |> Enum.map(& &1.fingerprint) |> Enum.uniq(),
      Enum.group_by(ready, & &1.agent_image.name, & &1.fingerprint)}
+  end
+
+  # Every version that the store knows, also one that is not listed any more.
+  defp names do
+    from(v in ImageVersion,
+      join: i in assoc(v, :agent_image),
+      distinct: true,
+      select: {v.fingerprint, i.name}
+    )
+    |> Repo.all()
+    |> Enum.group_by(&elem(&1, 0), &elem(&1, 1))
   end
 
   defp within(grant, wanted) do
@@ -521,10 +568,59 @@ defmodule Macus.Store.ExOSBaselines do
         do: %{kind: @kinds[kind], value: value, entries: entries}
   end
 
+  @doc """
+  Whether exOS refused the last document of Macus for an entry beyond the baseline, and has
+  had no other document since. Without one in `outside/0`, nobody can say which entry it is.
+  """
+  @spec outside_refused?() :: boolean()
+  def outside_refused? do
+    last = from g in OwnerGrant, where: g.from_macus, order_by: [desc: g.id], limit: 1
+
+    with %{} = document <- Store.OwnerGrants.active(),
+         %{current_state: "refused"} = refused <- Repo.one(last),
+         :gt <- DateTime.compare(refused.updated_at, document.updated_at) do
+      event = from e in Event.of(refused), where: e.name == "refuse", order_by: [desc: e.id]
+      match?(%{metadata: %{comment: "policy_outside_baseline"}}, Repo.one(limit(event, 1)))
+    else
+      _ -> false
+    end
+  end
+
   defp others(%{"others" => most, "entries" => entries}, "limits", name),
     do: if(most > latest().size[name], do: entries, else: [])
 
   defp others(entries, _kind, _value), do: entries
+
+  @doc """
+  What entries of the owner have that the baseline does not, as after a restored data
+  disk or with a lost store. exOS then takes no document of Macus until the owner has
+  corrected them. The baseline does not get longer for them. They are in the form of
+  `waiting/0`, which has those that the baseline still covers.
+
+  This is the document that exOS had when Macus looked last. Only projects, images and
+  limits are compared, because nothing else in a baseline of Macus changes.
+  """
+  @spec outside() :: [waiting()]
+  def outside do
+    with %{names: names} <- Store.OwnerGrants.active(),
+         %{} <- latest() do
+      had = had()
+      images = images()
+
+      for {kind, inside?} <- [
+            {"projects", fn name, _entries -> name in had.projects end},
+            {"images", fn print, _entries -> print in images end},
+            {"limits", fn name, %{"others" => most} -> most <= (had.limits[name] || 0) end}
+          ],
+          {value, named} <- Enum.sort(names[kind] || %{}),
+          not inside?.(value, named),
+          entries = if(kind == "limits", do: named["entries"], else: named),
+          entries != [],
+          do: %{kind: @kinds[kind], value: value, entries: entries}
+    else
+      nil -> []
+    end
+  end
 
   defp add!(values, last, revision, system) do
     document = build!(values, revision)

@@ -36,13 +36,10 @@ defmodule Macus.ExOS.PlannedCreatesTest do
       {_, planned} = List.keyfind(PlannedCreates.cases(), unquote(name), 0)
       effects = effects!(ctx.root, planned)
 
-      # opsmaru_incus 0.2.13 states no disk, so exOS would refuse each of these for
-      # `disk_bytes` alone. Once a release states it, this line fails. Then turn it
-      # around: the cases already say what each disk does.
-      refute PlannedCreates.states_disk?(effects)
+      # Not known is stated too, and never left out.
+      assert Map.fetch(effects["limits"], "disk_bytes") == {:ok, PlannedCreates.disk(planned)}
 
-      assert PlannedCreates.violations(effects, ctx.creates) ==
-               PlannedCreates.refused(planned, false)
+      assert PlannedCreates.violations(effects, ctx.creates) == PlannedCreates.refused(planned)
     end
   end
 
@@ -53,7 +50,7 @@ defmodule Macus.ExOS.PlannedCreatesTest do
     assert effects["networks"] == ["incusbr0"]
     assert [%{"type" => "nic"}, %{"type" => "disk"}] = effects["devices"]
     assert Enum.all?(effects["config"] ++ effects["devices"], &(&1["restricted"] == false))
-    assert effects["limits"] == %{"cpu" => 2, "memory_bytes" => @gib}
+    assert effects["limits"] == %{"cpu" => 2, "memory_bytes" => @gib, "disk_bytes" => 2 * @gib}
   end
 
   defp effects!(root, planned) do
