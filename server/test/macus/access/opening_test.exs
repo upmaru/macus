@@ -436,7 +436,8 @@ defmodule Macus.Access.OpeningTest do
 
   describe "an opening that ends" do
     # After so many steps.
-    for {how, counts} <- [owner: 0..14, agent: [0, 4, 9, 14]], count <- counts do
+    for {how, counts} <- [owner: 0..14, command: 0..14, agent: [0, 4, 9, 14]],
+        count <- counts do
       test "goes back after #{count} steps, by the #{how}, and nothing is left", ctx do
         project = ask_and_approve!(ctx, "claude", "secret-owner/macus", "macus")
         rounds = Enum.take(Stream.cycle(@steps), unquote(count))
@@ -446,6 +447,15 @@ defmodule Macus.Access.OpeningTest do
         case unquote(how) do
           :owner ->
             run(ctx, fn -> {:ok, _} = Opening.close(ctx.state, ctx.uid, {project.id, 1}) end)
+
+          # What the owner's command does. It says for whom Macus waits before it takes the
+          # project out of Incus.
+          :command ->
+            [_, covered, _, granted] = has(ctx, "macus")
+            assert {:ok, %{cancelled: true, closing: closing}} = close(ctx, project)
+            waits = for %{"project" => "macus", "waiting_for" => sides} <- closing, do: sides
+            if covered, do: assert("incus" in hd(waits))
+            if granted, do: assert("exos" in hd(waits))
 
           :agent ->
             # Not `safe!/1` any more: `claude` has nothing then.
@@ -479,6 +489,25 @@ defmodule Macus.Access.OpeningTest do
         log = length(ProjectIncus.log(ctx.incus))
         with_process(ctx, :open, fn -> for(_ <- 1..3, do: Opening.kick(ctx.state)) end)
         assert length(ProjectIncus.log(ctx.incus)) <= log + 1
+      end
+    end
+
+    for direct <- [true, false] do
+      @tag direct: direct
+      test "is taken away by the owner's command without another look, direct: #{direct}", ctx do
+        run(ctx, fn -> {:ok, _} = Opening.open(ctx.state, ctx.uid, @macus, "macus", @claude) end)
+        one!(ctx, :open)
+        project = run(ctx, fn -> Repo.get_by!(Project, name: "macus") end)
+        assert {project.current_state, project.step} == {"opening", "made"}
+
+        # It looks once an hour, so only the command can wake it.
+        quiet!(ctx)
+        pid = start_supervised!({Opening, opening(ctx)})
+        :sys.get_state(pid)
+        assert is_map_key(made(ctx), "macus")
+        assert {:ok, %{cancelled: true, closing: []}} = close(ctx, project)
+        :sys.get_state(pid)
+        refute is_map_key(made(ctx), "macus")
       end
     end
 
@@ -690,6 +719,16 @@ defmodule Macus.Access.OpeningTest do
     case run(ctx, fn -> Opening.close(ctx.state, ctx.uid, {other.id, 1}) end) do
       {:ok, _} -> assert eventually(fn -> made(ctx) |> Map.keys() == ["default", "macus"] end)
     end
+
+    # The same by the owner's command, which waits for those that confirm it.
+    [request] = ask!(ctx, "claude", "secret-owner/third")
+    third = approve!(ctx, request, "third")
+    assert eventually(fn -> record(ctx, third).step != nil end)
+    assert {:ok, %{project: "third", closing: []} = done} = close(ctx, third, 10_000)
+    # It can have opened in the meantime, and then it stays in Incus.
+    left = if done.cancelled, do: ["default", "macus"], else: ["default", "macus", "third"]
+    assert eventually(fn -> made(ctx) |> Map.keys() == left end)
+    assert "cancel" in steps(ctx, third) == done.cancelled
   end
 
   def no_seed, do: :error
@@ -778,6 +817,9 @@ defmodule Macus.Access.OpeningTest do
       {:ok, _} = Opening.close(ctx.state, ctx.uid, {project.id, project.revision})
     end)
   end
+
+  defp close(ctx, %{id: id, revision: revision}, wait_ms \\ 0),
+    do: run(ctx, fn -> Closing.close(ctx.state, ctx.uid, {id, revision}, wait_ms: wait_ms) end)
 
   defp connect!(ctx, name, changes) do
     run(ctx, fn ->

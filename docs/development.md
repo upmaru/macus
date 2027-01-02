@@ -670,7 +670,19 @@ Before the daemon sends a seed, it compares `image_versions` in health with `exo
 - `Opening.status/1` says what each opening waits for (`incus`, `certificate`, `baseline` or `exos`) and which step in Incus did not succeed.
 - On the direct path everything but the owner grants is made. The switch brings those.
 
-**Closing an agent project.** `Macus.Access.Closing` records the shorter list of projects and starts both deliveries at once: the list to the VM and the grants to exOS. Neither waits for the other. A project counts as closed when the VM has confirmed a list without it and exOS has confirmed grants without it. Until then `closing` in the answers of the private routes `/control/agent-projects` and `/control/agent-clients` names it with `waiting_for` (`incus`, `exos` or both).
+**What a project of the owner lacks.** Incus gives a new project an empty profile, so agents could create nothing useful there. When the owner names projects with `macus mcp client projects`, `Macus.Incus.Profile` reads each one and its profile `default`, and the answer has `checks` for those that are not ready.
+- It shows the commands for a missing disk or network. The owner runs them. Macus never changes the profile.
+- It names settings and devices that the baseline does not allow, and `restricted.images.servers` if a restricted project has a value there. Incus then refuses every create from an image in the project, whatever is on the list. It never shows a value.
+- It reads for at most 5 seconds and then finishes the project that it is at. Without an answer of Incus the state is `unknown`, and the projects are named all the same.
+- It does not judge the size of the disk.
+
+**Closing an agent project.** There are two commands, which are not in the help before the switch is published:
+- `macus mcp client projects` names the projects that the owner made themselves, and closes their others. It never closes one that Macus made. If it names one, the server refuses and changes nothing.
+- `macus mcp project close PROJECT` closes exactly one of either kind. The command reads its number and revision first and sends them, so the server refuses if the project was changed or closed meanwhile. If Macus is still opening the project, this cancels the opening. There is no `--json` form yet.
+
+The answer says `cancelled` from the event that the store recorded, not from what the command read before. A project can become `active` in between, and its revision stays the same. After a cancelled opening `Macus.Access.Closing` wakes `Macus.Access.Opening`, which takes the project out of Incus later, and only if nothing but Macus's own things are in it.
+
+`Macus.Access.Closing` records the shorter list of projects and starts both deliveries at once: the list to the VM and the grants to exOS. Neither waits for the other. A project counts as closed when the VM has confirmed a list without it and exOS has confirmed grants without it. Until then `closing` in the answers of the private routes `/control/agent-projects` and `/control/agent-clients` names it with `waiting_for` (`incus`, `exos` or both).
 - What is outstanding follows from the records, so it survives a restart: a project in a list that the VM may still have, or in a grant that exOS has not confirmed to be narrower. Until exOS confirms, the server signs no request for the agents concerned.
 - An agent with other projects keeps its grants there. The event `narrow` takes only the closed project out of its record, after exOS has confirmed.
 - The request waits up to 10 seconds. If the daemon says that the runtime is off, Incus has nothing to confirm. After the next start the VM gets only the new list.
