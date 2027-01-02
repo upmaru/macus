@@ -417,7 +417,6 @@ defmodule Macus.Incus.ImagesTest do
     test "needs the image server only where Macus keeps the images", ctx do
       config = &%{"restricted" => "true", "restricted.images.servers" => &1}
       ProjectIncus.put!(ctx.incus, ["default", "config"], config.("example.com, other.example"))
-      config = &%{"restricted" => "true", "restricted.images.servers" => &1}
       assert {409, %{"error" => %{"message" => message}}} = plan(ctx, %{"add" => "debian/13"})
       assert message =~ "The project default does not allow images from #{@host}"
       assert message =~ "restricted.images.servers"
