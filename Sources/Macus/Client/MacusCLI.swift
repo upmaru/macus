@@ -1072,14 +1072,15 @@ private func execute(
       "GET", "/runtime/status", directory: directory, timeout: timeout, transport: gateway)
     let identity = try await ExosIdentityView.read(directory: directory, timeout: timeout)
     let access = try await ExosAccessView.read(directory: directory, timeout: timeout)
+    let baseline = try await ExosBaselineView.read(directory: directory, timeout: timeout)
     if json {
-      streams.writeOutput(
-        try jsonText(access.added(to: identity.added(to: jsonObject(response.body)))))
+      let object = access.added(to: identity.added(to: try jsonObject(response.body)))
+      streams.writeOutput(try jsonText(baseline.added(to: object)))
     } else {
       presentation.runtime(
         try jsonObject(response.body), directory: directory,
-        exosIdentity: identity.lines(everything: false), exosAccess: access.lines(everything: false)
-      )
+        exosIdentity: identity.lines(everything: false),
+        exosAccess: access.lines(everything: false) + baseline.lines(everything: false))
     }
   case .runtimeStart:
     let response = try await gatewayRequest(
@@ -1326,6 +1327,7 @@ private func doctor(
   }
   let identity = try await ExosIdentityView.read(directory: directory, timeout: timeout)
   let access = try await ExosAccessView.read(directory: directory, timeout: timeout)
+  let baseline = try await ExosBaselineView.read(directory: directory, timeout: timeout)
   let report: [String: Any] = [
     "capabilities": capabilities ?? NSNull(),
     "health": health ?? NSNull(),
@@ -1335,12 +1337,13 @@ private func doctor(
     ],
   ]
   if json {
-    streams.writeOutput(try jsonText(access.added(to: identity.added(to: report))))
+    let object = access.added(to: identity.added(to: report))
+    streams.writeOutput(try jsonText(baseline.added(to: object)))
   } else {
     presentation.doctor(
       status: status, capabilities: capabilities, health: health,
       directory: directory, exosIdentity: identity.lines(everything: true),
-      exosAccess: access.lines(everything: true),
+      exosAccess: access.lines(everything: true) + baseline.lines(everything: true),
       error: readinessError(status: status, capabilities: capabilities, health: health),
       observations: observations)
     if let dockerReport { presentation.docker(dockerReport) }
