@@ -672,7 +672,7 @@ Before the daemon sends a seed, it compares `image_versions` in health with `exo
 
 **What a project of the owner lacks.** Incus gives a new project an empty profile, so agents could create nothing useful there. When the owner names projects with `macus mcp client projects`, `Macus.Incus.Profile` reads each one and its profile `default`, and the answer has `checks` for those that are not ready.
 - It shows the commands for a missing disk or network. The owner runs them. Macus never changes the profile.
-- It names settings and devices that the baseline does not allow, and an image server that the project leaves out. It never shows a value.
+- It names settings and devices that the baseline does not allow, and `restricted.images.servers` if a restricted project has a value there. Incus then refuses every create from an image in the project, whatever is on the list. It never shows a value.
 - It reads for at most 5 seconds and then finishes the project that it is at. Without an answer of Incus the state is `unknown`, and the projects are named all the same.
 - It does not judge the size of the disk.
 

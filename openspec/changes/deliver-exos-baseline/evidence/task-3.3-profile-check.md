@@ -15,7 +15,7 @@ All in [`profile_test.exs`](../../../../server/test/macus/incus/profile_test.exs
 | A disk that is not the root, or the name `root` or `eth0` in use by something else | The disk or the network is missing. If its name is in use, the text says so and there is no command, because it would fail. |
 | Another key in the profile | Named, also `limits.memory.enforce`. Its value is never shown. |
 | Another type of device, a folder of the VM, another network | The device is named, and no value of it. |
-| The project limits image servers | Named if `images.linuxcontainers.org` is missing and the project is restricted. Incus ignores the list otherwise. |
+| A restricted project has a value in `restricted.images.servers` | Named, whatever is on the list, and the text says that the setting has to be removed. An agent creates from an image in the project, and such a create names no server, so Incus refuses it. This was read in the source of Incus 7.0.1 (`AllowInstanceCreation` in `internal/server/project/permissions.go`) and not tried. Incus ignores the list in a project that is not restricted. |
 | A project without its own profiles (`features.profiles=false`) | The problems without the commands, because these would change the project `default`. The scripted Incus does not share profiles. Only the decision of the check is tested. |
 | Incus has no project of this name | Named. |
 | A failed, damaged or late answer, a stopped runtime, an unsafe socket, a project that disappears between two requests | `unknown`, never "ready". The next project is still read. |

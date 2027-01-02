@@ -185,15 +185,17 @@ defmodule Macus.Incus.ProfileTest do
     end
   end
 
-  test "image servers of the project that leave out Macus's", ctx do
+  # `AllowInstanceCreation` in Incus 7.0.1, by its source. It was not tried.
+  test "any list of image servers in a restricted project", ctx do
     put!(ctx, %{}, @good)
     key = "restricted.images.servers"
 
-    for {config, missing?} <- [
+    for {config, refused?} <- [
           {%{"restricted" => "true", key => @secret}, true},
           {%{"restricted" => "1", key => "a.example,b.example"}, true},
-          {%{"restricted" => "true", key => "x.images.linuxcontainers.org"}, true},
-          {%{"restricted" => "true", key => "a.example, images.linuxcontainers.org"}, false},
+          # Also with the server from which Macus copies images.
+          {%{"restricted" => "true", key => "images.linuxcontainers.org"}, true},
+          {%{"restricted" => "true", key => "a.example, images.linuxcontainers.org"}, true},
           {%{"restricted" => "true", key => ""}, false},
           {%{"restricted" => "true"}, false},
           # Incus does not look at it then.
@@ -202,10 +204,14 @@ defmodule Macus.Incus.ProfileTest do
         ] do
       ProjectIncus.put!(ctx.incus, ["agents", "config"], config)
 
-      if missing? do
+      if refused? do
         assert [%{"problems" => [problem], "commands" => []} = finding] = check(ctx)
-        assert %{"code" => "image_server", "message" => message} = problem
-        assert message =~ "#{key} lacks images.linuxcontainers.org"
+        assert %{"code" => "image_servers", "message" => message} = problem
+        assert message =~ "Its setting #{key} has a value"
+        assert message =~ "Remove the setting."
+        # Another server on the list would not help.
+        refute inspect(finding) =~ "linuxcontainers"
+        refute inspect(finding) =~ "example"
         refute inspect(finding) =~ @secret
       else
         assert check(ctx) == []

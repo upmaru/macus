@@ -30,7 +30,6 @@ defmodule Macus.Incus.Profile do
   @limits ["limits.cpu", "limits.memory"]
   @network "incusbr0"
   @servers "restricted.images.servers"
-  @images "images.linuxcontainers.org"
 
   @root "disk path=/ pool=default size=2GiB"
   @nic "nic network=#{@network} name=eth0"
@@ -184,14 +183,15 @@ defmodule Macus.Incus.Profile do
     end
   end
 
-  # Incus looks at the list only in a restricted project.
+  # An agent creates from an image that is in the project, so its create names no server.
+  # Incus then refuses it for every list of servers, whatever is on it. It looks at the
+  # list only in a restricted project.
   defp servers(%{@servers => servers} = project) when servers != "" do
-    restricted? = String.downcase(project["restricted"] || "") in ~w(true 1 yes on)
-    listed = servers |> String.split(",") |> Enum.map(&String.trim/1)
+    if String.downcase(project["restricted"] || "") in ~w(true 1 yes on) do
+      text =
+        "Its setting #{@servers} has a value, and Incus then refuses every create of an agent. Remove the setting."
 
-    if restricted? and @images not in listed do
-      text = "Its setting #{@servers} lacks #{@images}, so Macus cannot add images there."
-      [{"image_server", text, nil}]
+      [{"image_servers", text, nil}]
     else
       []
     end
