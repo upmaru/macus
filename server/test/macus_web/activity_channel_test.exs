@@ -448,13 +448,18 @@ defmodule MacusWeb.ActivityChannelTest do
         fn ->
           commit(4, "b", "succeeded")
           Process.sleep(100)
+          send(test, {:second_page, self()})
+          assert_receive :answer, 2_000
         end
       ])
 
       send(Hub.channel(@topic), :stop)
       assert_push "unavailable", %{"reason" => "exos_unavailable"}, 2_000
       assert_receive :first_page, 2_000
+      # The second page is held back, so that nothing may be shown yet.
+      assert_receive {:second_page, page}, 2_000
       refute_push _, _, 50
+      send(page, :answer)
 
       assert_push event, payload, 2_000
       assert {"upsert", %{"complete" => true, "sequence" => 4} = view} = {event, payload}
