@@ -40,5 +40,4 @@ mix run --no-start ../Integration/scripts/check-exos-policy.exs /path/to/exos
 
 - **Task 1.4:** at most three waiting requests, and none for a day after a denial. The record alone does not limit that.
 - **Task 1.5:** a project that is `opening` is in no list, baseline or grant yet. An opening whose only agent was removed stays until that task cancels it.
-- **Task 3.2:** `macus mcp client projects` would still close a project that Macus made. None exists yet.
 - **`deliver-exos-baseline` 0.4:** the image with the renamed field, and a run against it.

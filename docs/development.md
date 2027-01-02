@@ -661,7 +661,11 @@ Before the daemon sends a seed, it compares `image_versions` in health with `exo
 - It deletes only what Macus made, and only if nothing else is in the project. It never uses `force`.
 - Incus gets the name and the number of a project, and never its repository address.
 
-**Closing an agent project.** `Macus.Access.Closing` records the shorter list of projects and starts both deliveries at once: the list to the VM and the grants to exOS. Neither waits for the other. A project counts as closed when the VM has confirmed a list without it and exOS has confirmed grants without it. Until then `closing` in the answers of the private routes `/control/agent-projects` and `/control/agent-clients` names it with `waiting_for` (`incus`, `exos` or both).
+**Closing an agent project.** There are two commands, which are not in the help before the switch is published:
+- `macus mcp client projects` names the projects that the owner made themselves, and closes their others. It never closes one that Macus made. If it names one, the server refuses and changes nothing.
+- `macus mcp project close PROJECT` closes exactly one of either kind. The command reads its number and revision first and sends them, so the server refuses if the project was changed or closed meanwhile. It also refuses a project that Macus is still making. There is no `--json` form yet.
+
+`Macus.Access.Closing` records the shorter list of projects and starts both deliveries at once: the list to the VM and the grants to exOS. Neither waits for the other. A project counts as closed when the VM has confirmed a list without it and exOS has confirmed grants without it. Until then `closing` in the answers of the private routes `/control/agent-projects` and `/control/agent-clients` names it with `waiting_for` (`incus`, `exos` or both).
 - What is outstanding follows from the records, so it survives a restart: a project in a list that the VM may still have, or in a grant that exOS has not confirmed to be narrower. Until exOS confirms, the server signs no request for the agents concerned.
 - An agent with other projects keeps its grants there. The event `narrow` takes only the closed project out of its record, after exOS has confirmed.
 - The request waits up to 10 seconds. If the daemon says that the runtime is off, Incus has nothing to confirm. After the next start the VM gets only the new list.

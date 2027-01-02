@@ -38,9 +38,13 @@ private struct ClientFixture {
   }
 
   func cli(_ arguments: [String]) async -> (status: Int32, output: String, error: String) {
+    await mcp(["client"] + arguments)
+  }
+
+  func mcp(_ arguments: [String]) async -> (status: Int32, output: String, error: String) {
     let capture = StartCapture()
     let status = await MacusCLI.run(
-      arguments: ["--state-dir", state.path, "mcp", "client"] + arguments, environment: [:],
+      arguments: ["--state-dir", state.path, "mcp"] + arguments, environment: [:],
       streams: capture.streams)
     return (status, capture.output, capture.error)
   }
@@ -1153,6 +1157,137 @@ func aProjectIsNotCalledClosedBeforeEveryoneHasConfirmed(sides: [String], who: S
   _ = await fixture.cli("projects", "agents", "builds")
   let unknown = await fixture.cli("projects", "agents")
   #expect(unknown.status == 1 && unknown.output.isEmpty)
+}
+
+@Test func namingProjectsLeavesThoseThatMacusMade() async throws {
+  let fixture = try ClientFixture()
+  defer { fixture.remove() }
+  _ = await fixture.cli("projects", "agents", "builds")
+  fixture.server.make("macus")
+  #expect(
+    await fixture.cli("projects").output == """
+      Projects for agents
+        agents
+        builds
+        macus (made by Macus)
+
+      """)
+  #expect(
+    await fixture.cli("projects", "agents").output == """
+      Projects for agents
+        agents
+        macus (made by Macus)
+
+        This command changes only projects that you made yourself. 1 project that Macus made stays open.
+        To close one of those: macus mcp project close PROJECT
+
+      """)
+
+  // One that was opened since the owner looked.
+  fixture.server.make("other-macus")
+  let none = await fixture.cli("projects", "--none")
+  #expect(
+    none.output == """
+      Projects for agents
+        macus (made by Macus)
+        other-macus (made by Macus)
+
+        This command changes only projects that you made yourself. 2 projects that Macus made stay open.
+        To close one of those: macus mcp project close PROJECT
+
+      """)
+  let shown = try jsonObject(Data(await fixture.cli("projects", "--json").output.utf8))
+  #expect(shown["projects"] as? [String] == ["macus", "other-macus"])
+  #expect(shown["made_by_macus"] as? [String] == ["macus", "other-macus"])
+
+  let refused = await fixture.cli("projects", "macus")
+  #expect(refused.status == 1 && refused.output.isEmpty)
+  #expect(refused.error.contains("macus mcp project close PROJECT"))
+}
+
+@Test func theOwnerClosesOneProjectByName() async throws {
+  let fixture = try ClientFixture()
+  defer { fixture.remove() }
+  _ = await fixture.cli("projects", "agents", "builds")
+  fixture.server.make("macus", "other-macus", "notes")
+  // Without exOS nothing is called closed.
+  #expect(
+    await fixture.mcp(["project", "close", "notes"]).output == """
+      Project for agents
+        Name: notes
+        Agents: claude, codex
+
+        It is off your list. Agents do not use exOS, so they still reach it directly.
+
+      """)
+  fixture.server.setRoute("exos")
+  let running = """
+
+      If exOS was still creating an instance there, Incus finishes it, but exOS can't report how it ended.
+      Look for the instance yourself:
+        incus list macus: --project macus
+
+    """
+  let closed = await fixture.mcp(["project", "close", "macus"])
+  #expect(
+    closed.output == """
+      Project for agents
+        Name: macus
+        Agents: claude, codex
+
+        It is closed to all agents. Nothing in there was stopped, changed or deleted.
+
+      """ + running)
+  let body = try #require(fixture.server.requests().last)
+  #expect(body.path == "/control/agent-projects/3/close")
+  #expect(try jsonObject(body.body)["revision"] as? Int == 7)
+  let left = try jsonObject(Data(await fixture.cli("projects", "--json").output.utf8))
+  #expect(left["projects"] as? [String] == ["agents", "builds", "other-macus"])
+
+  // One that the owner made, which nobody has confirmed yet.
+  fixture.server.setWaiting(for: ["incus", "exos"])
+  let waiting = await fixture.mcp(["project", "close", "builds"])
+  #expect(waiting.status == 0 && !waiting.output.contains("It is closed"))
+  #expect(waiting.output.contains("Agents: None"))
+  #expect(waiting.output.contains("Not closed yet: builds. Incus and exOS have not confirmed it."))
+  #expect(waiting.output.contains("incus list macus: --project builds"))
+}
+
+@Test func aProjectThatIsNotClosedIsNotCalledClosed() async throws {
+  let fixture = try ClientFixture()
+  defer { fixture.remove() }
+  fixture.server.make("macus")
+  let missing = await fixture.mcp(["project", "close", "other"])
+  #expect(missing.status == 1 && missing.output.isEmpty)
+  #expect(missing.error.contains("No project for agents is named other. Nothing was changed"))
+
+  // The project is another one by the time the change arrives.
+  fixture.server.intercept = { method, _ in
+    method == "POST"
+      ? mustJSON(409, errorObject(code: "conflict", message: "It was changed")) : nil
+  }
+  let changed = await fixture.mcp(["project", "close", "macus"])
+  #expect(changed.status == 1 && changed.output.isEmpty && changed.error.contains("It was changed"))
+
+  // No answer says neither that it is closed nor that it is open, and nothing is sent again.
+  let before = fixture.server.requests().count
+  fixture.server.intercept = { method, _ in method == "POST" ? Data() : nil }
+  let lost = await fixture.mcp(["project", "close", "macus"])
+  #expect(lost.status == 1 && lost.output.isEmpty)
+  #expect(lost.error.contains("it is not known whether macus was closed"))
+  #expect(!lost.error.lowercased().contains("nothing was changed"))
+  #expect(fixture.server.requests().count == before + 2)
+
+  let sent = fixture.server.requests().count
+  for arguments in [
+    ["close"], ["close", "macus", "builds"], ["close", "-x"], ["close", "a/b"], ["close", ""],
+    ["close", "macus", "--json"], ["close", "macus", "--none"], ["close", "macus", "--confirm"],
+    ["close", "macus", "--timeout", "5"], ["close", "macus", "--token-file", "/x"], ["list"],
+    ["open", "macus"], [],
+  ] {
+    #expect(await fixture.mcp(["project"] + arguments).status == 2, "\(arguments)")
+  }
+  #expect(fixture.server.requests().count == sent)
 }
 
 @Test func theSwitchIsRefusedWithEveryReason() async throws {

@@ -177,6 +177,8 @@ struct MCPClient: Sendable, Equatable {
 /// The Incus projects that agents may use through exOS, and what became of closed ones.
 struct AgentProjects: Sendable, Equatable {
   let open: [String]
+  /// Those of `open` that Macus made for a repository or a folder. Naming projects leaves them.
+  let madeByMacus: [String]
   /// Closed by the command, and confirmed by everyone who has to.
   let closed: [String]
   let closing: [Closing]
@@ -213,13 +215,25 @@ struct AgentProjects: Sendable, Equatable {
 
   init?(_ response: [String: Any]) {
     guard let open = response["projects"] as? [String],
+      let made = (response["made_by_macus"] ?? [String]()) as? [String],
       let closed = (response["closed"] ?? [String]()) as? [String],
       let closing = Closing.list(response["closing"])
     else { return nil }
     self.open = open
+    madeByMacus = made
     self.closed = closed
     self.closing = closing
   }
+}
+
+/// One project that the owner closed, as it was when they closed it.
+struct ClosedAgentProject: Sendable, Equatable {
+  let name: String
+  /// The agents that had it.
+  let agents: [String]
+  let closing: [AgentProjects.Closing]
+  /// Without exOS, agents reach every project, closed or not.
+  let usesExOS: Bool
 }
 
 /// `macus mcp client`: the owner's agents and their token files, `<state-dir>/clients/NAME.token`.
@@ -372,9 +386,9 @@ struct MCPClients: Sendable {
     }
   }
 
-  /// The projects for agents. With `naming` those are the only ones from then on, and every other
-  /// one is closed, so an empty list closes all. The server waits up to 10 seconds for Incus and
-  /// exOS to confirm that.
+  /// The projects for agents. With `naming` those are the only ones that the owner made, and every
+  /// other one of theirs is closed, so an empty list closes all of them. The server leaves those
+  /// that Macus made, and waits up to 10 seconds for Incus and exOS to confirm the change.
   func projects(naming projects: [String]?) async throws -> AgentProjects {
     let response =
       if let projects {
@@ -385,6 +399,43 @@ struct MCPClients: Sendable {
       }
     guard let result = AgentProjects(response) else { throw malformed }
     return result
+  }
+
+  /// Closes the project `name` and no other, made by Macus or by the owner. The server refuses if
+  /// it is not the project that was read here any more.
+  func closeProject(_ name: String) async throws -> ClosedAgentProject {
+    let found: [String: Any]
+    do {
+      found = try await control.request("GET", "/control/agent-projects/\(name)")
+    } catch let error as RuntimeError where error.code == .notFound {
+      throw RuntimeError(.notFound, "No project for agents is named \(name). Nothing was changed")
+    }
+    guard let project = found["project"] as? [String: Any],
+      jsonString(project["name"]) == name, let number = jsonInt(project["number"]),
+      let revision = jsonInt(project["revision"]), let agents = project["agents"] as? [String]
+    else { throw malformed }
+    let done: [String: Any]
+    do {
+      done = try await control.request(
+        "POST", "/control/agent-projects/\(number)/close", body: ["revision": revision])
+    } catch let error as RuntimeError where error == control.notRunning || error.code == .timeout {
+      // The request may have arrived.
+      throw RuntimeError(
+        error.code,
+        "The Macus server gave no answer, and it is not known whether \(name) was closed. Look with macus mcp client projects"
+      )
+    }
+    guard jsonString(done["project"]) == name,
+      let closing = AgentProjects.Closing.list(done["closing"]),
+      let route = jsonString(done["workload_route"]).flatMap(AgentRoute.init)
+    else { throw malformed }
+    return ClosedAgentProject(
+      name: name, agents: agents, closing: closing, usesExOS: route == .exos)
+  }
+
+  /// A name of a project as the server takes it. It is also a part of the path of a request.
+  static func isProjectName(_ name: String) -> Bool {
+    name.wholeMatch(of: /[A-Za-z0-9_][A-Za-z0-9._\-]{0,254}/) != nil
   }
 
   private func removeRecords(_ name: String, tokenID: String? = nil) async throws {
@@ -481,13 +532,14 @@ struct MCPClients: Sendable {
   }
 }
 
-/// `macus mcp client add|list|remove`, printed for people or as JSON.
+/// `macus mcp client` and `macus mcp project`, printed for people or as JSON.
 enum MCPClientCommand: Sendable {
   case add(name: String, allowChanges: Bool, expiresIn: Int?)
   case list
   case remove(name: String)
-  /// Nil shows them. An empty list closes all.
+  /// Nil shows them. An empty list closes all that the owner made.
   case projects([String]?)
+  case closeProject(name: String)
   case route(AgentRoute?, confirmed: Bool)
 
   func run(
@@ -540,12 +592,15 @@ enum MCPClientCommand: Sendable {
       let projects = try await clients.projects(naming: names)
       if json {
         var object: [String: Any] = ["projects": projects.open]
+        if !projects.madeByMacus.isEmpty { object["made_by_macus"] = projects.madeByMacus }
         if !projects.closed.isEmpty { object["closed"] = projects.closed }
         if !projects.closing.isEmpty { object["closing"] = projects.closing.map(\.jsonObject) }
         streams.writeOutput(try jsonText(object))
       } else {
-        presentation.agentProjects(projects)
+        presentation.agentProjects(projects, changed: names != nil)
       }
+    case .closeProject(let name):
+      presentation.closedProject(try await clients.closeProject(name))
     case .route(let route, let confirmed):
       try await AgentRoute.run(
         to: route, confirmed: confirmed, directory: directory, json: json, streams: streams,
@@ -613,10 +668,24 @@ extension HumanPresentation {
     text("  Its token is revoked and its token file is deleted.\n")
   }
 
-  func agentProjects(_ projects: AgentProjects) {
+  func agentProjects(_ projects: AgentProjects, changed: Bool) {
     heading("Projects for agents")
     if projects.open.isEmpty { text("  None are named.\n") }
-    for project in projects.open { text("  \(terminalSafe(project))\n") }
+    for project in projects.open {
+      let made = projects.madeByMacus.contains(project) ? " (made by Macus)" : ""
+      text("  \(terminalSafe(project))\(made)\n")
+    }
+    if changed, !projects.madeByMacus.isEmpty {
+      let count = projects.madeByMacus.count
+      text(
+        """
+
+          This command changes only projects that you made yourself. \
+        \(count == 1 ? "1 project that Macus made stays" : "\(count) projects that Macus made stay") open.
+          To close one of those: macus mcp project close PROJECT
+
+        """)
+    }
     if !projects.closed.isEmpty {
       text(
         "\n  Closed: \(terminalSafe(projects.closed.joined(separator: ", "))). Nothing in there was stopped, changed or deleted.\n"
@@ -624,6 +693,19 @@ extension HumanPresentation {
     }
     closing(projects.closing)
     runningCreates(in: projects.closed + projects.closing.map(\.project))
+  }
+
+  func closedProject(_ project: ClosedAgentProject) {
+    heading("Project for agents")
+    field("Name", project.name)
+    field("Agents", project.agents.isEmpty ? "None" : project.agents.joined(separator: ", "))
+    if !project.usesExOS {
+      text("\n  It is off your list. Agents do not use exOS, so they still reach it directly.\n")
+    } else if project.closing.isEmpty {
+      text("\n  It is closed to all agents. Nothing in there was stopped, changed or deleted.\n")
+    }
+    closing(project.closing)
+    if project.usesExOS || !project.closing.isEmpty { runningCreates(in: [project.name]) }
   }
 
   /// Incus also refuses exOS's question about a create that it is still working on in a project
