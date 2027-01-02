@@ -131,6 +131,8 @@ defmodule Macus.Incus.Evidence do
      "CreateProject", []},
     {"what a project of the owner lacks for agents (Macus.Incus.Profile; its calls are counted under the Docker engine entry)",
      "GetProfile", []},
+    {"how much the instances in agents' projects may use (Macus.Incus.Usage: GetInstancesAllProjects; its call/3 is counted under the Docker engine entry)",
+     "GetInstances", [{Opsmaru.Incus.Operations.InstancePlan, :limits, 1}]},
     {"typed method calls with member selection (Opsmaru.Incus.call/4)", "GetInstance", []},
     {"instance file reads (Opsmaru.Incus.Files.read/4)", "helper:read", []},
     {"instance file creates (Opsmaru.Incus.Files.create/5)", "helper:create", []},

@@ -41,7 +41,7 @@ Every binding Macus's code makes into the shared library, the library
 requirement or evidence class whose evidence backs it, and the
 library MFAs Macus's compiled code calls under it. The call set is
 read out of the compiled modules, so aliases, imports, pipes and
-multi-line calls all count: every one of the `38`
+multi-line calls all count: every one of the `39`
 calls is covered by exactly one entry, an entry never lists an MFA no
 Macus code calls, and a binding with no library evidence fails
 `mix macus.incus.evidence --check`.
@@ -64,6 +64,7 @@ Macus code calls, and a binding with no library evidence fails
 | native Docker default profile update (Macus.Docker.Native) | `UpdateProfile` | `Opsmaru.Incus.Model.writable/1` |
 | projects that Macus makes for agents (Macus.Incus.Project; its calls are counted under the Docker engine entry) | `CreateProject` | _consumer tests only_ |
 | what a project of the owner lacks for agents (Macus.Incus.Profile; its calls are counted under the Docker engine entry) | `GetProfile` | _consumer tests only_ |
+| how much the instances in agents' projects may use (Macus.Incus.Usage: GetInstancesAllProjects; its call/3 is counted under the Docker engine entry) | `GetInstances` | `Opsmaru.Incus.Operations.InstancePlan.limits/1` |
 | typed method calls with member selection (Opsmaru.Incus.call/4) | `GetInstance` | _consumer tests only_ |
 | instance file reads (Opsmaru.Incus.Files.read/4) | `helper:read` | _consumer tests only_ |
 | instance file creates (Opsmaru.Incus.Files.create/5) | `helper:create` | _consumer tests only_ |
