@@ -35,7 +35,7 @@ defmodule Macus.MCP.ManifestTest do
 
     test "an agent client reaches no operation that deletes, changes Linux or is native" do
       reachable = fn allow ->
-        scopes = Macus.Store.AgentClients.scopes(allow)
+        scopes = Macus.Access.Agents.scopes(allow)
         Enum.filter(Manifest.operations(), &(&1.scopes -- scopes == []))
       end
 

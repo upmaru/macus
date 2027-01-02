@@ -4,12 +4,12 @@ defmodule Macus.Store.WorkloadRoutesTest do
   import Ecto.Query
 
   alias Macus.{Configuration, Repo, Store}
+  alias Macus.Access.{Agents, Projects}
 
   alias Macus.Store.{
     Actor,
-    AgentClients,
-    AgentProjects,
     BearerTokens,
+    Event,
     Governed,
     Migrations,
     Migrator,
@@ -99,9 +99,8 @@ defmodule Macus.Store.WorkloadRoutesTest do
             {"UPDATE workload_routes SET lock_version = 0", ~r/counts every change once/},
             {"UPDATE workload_routes SET lock_version = 2", ~r/counts every change once/},
             {"UPDATE workload_routes SET current_state = 'direct'", ~r/counts every change once/},
-            {"DELETE FROM workload_route_events", ~r/workload_route_events refuses DELETE/},
-            {"UPDATE workload_route_events SET name = 'x'",
-             ~r/workload_route_events refuses UPDATE/}
+            {"DELETE FROM events", ~r/events refuses DELETE/},
+            {"UPDATE events SET name = 'x'", ~r/events refuses UPDATE/}
           ] do
         assert_raise Exqlite.Error, message, fn -> Repo.query!(statement) end
       end
@@ -197,7 +196,7 @@ defmodule Macus.Store.WorkloadRoutesTest do
           expires_at, current_state, lock_version, inserted_at, updated_at)
         VALUES (1, ?, ?, 'agent:claude', ?, ?, ?, 'active', 0, ?, ?)
         """,
-        [id, String.duplicate("a", 64), Jason.encode!(AgentClients.scopes(true))] ++
+        [id, String.duplicate("a", 64), Jason.encode!(Agents.scopes(true))] ++
           [now, DateTime.add(now, 86_400), now, now]
       )
 
@@ -214,7 +213,7 @@ defmodule Macus.Store.WorkloadRoutesTest do
                Migrator.migrate(%{store | migrations: Migrations.all()}, now)
 
       assert BearerTokens.get(id).route_count == nil
-      assert {:ok, ["agents"]} = AgentProjects.set(ctx.uid, ["agents"])
+      assert {:ok, ["agents"]} = Projects.set(ctx.uid, ["agents"])
       assert {:ok, 1} = WorkloadRoutes.change(ctx.uid, "exos")
       assert access(id) == :look_only
     end)
@@ -227,7 +226,7 @@ defmodule Macus.Store.WorkloadRoutesTest do
       assert {:ok, %{applied: [@governed | _later]}} = migrate(store)
       assert {WorkloadRoutes.current(), WorkloadRoutes.count()} == {"direct", 0}
       assert {Repo.all(WorkloadRoute), history()} == {[], []}
-      assert {:ok, ["agents"]} = AgentProjects.set(ctx.uid, ["agents"])
+      assert {:ok, ["agents"]} = Projects.set(ctx.uid, ["agents"])
       assert WorkloadRoutes.change(ctx.uid, "exos") == {:ok, 1}
     end)
   end
@@ -255,16 +254,16 @@ defmodule Macus.Store.WorkloadRoutesTest do
     run(ctx, fn ->
       id = agent!(ctx, "claude")
       assert BearerTokens.get(id).route_count == 0
-      [client] = AgentClients.list()
+      [client] = Agents.list()
 
-      for record <- [BearerTokens.to_map(BearerTokens.get(id)), AgentClients.to_map(client)],
+      for record <- [BearerTokens.to_map(BearerTokens.get(id)), Agents.to_map(client)],
           do: refute(inspect(record) =~ "route")
     end)
   end
 
   defp agent!(ctx, name) do
     if WorkloadRoutes.current() == "exos", do: StoreFixtures.agreed!(ctx.state, ctx.uid, name)
-    {:ok, _token, client} = AgentClients.add(ctx.uid, name, true)
+    {:ok, _token, client} = Agents.add(ctx.uid, name, true)
     client.bearer_token.token_id
   end
 
@@ -289,7 +288,7 @@ defmodule Macus.Store.WorkloadRoutesTest do
 
   # The events as {name, actor, from, to}, oldest first.
   defp history do
-    for event <- Repo.all(from e in WorkloadRoute.Event, order_by: e.id, preload: :actor) do
+    for event <- Repo.all(from e in Event.of(WorkloadRoute), order_by: e.id, preload: :actor) do
       assert %{"current_state" => %{"from" => from, "to" => to}} = event.metadata.changes
       assert event.metadata.parameters == %{}
       {event.name, event.actor.key, from, to}

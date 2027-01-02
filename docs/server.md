@@ -39,7 +39,8 @@ bearer tokens, agent clients, trust tokens, the Docker engine's state,
 finished setup runs, the projects for agents, which agent has which one and what
 agents asked for, the lists of agent projects, the certificates of exOS in
 Incus (never a private key), the exOS host ID and the IDs of reader keys, each
-with an append-only history of who changed it.
+with an append-only history of who changed it. The history of all of them is
+in one table, `events`, in the order in which it was written.
 Policy, drafts, approvals and journals stay in exOS, and Incus objects stay
 in Incus. The `macus server token`, `macus server trust token` and
 `macus mcp client` commands change it through the owner-only

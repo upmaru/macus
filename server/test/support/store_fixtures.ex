@@ -4,16 +4,8 @@ defmodule Macus.TestSupport.StoreFixtures do
   # supervisor, as Macus.Application does for a served state.
 
   alias Macus.{Configuration, Repo, Store}
-
-  alias Macus.Store.{
-    Actor,
-    AgentGrants,
-    AgentProject,
-    AgentProjects,
-    Governed,
-    ProjectAccess,
-    ProjectAccesses
-  }
+  alias Macus.Access.{Grants, Member, Members, Project, Projects}
+  alias Macus.Store.{Actor, Governed}
 
   @doc """
   Prepares and starts the store for `state` (a `Macus.Configuration` or a
@@ -39,7 +31,7 @@ defmodule Macus.TestSupport.StoreFixtures do
 
   @doc "Names the projects of agents, which a switch to exOS needs."
   def projects!(state, uid, names \\ ["agents"]) do
-    {:ok, _} = Store.run(state, fn -> AgentProjects.set(uid, names) end)
+    {:ok, _} = Store.run(state, fn -> Projects.set(uid, names) end)
     :ok
   end
 
@@ -53,7 +45,7 @@ defmodule Macus.TestSupport.StoreFixtures do
         for project <- others("agent:" <> name, names),
             do:
               {:ok, _} =
-                AgentProjects.admit(uid, {project.id, project.revision}, "agent:" <> name)
+                Projects.admit(uid, {project.id, project.revision}, "agent:" <> name)
 
         :ok
       end)
@@ -72,12 +64,12 @@ defmodule Macus.TestSupport.StoreFixtures do
 
           for %{id: id} <- others("agent:" <> name, names) do
             access =
-              Repo.insert!(%ProjectAccess{principal: "agent:" <> name, agent_project_id: id})
+              Repo.insert!(%Member{principal: "agent:" <> name, agent_project_id: id})
 
-            {:ok, _} = Governed.created(ProjectAccess.Event, access, owner, "give")
+            {:ok, _} = Governed.created(access, owner, "give")
           end
 
-          AgentGrants.refresh!(owner, DateTime.utc_now())
+          Grants.refresh!(owner, DateTime.utc_now())
         end)
       end)
 
@@ -85,9 +77,9 @@ defmodule Macus.TestSupport.StoreFixtures do
   end
 
   defp others(principal, names) do
-    has = ProjectAccesses.projects(principal)
+    has = Members.projects(principal)
 
-    for %{current_state: "active", name: name} = project <- Repo.all(AgentProject),
+    for %{current_state: "active", name: name} = project <- Repo.all(Project),
         name not in has and (names == nil or name in names),
         do: project
   end
@@ -97,8 +89,8 @@ defmodule Macus.TestSupport.StoreFixtures do
     {:ok, _} =
       Store.run(state, fn ->
         Repo.transaction(fn ->
-          for %{current_state: "withdrawing"} = grant <- AgentGrants.open(),
-              do: AgentGrants.move!(grant, Actor.system(), "confirm")
+          for %{current_state: "withdrawing"} = grant <- Grants.open(),
+              do: Grants.move!(grant, Actor.system(), "confirm")
         end)
       end)
 
@@ -115,10 +107,10 @@ defmodule Macus.TestSupport.StoreFixtures do
     {:ok, :ok} =
       Store.run(state, fn ->
         Repo.transaction(fn ->
-          {:ok, _} = AgentGrants.agree!(uid, "agent:" <> name)
+          {:ok, _} = Grants.agree!(uid, "agent:" <> name)
 
-          for %{current_state: "requested"} = grant <- AgentGrants.open(),
-              do: AgentGrants.move!(grant, Actor.system(), "activate")
+          for %{current_state: "requested"} = grant <- Grants.open(),
+              do: Grants.move!(grant, Actor.system(), "activate")
 
           :ok
         end)

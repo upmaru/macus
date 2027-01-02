@@ -17,8 +17,8 @@ defmodule Macus.ExOS.BaselineDelivery do
   comes with 200 too. Then nothing is recorded or sent, and the seed goes to the
   appliance as before.
 
-  Once exOS uses a new baseline, `Macus.ExOS.AgentAccess` is told, because the
-  owner grants for new things wait for it.
+  Once exOS uses a new baseline, `Macus.ExOS.OwnerGrantsDelivery` is told,
+  because the owner grants for new things wait for it.
 
   The size of the VM comes from its configuration. That can only change while the
   VM is off, and the daemon answers here only while it runs.
@@ -30,7 +30,7 @@ defmodule Macus.ExOS.BaselineDelivery do
   require Logger
 
   alias Macus.{Configuration, Runtime, Store}
-  alias Macus.ExOS.{AgentAccess, Baseline, Identity}
+  alias Macus.ExOS.{Baseline, Identity, OwnerGrantsDelivery}
   alias Macus.Runtime.{Client, Response}
   alias Macus.Store.ExOSBaselines
 
@@ -81,7 +81,7 @@ defmodule Macus.ExOS.BaselineDelivery do
           deliver(client, bytes)
 
         :activated ->
-          AgentAccess.compare(state)
+          OwnerGrantsDelivery.compare(state)
           :active
 
         outcome ->

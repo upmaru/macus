@@ -7,7 +7,7 @@ defmodule Macus.ExOS.OwnerGrants do
 
   The policy calls Incus projects `namespaces` in both grants and approvers.
   The entries Macus writes for an agent have the ID `macus:ACCESS:NAME:N`.
-  They exist exactly while the store has the grant (`Macus.Store.AgentGrant`).
+  They exist exactly while the store has the grant (`Macus.Access.Grant`).
   Other grants stay as they are, with three exceptions. An agent
   whose access ends is taken out of every entry. A project that the owner
   closes is taken out of every entry that names an agent with a grant there. And
@@ -45,15 +45,16 @@ defmodule Macus.ExOS.OwnerGrants do
   projects, their entries are written again.
   """
 
+  alias Macus.Access.{Grant, Grants}
   alias Macus.ExOS.{Agent, Permitted}
-  alias Macus.Store.{AgentGrant, AgentGrants, ExOSBaselines}
+  alias Macus.Store.ExOSBaselines
 
   @prefix "macus:"
   # Enough for the owner to start with. Status names the next ones after that.
   @shown 3
 
   @doc "Whether `policy` has all that `grant` stands for, and the baseline still allows it."
-  @spec in_force?(map(), AgentGrant.t()) :: boolean()
+  @spec in_force?(map(), Grant.t()) :: boolean()
   def in_force?(policy, grant) do
     ids = for %{"id" => id} <- grants(policy.document), entry_of?(id, grant), do: id
     ids != [] and not Enum.any?(ids, &(&1 in policy.not_permitted))
@@ -63,7 +64,7 @@ defmodule Macus.ExOS.OwnerGrants do
   Whether anything in `document` belongs to `grant`. For one whose agent loses
   its access that is each entry that names the agent.
   """
-  @spec has?(map() | nil, AgentGrant.t()) :: boolean()
+  @spec has?(map() | nil, Grant.t()) :: boolean()
   def has?(document, grant) do
     Enum.any?(grants(document), fn
       %{"id" => @prefix <> _ = id} -> entry_of?(id, grant)
@@ -82,7 +83,7 @@ defmodule Macus.ExOS.OwnerGrants do
   it is written again or goes. An agreement to changes is never taken from the
   policy, because the owner has only just made it.
   """
-  @spec taken?(map(), AgentGrant.t(), String.t(), String.t()) :: boolean()
+  @spec taken?(map(), Grant.t(), String.t(), String.t()) :: boolean()
   def taken?(policy, %{access: "look", current_state: "requested"} = grant, gateway, target) do
     entries =
       for %{"id" => id} = entry <- grants(policy.document), entry_of?(id, grant), do: entry
@@ -110,9 +111,9 @@ defmodule Macus.ExOS.OwnerGrants do
   Whether an entry in `document` for the agent of `grant` has a project of the
   grant that the agent may not use any more.
   """
-  @spec beyond?(map() | nil, AgentGrant.t(), AgentGrants.scope()) :: boolean()
+  @spec beyond?(map() | nil, Grant.t(), Grants.scope()) :: boolean()
   def beyond?(document, grant, scope) do
-    closed = AgentGrants.closed(grant, scope)
+    closed = Grants.closed(grant, scope)
 
     Enum.any?(grants(document), fn entry ->
       Enum.any?(closed, &(&1 in (entry["namespaces"] || []))) and
@@ -124,7 +125,7 @@ defmodule Macus.ExOS.OwnerGrants do
   end
 
   @doc "Whether `document` has all operations of `grant` in `project`."
-  @spec holds?(map() | nil, AgentGrant.t(), String.t()) :: boolean()
+  @spec holds?(map() | nil, Grant.t(), String.t()) :: boolean()
   def holds?(document, grant, project) do
     has = pairs(entries_of(document, grant))
     Enum.all?(grant.operations, &({&1, project} in has))
@@ -135,10 +136,10 @@ defmodule Macus.ExOS.OwnerGrants do
 
   @doc """
   What `document` names, by `projects`, `images` and `limits`, for
-  `Macus.Store.OwnerDocuments`. With each name are the first entries that Macus did
-  not write, as exOS calls them: `grants/ID` or `approvers/N`. A limit has the
-  highest value (`most`) and the highest that is not from Macus (`others`), 0 if
-  there is none. `own` are the projects with an approver entry of Macus.
+  `Macus.Store.OwnerGrants`. With each name are the first entries that Macus
+  did not write, as exOS calls them: `grants/ID` or `approvers/N`. A limit has
+  the highest value (`most`) and the highest that is not from Macus (`others`),
+  0 if there is none. `own` are the projects with an approver entry of Macus.
   """
   @spec names(map() | nil, [String.t()], String.t()) :: map()
   def names(document, own, target) do
@@ -206,11 +207,11 @@ defmodule Macus.ExOS.OwnerGrants do
   entries.
   `policy` can have the bounds of `Macus.Store.ExOSBaselines.bounds/1`.
   """
-  @spec next(map(), [AgentGrant.t()], AgentGrants.scope(), String.t(), String.t()) ::
-          {[map()], [AgentGrant.t()]}
+  @spec next(map(), [Grant.t()], Grants.scope(), String.t(), String.t()) ::
+          {[map()], [Grant.t()]}
   def next(policy, open, scope, gateway, target) do
     within = fn grant ->
-      closed = AgentGrants.closed(grant, scope)
+      closed = Grants.closed(grant, scope)
       %{grant | projects: grant.projects -- closed, asked: grant.asked -- closed}
     end
 
@@ -287,7 +288,7 @@ defmodule Macus.ExOS.OwnerGrants do
   record cannot say so while another document can still arrive. Any other entry
   of a requested read goes. The read is asked for again once there is room.
   """
-  @spec withdrawals(map(), [AgentGrant.t()], AgentGrants.scope(), String.t(), String.t()) ::
+  @spec withdrawals(map(), [Grant.t()], Grants.scope(), String.t(), String.t()) ::
           [map()]
   def withdrawals(policy, open, scope, gateway, target) do
     stay =
@@ -329,7 +330,7 @@ defmodule Macus.ExOS.OwnerGrants do
 
   defp kept(document, open, scope, active) do
     ending = for grant <- open, ending?(grant), do: grant.principal
-    closed = for grant <- open, name <- AgentGrants.closed(grant, scope), do: {grant, name}
+    closed = for grant <- open, name <- Grants.closed(grant, scope), do: {grant, name}
 
     for entry <- grants(document),
         entry = keep(entry, active, ending),
@@ -477,9 +478,10 @@ defmodule Macus.ExOS.OwnerGrants do
 
   Existing selectors have no IDs, and the owner may have written the same. `own`
   are the projects for which Macus wrote one in this document
-  (`Macus.Store.PolicyChanges.approvers/2`), one for each project. Only these can
-  go, each once, when the project is not in `projects` any more. All others stay
-  intact. Returns the document and its own projects, to be recorded with it.
+  (`Macus.Store.OwnerGrants.approvers/2`), one for each project. Only these
+  can go, each once, when the project is not in `projects` any more. All others
+  stay intact. Returns the document and its own projects, to be recorded with
+  it.
   """
   @spec with_owner(map(), map(), [String.t()], String.t(), [String.t()]) ::
           {map(), [String.t()]}

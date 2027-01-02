@@ -8,21 +8,10 @@ defmodule MacusWeb.MCPExOSTest do
   use ExUnit.Case, async: false
 
   alias Macus.{Configuration, Store}
+  alias Macus.Access.{Agents, Members, Projects, Request, Requests}
   alias Macus.ExOS.{Client, Executions, Identity, Key, ReaderKey, SeedDelivery}
   alias Macus.MCP.{CallLimit, IncusHost}
-
-  alias Macus.Store.{
-    AgentClients,
-    AgentProjects,
-    BearerTokens,
-    DispatchSecret,
-    ExOSAccess,
-    ProjectAccesses,
-    ProjectRequest,
-    ProjectRequests,
-    RouteGate,
-    WorkloadRoutes
-  }
+  alias Macus.Store.{BearerTokens, DispatchSecret, Event, ExOSAccess, RouteGate, WorkloadRoutes}
 
   alias Macus.TestSupport.{
     AccessProgram,
@@ -846,7 +835,7 @@ defmodule MacusWeb.MCPExOSTest do
     test "ends with its token", ctx do
       token = agent!(ctx, "look", false)
       assert %{"result" => _} = execute(token, "incus_instance_list", %{})
-      run(ctx, fn -> {:ok, [_]} = AgentClients.remove(ctx.uid, "look") end)
+      run(ctx, fn -> {:ok, [_]} = Agents.remove(ctx.uid, "look") end)
       Macus.Auth.Bearer.invalidate()
       assert rpc("tools/list", %{}, token).status == 401
       assert length(ExOSIntake.submissions(ctx.intake)) == 1
@@ -1509,13 +1498,13 @@ defmodule MacusWeb.MCPExOSTest do
       for same <- ["github.com/Upmaru/Macus.git", "UPMARU/macus"],
           do: assert(project(ctx.token, repository(same)) == waiting)
 
-      assert [request] = run(ctx, &ProjectRequests.waiting/0)
+      assert [request] = run(ctx, &Requests.waiting/0)
       assert %{principal: "agent:claude", address: "github.com/upmaru/macus"} = request
-      {:ok, made} = run(ctx, fn -> ProjectRequests.approve(ctx.uid, request.id, 1, "macus") end)
+      {:ok, made} = run(ctx, fn -> Requests.approve(ctx.uid, request.id, 1, "macus") end)
 
       # Macus makes it, and exOS then has to confirm the access.
       assert project(ctx.token, repository("upmaru/macus")) == waiting
-      {:ok, _} = run(ctx, fn -> AgentProjects.opened(made.id) end)
+      {:ok, _} = run(ctx, fn -> Projects.opened(made.id) end)
       assert project(ctx.token, repository("upmaru/macus")) == waiting
       confirmed!(ctx)
 
@@ -1525,7 +1514,7 @@ defmodule MacusWeb.MCPExOSTest do
       # Also after its token was replaced.
       token = agent!(ctx, "claude", true)
       assert project(token, repository("upmaru/macus"))["project"] == "macus"
-      assert run(ctx, &ProjectRequests.waiting/0) == []
+      assert run(ctx, &Requests.waiting/0) == []
 
       # A folder is another one.
       assert project(token, %{"folder" => "macus"})["state"] == "waiting"
@@ -1534,8 +1523,8 @@ defmodule MacusWeb.MCPExOSTest do
 
     test "that the owner denied is not made again, whatever else is asked", ctx do
       project(ctx.token, repository("upmaru/macus"))
-      [request] = run(ctx, &ProjectRequests.waiting/0)
-      {:ok, _} = run(ctx, fn -> ProjectRequests.deny(ctx.uid, request.id) end)
+      [request] = run(ctx, &Requests.waiting/0)
+      {:ok, _} = run(ctx, fn -> Requests.deny(ctx.uid, request.id) end)
 
       for same <- ["upmaru/macus", "github.com/upmaru/macus.git"] do
         assert %{"state" => "denied", "message" => message} =
@@ -1544,7 +1533,7 @@ defmodule MacusWeb.MCPExOSTest do
         assert message =~ "The owner denied this. For a day Macus does not ask again"
       end
 
-      assert run(ctx, &ProjectRequests.waiting/0) == []
+      assert run(ctx, &Requests.waiting/0) == []
       assert project(ctx.token, repository("other/macus"))["state"] == "waiting"
       # It was denied to one agent.
       assert project(agent!(ctx, "codex", true), repository("upmaru/macus"))["state"] == "waiting"
@@ -1560,8 +1549,8 @@ defmodule MacusWeb.MCPExOSTest do
         |> Enum.map(fn {:ok, answer} -> answer end)
 
       assert [%{"state" => "waiting"}] = Enum.uniq(answers)
-      assert [%{revision: 1}] = run(ctx, fn -> Macus.Repo.all(ProjectRequest) end)
-      assert run(ctx, fn -> Macus.Repo.aggregate(ProjectRequest.Event, :count) end) == 1
+      assert [%{revision: 1}] = run(ctx, fn -> Macus.Repo.all(Request) end)
+      assert run(ctx, fn -> Macus.Repo.aggregate(Event.of(Request), :count) end) == 1
     end
 
     test "is refused while three of the agent wait, also at the same time", ctx do
@@ -1578,13 +1567,13 @@ defmodule MacusWeb.MCPExOSTest do
       assert %{"kind" => "not_ready", "dispatched" => false} = error
       assert error["details"] == %{"code" => "too_many_requests"}
       assert error["message"] =~ "3 of your requests wait for the owner already"
-      assert [first, _, _] = run(ctx, &ProjectRequests.waiting/0)
+      assert [first, _, _] = run(ctx, &Requests.waiting/0)
 
       # Those that wait still answer, and another agent has places of its own.
       assert project(ctx.token, %{"folder" => first.address})["state"] == "waiting"
       assert project(agent!(ctx, "codex", true), %{"folder" => "f"})["state"] == "waiting"
 
-      {:ok, _} = run(ctx, fn -> ProjectRequests.deny(ctx.uid, first.id) end)
+      {:ok, _} = run(ctx, fn -> Requests.deny(ctx.uid, first.id) end)
       assert project(ctx.token, %{"folder" => first.address})["state"] == "denied"
       assert project(ctx.token, %{"folder" => "next"})["state"] == "waiting"
       assert %{"error" => ^error} = execute(ctx.token, @request, %{"folder" => "last"})
@@ -1592,21 +1581,21 @@ defmodule MacusWeb.MCPExOSTest do
 
     test "does not tell that another agent has the project", ctx do
       project(ctx.token, repository("upmaru/macus"))
-      [request] = run(ctx, &ProjectRequests.waiting/0)
-      {:ok, made} = run(ctx, fn -> ProjectRequests.approve(ctx.uid, request.id, 1, "macus") end)
+      [request] = run(ctx, &Requests.waiting/0)
+      {:ok, made} = run(ctx, fn -> Requests.approve(ctx.uid, request.id, 1, "macus") end)
       codex = agent!(ctx, "codex", true)
       free = project(codex, repository("someone/free"))
 
       # While it is made, open, and closed again.
       assert project(codex, repository("upmaru/macus")) == free
-      {:ok, _} = run(ctx, fn -> AgentProjects.opened(made.id) end)
+      {:ok, _} = run(ctx, fn -> Projects.opened(made.id) end)
       confirmed!(ctx)
       assert project(ctx.token, repository("upmaru/macus"))["state"] == "active"
       assert project(codex, repository("upmaru/macus")) == free
-      {:ok, _} = run(ctx, fn -> AgentProjects.close(ctx.uid, {made.id, 1}) end)
+      {:ok, _} = run(ctx, fn -> Projects.close(ctx.uid, {made.id, 1}) end)
       assert project(codex, repository("upmaru/macus")) == free
 
-      assert [_, %{kind: "open"}] = run(ctx, &ProjectRequests.waiting/0)
+      assert [_, %{kind: "open"}] = run(ctx, &Requests.waiting/0)
     end
 
     test "is not found without changes allowed now, and nothing is kept", ctx do
@@ -1618,9 +1607,9 @@ defmodule MacusWeb.MCPExOSTest do
       look = agent!(ctx, "look", false)
       ci = token!(ctx, "ci", every)
       # The same agent with less. Its earlier token ends as soon as it has the new one.
-      {:ok, less, client} = run(ctx, fn -> AgentClients.add(ctx.uid, "claude", false) end)
+      {:ok, less, client} = run(ctx, fn -> Agents.add(ctx.uid, "claude", false) end)
       id = client.bearer_token.token_id
-      {:ok, _, _} = run(ctx, fn -> AgentClients.complete(ctx.uid, "claude", id) end)
+      {:ok, _, _} = run(ctx, fn -> Agents.complete(ctx.uid, "claude", id) end)
       assert %{status: 401} = execute_any(earlier, input)
 
       for token <- [look, ci, less],
@@ -1651,7 +1640,7 @@ defmodule MacusWeb.MCPExOSTest do
         refute @request in ids(search(token, %{"query" => "project"}))
       end
 
-      assert run(ctx, fn -> Macus.Repo.all(ProjectRequest) end) == []
+      assert run(ctx, fn -> Macus.Repo.all(Request) end) == []
       refute_received :incus_reached
     end
 
@@ -1665,9 +1654,9 @@ defmodule MacusWeb.MCPExOSTest do
         assert %{"kind" => "not_batchable", "dispatched" => false} = error
       end
 
-      assert run(ctx, &ProjectRequests.waiting/0) == []
+      assert run(ctx, &Requests.waiting/0) == []
       project(ctx.token, input)
-      [request] = run(ctx, &ProjectRequests.waiting/0)
+      [request] = run(ctx, &Requests.waiting/0)
       every = token!(ctx, "ci", Macus.Auth.Token.scopes())
 
       for token <- [ctx.token, every] do
@@ -1683,7 +1672,7 @@ defmodule MacusWeb.MCPExOSTest do
             do: assert(%{"error" => _} = execute(token, @request, Map.merge(input, more)))
       end
 
-      assert run(ctx, &ProjectRequests.waiting/0) == [request]
+      assert run(ctx, &Requests.waiting/0) == [request]
     end
 
     test "says what it refuses, and nothing of an input with a password is anywhere", ctx do
@@ -1725,7 +1714,7 @@ defmodule MacusWeb.MCPExOSTest do
         end)
 
       hidden!(log, secret)
-      assert run(ctx, fn -> Macus.Repo.all(ProjectRequest) end) == []
+      assert run(ctx, fn -> Macus.Repo.all(Request) end) == []
 
       for file <- Path.wildcard(Path.join(Configuration.gateway_dir(ctx.state), "**")),
           File.regular?(file),
@@ -1742,17 +1731,18 @@ defmodule MacusWeb.MCPExOSTest do
 
           run(ctx, fn ->
             Macus.Repo.query!("""
-            CREATE TRIGGER full_requests BEFORE INSERT ON project_request_events
+            CREATE TRIGGER full_requests BEFORE INSERT ON events
+            WHEN NEW.record = 'project_requests'
             BEGIN SELECT RAISE(ABORT, 'full'); END
             """)
           end)
 
           assert %{status: 500} = failed = execute_any(ctx.token, repository("a/" <> secret))
           hidden!(failed, secret)
-          assert [_] = run(ctx, &ProjectRequests.waiting/0)
+          assert [_] = run(ctx, &Requests.waiting/0)
 
           run(ctx, fn ->
-            for table <- ~w(project_request_events actors),
+            for table <- ~w(events actors),
                 do: hidden!(Macus.Repo.query!("SELECT * FROM #{table}").rows, secret)
 
             Macus.Repo.query!("DROP TRIGGER full_requests")
@@ -1799,16 +1789,16 @@ defmodule MacusWeb.MCPExOSTest do
         if unquote(how) == :limit do
           put_env(CallLimit, call_ms: 30_000)
           assert project(ctx.token, input)["state"] == "waiting"
-          assert length(run(ctx, fn -> Macus.Repo.all(ProjectRequest) end)) == 1
+          assert length(run(ctx, fn -> Macus.Repo.all(Request) end)) == 1
         else
-          assert run(ctx, &ProjectRequests.waiting/0) == []
+          assert run(ctx, &Requests.waiting/0) == []
         end
       end
     end
   end
 
-  def on_request_query(_, _, %{source: "project_request_events"}, {test, once}) do
-    if :counters.get(once, 1) == 0 do
+  def on_request_query(_, _, %{source: "events", params: params}, {test, once}) do
+    if "project_requests" in params and :counters.get(once, 1) == 0 do
       :counters.add(once, 1, 1)
       send(test, :request_held)
       Process.sleep(:infinity)
@@ -1837,7 +1827,7 @@ defmodule MacusWeb.MCPExOSTest do
     {:ok, _} =
       run(ctx, fn ->
         Macus.Repo.transaction(fn ->
-          for access <- ProjectAccesses.granting(), do: ProjectAccesses.confirm!(access)
+          for access <- Members.granting(), do: Members.confirm!(access)
         end)
       end)
   end
@@ -1888,7 +1878,7 @@ defmodule MacusWeb.MCPExOSTest do
     token = agent!(ctx, "claude", true)
     before = listed(ctx, "claude")
     assert before["workload_route"] == "direct"
-    assert [before] == AgentClients.local_access([before], fn -> flunk("read on direct") end)
+    assert [before] == Agents.local_access([before], fn -> flunk("read on direct") end)
     File.rename!(file, file <> ".saved")
     assert {:error, {:reader_key, _}} = Identity.readable(ctx.state, ctx.uid)
     assert listed(ctx, "claude") == before
@@ -1974,7 +1964,7 @@ defmodule MacusWeb.MCPExOSTest do
 
       client = Application.get_env(:macus, Macus.MCP.ExOS)[:client]
       options = [state: ctx.state, uid: ctx.uid, client: client, interval_ms: 3_600_000]
-      start_supervised!({Macus.ExOS.AgentAccess, options})
+      start_supervised!({Macus.ExOS.OwnerGrantsDelivery, options})
       ctx = with_router(ctx, handler)
       vm = vm!(ctx, 50)
       until(fn -> AccessProgram.covered(vm) == ["agents", "builds"] end)
@@ -2063,7 +2053,7 @@ defmodule MacusWeb.MCPExOSTest do
         assert looks(before) == both("working")
         # The only remaining policy reader is the owner's listing, not
         # reconciliation kicked by the preceding add or complete.
-        :ok = stop_supervised(Macus.ExOS.AgentAccess)
+        :ok = stop_supervised(Macus.ExOS.OwnerGrantsDelivery)
         test = self()
         once = :atomics.new(1, [])
 
@@ -2114,7 +2104,7 @@ defmodule MacusWeb.MCPExOSTest do
 
       {:ok, _, _} =
         run(ctx, fn ->
-          AgentClients.add(ctx.uid, "claude", true,
+          Agents.add(ctx.uid, "claude", true,
             now: past,
             expires_at: DateTime.add(past, 3600)
           )
@@ -2141,7 +2131,7 @@ defmodule MacusWeb.MCPExOSTest do
       File.rename!(file <> ".saved", file)
       assert list.() == expired
 
-      assert AgentClients.local_access([expired], fn -> {:error, :store_unavailable} end) ==
+      assert Agents.local_access([expired], fn -> {:error, :store_unavailable} end) ==
                [Map.put(expired, "access_blocked", "access_unavailable")]
     end
 
@@ -2149,7 +2139,7 @@ defmodule MacusWeb.MCPExOSTest do
       {_, _, before} = connect!(ctx, "claude", true)
       assert looks(before) == both("working")
       failure = fn -> {:error, :store_unavailable} end
-      [client] = AgentClients.local_access([before], failure)
+      [client] = Agents.local_access([before], failure)
       assert client["access_blocked"] == "access_unavailable"
       assert client["exos_answers"]
       assert looks(client) == both("blocked")
@@ -2323,10 +2313,10 @@ defmodule MacusWeb.MCPExOSTest do
     test "waits for exOS only a while", ctx do
       {:ok, agents} = agents_process(ctx)
       :sys.suspend(agents)
-      assert run(ctx, fn -> Macus.ExOS.AgentAccess.settle(ctx.state, 10) end) == :ok
+      assert run(ctx, fn -> Macus.ExOS.OwnerGrantsDelivery.settle(ctx.state, 10) end) == :ok
       :sys.resume(agents)
-      :ok = stop_supervised(Macus.ExOS.AgentAccess)
-      assert run(ctx, fn -> Macus.ExOS.AgentAccess.settle(ctx.state) end) == :ok
+      :ok = stop_supervised(Macus.ExOS.OwnerGrantsDelivery)
+      assert run(ctx, fn -> Macus.ExOS.OwnerGrantsDelivery.settle(ctx.state) end) == :ok
       {_, _, completed} = connect!(ctx, "claude", false)
       assert looks(completed) == both("waiting")
     end
@@ -2355,7 +2345,7 @@ defmodule MacusWeb.MCPExOSTest do
 
       client = Application.get_env(:macus, Macus.MCP.ExOS)[:client]
       options = [state: ctx.state, uid: ctx.uid, client: client, interval_ms: 3_600_000]
-      start_supervised!({Macus.ExOS.AgentAccess, options})
+      start_supervised!({Macus.ExOS.OwnerGrantsDelivery, options})
       ctx = with_router(ctx, handler)
 
       until(fn ->
@@ -2437,7 +2427,7 @@ defmodule MacusWeb.MCPExOSTest do
 
       # The background check can finish the close before another command arrives.
       ExOSPolicy.set(ctx.policy, put: :answered)
-      run(ctx, fn -> Macus.ExOS.AgentAccess.settle(ctx.state) end)
+      run(ctx, fn -> Macus.ExOS.OwnerGrantsDelivery.settle(ctx.state) end)
       until(fn -> closing(ctx) == [] end)
       refute {@create, "builds"} in ExOSPolicy.allowed(ctx.policy, "agent:claude")
       assert %{"closed" => [], "closing" => []} = close!(ctx, ["agents"])
@@ -2490,7 +2480,7 @@ defmodule MacusWeb.MCPExOSTest do
   # Either worker may still be busy when the first command returns. Keep
   # one side blocked and require the exact reply once the other confirms.
   defp close_waiting_for!(ctx, side) do
-    put_env(Macus.ExOS.Closing, wait_ms: 0)
+    put_env(Macus.Access.Closing, wait_ms: 0)
     expected = [%{"project" => "builds", "waiting_for" => [side]}]
     both = [%{"project" => "builds", "waiting_for" => ["incus", "exos"]}]
     assert %{"closed" => [], "closing" => pending} = close!(ctx, ["agents"])
@@ -2523,7 +2513,7 @@ defmodule MacusWeb.MCPExOSTest do
     {:ok, client} = Macus.Runtime.Client.new(ctx.state, ctx.uid)
     seed = {__MODULE__, :seed, [key]}
     opts = [state: ctx.state, client: client, seed: seed, interval_ms: interval]
-    start_supervised!({Macus.ExOS.AccessDelivery, opts})
+    start_supervised!({Macus.Incus.Access.Delivery, opts})
     vm
   end
 
@@ -2593,7 +2583,7 @@ defmodule MacusWeb.MCPExOSTest do
   # Keep the two GETs specific to the owner request. A look-only add can
   # issue its token without running the background grant reconciler.
   defp change_during_reads!(ctx, final, damage \\ nil) do
-    :ok = stop_supervised(Macus.ExOS.AgentAccess)
+    :ok = stop_supervised(Macus.ExOS.OwnerGrantsDelivery)
     reads = :atomics.new(1, [])
 
     replace_router!(ctx, fn req ->
@@ -2620,7 +2610,7 @@ defmodule MacusWeb.MCPExOSTest do
   end
 
   defp agents_process(ctx) do
-    key = {Macus.ExOS.AgentAccess, Configuration.gateway_dir(ctx.state)}
+    key = {Macus.ExOS.OwnerGrantsDelivery, Configuration.gateway_dir(ctx.state)}
     [{pid, _}] = Registry.lookup(Store.registry(), key)
     {:ok, pid}
   end
@@ -2788,7 +2778,7 @@ defmodule MacusWeb.MCPExOSTest do
       Store.run(ctx.state, fn ->
         owner = Macus.Store.Actor.owner(ctx.uid)
 
-        for project <- Macus.Repo.all(Macus.Store.AgentProject),
+        for project <- Macus.Repo.all(Macus.Access.Project),
             do: {:ok, _} = Macus.Store.Governed.transition(project, owner, "remove")
       end)
 
@@ -2804,7 +2794,7 @@ defmodule MacusWeb.MCPExOSTest do
 
       grant = fn state, projects ->
         Store.run(ctx.state, fn ->
-          Macus.Repo.insert!(%Macus.Store.AgentGrant{
+          Macus.Repo.insert!(%Macus.Access.Grant{
             principal: "agent:claude",
             access: "look",
             operations: ["incus_instance_get"],
@@ -2820,7 +2810,7 @@ defmodule MacusWeb.MCPExOSTest do
       refute "own_projects" in missing(ctx)
 
       Store.run(ctx.state, fn ->
-        Macus.Store.AgentGrants.move!(withdrawing, Macus.Store.Actor.system(), "confirm")
+        Macus.Access.Grants.move!(withdrawing, Macus.Store.Actor.system(), "confirm")
       end)
 
       grant.("active", ["agents"])
@@ -3067,7 +3057,7 @@ defmodule MacusWeb.MCPExOSTest do
 
   test "the client that forwards requests also brings the grants in line", ctx do
     gateway = struct(Macus.Gateway, state: ctx.state, uid: ctx.uid)
-    assert [spec] = Macus.ExOS.AgentAccess.child_specs(gateway)
+    assert [spec] = Macus.ExOS.OwnerGrantsDelivery.child_specs(gateway)
     # It has nothing to do on the direct route.
     start_supervised!(spec)
     assert ExOSRouter.requests(ctx.router) == []
@@ -3198,7 +3188,7 @@ defmodule MacusWeb.MCPExOSTest do
       do: StoreFixtures.agreed!(ctx.state, ctx.uid, name),
       else: StoreFixtures.had!(ctx.state, ctx.uid, name)
 
-    {:ok, token, _} = run(ctx, fn -> AgentClients.add(ctx.uid, name, changes) end)
+    {:ok, token, _} = run(ctx, fn -> Agents.add(ctx.uid, name, changes) end)
     token
   end
 
@@ -3211,7 +3201,7 @@ defmodule MacusWeb.MCPExOSTest do
     if route == "exos" do
       StoreFixtures.projects!(ctx.state, ctx.uid)
 
-      for client <- run(ctx, &AgentClients.list/0),
+      for client <- run(ctx, &Agents.list/0),
           do: StoreFixtures.had!(ctx.state, ctx.uid, client.name)
     end
 

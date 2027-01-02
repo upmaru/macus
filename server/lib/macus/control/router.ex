@@ -51,19 +51,17 @@ defmodule Macus.Control.Router do
 
   import Ecto.Query
 
+  alias Macus.Access.{Agents, Closing, Grant, Grants}
   alias Macus.Auth.Token
   alias Macus.Docker.State
-  alias Macus.ExOS.{AgentAccess, Closing, Identity, Switch}
+  alias Macus.ExOS.{Identity, OwnerGrantsDelivery, Switch}
   alias Macus.{Incus, Repo, Store}
 
   alias Macus.Store.{
-    AgentClient,
-    AgentClients,
-    AgentGrant,
-    AgentGrants,
     BearerToken,
     BearerTokens,
     DockerEngine,
+    Event,
     ExOSBaselines,
     RouteGate,
     SetupRun,
@@ -171,7 +169,7 @@ defmodule Macus.Control.Router do
 
   get "/control/agent-clients" do
     run(conn, fn store ->
-      {route, clients} = AgentClients.listing(fn -> view(store) end)
+      {route, clients} = Agents.listing(fn -> view(store) end)
 
       {:ok, 200,
        %{
@@ -188,7 +186,11 @@ defmodule Macus.Control.Router do
     run(conn, fn store ->
       with {:ok, expires_at} <- optional_time(params["expires_at"]),
            {:ok, token, client} <-
-             AgentAccess.add(store.state, store.uid, params["name"], params["allow_changes"],
+             OwnerGrantsDelivery.add(
+               store.state,
+               store.uid,
+               params["name"],
+               params["allow_changes"],
                expires_at: expires_at
              ) do
         [shown] = shown([client], store)
@@ -200,15 +202,15 @@ defmodule Macus.Control.Router do
   post "/control/agent-clients/:name/complete" do
     run(conn, fn store ->
       with {:ok, client, replaced} <-
-             AgentClients.complete(store.uid, name, conn.body_params["token_id"]) do
+             Agents.complete(store.uid, name, conn.body_params["token_id"]) do
         # The end of the earlier token can end access that the new one lacks.
-        :ok = AgentAccess.settle(store.state)
+        :ok = OwnerGrantsDelivery.settle(store.state)
         [shown] = shown([client], store)
 
         {:ok, 200,
          %{
            "client" => shown,
-           "replaced" => Enum.map(replaced, &AgentClients.to_map/1)
+           "replaced" => Enum.map(replaced, &Agents.to_map/1)
          }}
       end
     end)
@@ -216,8 +218,8 @@ defmodule Macus.Control.Router do
 
   post "/control/agent-clients/:name/remove" do
     run(conn, fn store ->
-      with {:ok, removed} <- AgentClients.remove(store.uid, name, conn.body_params["token_id"]) do
-        {:ok, 200, %{"removed" => Enum.map(removed, &AgentClients.to_map/1)}}
+      with {:ok, removed} <- Agents.remove(store.uid, name, conn.body_params["token_id"]) do
+        {:ok, 200, %{"removed" => Enum.map(removed, &Agents.to_map/1)}}
       end
     end)
   end
@@ -298,7 +300,7 @@ defmodule Macus.Control.Router do
 
   get "/control/agent-grants" do
     run(conn, fn _store ->
-      {:ok, 200, %{"grants" => Enum.map(AgentGrants.open(), &AgentGrants.to_map/1)}}
+      {:ok, 200, %{"grants" => Enum.map(Grants.open(), &Grants.to_map/1)}}
     end)
   end
 
@@ -365,13 +367,9 @@ defmodule Macus.Control.Router do
     conn = fetch_query_params(conn)
 
     run(conn, fn _store ->
-      with {:ok, schema, parent} <- record(conn.query_params["record"], conn.query_params["id"]) do
+      with {:ok, record} <- record(conn.query_params["record"], conn.query_params["id"]) do
         events =
-          from(e in schema,
-            where: field(e, ^parent.key) == ^parent.id,
-            order_by: e.id,
-            preload: :actor
-          )
+          from(e in Event.of(record), order_by: e.id, preload: :actor)
           |> Repo.all()
           |> Enum.map(&event/1)
 
@@ -386,12 +384,12 @@ defmodule Macus.Control.Router do
 
   defp record(kind, id) when is_binary(id) do
     case kind do
-      "bearer_token" -> parent(BearerToken, :token_id, id, :bearer_token_id)
-      "trust_token" -> parent(TrustToken, :token_id, id, :trust_token_id)
+      "bearer_token" -> find(BearerToken, :token_id, id)
+      "trust_token" -> find(TrustToken, :token_id, id)
       "agent_client" -> agent_client(id)
       "agent_grant" -> agent_grant(id)
-      "docker_engine" -> parent(DockerEngine, :key, id, :docker_engine_id)
-      "setup_run" -> parent(SetupRun, :run_id, id, :setup_run_id)
+      "docker_engine" -> find(DockerEngine, :key, id)
+      "setup_run" -> find(SetupRun, :run_id, id)
       _ -> {:error, :invalid_record}
     end
   end
@@ -400,20 +398,20 @@ defmodule Macus.Control.Router do
 
   defp agent_client(token_id) do
     with %BearerToken{id: token} <- BearerTokens.get(token_id) || {:error, :not_found},
-         do: parent(AgentClient, :bearer_token_id, token, :agent_client_id)
+         do: find(Macus.Access.Agent, :bearer_token_id, token)
   end
 
   defp agent_grant(id) do
     case Integer.parse(id) do
-      {number, ""} -> parent(AgentGrant, :id, number, :agent_grant_id)
+      {number, ""} -> find(Grant, :id, number)
       _ -> {:error, :not_found}
     end
   end
 
-  defp parent(schema, field, id, key) do
+  defp find(schema, field, id) do
     case Repo.get_by(schema, [{field, id}]) do
       nil -> {:error, :not_found}
-      record -> {:ok, Module.concat(schema, Event), %{key: key, id: record.id}}
+      record -> {:ok, record}
     end
   end
 
@@ -450,7 +448,7 @@ defmodule Macus.Control.Router do
       end
 
     # What it changed can end an agent's access, which exOS then has to know.
-    if conn.method == "POST", do: AgentAccess.kick(store.state)
+    if conn.method == "POST", do: OwnerGrantsDelivery.kick(store.state)
 
     case result do
       {:ok, status, body} -> reply(conn, status, body)
@@ -464,13 +462,13 @@ defmodule Macus.Control.Router do
   end
 
   defp shown(clients, store) do
-    clients |> AgentClients.shown(fn -> view(store) end) |> local_access(store)
+    clients |> Agents.shown(fn -> view(store) end) |> local_access(store)
   end
 
-  defp view(store), do: Incus.Access.limit(AgentAccess.view(), store.state)
+  defp view(store), do: Incus.Access.limit(OwnerGrantsDelivery.view(), store.state)
 
   defp local_access(clients, store) do
-    AgentClients.local_access(clients, fn -> Identity.readable(store.state, store.uid) end)
+    Agents.local_access(clients, fn -> Identity.readable(store.state, store.uid) end)
   end
 
   @doc false

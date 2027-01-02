@@ -47,12 +47,10 @@ defmodule Macus.Store.SetupRun do
   end
 
   defmodule Event do
-    @moduledoc "Append-only events of a setup run."
-    alias Macus.Store.{Actor, SetupRun}
+    @moduledoc "Records the transitions of a setup run in `Macus.Store.Event`."
+    use Eventful, recorder: Macus.Store.Event
 
-    use Eventful, parent: {:setup_run, SetupRun}, actor: {:actor, Actor}
-
-    handle(:transitions, using: SetupRun.Transitions)
+    handle(:transitions, using: Transitions)
   end
 
   defmodule Transitions do

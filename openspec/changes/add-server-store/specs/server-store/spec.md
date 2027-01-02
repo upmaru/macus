@@ -33,10 +33,12 @@ The server SHALL run pending migrations at start after writing a backup copy to 
 
 Every server record with a lifecycle SHALL have a `current_state` governed by an eventful transitions module with an optimistic `lock_version`, and SHALL change state only through `Eventful.Transit.perform/4`, which records an event with its name, actor and the state's previous and new values in the same transaction. A transition not in the record's graph SHALL be refused, and a concurrent transition from a state that has since changed SHALL fail with `state_changed`.
 
+The events of all records SHALL be in one append-only table. Each SHALL name the table and the number of its record. The creation of a record SHALL write its first event there in the transaction that writes the record. If an event cannot be written, neither its transition nor its creation SHALL be stored. The database SHALL refuse to change or delete an event and to delete a governed record.
+
 #### Scenario: Revoke a token
 
 - **WHEN** the owner revokes an active bearer token
-- **THEN** the token is `revoked` and its event table holds a `revoke` event by the owner actor with `active` to `revoked`.
+- **THEN** the token is `revoked` and the events hold a `revoke` event of this token by the owner actor with `active` to `revoked`.
 
 #### Scenario: Revoke twice concurrently
 
@@ -47,6 +49,16 @@ Every server record with a lifecycle SHALL have a `current_state` governed by an
 
 - **WHEN** a caller tries to move a `revoked` token to `active`
 - **THEN** the transition is refused and nothing is written.
+
+#### Scenario: The event cannot be written
+
+- **WHEN** the database refuses the event of a transition or of a creation
+- **THEN** the record keeps its state, or there is no new record.
+
+#### Scenario: Store with one event table for each record type
+
+- **WHEN** a store from before the one table is migrated
+- **THEN** it holds every earlier event once, with the same record, actor, domain, name, metadata and times and in the same order for each record type, and none of the earlier tables.
 
 ### Requirement: Governed workload route
 

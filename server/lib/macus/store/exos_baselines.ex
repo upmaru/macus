@@ -3,8 +3,8 @@ defmodule Macus.Store.ExOSBaselines do
   The baselines that Macus made for exOS (`Macus.Store.ExOSBaseline`).
 
   The store is their only source: the agent projects
-  (`Macus.Store.AgentProjects`), and the versions of images
-  (`Macus.Store.AgentImageVersion`) that are `current` or `previous`. `next/3`
+  (`Macus.Access.Projects`), and the versions of images
+  (`Macus.Access.ImageVersion`) that are `current` or `previous`. `next/3`
   makes the document (`Macus.ExOS.Baseline`) and compares it with the last one.
   What the owner no longer wants can stay in it for a while, as follows.
 
@@ -42,16 +42,15 @@ defmodule Macus.Store.ExOSBaselines do
 
   A closed project, a version of an image that is not wanted any more and a limit
   of a larger VM stay in the baseline while the owner's document in exOS names
-  them (`Macus.Store.OwnerDocuments`), whoever wrote the entry. They also stay
-  while a document of Macus can still arrive (`Macus.Store.PolicyChanges`), and
-  while Macus has not seen the document. Before agents have ever used exOS there
-  is none, and nothing has to stay.
+  them (`Macus.Store.OwnerGrants`), whoever wrote the entry. They also stay while
+  a document of Macus can still arrive, and while Macus has not looked yet. Before
+  agents have ever used exOS there is none, and nothing has to stay.
 
   Only what the last baseline had can stay. A name in the owner's document puts
   nothing into a baseline.
 
-  `Macus.ExOS.AgentAccess` writes the owner grants. `bounds/1` tells it what may be
-  in them now.
+  `Macus.ExOS.OwnerGrantsDelivery` writes the owner grants. `bounds/1` tells
+  it what may be in them now.
 
   Every function runs against the repo the caller selected with
   `Macus.Store.run/2`.
@@ -59,18 +58,15 @@ defmodule Macus.Store.ExOSBaselines do
 
   import Ecto.Query
 
+  alias Macus.Access.{ImageVersion, Projects}
   alias Macus.ExOS.{Baseline, OwnerGrants}
-  alias Macus.Repo
+  alias Macus.{Repo, Store}
 
   alias Macus.Store.{
     Actor,
-    AgentImageVersion,
-    AgentProjects,
+    Event,
     ExOSBaseline,
     Governed,
-    OwnerDocuments,
-    PolicyChange,
-    PolicyChanges,
     WorkloadRoutes
   }
 
@@ -200,7 +196,7 @@ defmodule Macus.Store.ExOSBaselines do
   defp values(host, vm, used) do
     size = size!(vm)
     had = had()
-    open = AgentProjects.list()
+    open = Projects.list()
     closed = for name <- had.projects -- open, used?(used, "projects", name), do: name
     # Too many closed ones let new ones wait. The seed must not.
     {before, new} = Enum.split_with(open, &(&1 in had.projects))
@@ -241,14 +237,14 @@ defmodule Macus.Store.ExOSBaselines do
   # What may still be named at exOS: `:all` if that is not known, otherwise what
   # the owner's document there names.
   defp used do
-    case OwnerDocuments.present() do
+    case Store.OwnerGrants.active() do
       nil -> if agents_use_exos?(), do: :all, else: %{}
-      document -> if PolicyChanges.open?(), do: :all, else: document.names
+      document -> if Store.OwnerGrants.open?(), do: :all, else: document.names
     end
   end
 
   defp agents_use_exos?,
-    do: WorkloadRoutes.current() != "direct" or Repo.exists?(PolicyChange)
+    do: WorkloadRoutes.current() != "direct" or Store.OwnerGrants.sent?()
 
   defp used?(:all, _kind, _value), do: true
   defp used?(used, kind, value), do: Map.has_key?(used[kind] || %{}, value)
@@ -312,12 +308,7 @@ defmodule Macus.Store.ExOSBaselines do
 
   # Why exOS refused `baseline`, as its event has it.
   defp reason(baseline) do
-    event =
-      Repo.one!(
-        from e in ExOSBaseline.Event,
-          where: e.exos_baseline_id == ^baseline.id and e.name == "refuse"
-      )
-
+    event = Repo.one!(from e in Event.of(baseline), where: e.name == "refuse")
     event.metadata.comment
   end
 
@@ -367,7 +358,7 @@ defmodule Macus.Store.ExOSBaselines do
 
   defp listed do
     Repo.all(
-      from v in AgentImageVersion,
+      from v in ImageVersion,
         where: v.current_state in @listed,
         order_by: [desc: v.id],
         preload: :agent_image
@@ -429,7 +420,7 @@ defmodule Macus.Store.ExOSBaselines do
 
           %{
             baseline: Map.update!(baseline, "grants", within),
-            coming: AgentProjects.list() -- latest.projects,
+            coming: Projects.list() -- latest.projects,
             wanted: wanted
           }
         else
@@ -478,7 +469,7 @@ defmodule Macus.Store.ExOSBaselines do
     {wanted, others} = sorted_versions()
     prints = others |> Enum.map(& &1.fingerprint) |> Enum.uniq()
 
-    for(name <- had.projects -- AgentProjects.list(), do: {"projects", name}) ++
+    for(name <- had.projects -- Projects.list(), do: {"projects", name}) ++
       for(print <- prints -- Enum.map(wanted, & &1.fingerprint), do: {"images", print}) ++
       for {name, most} <- had.limits, now = size[name], most > now, do: {"limits", name}
   end
@@ -514,7 +505,7 @@ defmodule Macus.Store.ExOSBaselines do
   """
   @spec waiting() :: [waiting()]
   def waiting do
-    names = with %{names: names} <- OwnerDocuments.present(), do: names
+    names = with %{names: names} <- Store.OwnerGrants.active(), do: names
 
     for {kind, value} <- unwanted(),
         entries = names && others(names[kind][value], kind, value),
@@ -540,7 +531,7 @@ defmodule Macus.Store.ExOSBaselines do
         size: values.size
       })
 
-    {:ok, _} = Governed.created(ExOSBaseline.Event, baseline, system, "send")
+    {:ok, _} = Governed.created(baseline, system, "send")
     %{baseline: baseline, bytes: document.bytes}
   end
 

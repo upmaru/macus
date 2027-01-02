@@ -235,7 +235,7 @@ defmodule Macus.ExOS.Identity do
   end
 
   @doc """
-  What `Macus.ExOS.AccessDelivery` needs to sign a list: the host, the gateway
+  What `Macus.Incus.Access.Delivery` needs to sign a list: the host, the gateway
   and the signing key, as `seed/2` names them. Does not need the reader key.
   """
   @spec signer(Configuration.t(), non_neg_integer()) :: {:ok, map()} | {:error, problem()}

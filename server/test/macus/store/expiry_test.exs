@@ -6,7 +6,7 @@ defmodule Macus.Store.ExpiryTest do
 
   alias Macus.{Configuration, Repo, Store}
   alias Macus.Auth.Bearer
-  alias Macus.Store.{BearerToken, Expiry, TrustToken, TrustTokens}
+  alias Macus.Store.{BearerToken, Event, Expiry, TrustToken, TrustTokens}
   alias Macus.TestSupport.{AuthFixtures, DexFixtures, StoreFixtures}
 
   @server String.duplicate("a", 64)
@@ -23,7 +23,7 @@ defmodule Macus.Store.ExpiryTest do
 
   defp events(state, schema) do
     Store.run(state, fn ->
-      Repo.all(from e in schema, order_by: e.id, preload: :actor)
+      Repo.all(from e in Event.of(schema), order_by: e.id, preload: :actor)
       |> Enum.map(&{&1.name, &1.actor.key})
     end)
   end
@@ -58,7 +58,7 @@ defmodule Macus.Store.ExpiryTest do
              "expired"
 
     # Fixture records carry no creation event; the expiry is the only one.
-    assert events(ctx.state, BearerToken.Event) == [{"expire", "system:macus"}]
+    assert events(ctx.state, BearerToken) == [{"expire", "system:macus"}]
 
     assert Bearer.verify(token) == {:error, :invalid_token}
     assert {:ok, _} = Bearer.verify(live)
@@ -84,7 +84,7 @@ defmodule Macus.Store.ExpiryTest do
     assert Store.run(ctx.state, fn -> Repo.get!(TrustToken, issued.id) end).current_state ==
              "expired"
 
-    assert events(ctx.state, TrustToken.Event) == [
+    assert events(ctx.state, TrustToken) == [
              {"issue", "macus-owner:#{ctx.uid}"},
              {"expire", "system:macus"}
            ]

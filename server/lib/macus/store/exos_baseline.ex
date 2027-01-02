@@ -44,12 +44,10 @@ defmodule Macus.Store.ExOSBaseline do
   @type t :: %__MODULE__{}
 
   defmodule Event do
-    @moduledoc "Append-only events of a baseline."
-    alias Macus.Store.{Actor, ExOSBaseline}
+    @moduledoc "Records the transitions of a baseline in `Macus.Store.Event`."
+    use Eventful, recorder: Macus.Store.Event
 
-    use Eventful, parent: {:exos_baseline, ExOSBaseline}, actor: {:actor, Actor}
-
-    handle(:transitions, using: ExOSBaseline.Transitions)
+    handle(:transitions, using: Transitions)
   end
 
   defmodule Transitions do

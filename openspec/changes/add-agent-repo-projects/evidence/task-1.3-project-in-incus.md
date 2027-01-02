@@ -43,5 +43,5 @@ mix run --no-start ../Integration/scripts/check-exos-policy.exs /path/to/exos /p
 
 - **This task:** a release of opsmaru_incus that states the size of the disk, in the lock file. `refute PlannedCreates.states_disk?` then fails in the test of the made project, which has to show that the baseline allows all of a create.
 - **A real Incus:** task 4.1. That includes the copy of an image without a server, which is known only from the source.
-- **Task 1.5** calls the module, one opening at a time, and reads which names Incus has. `Macus.Store.AgentProjects.cancelled/0` names the openings to take back.
+- **Task 1.5** calls the module, one opening at a time, and reads which names Incus has. `Macus.Access.Projects.cancelled/0` names the openings to take back.
 - **`deliver-exos-baseline` 3.1:** Incus has to have each allowed version in some project before the first agent project is opened.

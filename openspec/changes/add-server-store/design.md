@@ -10,7 +10,7 @@ agents ── gateway /mcp, /runtime (no admin routes) ───┘     └─ o
 
 [Macus #88](https://github.com/upmaru/macus/pull/88) established the SQLite store and owner control socket. The Swift runtime owns `runtime.sock`. Decisions 5 and 7 describe the remaining setup and import recovery work.
 
-`eventful` (3.4.0, MIT) attaches state machines to Ecto schemas. A `Transitions` module declares `from`/`to`/`via` transitions; `governs(:current_state, on: Event, lock: field)` binds a field to them; `Eventful.Transit.perform(resource, actor, event_name, opts)` inserts an event (`name`, `domain`, `metadata` with the changed fields, comment and parameters, the parent and the actor) and updates the resource in one `Ecto.Multi` transaction, then runs any trigger in the same transaction.
+`eventful` (3.5.0, MIT) attaches state machines to Ecto schemas. A `Transitions` module declares `from`/`to`/`via` transitions; `governs(:current_state, on: Event, lock: field)` binds a field to them; `Eventful.Transit.perform(resource, actor, event_name, opts)` updates the resource and writes an event (`name`, `domain`, the changed fields, comment and parameters, and the actor) in one `Ecto.Multi` transaction, then runs any trigger in the same transaction. By default each event goes to a table of its record type. A module that is named as the recorder can write it somewhere else instead (decision 5).
 
 ## Goals
 
@@ -39,7 +39,7 @@ agents ── gateway /mcp, /runtime (no admin routes) ───┘     └─ o
 
 ### 3. State machines
 
-- Every record with a lifecycle has `current_state` and `lock_version`, `use Eventful.Transitable` and `governs(:current_state, on: <Record>.Event, lock: :lock_version)`. Since 3.4, eventful updates a row only while the governed field still holds the state the transition started from (zacksiri/eventful#15), so of two concurrent transitions from the same state only the first commits. The optimistic lock stays as a second check on the same update.
+- Every record with a lifecycle has `current_state` and `lock_version`, `use Eventful.Transitable` and `governs(:current_state, on: <Record>.Event, lock: :lock_version)`. Since 3.4, eventful updates a row only while the governed field still holds the state the transition started from (zacksiri/eventful#15), so of two concurrent transitions from the same state only the first commits. The optimistic lock stays as a second check on the same update. With a recorder, eventful makes both checks also for a transition to the same state, and raises `lock_version` for it. Before, such a transition was not checked and not counted.
 - Transitions change only governed fields, so an event's recorded changes are the state's `from` and `to`. Other fields change through ordinary changesets in the same transaction. Event `comment` and `parameters` are bounded (1 KiB comment, 4 KiB parameters) and never hold secrets, verifiers or ciphertext.
 - Graphs:
   - **bearer token:** `active` → `revoked` (revoke), `active` → `expired` (expire).
@@ -50,7 +50,7 @@ agents ── gateway /mcp, /runtime (no admin routes) ───┘     └─ o
   - **workload route:** `direct` → `exos` (switch), `exos` → `direct` (roll_back). One record for the route of all agent requests, created by the owner's first change. Without a record the route is `direct`. Its `lock_version` is the number of route changes that bearer tokens keep (`route-workloads-through-exos`, decision 12). The number of events would not do, since the creation has one too. A database trigger refuses every update in which the lock version does not rise by exactly one with a change of state and stay the same without one. An earlier table logged the changes. No Macus has changed the route, so the migration that replaces it expects an empty log and stops on any other, without changing the database.
   - **agent project:** `active` → `removed` (remove). A name that is given again is a new record.
   - **agent grant:** `requested` → `active` (activate), `refused` (refuse), `unanswered` (lose) or `withdrawing` (withdraw), `active` and `unanswered` → `withdrawing` (withdraw), `unanswered` and `withdrawing` → `withdrawn` (confirm). What one agent may do at exOS. An agent has at most one open record for reads and one for changes.
-  - **policy change:** `sent` → `activated` (activate), `refused` (refuse) or `unanswered` (lose), `unanswered` → `activated` (activate) or `superseded` (supersede). One document of owner grants, stored before it is sent (`route-workloads-through-exos`, decision 12).
+  - **sent owner grants:** `sent` → `activated` (activate), `refused` (refuse) or `unanswered` (lose), `unanswered` → `activated` (activate) or `superseded` (supersede). One document of owner grants, stored before it is sent (`route-workloads-through-exos`, decision 12).
   - **setup run:** imported once by `run_id` as `ready`, `failed` or `interrupted` with only a creation event. Never create a terminal record for a live run.
 - An exOS dispatch for an idempotency key (`workload_dispatches`) has no states. It is written once before the request is sent and never changes, so it has no events. The database refuses to change or delete it. Its digest of the request is keyed with `STATE/server/dispatch-digest.key`, which is not in the store. Each time it is sent, a row in `workload_deliveries` says until when exOS can accept it, under the same rules.
 - Each graph's tests assert its full `from`/`to`/`via` list, so adding a transition is a reviewed change.
@@ -62,9 +62,32 @@ agents ── gateway /mcp, /runtime (no admin routes) ───┘     └─ o
 - At start the server upserts the owner actor from its verified owner (`Macus.Gateway`'s UID): `key` `macus-owner:<uid>` (the existing `Macus.Auth.owner_key/1`), `display_name` the account's short name from the system user database. It upserts `system:macus` too.
 - Owner requests on the control socket act as the owner actor after the peer UID check. The server's own jobs act as `system:macus`. Agents never act on these records; a gateway principal that later needs to (none does in this change) gets its own actor kind in a new change.
 
-### 5. Event tables
+### 5. One table of events
 
-Each record type has its own event table (`bearer_token_events`, …) created by the eventful migration shape with SQLite types. Triggers refuse `UPDATE` and `DELETE` on event tables. Records are never hard-deleted (`on_delete: :restrict`); removal is a state. A later change may prune old events with an explicit retention rule.
+All events are in one table, `events`. `Macus.Store.Event` is its schema and the recorder that each record's `Event` module names (`use Eventful, recorder: Macus.Store.Event`). The same function writes the first event of a new record. So there is one way to write an event.
+
+| Column | Content |
+| --- | --- |
+| `record`, `record_id` | The table of the record, such as `bearer_tokens`, and its number there |
+| `actor_id` | Who did it, a foreign key to `actors` |
+| `domain`, `name` | As eventful gives them, such as `transitions` and `revoke` |
+| `metadata` | JSON with `changes`, `comment` and `parameters` |
+| `inserted_at`, `updated_at` | The time of the event |
+
+**Why one.** Earlier each record type had its own event table (`bearer_token_events`, …), because eventful had no other way. All 19 had the same columns. Each new record needed one more, with its indexes, its triggers and its schema. The history of a change over more than one record was in several tables without a common order. Now a new record needs none of this, and the number of an event gives the order over all records. That also means that a query has to name the record, which `Macus.Store.Event.of/1` does.
+
+**No foreign key to the record.** A key can only mean one table, so the database no longer checks that the record of an event exists. An event still always has its record:
+
+- Both are written in one transaction. If one of the two fails, neither is there.
+- A record never goes away later. A trigger on every governed table refuses `DELETE`, and removal is a state. A test goes through all governed records, so a new one without the trigger fails it.
+
+What is lost is the check of a wrong number that Macus itself would write. The number comes from the record in the same call, and nobody else writes to this database.
+
+Triggers refuse `UPDATE` and `DELETE` on `events`. The actor keeps its foreign key. A later change may prune old events with an explicit retention rule.
+
+**The migration** copies every event with its actor, domain, name, metadata and times, and then drops the old tables. The order is that of time, and never another one than an old table had, also if the clock went back. An event gets a new number, which nothing else refers to. Old and new Macus cannot share the store, as for every migration: the earlier one refuses with `store_too_new`.
+
+The table is not called a journal. That word is for the journal of exOS, which is another thing.
 
 #### Collecting setup history
 
@@ -93,12 +116,13 @@ Bearer verification reads the token by verifier through the repo, with an in-mem
 
 ## Eventful requests
 
-All four are resolved in eventful 3.4.0, which this change uses:
+The first four are resolved in eventful 3.4.0, and the last one in 3.5.0, which this change uses:
 
 - zacksiri/eventful#15: every transition checks the previous state in its update.
 - zacksiri/eventful#16: SQLite is tested in CI and documented.
 - zacksiri/eventful#12: `Event.multi/3` returns an `Ecto.Multi`, so a transition can commit with other writes. Macus does not need it yet: it has no journal that must share a transaction.
 - zacksiri/eventful#17: README fixes and `mix eventful.gen.migration`.
+- A recorder in place of the events table (decision 5).
 
 ## Risks
 

@@ -1,6 +1,8 @@
 defmodule Macus.Store.Migrations.Events do
   @moduledoc """
-  The eventful event-table shape with SQLite types, for migrations.
+  The eventful event-table shape with SQLite types, for the migrations before
+  `Macus.Store.Migrations.CreateEvents`, which puts all events in one table.
+  Do not use it in a new one.
 
   `create_events(table, parent_table, parent_key)` creates `table` with the
   columns an `Eventful` event schema writes (`parent_key`, `actor_id`,

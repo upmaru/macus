@@ -1,8 +1,8 @@
 defmodule Macus.ExOS.BaselineTest do
   use ExUnit.Case, async: true
 
+  alias Macus.Access.Grant
   alias Macus.ExOS.{Baseline, OwnerGrants, Permitted}
-  alias Macus.Store.AgentGrant
 
   @gib 1_073_741_824
   @image String.duplicate("a1", 32)
@@ -165,7 +165,7 @@ defmodule Macus.ExOS.BaselineTest do
 
     requested =
       for {access, operations} <- [{"look", @reads}, {"changes", [@create]}] do
-        %AgentGrant{
+        %Grant{
           principal: "agent:claude",
           access: access,
           operations: operations,

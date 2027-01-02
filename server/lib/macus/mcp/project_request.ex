@@ -1,7 +1,7 @@
 defmodule Macus.MCP.ProjectRequest do
   @moduledoc """
   `macus_project_request`, with which an agent asks the owner for the project of the
-  repository or the folder that it works in (`Macus.Store.ProjectRequests`).
+  repository or the folder that it works in (`Macus.Access.Requests`).
 
   It belongs to the exOS route alone, so only `Macus.MCP.ExOS` knows it. It is in no
   operation document, and on the direct route it is `not_found` like any other name. A
@@ -14,12 +14,13 @@ defmodule Macus.MCP.ProjectRequest do
 
   An agent can send a link with a password in it, also as the name of a field. So
   nothing here repeats what it sent, and its input is not checked by a schema, whose
-  errors have the names of fields. `Macus.ExOS.RepoAddress` reads it.
+  errors have the names of fields. `Macus.Access.Source` reads it.
   """
 
+  alias Macus.Access.Requests
   alias Macus.MCP.CallLimit
   alias Macus.Store
-  alias Macus.Store.{ProjectRequests, WorkloadRoutes}
+  alias Macus.Store.WorkloadRoutes
 
   @cassette "macus"
   @operation "macus_project_request"
@@ -36,7 +37,7 @@ defmodule Macus.MCP.ProjectRequest do
                  "The state is active with the name of your project, waiting until the owner has agreed " <>
                  "and the project is ready, or denied. " <>
                  "Repeat the call at any time to see the state or to find your project again. " <>
-                 "It never makes a second request. At most #{ProjectRequests.most()} of your requests can wait."
+                 "It never makes a second request. At most #{Requests.most()} of your requests can wait."
 
   @fields %{
     "repository" => %{
@@ -129,7 +130,7 @@ defmodule Macus.MCP.ProjectRequest do
   def execute(arguments, context) do
     asked =
       CallLimit.run(CallLimit.call_ms(), fn ->
-        ask_store(context, &ProjectRequests.request(&1, arguments["input"]))
+        ask_store(context, &Requests.request(&1, arguments["input"]))
       end)
 
     case asked do
@@ -193,11 +194,11 @@ defmodule Macus.MCP.ProjectRequest do
     do:
       error(
         "not_ready",
-        "#{ProjectRequests.most()} of your requests wait for the owner already, so this one was not made. Try again when one of them has ended.",
+        "#{Requests.most()} of your requests wait for the owner already, so this one was not made. Try again when one of them has ended.",
         "too_many_requests"
       )
 
-  # One of the fixed words of `Macus.ExOS.RepoAddress`.
+  # One of the fixed words of `Macus.Access.Source`.
   defp refused(word),
     do: error("invalid_input", why(word) <> " Nothing of it was kept.", Atom.to_string(word))
 

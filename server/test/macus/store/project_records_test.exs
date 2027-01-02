@@ -3,27 +3,29 @@ defmodule Macus.Store.ProjectRecordsTest do
 
   import Ecto.Query
 
-  alias Macus.{Configuration, Repo, Store}
-  alias Macus.ExOS.{ProjectName, RepoAddress}
+  alias Macus.{Configuration, Incus, Repo, Store}
+
+  alias Macus.Access.{
+    Agents,
+    Grant,
+    Grants,
+    Member,
+    Members,
+    Project,
+    Projects,
+    Request,
+    Requests,
+    Source
+  }
 
   alias Macus.Store.{
     Actor,
-    AgentClients,
-    AgentGrant,
-    AgentGrants,
-    AgentProject,
-    AgentProjects,
     BearerTokens,
+    Event,
     Expiry,
     Governed,
     Migrations,
     Migrator,
-    PolicyChange,
-    PolicyChanges,
-    ProjectAccess,
-    ProjectAccesses,
-    ProjectRequest,
-    ProjectRequests,
     WorkloadRoutes
   }
 
@@ -33,13 +35,13 @@ defmodule Macus.Store.ProjectRecordsTest do
   @system "system:macus"
   @claude "agent:claude"
   @codex "agent:codex"
-  @repository %RepoAddress{kind: :repository, address: "github.com/upmaru/macus"}
-  @other %RepoAddress{kind: :repository, address: "github.com/other/macus"}
+  @repository %Source{kind: :repository, address: "github.com/upmaru/macus"}
+  @other %Source{kind: :repository, address: "github.com/other/macus"}
   @input %{"repository" => "upmaru/macus"}
 
   # Each kind with all its states and its whole graph. Everything else is refused.
   @graphs %{
-    AgentProject =>
+    Project =>
       {~w(opening active removed),
        [
          {"active", "active", "move"},
@@ -48,7 +50,7 @@ defmodule Macus.Store.ProjectRecordsTest do
          {"opening", "removed", "cancel"},
          {"removed", "opening", "open"}
        ]},
-    ProjectAccess =>
+    Member =>
       {~w(granting active ended),
        [
          {"active", "ended", "end"},
@@ -56,7 +58,7 @@ defmodule Macus.Store.ProjectRecordsTest do
          {"granting", "active", "activate"},
          {"granting", "ended", "end"}
        ]},
-    ProjectRequest =>
+    Request =>
       {~w(waiting approved denied expired withdrawn),
        [
          {"waiting", "approved", "approve"},
@@ -177,7 +179,7 @@ defmodule Macus.Store.ProjectRecordsTest do
       run(ctx, fn ->
         project = project!(name: "a", address: "github.com/a/a")
         own = project!(name: "own")
-        for schema <- [AgentProject, ProjectAccess, ProjectRequest], do: record!(schema, "ended")
+        for schema <- [Project, Member, Request], do: record!(schema, "ended")
 
         for sql <- [
               "UPDATE agent_projects SET name = 'x' WHERE id = #{own.id}",
@@ -199,15 +201,10 @@ defmodule Macus.Store.ProjectRecordsTest do
             ],
             do: assert({:error, %Exqlite.Error{}} = Repo.query(sql), sql)
 
-        for table <- ~w(project_access_events project_request_events agent_project_events) do
-          Repo.query!(
-            "INSERT INTO #{table} (#{String.trim_trailing(table, "_events")}_id, actor_id, domain, " <>
-              "name, metadata, inserted_at, updated_at) VALUES (1, 1, 'x', 'x', '{}', 'x', 'x')"
-          )
+        assert Repo.exists?(Event)
 
-          for sql <- ["UPDATE #{table} SET name = 'y'", "DELETE FROM #{table}"],
-              do: assert({:error, %Exqlite.Error{}} = Repo.query(sql), sql)
-        end
+        for sql <- ["UPDATE events SET name = 'y'", "DELETE FROM events"],
+            do: assert({:error, %Exqlite.Error{}} = Repo.query(sql), sql)
       end)
     end
 
@@ -230,31 +227,31 @@ defmodule Macus.Store.ProjectRecordsTest do
 
     test "is opened, closed and opened again for its address, with one number", ctx do
       run(ctx, fn ->
-        assert {:ok, project} = AgentProjects.open(ctx.uid, @repository, "macus", @claude)
+        assert {:ok, project} = Projects.open(ctx.uid, @repository, "macus", @claude)
 
         assert %{current_state: "opening", revision: 1, address: "github.com/upmaru/macus"} =
                  project
 
         # No list has it and its agent cannot use it yet.
-        assert {AgentProjects.list(), ProjectAccesses.projects(@claude)} == {["agents"], []}
-        assert ProjectAccesses.granting() == []
-        assert {:ok, %{current_state: "active", revision: 1}} = AgentProjects.opened(project.id)
+        assert {Projects.list(), Members.projects(@claude)} == {["agents"], []}
+        assert Members.granting() == []
+        assert {:ok, %{current_state: "active", revision: 1}} = Projects.opened(project.id)
 
-        assert {AgentProjects.list(), ProjectAccesses.projects(@claude)} ==
+        assert {Projects.list(), Members.projects(@claude)} ==
                  {["agents", "macus"], ["macus"]}
 
-        assert ProjectAccesses.projects(@codex) == []
-        {:ok, closed} = AgentProjects.close(ctx.uid, {project.id, 1})
+        assert Members.projects(@codex) == []
+        {:ok, closed} = Projects.close(ctx.uid, {project.id, 1})
         assert {closed.current_state, closed.revision} == {"removed", 2}
-        assert {AgentProjects.list(), ProjectAccesses.projects(@claude)} == {["agents"], []}
+        assert {Projects.list(), Members.projects(@claude)} == {["agents"], []}
         settled!(ctx)
 
-        assert AgentProjects.open(ctx.uid, @repository, "other", @codex) == {:error, :changed}
-        assert {:ok, again} = AgentProjects.open(ctx.uid, @repository, "macus", @codex)
+        assert Projects.open(ctx.uid, @repository, "other", @codex) == {:error, :changed}
+        assert {:ok, again} = Projects.open(ctx.uid, @repository, "macus", @codex)
         assert {again.id, again.current_state, again.revision} == {project.id, "opening", 3}
 
         assert {:ok, %{current_state: "removed", revision: 4}} =
-                 AgentProjects.close(ctx.uid, {project.id, 3})
+                 Projects.close(ctx.uid, {project.id, 3})
 
         owner = Macus.Auth.owner_key(ctx.uid)
 
@@ -265,9 +262,9 @@ defmodule Macus.Store.ProjectRecordsTest do
                  {"remove", ^owner},
                  {"open", ^owner},
                  {"cancel", ^owner}
-               ] = steps(AgentProject)
+               ] = steps(Project)
 
-        assert steps(ProjectAccess) ==
+        assert steps(Member) ==
                  [{"give", owner}, {"end", owner}, {"confirm", @system}] ++
                    [{"give", owner}, {"end", owner}, {"confirm", @system}]
       end)
@@ -275,45 +272,45 @@ defmodule Macus.Store.ProjectRecordsTest do
 
     test "never gets the name of another address, also not of a closed one", ctx do
       run(ctx, fn ->
-        {:ok, project} = AgentProjects.open(ctx.uid, @repository, "macus", @claude)
-        assert AgentProjects.open(ctx.uid, @repository, "macus", @codex) == {:error, :changed}
-        {:ok, _} = AgentProjects.close(ctx.uid, {project.id, 1})
+        {:ok, project} = Projects.open(ctx.uid, @repository, "macus", @claude)
+        assert Projects.open(ctx.uid, @repository, "macus", @codex) == {:error, :changed}
+        {:ok, _} = Projects.close(ctx.uid, {project.id, 1})
 
         for name <- ["macus", "MACUS", "agents"],
-            do: assert(AgentProjects.open(ctx.uid, @other, name, @claude) == {:error, :changed})
+            do: assert(Projects.open(ctx.uid, @other, name, @claude) == {:error, :changed})
 
-        assert AgentProjects.given() == %{"agents" => nil, "macus" => @repository}
-        assert ProjectName.choose(@other, AgentProjects.given(), []) == "other-macus"
-        assert ProjectName.choose(@repository, AgentProjects.given(), []) == "macus"
+        assert Projects.given() == %{"agents" => nil, "macus" => @repository}
+        assert Incus.Project.Name.choose(@other, Projects.given(), []) == "other-macus"
+        assert Incus.Project.Name.choose(@repository, Projects.given(), []) == "macus"
 
         # And the owner cannot take it for a project of their own.
         {:ok, _} = WorkloadRoutes.change(ctx.uid, "direct")
-        assert AgentProjects.set(ctx.uid, ["agents", "macus"]) == {:error, :name_taken}
-        assert AgentProjects.list() == ["agents"]
+        assert Projects.set(ctx.uid, ["agents", "macus"]) == {:error, :name_taken}
+        assert Projects.list() == ["agents"]
       end)
     end
 
     test "can be one of 64, with those that are still made", ctx do
       run(ctx, fn ->
         for n <- 1..62, do: project!(name: "p#{n}")
-        assert {:ok, _} = AgentProjects.open(ctx.uid, @repository, "macus", @claude)
+        assert {:ok, _} = Projects.open(ctx.uid, @repository, "macus", @claude)
 
-        assert AgentProjects.open(ctx.uid, @other, "other-macus", @claude) ==
+        assert Projects.open(ctx.uid, @other, "other-macus", @claude) ==
                  {:error, :too_many_projects}
 
         {:ok, _} = WorkloadRoutes.change(ctx.uid, "direct")
-        names = AgentProjects.list()
+        names = Projects.list()
         assert length(names) == 63
-        assert AgentProjects.set(ctx.uid, names ++ ["new"]) == {:error, :too_many_projects}
-        assert AgentProjects.list() == names
+        assert Projects.set(ctx.uid, names ++ ["new"]) == {:error, :too_many_projects}
+        assert Projects.list() == names
       end)
     end
 
     test "has a revision that counts what the owner agrees to, and nothing else", ctx do
       run(ctx, fn ->
-        {:ok, %{id: id}} = AgentProjects.open(ctx.uid, @repository, "macus", @claude)
-        {:ok, other} = AgentProjects.open(ctx.uid, @other, "other-macus", @codex)
-        revision = fn -> Repo.get!(AgentProject, id).revision end
+        {:ok, %{id: id}} = Projects.open(ctx.uid, @repository, "macus", @claude)
+        {:ok, other} = Projects.open(ctx.uid, @other, "other-macus", @codex)
+        revision = fn -> Repo.get!(Project, id).revision end
 
         same = fn fun ->
           before = revision.()
@@ -328,43 +325,43 @@ defmodule Macus.Store.ProjectRecordsTest do
         end
 
         assert revision.() == 1
-        same.(fn -> {:ok, _} = AgentProjects.opened(id) end)
+        same.(fn -> {:ok, _} = Projects.opened(id) end)
         # What exOS confirms, a new token and a new reading.
         same.(fn -> settled!(ctx) end)
-        assert Enum.any?(Repo.all(ProjectAccess), &(&1.current_state == "active"))
+        assert Enum.any?(Repo.all(Member), &(&1.current_state == "active"))
         same.(fn -> token!(ctx, "claude", false) end)
-        same.(fn -> AgentGrants.prepare!(now()) end)
+        same.(fn -> Grants.prepare!(now()) end)
         # Another project.
-        same.(fn -> {:ok, _} = AgentProjects.opened(other.id) end)
-        same.(fn -> {:ok, _} = AgentProjects.admit(ctx.uid, {other.id, 1}, @claude) end)
-        same.(fn -> {:ok, _} = AgentProjects.close(ctx.uid, {other.id, 2}) end)
+        same.(fn -> {:ok, _} = Projects.opened(other.id) end)
+        same.(fn -> {:ok, _} = Projects.admit(ctx.uid, {other.id, 1}, @claude) end)
+        same.(fn -> {:ok, _} = Projects.close(ctx.uid, {other.id, 2}) end)
 
-        up.(&AgentProjects.admit(ctx.uid, &1, @codex))
-        up.(&AgentProjects.dismiss(ctx.uid, &1, @claude))
-        up.(&AgentProjects.move(ctx.uid, &1, %{@repository | address: "github.com/new/macus"}))
-        up.(&AgentProjects.close(ctx.uid, &1))
+        up.(&Projects.admit(ctx.uid, &1, @codex))
+        up.(&Projects.dismiss(ctx.uid, &1, @claude))
+        up.(&Projects.move(ctx.uid, &1, %{@repository | address: "github.com/new/macus"}))
+        up.(&Projects.close(ctx.uid, &1))
         settled!(ctx)
 
         up.(fn _ ->
           address = %{@repository | address: "github.com/new/macus"}
-          AgentProjects.open(ctx.uid, address, "macus", @codex)
+          Projects.open(ctx.uid, address, "macus", @codex)
         end)
 
-        up.(&AgentProjects.close(ctx.uid, &1))
+        up.(&Projects.close(ctx.uid, &1))
 
         # The agent that the owner removes was taken out too.
-        assert {:ok, project} = AgentProjects.admit(ctx.uid, {agents(), 1}, @codex)
-        {:ok, _} = AgentClients.remove(ctx.uid, "codex")
+        assert {:ok, project} = Projects.admit(ctx.uid, {agents(), 1}, @codex)
+        {:ok, _} = Agents.remove(ctx.uid, "codex")
         assert Repo.reload!(project).revision == project.revision + 1
       end)
     end
 
     test "changes only in the condition that the owner saw", ctx do
       run(ctx, fn ->
-        {:ok, project} = AgentProjects.open(ctx.uid, @repository, "macus", @claude)
-        {:ok, _} = AgentProjects.opened(project.id)
-        {:ok, %{revision: 2}} = AgentProjects.admit(ctx.uid, {project.id, 1}, @codex)
-        before = {Repo.reload!(project), steps(ProjectAccess)}
+        {:ok, project} = Projects.open(ctx.uid, @repository, "macus", @claude)
+        {:ok, _} = Projects.opened(project.id)
+        {:ok, %{revision: 2}} = Projects.admit(ctx.uid, {project.id, 1}, @codex)
+        before = {Repo.reload!(project), steps(Member)}
 
         for {seen, error} <- [
               {{project.id, 1}, :changed},
@@ -372,46 +369,46 @@ defmodule Macus.Store.ProjectRecordsTest do
               {{99, 1}, :not_found}
             ],
             change <- [
-              &AgentProjects.close(ctx.uid, &1),
-              &AgentProjects.dismiss(ctx.uid, &1, @claude),
-              &AgentProjects.admit(ctx.uid, &1, @claude),
-              &AgentProjects.move(ctx.uid, &1, @other)
+              &Projects.close(ctx.uid, &1),
+              &Projects.dismiss(ctx.uid, &1, @claude),
+              &Projects.admit(ctx.uid, &1, @claude),
+              &Projects.move(ctx.uid, &1, @other)
             ],
             do: assert(change.(seen) == {:error, error})
 
         for {change, error} <- [
-              {&AgentProjects.admit(&1, &2, @codex), :has_access},
-              {&AgentProjects.admit(&1, &2, "agent:unknown"), :unknown_agent},
-              {&AgentProjects.admit(&1, &2, "macus:owner"), :unknown_agent},
-              {&AgentProjects.dismiss(&1, &2, "agent:unknown"), :not_found},
-              {&AgentProjects.move(&1, &2, @repository), :address_taken}
+              {&Projects.admit(&1, &2, @codex), :has_access},
+              {&Projects.admit(&1, &2, "agent:unknown"), :unknown_agent},
+              {&Projects.admit(&1, &2, "macus:owner"), :unknown_agent},
+              {&Projects.dismiss(&1, &2, "agent:unknown"), :not_found},
+              {&Projects.move(&1, &2, @repository), :address_taken}
             ],
             do: assert(change.(ctx.uid, {project.id, 2}) == {:error, error})
 
         for change <- [
-              &AgentProjects.close(&1, {project.id, 2}),
-              &AgentProjects.admit(&1, {project.id, 2}, @codex),
-              &AgentProjects.open(&1, @other, "other-macus", @codex)
+              &Projects.close(&1, {project.id, 2}),
+              &Projects.admit(&1, {project.id, 2}, @codex),
+              &Projects.open(&1, @other, "other-macus", @codex)
             ],
             do: assert(change.(ctx.uid + 1) == {:error, :no_owner_actor})
 
-        assert AgentProjects.move(ctx.uid, {agents(), 1}, @other) == {:error, :no_address}
-        assert {Repo.reload!(project), steps(ProjectAccess)} == before
+        assert Projects.move(ctx.uid, {agents(), 1}, @other) == {:error, :no_address}
+        assert {Repo.reload!(project), steps(Member)} == before
 
         # A closed one is not there to be changed, whatever its revision.
-        {:ok, %{revision: 3}} = AgentProjects.close(ctx.uid, {project.id, 2})
-        assert AgentProjects.close(ctx.uid, {project.id, 3}) == {:error, :changed}
+        {:ok, %{revision: 3}} = Projects.close(ctx.uid, {project.id, 2})
+        assert Projects.close(ctx.uid, {project.id, 3}) == {:error, :changed}
       end)
     end
 
     test "of two changes at once to what the owner saw, one is made", ctx do
       {:ok, project} =
-        run(ctx, fn -> AgentProjects.open(ctx.uid, @repository, "macus", @claude) end)
+        run(ctx, fn -> Projects.open(ctx.uid, @repository, "macus", @claude) end)
 
       results =
         at_once(ctx, [
-          fn -> AgentProjects.close(ctx.uid, {project.id, 1}) end,
-          fn -> AgentProjects.admit(ctx.uid, {project.id, 1}, @codex) end
+          fn -> Projects.close(ctx.uid, {project.id, 1}) end,
+          fn -> Projects.admit(ctx.uid, {project.id, 1}, @codex) end
         ])
 
       assert [{:error, :changed}, {:ok, %{revision: 2}}] = Enum.sort(results)
@@ -424,75 +421,75 @@ defmodule Macus.Store.ProjectRecordsTest do
     test "ends with the revision of the owner grants, and only then comes another", ctx do
       run(ctx, fn ->
         id = agents()
-        {:ok, _} = AgentProjects.admit(ctx.uid, {id, 1}, @claude)
+        {:ok, _} = Projects.admit(ctx.uid, {id, 1}, @claude)
         settled!(ctx, 700)
-        {:ok, _} = AgentProjects.dismiss(ctx.uid, {id, 2}, @claude)
-        assert [%{current_state: "ended", ended_revision: nil}] = Repo.all(ProjectAccess)
-        assert AgentProjects.admit(ctx.uid, {id, 3}, @claude) == {:error, :access_ending}
+        {:ok, _} = Projects.dismiss(ctx.uid, {id, 2}, @claude)
+        assert [%{current_state: "ended", ended_revision: nil}] = Repo.all(Member)
+        assert Projects.admit(ctx.uid, {id, 3}, @claude) == {:error, :access_ending}
         # Only for this agent.
-        assert {:ok, _} = AgentProjects.admit(ctx.uid, {id, 3}, @codex)
+        assert {:ok, _} = Projects.admit(ctx.uid, {id, 3}, @codex)
         settled!(ctx, 701)
-        assert %{ended_revision: 701} = hd(Repo.all(ProjectAccess))
-        assert {:ok, _} = AgentProjects.admit(ctx.uid, {id, 4}, @claude)
+        assert %{ended_revision: 701} = hd(Repo.all(Member))
+        assert {:ok, _} = Projects.admit(ctx.uid, {id, 4}, @claude)
       end)
     end
 
     test "is tied to the name, also when the owner names another project so", ctx do
       run(ctx, fn ->
-        {:ok, _} = AgentProjects.admit(ctx.uid, {agents(), 1}, @claude)
+        {:ok, _} = Projects.admit(ctx.uid, {agents(), 1}, @claude)
         settled!(ctx)
-        {:ok, []} = AgentProjects.set(ctx.uid, [])
+        {:ok, []} = Projects.set(ctx.uid, [])
         {:ok, _} = WorkloadRoutes.change(ctx.uid, "direct")
-        {:ok, ["agents"]} = AgentProjects.set(ctx.uid, ["agents"])
+        {:ok, ["agents"]} = Projects.set(ctx.uid, ["agents"])
         id = agents()
-        assert AgentProjects.admit(ctx.uid, {id, 1}, @claude) == {:error, :access_ending}
+        assert Projects.admit(ctx.uid, {id, 1}, @claude) == {:error, :access_ending}
         settled!(ctx, 900)
-        assert {:ok, _} = AgentProjects.admit(ctx.uid, {id, 1}, @claude)
+        assert {:ok, _} = Projects.admit(ctx.uid, {id, 1}, @claude)
       end)
     end
 
     test "that exOS never had ends at once, before the next document", ctx do
       run(ctx, fn ->
         {:ok, _} = WorkloadRoutes.change(ctx.uid, "direct")
-        Repo.insert!(%PolicyChange{revision: 41, digest: "x", current_state: "refused"})
-        {:ok, _} = AgentProjects.admit(ctx.uid, {agents(), 1}, @claude)
-        {:ok, _} = AgentProjects.dismiss(ctx.uid, {agents(), 2}, @claude)
-        assert [%{ended_revision: 42}] = Repo.all(ProjectAccess)
-        assert PolicyChanges.next_revision(0) >= 42
+        Store.OwnerGrants.create!(41, "sha256:x") |> Store.OwnerGrants.answer!("refuse", "x")
+        {:ok, _} = Projects.admit(ctx.uid, {agents(), 1}, @claude)
+        {:ok, _} = Projects.dismiss(ctx.uid, {agents(), 2}, @claude)
+        assert [%{ended_revision: 42}] = Repo.all(Member)
+        assert Store.OwnerGrants.next_revision(0) >= 42
       end)
     end
 
     test "ends with the agent, and one of the same name starts without a project", ctx do
       run(ctx, fn ->
-        {:ok, project} = AgentProjects.admit(ctx.uid, {agents(), 1}, @claude)
-        {:ok, _} = AgentProjects.admit(ctx.uid, {agents(), 2}, @codex)
+        {:ok, project} = Projects.admit(ctx.uid, {agents(), 1}, @claude)
+        {:ok, _} = Projects.admit(ctx.uid, {agents(), 2}, @codex)
         # A new token, and a second one that is given up again, take nothing away.
         first = token!(ctx, "claude", false)
-        {:ok, _, second} = AgentClients.add(ctx.uid, "claude", false)
-        {:ok, _} = AgentClients.remove(ctx.uid, "claude", second.bearer_token.token_id)
-        assert ProjectAccesses.projects(@claude) == ["agents"]
+        {:ok, _, second} = Agents.add(ctx.uid, "claude", false)
+        {:ok, _} = Agents.remove(ctx.uid, "claude", second.bearer_token.token_id)
+        assert Members.projects(@claude) == ["agents"]
         # Neither does a token that is over.
         {:ok, _, false} = BearerTokens.revoke(ctx.uid, first.bearer_token.token_id)
-        assert ProjectAccesses.projects(@claude) == ["agents"]
+        assert Members.projects(@claude) == ["agents"]
 
-        {:ok, _} = AgentClients.remove(ctx.uid, "claude")
-        assert ProjectAccesses.agents() == %{@codex => ["agents"]}
+        {:ok, _} = Agents.remove(ctx.uid, "claude")
+        assert Members.agents() == %{@codex => ["agents"]}
         assert Repo.reload!(project).revision == 4
         settled!(ctx)
-        assert AgentProjects.admit(ctx.uid, {agents(), 4}, @claude) == {:error, :unknown_agent}
+        assert Projects.admit(ctx.uid, {agents(), 4}, @claude) == {:error, :unknown_agent}
         token!(ctx, "claude", false)
-        assert ProjectAccesses.projects(@claude) == []
+        assert Members.projects(@claude) == []
       end)
     end
 
     test "is needed for each project of a grant before agents move to exOS", ctx do
       run(ctx, fn ->
         {:ok, _} = WorkloadRoutes.change(ctx.uid, "direct")
-        grant = %{AgentGrants.wanted(@claude, "look") | projects: ["agents"]}
+        grant = %{Grants.wanted(@claude, "look") | projects: ["agents"]}
         Repo.insert!(%{grant | current_state: "active"})
         assert WorkloadRoutes.change(ctx.uid, "exos") == {:error, :own_projects}
         assert WorkloadRoutes.current() == "direct"
-        {:ok, _} = AgentProjects.admit(ctx.uid, {agents(), 1}, @claude)
+        {:ok, _} = Projects.admit(ctx.uid, {agents(), 1}, @claude)
         assert {:ok, _} = WorkloadRoutes.change(ctx.uid, "exos")
       end)
     end
@@ -500,21 +497,21 @@ defmodule Macus.Store.ProjectRecordsTest do
     test "changes what exOS was asked for and has not confirmed", ctx do
       run(ctx, fn ->
         token!(ctx, "third", false)
-        {:ok, _} = AgentProjects.admit(ctx.uid, {agents(), 1}, "agent:third")
+        {:ok, _} = Projects.admit(ctx.uid, {agents(), 1}, "agent:third")
 
         {:ok, {:ok, :requested}} =
-          Repo.transaction(fn -> AgentGrants.agree!(ctx.uid, "agent:third") end)
+          Repo.transaction(fn -> Grants.agree!(ctx.uid, "agent:third") end)
 
         grants = fn ->
-          for %{principal: "agent:third"} = grant <- AgentGrants.open(), into: %{} do
+          for %{principal: "agent:third"} = grant <- Grants.open(), into: %{} do
             assert grant.asked == []
             {grant.access, {grant.current_state, grant.projects}}
           end
         end
 
         # The reads follow. The agreement is what the owner has just been asked.
-        {:ok, project} = AgentProjects.open(ctx.uid, @repository, "macus", "agent:third")
-        {:ok, _} = AgentProjects.opened(project.id)
+        {:ok, project} = Projects.open(ctx.uid, @repository, "macus", "agent:third")
+        {:ok, _} = Projects.opened(project.id)
 
         assert grants.() == %{
                  "look" => {"requested", ["agents", "macus"]},
@@ -522,7 +519,7 @@ defmodule Macus.Store.ProjectRecordsTest do
                }
 
         # With none of its projects left it is taken back.
-        {:ok, _} = AgentProjects.dismiss(ctx.uid, {agents(), 2}, "agent:third")
+        {:ok, _} = Projects.dismiss(ctx.uid, {agents(), 2}, "agent:third")
 
         assert grants.() == %{
                  "look" => {"requested", ["agents", "macus"]},
@@ -538,7 +535,7 @@ defmodule Macus.Store.ProjectRecordsTest do
     test "is made once, with the address as it is read, and is about to open", ctx do
       run(ctx, fn ->
         now = now()
-        assert {:ok, request} = ProjectRequests.ask("claude", @input, now)
+        assert {:ok, request} = Requests.ask("claude", @input, now)
 
         assert %{
                  principal: @claude,
@@ -553,52 +550,52 @@ defmodule Macus.Store.ProjectRecordsTest do
         assert DateTime.diff(request.expires_at, now) == 86_400
 
         for same <- ["upmaru/macus", "github.com/Upmaru/Macus.git"] do
-          assert {:ok, again} = ProjectRequests.ask("claude", %{"repository" => same})
+          assert {:ok, again} = Requests.ask("claude", %{"repository" => same})
           assert again.id == request.id
         end
 
-        assert {:ok, folder} = ProjectRequests.ask("claude", %{"folder" => "notes"})
+        assert {:ok, folder} = Requests.ask("claude", %{"folder" => "notes"})
         assert {folder.address, folder.folder_of} == {"notes", "claude"}
-        assert {:ok, _} = ProjectRequests.ask("codex", @input)
-        assert length(ProjectRequests.waiting()) == 3
-        assert Enum.uniq(steps(ProjectRequest)) == [{"ask", @system}]
+        assert {:ok, _} = Requests.ask("codex", @input)
+        assert length(Requests.waiting()) == 3
+        assert Enum.uniq(steps(Request)) == [{"ask", @system}]
       end)
     end
 
     test "is not made a fourth time while three of its agent wait", ctx do
       run(ctx, fn ->
         now = now()
-        assert ProjectRequests.most() == 3
-        ask = fn folder, at -> ProjectRequests.ask("claude", %{"folder" => folder}, at) end
+        assert Requests.most() == 3
+        ask = fn folder, at -> Requests.ask("claude", %{"folder" => folder}, at) end
         [first | _] = for folder <- ~w(a b c), do: elem(ask.(folder, now), 1)
         assert ask.("d", now) == {:error, :too_many_requests}
         assert {:ok, %{id: id}} = ask.("a", now)
         assert id == first.id
-        assert {:ok, _} = ProjectRequests.ask("codex", %{"folder" => "d"}, now)
+        assert {:ok, _} = Requests.ask("codex", %{"folder" => "d"}, now)
 
         # Each end makes room, also that by time.
-        {:ok, _} = ProjectRequests.approve(ctx.uid, first.id, 1, "a")
+        {:ok, _} = Requests.approve(ctx.uid, first.id, 1, "a")
         assert {:ok, _} = ask.("d", now)
         assert ask.("e", DateTime.add(now, 86_399)) == {:error, :too_many_requests}
         assert {:ok, _} = ask.("e", DateTime.add(now, 86_400))
-        assert Enum.map(ProjectRequests.waiting(), & &1.address) == ["e"]
+        assert Enum.map(Requests.waiting(), & &1.address) == ["e"]
       end)
     end
 
     test "that the owner denied is not made again for a day", ctx do
       run(ctx, fn ->
-        {:ok, request} = ProjectRequests.ask("claude", @input)
-        {:ok, denied} = ProjectRequests.deny(ctx.uid, request.id)
+        {:ok, request} = Requests.ask("claude", @input)
+        {:ok, denied} = Requests.deny(ctx.uid, request.id)
         at = &DateTime.add(denied.updated_at, &1)
 
         for seconds <- [0, 1, 86_399] do
           assert {:ok, %{id: id, current_state: "denied"}} =
-                   ProjectRequests.ask("claude", @input, at.(seconds))
+                   Requests.ask("claude", @input, at.(seconds))
 
           assert id == request.id
         end
 
-        assert steps(ProjectRequest) |> length() == 2
+        assert steps(Request) |> length() == 2
 
         # Only this address, and only for this agent. A folder is another address.
         for {name, input} <- [
@@ -606,10 +603,10 @@ defmodule Macus.Store.ProjectRecordsTest do
               {"claude", %{"folder" => "macus"}},
               {"codex", @input}
             ],
-            do: assert({:ok, %{current_state: "waiting"}} = ProjectRequests.ask(name, input))
+            do: assert({:ok, %{current_state: "waiting"}} = Requests.ask(name, input))
 
         assert {:ok, %{current_state: "waiting"} = again} =
-                 ProjectRequests.ask("claude", @input, at.(86_400))
+                 Requests.ask("claude", @input, at.(86_400))
 
         assert again.id != request.id
       end)
@@ -617,48 +614,48 @@ defmodule Macus.Store.ProjectRecordsTest do
 
     test "that the owner denied does not hide the project that they open then", ctx do
       run(ctx, fn ->
-        {:ok, request} = ProjectRequests.ask("claude", @input)
-        {:ok, _} = ProjectRequests.deny(ctx.uid, request.id)
-        {:ok, project} = AgentProjects.open(ctx.uid, @repository, "macus", @claude)
-        assert {:ok, %AgentProject{id: id}} = ProjectRequests.ask("claude", @input)
+        {:ok, request} = Requests.ask("claude", @input)
+        {:ok, _} = Requests.deny(ctx.uid, request.id)
+        {:ok, project} = Projects.open(ctx.uid, @repository, "macus", @claude)
+        assert {:ok, %Project{id: id}} = Requests.ask("claude", @input)
         assert id == project.id
 
         # One that expired or was withdrawn is asked again at once.
-        {:ok, other} = ProjectRequests.ask("codex", %{"folder" => "f"})
-        assert ProjectRequests.expire_due(other.expires_at) == 1
+        {:ok, other} = Requests.ask("codex", %{"folder" => "f"})
+        assert Requests.expire_due(other.expires_at) == 1
 
         assert {:ok, %{current_state: "waiting"}} =
-                 ProjectRequests.ask("codex", %{"folder" => "f"})
+                 Requests.ask("codex", %{"folder" => "f"})
       end)
     end
 
     test "of a token is answered in the state that the agent may know", ctx do
       run(ctx, fn ->
         token = token!(ctx, "claude", true).bearer_token.token_id
-        request = fn -> ProjectRequests.request(token, @input) end
+        request = fn -> Requests.request(token, @input) end
         assert request.() == {:ok, :waiting}
-        [%{id: id}] = ProjectRequests.waiting()
-        {:ok, project} = ProjectRequests.approve(ctx.uid, id, 1, "macus")
+        [%{id: id}] = Requests.waiting()
+        {:ok, project} = Requests.approve(ctx.uid, id, 1, "macus")
         assert request.() == {:ok, :waiting}
-        {:ok, _} = AgentProjects.opened(project.id)
+        {:ok, _} = Projects.opened(project.id)
         assert request.() == {:ok, :waiting}
         settled!(ctx)
         assert request.() == {:ok, {:active, "macus"}}
 
         # Each agent waits for its own access, and for the project.
-        {:ok, _} = AgentProjects.admit(ctx.uid, {project.id, 1}, @codex)
-        [codex] = for c <- AgentClients.list(), c.name == "codex", do: c.bearer_token.token_id
-        assert ProjectRequests.request(codex, @input) == {:ok, :waiting}
+        {:ok, _} = Projects.admit(ctx.uid, {project.id, 1}, @codex)
+        [codex] = for c <- Agents.list(), c.name == "codex", do: c.bearer_token.token_id
+        assert Requests.request(codex, @input) == {:ok, :waiting}
         half = project!(name: "half", address: "github.com/a/half", current_state: "opening")
         access!(@claude, half, "active")
-        assert ProjectRequests.request(token, %{"repository" => "a/half"}) == {:ok, :waiting}
+        assert Requests.request(token, %{"repository" => "a/half"}) == {:ok, :waiting}
 
         # Taken out, it waits for exOS first and then asks to join again.
-        {:ok, _} = AgentProjects.dismiss(ctx.uid, {project.id, 2}, @claude)
+        {:ok, _} = Projects.dismiss(ctx.uid, {project.id, 2}, @claude)
         settled!(ctx)
         assert request.() == {:ok, :waiting}
-        assert [%{id: join, kind: "join"}] = ProjectRequests.waiting()
-        {:ok, _} = ProjectRequests.deny(ctx.uid, join)
+        assert [%{id: join, kind: "join"}] = Requests.waiting()
+        {:ok, _} = Requests.deny(ctx.uid, join)
         assert request.() == {:ok, :denied}
 
         # The token decides, and is asked before the input is read.
@@ -666,9 +663,9 @@ defmodule Macus.Store.ProjectRecordsTest do
               {"none", @input},
               {token!(ctx, "look", false).bearer_token.token_id, %{}}
             ],
-            do: assert(ProjectRequests.request(id, input) == {:error, :not_permitted})
+            do: assert(Requests.request(id, input) == {:error, :not_permitted})
 
-        assert ProjectRequests.request(token, %{}) == {:error, :one_input}
+        assert Requests.request(token, %{}) == {:error, :one_input}
         token!(ctx, "claude", true)
         assert request.() == {:error, :not_permitted}
       end)
@@ -679,45 +676,45 @@ defmodule Macus.Store.ProjectRecordsTest do
         token!(ctx, "look", false)
 
         {:ok, {:ok, :active}} =
-          Repo.transaction(fn -> AgentGrants.agree!(ctx.uid, "agent:late") end)
+          Repo.transaction(fn -> Grants.agree!(ctx.uid, "agent:late") end)
 
         over = [now: DateTime.add(now(), -9), expires_at: DateTime.add(now(), -5)]
-        {:ok, _, _} = AgentClients.add(ctx.uid, "late", true, over)
+        {:ok, _, _} = Agents.add(ctx.uid, "late", true, over)
 
         for name <- ["look", "late", "unknown"],
-            do: assert(ProjectRequests.ask(name, @input) == {:error, :changes_not_allowed})
+            do: assert(Requests.ask(name, @input) == {:error, :changes_not_allowed})
 
         {:ok, _} = WorkloadRoutes.change(ctx.uid, "direct")
-        assert ProjectRequests.ask("claude", @input) == {:error, :changes_not_allowed}
+        assert Requests.ask("claude", @input) == {:error, :changes_not_allowed}
         {:ok, _} = WorkloadRoutes.change(ctx.uid, "exos")
         # Its token is from before.
-        assert ProjectRequests.ask("claude", @input) == {:error, :changes_not_allowed}
-        assert Repo.all(ProjectRequest) == []
+        assert Requests.ask("claude", @input) == {:error, :changes_not_allowed}
+        assert Repo.all(Request) == []
       end)
     end
 
     test "that is approved opens the project for its agent alone", ctx do
       run(ctx, fn ->
-        {:ok, request} = ProjectRequests.ask("claude", @input)
-        assert {:ok, project} = ProjectRequests.approve(ctx.uid, request.id, 1, "macus")
+        {:ok, request} = Requests.ask("claude", @input)
+        assert {:ok, project} = Requests.approve(ctx.uid, request.id, 1, "macus")
         assert {project.current_state, project.name, project.revision} == {"opening", "macus", 1}
-        {:ok, _} = AgentProjects.opened(project.id)
-        assert ProjectAccesses.agents() == %{@claude => ["macus"]}
-        assert {:ok, %AgentProject{name: "macus"}} = ProjectRequests.ask("claude", @input)
+        {:ok, _} = Projects.opened(project.id)
+        assert Members.agents() == %{@claude => ["macus"]}
+        assert {:ok, %Project{name: "macus"}} = Requests.ask("claude", @input)
 
         owner = Macus.Auth.owner_key(ctx.uid)
-        assert steps(ProjectRequest) == [{"ask", @system}, {"approve", owner}]
-        assert {"open", owner} in steps(AgentProject)
+        assert steps(Request) == [{"ask", @system}, {"approve", owner}]
+        assert {"open", owner} in steps(Project)
 
         # Once it is closed, the same address asks for the same project.
-        {:ok, _} = AgentProjects.close(ctx.uid, {project.id, 1})
+        {:ok, _} = Projects.close(ctx.uid, {project.id, 1})
         settled!(ctx)
-        assert {:ok, again} = ProjectRequests.ask("claude", @input)
+        assert {:ok, again} = Requests.ask("claude", @input)
         assert {again.kind, again.agent_project_id} == {"open", project.id}
-        assert ProjectRequests.approve(ctx.uid, again.id, 1, "other") == {:error, :changed}
+        assert Requests.approve(ctx.uid, again.id, 1, "other") == {:error, :changed}
 
         assert {:ok, %{id: id, revision: 3}} =
-                 ProjectRequests.approve(ctx.uid, again.id, 1, "macus")
+                 Requests.approve(ctx.uid, again.id, 1, "macus")
 
         assert id == project.id
       end)
@@ -725,66 +722,66 @@ defmodule Macus.Store.ProjectRecordsTest do
 
     test "is about joining as soon as another agent has the project", ctx do
       run(ctx, fn ->
-        {:ok, first} = ProjectRequests.ask("claude", @input)
-        {:ok, second} = ProjectRequests.ask("codex", @input)
-        {:ok, project} = ProjectRequests.approve(ctx.uid, first.id, 1, "macus")
+        {:ok, first} = Requests.ask("claude", @input)
+        {:ok, second} = Requests.ask("codex", @input)
+        {:ok, project} = Requests.approve(ctx.uid, first.id, 1, "macus")
 
         # So what the owner saw before is not what they would agree to.
         assert %{kind: "join", revision: 2, agent_project_id: id} = Repo.reload!(second)
         assert id == project.id
-        assert ProjectRequests.approve(ctx.uid, second.id, 1, "macus") == {:error, :changed}
-        assert ProjectRequests.approve(ctx.uid, second.id, 2, "other") == {:error, :changed}
+        assert Requests.approve(ctx.uid, second.id, 1, "macus") == {:error, :changed}
+        assert Requests.approve(ctx.uid, second.id, 2, "other") == {:error, :changed}
         assert Repo.reload!(second).current_state == "waiting"
 
         # Each change of the project gives it another revision too.
         token!(ctx, "third", false)
-        {:ok, _} = AgentProjects.opened(project.id)
+        {:ok, _} = Projects.opened(project.id)
         assert Repo.reload!(second).revision == 2
-        {:ok, _} = AgentProjects.admit(ctx.uid, {project.id, 1}, "agent:third")
+        {:ok, _} = Projects.admit(ctx.uid, {project.id, 1}, "agent:third")
         assert Repo.reload!(second).revision == 3
-        {:ok, _} = AgentProjects.dismiss(ctx.uid, {project.id, 2}, "agent:third")
+        {:ok, _} = Projects.dismiss(ctx.uid, {project.id, 2}, "agent:third")
         assert Repo.reload!(second).revision == 4
 
-        assert {:ok, %{revision: 4}} = ProjectRequests.approve(ctx.uid, second.id, 4, "macus")
-        assert ProjectAccesses.agents() == %{@claude => ["macus"], @codex => ["macus"]}
+        assert {:ok, %{revision: 4}} = Requests.approve(ctx.uid, second.id, 4, "macus")
+        assert Members.agents() == %{@claude => ["macus"], @codex => ["macus"]}
         # Its agreement asks exOS for it with the same answer.
-        assert [["macus"]] = for(%{principal: @codex} = g <- AgentGrants.open(), do: g.asked)
+        assert [["macus"]] = for(%{principal: @codex} = g <- Grants.open(), do: g.asked)
 
         # Closed before exOS had it, and exOS may still get it.
-        {:ok, _} = AgentProjects.close(ctx.uid, {project.id, 4})
-        assert AgentGrants.closing() == ["macus"]
+        {:ok, _} = Projects.close(ctx.uid, {project.id, 4})
+        assert Grants.closing() == ["macus"]
       end)
     end
 
     test "for a folder is not about the folder of another agent", ctx do
       run(ctx, fn ->
-        {:ok, mine} = ProjectRequests.ask("claude", %{"folder" => "notes"})
-        {:ok, other} = ProjectRequests.ask("codex", %{"folder" => "notes"})
-        {:ok, _} = ProjectRequests.approve(ctx.uid, mine.id, 1, "notes")
+        {:ok, mine} = Requests.ask("claude", %{"folder" => "notes"})
+        {:ok, other} = Requests.ask("codex", %{"folder" => "notes"})
+        {:ok, _} = Requests.approve(ctx.uid, mine.id, 1, "notes")
         assert %{kind: "open", revision: 1, agent_project_id: nil} = Repo.reload!(other)
-        assert {:ok, project} = ProjectRequests.approve(ctx.uid, other.id, 1, "codex-notes")
+        assert {:ok, project} = Requests.approve(ctx.uid, other.id, 1, "codex-notes")
         assert {project.folder_of, project.name} == {"codex", "codex-notes"}
       end)
     end
 
     test "follows a project that closes, that moves, and one that the agent gets", ctx do
       run(ctx, fn ->
-        {:ok, project} = AgentProjects.open(ctx.uid, @repository, "macus", @claude)
-        {:ok, _} = AgentProjects.opened(project.id)
-        {:ok, %{kind: "join"} = request} = ProjectRequests.ask("codex", @input)
-        {:ok, elsewhere} = ProjectRequests.ask("codex", %{"repository" => "other/macus"})
+        {:ok, project} = Projects.open(ctx.uid, @repository, "macus", @claude)
+        {:ok, _} = Projects.opened(project.id)
+        {:ok, %{kind: "join"} = request} = Requests.ask("codex", @input)
+        {:ok, elsewhere} = Requests.ask("codex", %{"repository" => "other/macus"})
 
-        {:ok, _} = AgentProjects.move(ctx.uid, {project.id, 1}, @other)
+        {:ok, _} = Projects.move(ctx.uid, {project.id, 1}, @other)
         assert %{kind: "open", agent_project_id: nil, revision: 2} = Repo.reload!(request)
         assert %{kind: "join", revision: 2} = Repo.reload!(elsewhere)
 
-        {:ok, _} = AgentProjects.close(ctx.uid, {project.id, 2})
+        {:ok, _} = Projects.close(ctx.uid, {project.id, 2})
         assert %{kind: "open", agent_project_id: id, revision: 3} = Repo.reload!(elsewhere)
         assert id == project.id
         assert Repo.reload!(request).revision == 2
 
         # The owner gives it without the request.
-        {:ok, _} = AgentProjects.open(ctx.uid, @other, "macus", @codex)
+        {:ok, _} = Projects.open(ctx.uid, @other, "macus", @codex)
         assert Repo.reload!(elsewhere).current_state == "withdrawn"
         assert Repo.reload!(request).current_state == "waiting"
       end)
@@ -794,12 +791,12 @@ defmodule Macus.Store.ProjectRecordsTest do
       for _ <- 1..5 do
         {:ok, request} =
           run(ctx, fn ->
-            ProjectRequests.ask("claude", %{"folder" => "f#{System.unique_integer([:positive])}"})
+            Requests.ask("claude", %{"folder" => "f#{System.unique_integer([:positive])}"})
           end)
 
         name = request.address
-        approve = fn -> ProjectRequests.approve(ctx.uid, request.id, 1, name) end
-        deny = fn -> ProjectRequests.deny(ctx.uid, request.id) end
+        approve = fn -> Requests.approve(ctx.uid, request.id, 1, name) end
+        deny = fn -> Requests.deny(ctx.uid, request.id) end
         results = at_once(ctx, [approve, deny, approve, deny])
         assert [{:ok, _}] = Enum.filter(results, &match?({:ok, _}, &1))
         %{current_state: state} = run(ctx, fn -> Repo.reload!(request) end)
@@ -807,11 +804,11 @@ defmodule Macus.Store.ProjectRecordsTest do
         assert Enum.count(results, &(&1 == {:error, {:answered, state}})) == 3
 
         # The project is there exactly if the owner agreed.
-        assert run(ctx, fn -> Repo.exists?(from p in AgentProject, where: p.name == ^name) end) ==
+        assert run(ctx, fn -> Repo.exists?(from p in Project, where: p.name == ^name) end) ==
                  (state == "approved")
       end
 
-      assert run(ctx, fn -> length(steps(ProjectRequest)) end) == 10
+      assert run(ctx, fn -> length(steps(Request)) end) == 10
     end
 
     test "that expires at the moment of the answer is not answered", ctx do
@@ -821,21 +818,21 @@ defmodule Macus.Store.ProjectRecordsTest do
         for {seconds, answer} <- [{-1, :answered}, {0, :expired}, {1, :expired}],
             kind <- [:approve, :deny] do
           folder = "f#{seconds}#{kind}"
-          {:ok, request} = ProjectRequests.ask("claude", %{"folder" => folder}, now)
+          {:ok, request} = Requests.ask("claude", %{"folder" => folder}, now)
           at = DateTime.add(request.expires_at, seconds)
 
           result =
             if kind == :approve,
-              do: ProjectRequests.approve(ctx.uid, request.id, 1, "p#{folder}", at),
-              else: ProjectRequests.deny(ctx.uid, request.id, at)
+              do: Requests.approve(ctx.uid, request.id, 1, "p#{folder}", at),
+              else: Requests.deny(ctx.uid, request.id, at)
 
           if answer == :expired do
             assert result == {:error, :expired}
             assert Repo.reload!(request).current_state == "expired"
-            assert List.last(steps(ProjectRequest)) == {"expire", @system}
-            refute Repo.exists?(from p in AgentProject, where: p.name == ^"p#{folder}")
+            assert List.last(steps(Request)) == {"expire", @system}
+            refute Repo.exists?(from p in Project, where: p.name == ^"p#{folder}")
 
-            assert ProjectRequests.deny(ctx.uid, request.id, at) ==
+            assert Requests.deny(ctx.uid, request.id, at) ==
                      {:error, {:answered, "expired"}}
           else
             assert {:ok, _} = result
@@ -847,12 +844,12 @@ defmodule Macus.Store.ProjectRecordsTest do
     test "expires after a day by itself, and makes room for the next", ctx do
       run(ctx, fn ->
         now = now()
-        {:ok, request} = ProjectRequests.ask("claude", @input, now)
-        {:ok, other} = ProjectRequests.ask("codex", @input, now)
+        {:ok, request} = Requests.ask("claude", @input, now)
+        {:ok, other} = Requests.ask("codex", @input, now)
         due = request.expires_at
-        assert ProjectRequests.expire_due(DateTime.add(due, -1)) == 0
+        assert Requests.expire_due(DateTime.add(due, -1)) == 0
         # The token of the next one has to live longer than a day.
-        assert {:ok, next} = ProjectRequests.ask("claude", @input, due)
+        assert {:ok, next} = Requests.ask("claude", @input, due)
         assert next.id != request.id
 
         assert Enum.map([request, other], &Repo.reload!(&1).current_state) == [
@@ -863,36 +860,36 @@ defmodule Macus.Store.ProjectRecordsTest do
 
       later = DateTime.add(now(), 3 * 86_400)
       assert {:ok, %{project_requests: 1}} = Expiry.run(ctx.store, later)
-      assert run(ctx, &ProjectRequests.waiting/0) == []
+      assert run(ctx, &Requests.waiting/0) == []
     end
 
     test "ends with what lets its agent ask", ctx do
       for {name, change} <- [
-            {"removed", fn _ -> {:ok, _} = AgentClients.remove(ctx.uid, "removed") end},
+            {"removed", fn _ -> {:ok, _} = Agents.remove(ctx.uid, "removed") end},
             {"look", fn _ -> token!(ctx, "look", false) end},
             {"revoked", fn id -> {:ok, _, _} = BearerTokens.revoke(ctx.uid, id) end}
           ] do
         run(ctx, fn ->
           client = token!(ctx, name, true)
-          {:ok, request} = ProjectRequests.ask(name, @input)
-          {:ok, kept} = ProjectRequests.ask("codex", @input)
+          {:ok, request} = Requests.ask(name, @input)
+          {:ok, kept} = Requests.ask("codex", @input)
           change.(client.bearer_token.token_id)
           assert Repo.reload!(request).current_state == "withdrawn"
           assert Repo.reload!(kept).current_state == "waiting"
 
           for answer <- [
-                ProjectRequests.approve(ctx.uid, request.id, 1, "macus"),
-                ProjectRequests.deny(ctx.uid, request.id)
+                Requests.approve(ctx.uid, request.id, 1, "macus"),
+                Requests.deny(ctx.uid, request.id)
               ],
               do: assert(answer == {:error, {:answered, "withdrawn"}})
 
-          assert AgentProjects.of(@repository) == nil
+          assert Projects.of(@repository) == nil
         end)
       end
 
       run(ctx, fn ->
         {:ok, _} = WorkloadRoutes.change(ctx.uid, "direct")
-        assert ProjectRequests.waiting() == []
+        assert Requests.waiting() == []
       end)
     end
 
@@ -903,40 +900,40 @@ defmodule Macus.Store.ProjectRecordsTest do
         {:ok, request} =
           run(ctx, fn ->
             token!(ctx, name, true)
-            ProjectRequests.ask(name, %{"folder" => "f"})
+            Requests.ask(name, %{"folder" => "f"})
           end)
 
         [answer, {:ok, _}] =
           at_once(ctx, [
-            fn -> ProjectRequests.approve(ctx.uid, request.id, 1, "p#{n}") end,
-            fn -> AgentClients.remove(ctx.uid, name) end
+            fn -> Requests.approve(ctx.uid, request.id, 1, "p#{n}") end,
+            fn -> Agents.remove(ctx.uid, name) end
           ])
 
         assert match?({:ok, _}, answer) or answer == {:error, {:answered, "withdrawn"}}
-        assert run(ctx, fn -> ProjectAccesses.of("agent:" <> name) end) == []
+        assert run(ctx, fn -> Members.of("agent:" <> name) end) == []
       end
     end
 
     test "keeps waiting if the answer cannot be carried out", ctx do
       run(ctx, fn ->
-        {:ok, request} = ProjectRequests.ask("claude", @input)
-        assert ProjectRequests.approve(ctx.uid, request.id, 1, "agents") == {:error, :changed}
+        {:ok, request} = Requests.ask("claude", @input)
+        assert Requests.approve(ctx.uid, request.id, 1, "agents") == {:error, :changed}
 
-        assert ProjectRequests.approve(ctx.uid, request.id, 1, "a b") ==
+        assert Requests.approve(ctx.uid, request.id, 1, "a b") ==
                  {:error, :invalid_projects}
 
-        assert ProjectRequests.approve(ctx.uid + 1, request.id, 1, "macus") ==
+        assert Requests.approve(ctx.uid + 1, request.id, 1, "macus") ==
                  {:error, :no_owner_actor}
 
-        assert ProjectRequests.approve(ctx.uid, 99, 1, "macus") == {:error, :not_found}
+        assert Requests.approve(ctx.uid, 99, 1, "macus") == {:error, :not_found}
         for n <- 1..63, do: project!(name: "p#{n}")
 
-        assert ProjectRequests.approve(ctx.uid, request.id, 1, "macus") ==
+        assert Requests.approve(ctx.uid, request.id, 1, "macus") ==
                  {:error, :too_many_projects}
 
         assert Repo.reload!(request).current_state == "waiting"
-        assert steps(ProjectRequest) == [{"ask", @system}]
-        assert Repo.all(ProjectAccess) == []
+        assert steps(Request) == [{"ask", @system}]
+        assert Repo.all(Member) == []
       end)
     end
   end
@@ -956,39 +953,35 @@ defmodule Macus.Store.ProjectRecordsTest do
                   "#{marker}@h/a/b"
                 ],
                 input <- [%{"repository" => text}, %{"folder" => text}, text, %{text => 1}] do
-              assert {:error, word} = ProjectRequests.ask("claude", input)
+              assert {:error, word} = Requests.ask("claude", input)
               assert word in [:one_input, :too_long, :link, :characters, :parts]
             end
 
-            assert Repo.all(ProjectRequest) == []
-            {:ok, request} = ProjectRequests.ask("claude", %{"repository" => "a/#{marker}"})
-            errors = [ProjectRequests.approve(ctx.uid, request.id, 9, "p")]
-            {:ok, project} = ProjectRequests.approve(ctx.uid, request.id, 1, "p")
+            assert Repo.all(Request) == []
+            {:ok, request} = Requests.ask("claude", %{"repository" => "a/#{marker}"})
+            errors = [Requests.approve(ctx.uid, request.id, 9, "p")]
+            {:ok, project} = Requests.approve(ctx.uid, request.id, 1, "p")
 
             errors =
               errors ++
                 [
-                  AgentProjects.open(ctx.uid, AgentProjects.given()["p"], "p", @codex),
-                  AgentProjects.move(ctx.uid, {project.id, 1}, AgentProjects.given()["p"]),
-                  ProjectRequests.approve(ctx.uid, request.id, 1, "p")
+                  Projects.open(ctx.uid, Projects.given()["p"], "p", @codex),
+                  Projects.move(ctx.uid, {project.id, 1}, Projects.given()["p"]),
+                  Requests.approve(ctx.uid, request.id, 1, "p")
                 ]
 
-            {:ok, _} = AgentProjects.opened(project.id)
+            {:ok, _} = Projects.opened(project.id)
 
             {:ok, project} =
-              AgentProjects.move(ctx.uid, {project.id, 1}, %{
+              Projects.move(ctx.uid, {project.id, 1}, %{
                 @other
                 | address: "h.example/#{marker}/a"
               })
 
-            events =
-              for table <- ~w(agent_project_events project_request_events project_access_events
-                              agent_grant_events),
-                  do: Repo.query!("SELECT * FROM #{table}").rows
-
-            shown = [Enum.map(AgentGrants.open(), &AgentGrants.to_map/1), errors, events]
-            shown = [Repo.reload!(request), project, AgentProjects.given() | shown]
-            shown = [Repo.all(AgentGrant) | shown]
+            events = Repo.query!("SELECT * FROM events").rows
+            shown = [Enum.map(Grants.open(), &Grants.to_map/1), errors, events]
+            shown = [Repo.reload!(request), project, Projects.given() | shown]
+            shown = [Repo.all(Grant) | shown]
             all = inspect(shown, limit: :infinity, printable_limit: :infinity)
             refute String.downcase(all) =~ String.downcase(marker)
           end)
@@ -1004,15 +997,15 @@ defmodule Macus.Store.ProjectRecordsTest do
       log =
         ExUnit.CaptureLog.capture_log(fn ->
           run(ctx, fn ->
-            {:ok, request} = ProjectRequests.ask("claude", %{"repository" => "a/#{marker}"})
-            {:ok, project} = ProjectRequests.approve(ctx.uid, request.id, 1, "p")
-            address = AgentProjects.given()["p"]
+            {:ok, request} = Requests.ask("claude", %{"repository" => "a/#{marker}"})
+            {:ok, project} = Requests.approve(ctx.uid, request.id, 1, "p")
+            address = Projects.given()["p"]
             records = [Repo.reload!(request), project, address]
 
             # In a process that has the records, also while it writes the address again.
             for fun <- [
-                  fn _ -> ProjectRequests.approve(records, records, 1, "p") end,
-                  fn _ -> AgentProjects.move(ctx.uid, records, address) end,
+                  fn _ -> Requests.approve(records, records, 1, "p") end,
+                  fn _ -> Projects.move(ctx.uid, records, address) end,
                   fn _ -> project!(name: "q", address: project.address) end,
                   fn _ -> Repo.insert!(%{request | id: nil, current_state: "waiting"}) end
                 ] do
@@ -1032,7 +1025,7 @@ defmodule Macus.Store.ProjectRecordsTest do
         end)
 
       # The reports have the records, without the address.
-      for shown <- ["ProjectRequest<", "AgentProject<", "RepoAddress<"], do: assert(log =~ shown)
+      for shown <- ["Request<", "Project<", "Source<"], do: assert(log =~ shown)
       refute String.downcase(log) =~ String.downcase(marker)
     end
   end
@@ -1070,7 +1063,7 @@ defmodule Macus.Store.ProjectRecordsTest do
 
       {:ok, _} = Repo.query("SELECT 1")
       assert {:ok, %{applied: [@added | _]}} = Migrator.migrate(%{store | migrations: nil}, now())
-      assert AgentProjects.list() == ["agents", "builds"]
+      assert Projects.list() == ["agents", "builds"]
 
       assert [
                {1, "agents", "active", 1, nil},
@@ -1078,24 +1071,24 @@ defmodule Macus.Store.ProjectRecordsTest do
                {3, "builds", "active", 1, nil}
              ] =
                Repo.all(
-                 from p in AgentProject,
+                 from p in Project,
                    order_by: p.id,
                    select: {p.id, p.name, p.current_state, p.revision, p.address}
                )
 
-      assert {Repo.all(ProjectAccess), ProjectAccesses.agents()} == {[], %{}}
+      assert {Repo.all(Member), Members.agents()} == {[], %{}}
 
       # What its agents still have at exOS has to go.
-      assert AgentGrants.outstanding?(@claude)
-      assert Enum.map(AgentGrants.open(), & &1.asked) == [[], []]
-      assert AgentGrants.wanted(@claude, "look").projects == []
+      assert Grants.outstanding?(@claude)
+      assert Enum.map(Grants.open(), & &1.asked) == [[], []]
+      assert Grants.wanted(@claude, "look").projects == []
 
       # The numbers go on, and an agent gets one as in any other store.
-      {:ok, _} = AgentProjects.set(ctx.uid, ["agents", "builds", "new"])
-      assert Repo.get_by!(AgentProject, name: "new").id == 4
+      {:ok, _} = Projects.set(ctx.uid, ["agents", "builds", "new"])
+      assert Repo.get_by!(Project, name: "new").id == 4
       token!(ctx, "codex", false)
-      assert {:ok, %{revision: 2}} = AgentProjects.admit(ctx.uid, {3, 1}, @codex)
-      assert ProjectAccesses.agents() == %{@codex => ["builds"]}
+      assert {:ok, %{revision: 2}} = Projects.admit(ctx.uid, {3, 1}, @codex)
+      assert Members.agents() == %{@codex => ["builds"]}
     end)
   end
 
@@ -1115,17 +1108,16 @@ defmodule Macus.Store.ProjectRecordsTest do
 
   # The number of the project that the owner named.
   defp agents,
-    do:
-      Repo.one!(from p in AgentProject, where: p.name == "agents" and p.current_state == "active").id
+    do: Repo.one!(from p in Project, where: p.name == "agents" and p.current_state == "active").id
 
   defp token!(ctx, name, changes) do
     if changes,
       do:
         {:ok, {:ok, :active}} =
-          Repo.transaction(fn -> AgentGrants.agree!(ctx.uid, "agent:" <> name) end)
+          Repo.transaction(fn -> Grants.agree!(ctx.uid, "agent:" <> name) end)
 
-    {:ok, _token, client} = AgentClients.add(ctx.uid, name, changes)
-    {:ok, _, _} = AgentClients.complete(ctx.uid, name, client.bearer_token.token_id)
+    {:ok, _token, client} = Agents.add(ctx.uid, name, changes)
+    {:ok, _, _} = Agents.complete(ctx.uid, name, client.bearer_token.token_id)
     client
   end
 
@@ -1133,31 +1125,31 @@ defmodule Macus.Store.ProjectRecordsTest do
   defp settled!(_ctx, revision \\ 500) do
     {:ok, _} =
       Repo.transaction(fn ->
-        AgentGrants.prepare!(now())
-        scope = AgentGrants.scope()
+        Grants.prepare!(now())
+        scope = Grants.scope()
 
-        for grant <- AgentGrants.open() do
+        for grant <- Grants.open() do
           case grant.current_state do
             "withdrawing" ->
-              AgentGrants.move!(grant, Actor.system(), "confirm")
+              Grants.move!(grant, Actor.system(), "confirm")
 
             "requested" ->
-              AgentGrants.move!(grant, Actor.system(), "activate")
+              Grants.move!(grant, Actor.system(), "activate")
 
             "active" ->
-              with grant = AgentGrants.narrow!(grant, scope),
-                do: AgentGrants.got!(grant, grant.asked)
+              with grant = Grants.narrow!(grant, scope),
+                do: Grants.got!(grant, grant.asked)
           end
         end
 
-        for access <- ProjectAccesses.granting(), do: ProjectAccesses.confirm!(access)
-        AgentGrants.confirm_ended!(revision)
+        for access <- Members.granting(), do: Members.confirm!(access)
+        Grants.confirm_ended!(revision)
       end)
   end
 
   defp record!(schema, state)
 
-  defp record!(AgentProject, state),
+  defp record!(Project, state),
     do:
       project!(
         name: "p#{System.unique_integer([:positive])}",
@@ -1165,12 +1157,12 @@ defmodule Macus.Store.ProjectRecordsTest do
         current_state: known(state, "active")
       )
 
-  defp record!(ProjectAccess, state) do
+  defp record!(Member, state) do
     project = project!(name: "p#{System.unique_integer([:positive])}")
     Repo.reload!(access!(@claude, project, state))
   end
 
-  defp record!(ProjectRequest, state) do
+  defp record!(Request, state) do
     address = "github.com/a/#{System.unique_integer([:positive])}"
     Repo.reload!(request!(@claude, address, nil, known(state, "waiting")))
   end
@@ -1178,18 +1170,18 @@ defmodule Macus.Store.ProjectRecordsTest do
   defp known("ended", other), do: other
   defp known(state, _other), do: state
 
-  defp project!(fields), do: Repo.reload!(Repo.insert!(struct!(AgentProject, fields)))
+  defp project!(fields), do: Repo.reload!(Repo.insert!(struct!(Project, fields)))
 
   defp access!(principal, project, state \\ "granting"),
     do:
-      Repo.insert!(%ProjectAccess{
+      Repo.insert!(%Member{
         principal: principal,
         agent_project_id: project.id,
         current_state: state
       })
 
   defp request!(principal, address, folder_of \\ nil, state \\ "waiting") do
-    Repo.insert!(%ProjectRequest{
+    Repo.insert!(%Request{
       principal: principal,
       address: address,
       folder_of: folder_of,
@@ -1209,7 +1201,7 @@ defmodule Macus.Store.ProjectRecordsTest do
 
   defp steps(schema) do
     Repo.all(
-      from e in Module.concat(schema, Event),
+      from e in Event.of(schema),
         join: a in assoc(e, :actor),
         order_by: e.id,
         select: {e.name, a.key}

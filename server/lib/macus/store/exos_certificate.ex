@@ -40,12 +40,10 @@ defmodule Macus.Store.ExOSCertificate do
   @type t :: %__MODULE__{}
 
   defmodule Event do
-    @moduledoc "Append-only events of a certificate of exOS."
-    alias Macus.Store.{Actor, ExOSCertificate}
+    @moduledoc "Records the transitions of a certificate of exOS in `Macus.Store.Event`."
+    use Eventful, recorder: Macus.Store.Event
 
-    use Eventful, parent: {:exos_certificate, ExOSCertificate}, actor: {:actor, Actor}
-
-    handle(:transitions, using: ExOSCertificate.Transitions)
+    handle(:transitions, using: Transitions)
   end
 
   defmodule Transitions do

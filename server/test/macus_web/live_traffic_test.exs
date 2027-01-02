@@ -785,7 +785,7 @@ defmodule MacusWeb.LiveTrafficTest do
         [{socket_pid, %{certificate: nil}}] = Macus.Live.Sockets.entries()
 
         [channel] =
-          for {channel, {_, ^socket_pid, _}} <- :sys.get_state(Macus.Live.Access).subscribers,
+          for {channel, {_, ^socket_pid, _}} <- :sys.get_state(Macus.Live.AccessLog).subscribers,
               do: channel
 
         channel_ref = Process.monitor(channel)

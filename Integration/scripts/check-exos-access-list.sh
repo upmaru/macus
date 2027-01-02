@@ -38,4 +38,4 @@ done
 
 mise exec -- sh -c 'cd "$1" && mix compile --warnings-as-errors' sh "$program"
 cd server
-EXOS_ACCESS_SOURCE="$exos" mise exec -- mix test test/macus/exos/access_list_real_exos_test.exs
+EXOS_ACCESS_SOURCE="$exos" mise exec -- mix test test/macus/incus/access/list_real_exos_test.exs

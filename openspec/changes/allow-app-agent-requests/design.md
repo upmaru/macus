@@ -156,7 +156,7 @@ A name is not enough. A project that the owner named by hand can be closed, and 
 | --- | --- |
 | Opened, also again. Closed. Another address. An agent is let in or taken out | A new reading. A step of an opening, and its end. What exOS has confirmed. The use, a normal, a container. A new token for the same access. Any change of another project |
 
-It goes up in the transaction of the change. It is not the `lock_version` of the record, because that also counts the end of an opening, and does not count a new address.
+It goes up in the transaction of the change. It is not the `lock_version` of the record, because that also counts the end of an opening, and does not count an agent that is let in or taken out.
 
 **The rules:**
 

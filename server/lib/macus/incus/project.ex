@@ -1,6 +1,6 @@
 defmodule Macus.Incus.Project do
   @moduledoc """
-  Makes the project of an `opening` record (`Macus.Store.AgentProject`) in Incus, as
+  Makes the project of an `opening` record (`Macus.Access.Project`) in Incus, as
   step 2 of design decision 4 of `add-agent-repo-projects` says, and takes the one of a
   cancelled opening away again.
 
@@ -39,8 +39,8 @@ defmodule Macus.Incus.Project do
   can end with an error.
   """
 
+  alias Macus.Access.{Images, Projects}
   alias Macus.Repo
-  alias Macus.Store.{AgentImages, AgentProject, AgentProjects}
   alias Opsmaru.Incus
   alias Opsmaru.Incus.{Error, Model, Operation, Response}
 
@@ -91,12 +91,12 @@ defmodule Macus.Incus.Project do
 
       with :ok <- settle(:project, id, fn -> project(client, name, id) end),
            :ok <- settle(:profile, id, fn -> profile(inside) end),
-           do: images(inside, id, AgentImages.allowed())
+           do: images(inside, id, Images.allowed())
     end
   end
 
   defp opening(id) do
-    case Repo.get(AgentProject, id) do
+    case Repo.get(Macus.Access.Project, id) do
       %{current_state: "opening"} = project -> {:ok, project}
       _ -> {:error, :not_opening}
     end
@@ -293,7 +293,7 @@ defmodule Macus.Incus.Project do
   end
 
   defp cancelled(id) do
-    case Enum.find(AgentProjects.cancelled(), &(&1.id == id)) do
+    case Enum.find(Projects.cancelled(), &(&1.id == id)) do
       nil -> {:error, :not_cancelled}
       project -> {:ok, project}
     end

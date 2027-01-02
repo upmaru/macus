@@ -116,7 +116,7 @@ defmodule Macus.Store.SetupRuns do
           false
         else
           with {:ok, run} <- attrs |> SetupRun.changeset() |> Repo.insert(),
-               {:ok, _event} <- Governed.created(SetupRun.Event, run, system, "import") do
+               {:ok, _event} <- Governed.created(run, system, "import") do
             true
           else
             {:error, reason} -> Repo.rollback(reason)

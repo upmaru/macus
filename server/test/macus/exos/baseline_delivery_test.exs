@@ -15,19 +15,11 @@ defmodule Macus.ExOS.BaselineDeliveryTest do
   @moduletag :capture_log
 
   alias Macus.{Configuration, Repo, Store}
-  alias Macus.ExOS.{BaselineDelivery, Identity, RepoAddress, SeedDelivery}
+  alias Macus.Access.{Agents, Projects, Source}
+  alias Macus.ExOS.{BaselineDelivery, Identity, SeedDelivery}
   alias Macus.Runtime.Client
 
-  alias Macus.Store.{
-    Actor,
-    AgentClients,
-    AgentProjects,
-    ExOSBaseline,
-    ExOSIdentity,
-    OwnerDocuments,
-    PolicyChanges,
-    WorkloadRoutes
-  }
+  alias Macus.Store.{Actor, Event, ExOSBaseline, ExOSIdentity, WorkloadRoutes}
 
   alias Macus.TestSupport.{BaselineAppliance, DexFixtures, StoreFixtures}
 
@@ -577,7 +569,7 @@ defmodule Macus.ExOS.BaselineDeliveryTest do
       assert deliver(ctx) == :active
 
       # Less. Nobody has read the owner grants yet.
-      {:ok, _} = run(ctx, fn -> AgentProjects.set(ctx.uid, ["agents"]) end)
+      {:ok, _} = run(ctx, fn -> Projects.set(ctx.uid, ["agents"]) end)
       before = events(ctx)
       for _ <- 1..2, do: assert(deliver(ctx) == :active)
       BaselineAppliance.new_root!(ctx.vm)
@@ -585,12 +577,12 @@ defmodule Macus.ExOS.BaselineDeliveryTest do
       assert {baselines(ctx), events(ctx)} == {[bytes, bytes, bytes], before}
 
       # More, together with what is still closing.
-      later = %RepoAddress{kind: :repository, address: "example.com/fixture/later"}
+      later = %Source{kind: :repository, address: "example.com/fixture/later"}
 
       run(ctx, fn ->
-        {:ok, _, _} = AgentClients.add(ctx.uid, "claude", false, [])
-        {:ok, project} = AgentProjects.open(ctx.uid, later, "later", "agent:claude")
-        {:ok, _} = AgentProjects.opened(project.id)
+        {:ok, _, _} = Agents.add(ctx.uid, "claude", false, [])
+        {:ok, project} = Projects.open(ctx.uid, later, "later", "agent:claude")
+        {:ok, _} = Projects.opened(project.id)
       end)
 
       BaselineAppliance.run!(ctx.vm, @host)
@@ -602,7 +594,7 @@ defmodule Macus.ExOS.BaselineDeliveryTest do
       active!(ctx)
 
       {:ok, change} =
-        run(ctx, fn -> Repo.transaction(fn -> PolicyChanges.create!(7, "sha256:x") end) end)
+        run(ctx, fn -> Repo.transaction(fn -> Store.OwnerGrants.create!(7, "sha256:x") end) end)
 
       :ok = StoreFixtures.projects!(ctx.state, ctx.uid)
       assert deliver(ctx) == :active
@@ -610,7 +602,7 @@ defmodule Macus.ExOS.BaselineDeliveryTest do
       # Known, but the document of Macus can still arrive.
       seen = fn names ->
         {:ok, _} =
-          run(ctx, fn -> Repo.transaction(fn -> OwnerDocuments.seen!(0, nil, names) end) end)
+          run(ctx, fn -> Repo.transaction(fn -> Store.OwnerGrants.seen!(0, nil, names) end) end)
       end
 
       seen.(%{})
@@ -618,7 +610,7 @@ defmodule Macus.ExOS.BaselineDeliveryTest do
 
       {:ok, _} =
         run(ctx, fn ->
-          Repo.transaction(fn -> PolicyChanges.answer!(change, "refuse", "x") end)
+          Repo.transaction(fn -> Store.OwnerGrants.answer!(change, "refuse", "x") end)
         end)
 
       assert projects(active!(ctx)) == ["agents"]
@@ -812,8 +804,8 @@ defmodule Macus.ExOS.BaselineDeliveryTest do
 
     rows =
       run(ctx, fn ->
-        for table <- ~w(exos_baselines exos_baseline_events),
-            do: Repo.query!("SELECT * FROM #{table}").rows
+        for query <- ["exos_baselines", "events WHERE record = 'exos_baselines'"],
+            do: Repo.query!("SELECT * FROM #{query}").rows
       end)
 
     text = inspect(rows, limit: :infinity, printable_limit: :infinity)
@@ -928,12 +920,18 @@ defmodule Macus.ExOS.BaselineDeliveryTest do
 
     events =
       run(ctx, fn ->
-        Repo.all(from e in ExOSBaseline.Event, order_by: e.id, preload: :exos_baseline)
+        Repo.all(
+          from e in Event.of(ExOSBaseline),
+            join: b in ExOSBaseline,
+            on: b.id == e.record_id,
+            order_by: e.id,
+            select: {b.revision, e}
+        )
       end)
 
-    for event <- events do
+    for {revision, event} <- events do
       assert event.actor_id == system
-      {event.exos_baseline.revision, event.name, Map.get(event.metadata, :comment)}
+      {revision, event.name, Map.get(event.metadata, :comment)}
     end
   end
 

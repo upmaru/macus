@@ -194,12 +194,16 @@ def database_records(state):
                           if fields["compose_placements"] is not None else None)
             docker = docker_record(fields, row[8])
         rows = []
-        for kind, table, parent, key, field in (
-                ("bearer_tokens", "bearer_token_events", "bearer_tokens", "bearer_token_id", "token_id"),
-                ("trust_tokens", "trust_token_events", "trust_tokens", "trust_token_id", "token_id"),
-                ("docker_engine", "docker_engine_events", "docker_engines", "docker_engine_id", "key")):
+        # The base release can be one from before all events were in one table.
+        single = db.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'events'").fetchone()
+        for kind, parent, old, field in (
+                ("bearer_tokens", "bearer_tokens", "bearer_token", "token_id"),
+                ("trust_tokens", "trust_tokens", "trust_token", "token_id"),
+                ("docker_engine", "docker_engines", "docker_engine", "key")):
+            events = (f"events e JOIN {parent} p ON e.record = '{parent}' AND p.id = e.record_id" if single
+                      else f"{old}_events e JOIN {parent} p ON p.id = e.{old}_id")
             rows += [(f"{kind}:{record}", name, actor) for record, name, actor in db.execute(
-                f"SELECT p.{field}, e.name, a.key FROM {table} e JOIN {parent} p ON p.id = e.{key}"
+                f"SELECT p.{field}, e.name, a.key FROM {events}"
                 f" JOIN actors a ON a.id = e.actor_id ORDER BY e.id")]
         imported = db.execute("SELECT value FROM store_info WHERE key = 'imported'").fetchone()
     records = {"bearer_tokens": bearer, "trust_tokens": trust, "docker_engine": docker}

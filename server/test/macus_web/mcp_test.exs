@@ -355,7 +355,7 @@ defmodule MacusWeb.MCPTest do
       add = fn allow ->
         {:ok, token, _} =
           Macus.Store.run(config, fn ->
-            Macus.Store.AgentClients.add(uid, "claude", allow)
+            Macus.Access.Agents.add(uid, "claude", allow)
           end)
 
         token

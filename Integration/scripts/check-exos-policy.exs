@@ -36,7 +36,6 @@ defmodule Macus.PolicyCheck do
   alias ExOS.Policy
   alias ExOS.Policy.{Approval, Containment, Document, Grant, Request}
   alias Macus.ExOS.{Baseline, OwnerGrants, Permitted}
-  alias Macus.Store.AgentGrant
   alias Macus.TestSupport.{ExOSCore, ExOSPolicy, PlannedCreates}
   alias Opsmaru.Incus.Operations.InstancePlan
 
@@ -167,7 +166,7 @@ defmodule Macus.PolicyCheck do
 
     grants =
       for {access, operations} <- [{"look", @reads}, {"changes", [@create]}] do
-        %AgentGrant{
+        %Macus.Access.Grant{
           principal: "agent:claude",
           access: access,
           operations: operations,
@@ -289,7 +288,7 @@ defmodule Macus.PolicyCheck do
     document = JSON.decode!(baseline.bytes)
     policy = %{status: "active", baseline: document, document: nil}
 
-    agreed = %AgentGrant{
+    agreed = %Macus.Access.Grant{
       principal: "agent:claude",
       access: "changes",
       operations: [@create],
@@ -353,7 +352,7 @@ defmodule Macus.PolicyCheck do
     grants =
       for {name, project} <- [{"claude", "agents"}, {"codex", "builds"}],
           {access, operations} <- [{"look", @reads}, {"changes", [@create]}] do
-        %AgentGrant{
+        %Macus.Access.Grant{
           principal: "agent:" <> name,
           access: access,
           operations: operations,
@@ -488,7 +487,7 @@ defmodule Macus.PolicyCheck do
 
     requested =
       for {access, operations} <- [{"look", @reads}, {"changes", [@create]}] do
-        %AgentGrant{
+        %Macus.Access.Grant{
           principal: caller.principal,
           access: access,
           operations: operations,

@@ -292,7 +292,7 @@ defmodule Macus.ControlTest do
 
     {:ok, _, _} =
       Macus.Store.run(ctx.state, fn ->
-        Macus.Store.AgentClients.add(ctx.uid, "claude", false)
+        Macus.Access.Agents.add(ctx.uid, "claude", false)
       end)
 
     assert {200, %{"clients" => [%{"workload_route" => "exos"}], "workload_route" => "exos"}} =
@@ -351,7 +351,7 @@ defmodule Macus.ControlTest do
 
     {:ok, _, _} =
       Macus.Store.run(ctx.state, fn ->
-        Macus.Store.AgentClients.add(ctx.uid, "claude", true)
+        Macus.Access.Agents.add(ctx.uid, "claude", true)
       end)
 
     assert {200, _} = request(ctx.path, "POST", "#{clients}/claude/remove")

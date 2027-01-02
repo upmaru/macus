@@ -8,9 +8,9 @@ defmodule Macus.Incus.Access do
   Agents never get any of it. Their only sign is that a project is `working` for
   them or not, and that too is told to the owner (`limit/2`).
 
-  All of this exists only with `Macus.ExOS.AccessDelivery`, which gives exOS the
-  access. Without it there is nothing to show, and
-  nothing can be replaced.
+  All of this exists only with `Macus.Incus.Access.Delivery`, which gives exOS
+  the access. Without it there is nothing to show, and nothing can be
+  replaced.
 
   ## What is shown
 
@@ -24,10 +24,11 @@ defmodule Macus.Incus.Access do
   only after a minute. Every start of the VM is like that for a moment.
   """
 
-  alias Macus.{Configuration, Runtime, Store}
-  alias Macus.ExOS.{AccessDelivery, AgentAccess, Identity}
+  alias Macus.{Configuration, Incus, Runtime, Store}
+  alias Macus.Access.Projects
+  alias Macus.ExOS.{Identity, OwnerGrantsDelivery}
   alias Macus.Runtime.{Client, Response}
-  alias Macus.Store.{AgentProjects, ExOSAccess}
+  alias Macus.Store.ExOSAccess
 
   @wait_ms 60_000
   @poll_ms 100
@@ -76,7 +77,7 @@ defmodule Macus.Incus.Access do
         :not_ready -> if stopped?(client, @shown_ms), do: :off, else: :host_unverified
       end
 
-    case AccessDelivery.registered(state) do
+    case Incus.Access.Delivery.registered(state) do
       %{pid: ^pid, host: ^host, verification: ^verification} -> result
       %{host: :other_host} -> :other_host
       _ -> :host_unverified
@@ -113,10 +114,10 @@ defmodule Macus.Incus.Access do
   """
   @spec show(Configuration.t()) :: map() | nil
   def show(state) do
-    with %{seen: seen} = delivery <- AccessDelivery.registered(state) do
+    with %{seen: seen} = delivery <- Incus.Access.Delivery.registered(state) do
       read = checked(state, delivery)
       report = report(read)
-      projects = AgentProjects.list()
+      projects = Projects.list()
       expires_at = expires_at(report)
       covered = in_force(report, projects)
 
@@ -373,7 +374,7 @@ defmodule Macus.Incus.Access do
 
   @doc """
   What the certificate allows in each agent project, in the words of
-  `t:Macus.ExOS.AgentAccess.reach/0`.
+  `t:Macus.ExOS.OwnerGrantsDelivery.reach/0`.
 
     * `working`: the certificate covers it.
     * `waiting`: the VM does not have the present list yet.
@@ -381,9 +382,9 @@ defmodule Macus.Incus.Access do
     * `unknown`: there is no report, it says nothing about the project, or Incus
       does not answer exOS.
   """
-  @spec coverage(read()) :: %{String.t() => AgentAccess.reach()}
+  @spec coverage(read()) :: %{String.t() => OwnerGrantsDelivery.reach()}
   def coverage(read) do
-    projects = AgentProjects.list()
+    projects = Projects.list()
     report = report(read)
     covered = in_force(report, projects)
     left_out = for %{"project" => name} <- skipped(report, projects), do: name
@@ -425,7 +426,7 @@ defmodule Macus.Incus.Access do
   `view`, what exOS's policy allows, limited to what its certificate for Incus
   covers. An agent can do something only where both agree.
   """
-  @spec limit(AgentAccess.view(), Configuration.t()) :: AgentAccess.view()
+  @spec limit(OwnerGrantsDelivery.view(), Configuration.t()) :: OwnerGrantsDelivery.view()
   def limit(view, state) do
     coverage = coverage(present(state))
 
@@ -439,7 +440,7 @@ defmodule Macus.Incus.Access do
   end
 
   defp present(state) do
-    case AccessDelivery.registered(state) do
+    case Incus.Access.Delivery.registered(state) do
       %{} = delivery -> checked(state, delivery)
       nil -> :unavailable
     end
@@ -452,7 +453,7 @@ defmodule Macus.Incus.Access do
   """
   @spec missing(Configuration.t()) :: [:incus_connection | :incus_access]
   def missing(state) do
-    case AccessDelivery.registered(state) do
+    case Incus.Access.Delivery.registered(state) do
       nil ->
         [:incus_connection]
 
@@ -466,7 +467,7 @@ defmodule Macus.Incus.Access do
   # access to a closed project. Compare the whole report before filtering it.
   defp ready?({:ok, %{"state" => "ready", "revision" => revision, "projects" => names} = report})
        when is_list(names) do
-    projects = AgentProjects.list()
+    projects = Projects.list()
 
     match?(%{revision: ^revision, projects: ^projects}, ExOSAccess.list()) and
       Enum.sort(names) == projects and Map.get(report, "skipped", []) == []
@@ -491,11 +492,12 @@ defmodule Macus.Incus.Access do
   def replace(state, uid, confirmed, opts \\ [])
 
   def replace(state, uid, true, opts) do
-    with %{} = delivery <- AccessDelivery.registered(state) || {:error, :no_incus_connection},
+    with %{} = delivery <-
+           Incus.Access.Delivery.registered(state) || {:error, :no_incus_connection},
          read when read not in [:absent, :other_host, :host_unverified] <-
            checked(state, delivery),
          {:ok, _record} <- ExOSAccess.replace(uid, report(read)) do
-      AccessDelivery.kick(state)
+      Incus.Access.Delivery.kick(state)
 
       if read == :off do
         {:ok, %{replaced: false, off: true}}

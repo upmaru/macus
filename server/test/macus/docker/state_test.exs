@@ -5,7 +5,7 @@ defmodule Macus.Docker.StateTest do
 
   alias Macus.{Configuration, Repo, Store}
   alias Macus.Docker.State
-  alias Macus.Store.{DockerEngine, Governed}
+  alias Macus.Store.{DockerEngine, Event, Governed}
   alias Macus.TestSupport.StoreFixtures
 
   @record %{
@@ -33,7 +33,7 @@ defmodule Macus.Docker.StateTest do
 
   defp events(ctx) do
     Store.run(ctx.state, fn ->
-      Repo.all(from e in DockerEngine.Event, order_by: e.id, preload: :actor)
+      Repo.all(from e in Event.of(DockerEngine), order_by: e.id, preload: :actor)
     end)
   end
 

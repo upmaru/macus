@@ -11,8 +11,9 @@ defmodule Macus.Incus.AccessTest do
   @moduletag :capture_log
 
   alias Macus.{Configuration, Incus, Repo, Store}
-  alias Macus.ExOS.{AccessDelivery, Key}
-  alias Macus.Store.{AgentProjects, ExOSCertificate, ExOSReplacement}
+  alias Macus.Access.Projects
+  alias Macus.ExOS.Key
+  alias Macus.Store.{Event, ExOSCertificate, ExOSReplacement, ProjectList}
   alias Macus.TestSupport.{AccessProgram, HTTPFixture, StoreFixtures}
 
   @ends ~D[2036-12-26]
@@ -59,8 +60,8 @@ defmodule Macus.Incus.AccessTest do
       assert expires_at =~ Date.to_iso8601(@ends)
       assert text == "exOS can use Incus in: agents, builds."
 
-      {:ok, _} = run(ctx, fn -> AgentProjects.set(ctx.uid, []) end)
-      AccessDelivery.kick(ctx.state)
+      {:ok, _} = run(ctx, fn -> Projects.set(ctx.uid, []) end)
+      Incus.Access.Delivery.kick(ctx.state)
       eventually(fn -> AccessProgram.covered(ctx.vm) == [] end)
       assert [%{"message" => text}] = access(ctx)["notes"]
       assert text =~ "you have named none"
@@ -147,7 +148,7 @@ defmodule Macus.Incus.AccessTest do
     test "the switch waits until the list without a closed project arrives", ctx do
       before = report(ctx)
       AccessProgram.change(ctx.vm, answer: :dropped)
-      assert {:ok, ["agents"]} = run(ctx, fn -> AgentProjects.set(ctx.uid, ["agents"]) end)
+      assert {:ok, ["agents"]} = run(ctx, fn -> Projects.set(ctx.uid, ["agents"]) end)
       # Even before the delivery worker has prepared a new list.
       assert Incus.Access.missing(ctx.state) == [:incus_access]
       check!(ctx)
@@ -168,7 +169,7 @@ defmodule Macus.Incus.AccessTest do
     test "a newly named project waits without interrupting an earlier one", ctx do
       AccessProgram.change(ctx.vm, answer: :dropped)
       names = ["agents", "builds", "more"]
-      assert {:ok, ^names} = run(ctx, fn -> AgentProjects.set(ctx.uid, names) end)
+      assert {:ok, ^names} = run(ctx, fn -> Projects.set(ctx.uid, names) end)
       check!(ctx)
       assert Incus.Access.missing(ctx.state) == [:incus_access]
       expected = %{"agents" => "working", "builds" => "working", "more" => "waiting"}
@@ -182,7 +183,7 @@ defmodule Macus.Incus.AccessTest do
 
     test "no all-clear while the earlier list still grants the last project", ctx do
       AccessProgram.change(ctx.vm, answer: :dropped)
-      assert {:ok, []} = run(ctx, fn -> AgentProjects.set(ctx.uid, []) end)
+      assert {:ok, []} = run(ctx, fn -> Projects.set(ctx.uid, []) end)
       check!(ctx)
       assert AccessProgram.covered(ctx.vm) == ["agents", "builds"]
       assert %{"projects" => [], "notes" => []} = access(ctx)
@@ -270,7 +271,7 @@ defmodule Macus.Incus.AccessTest do
       # The record of the list has both.
       events =
         run(ctx, fn ->
-          Repo.all(from e in Macus.Store.ProjectList.Event, order_by: e.id, select: e.name)
+          Repo.all(from e in Event.of(ProjectList), order_by: e.id, select: e.name)
         end)
 
       assert events == ["send", "confirm", "alter", "confirm"]
@@ -287,9 +288,9 @@ defmodule Macus.Incus.AccessTest do
 
       # It is no news for ever.
       run(ctx, fn ->
-        Repo.query!("DROP TRIGGER exos_certificate_events_no_update")
+        Repo.query!("DROP TRIGGER events_no_update")
         past = DateTime.add(DateTime.utc_now(), -31, :day)
-        Repo.update_all(ExOSCertificate.Event, set: [inserted_at: past])
+        Repo.update_all(Event.of(ExOSCertificate), set: [inserted_at: past])
       end)
 
       assert %{"notes" => [%{"code" => "ready"}]} = access(ctx)
@@ -356,7 +357,7 @@ defmodule Macus.Incus.AccessTest do
       replacing = Task.async(fn -> change(ctx, 0) end)
       assert_receive {:reply_ready, worker}, 2_000
       :sys.replace_state(ctx.daemon, &%{&1 | handler: handler})
-      :ok = stop_supervised(AccessDelivery)
+      :ok = stop_supervised(Incus.Access.Delivery)
       deliver!(ctx, 3_600_000, opts)
       send(worker, :release)
 
@@ -426,12 +427,12 @@ defmodule Macus.Incus.AccessTest do
     test "server stops in between", ctx do
       # The VM takes the list, and the server is gone before it learns of that.
       AccessProgram.change(ctx.vm, answer: :lost)
-      :ok = stop_supervised(AccessDelivery)
+      :ok = stop_supervised(Incus.Access.Delivery)
       deliver!(ctx, 3_600_000)
       check!(ctx)
       assert {:ok, %{replaced: false}} = change(ctx, 0)
       eventually(fn -> AccessProgram.named(ctx.vm) == "made-2" end)
-      :ok = stop_supervised(AccessDelivery)
+      :ok = stop_supervised(Incus.Access.Delivery)
       AccessProgram.change(ctx.vm, answer: :given)
       assert certificates(ctx) == [{"made-1", "replacing"}]
 
@@ -488,7 +489,7 @@ defmodule Macus.Incus.AccessTest do
       assert AccessProgram.named(ctx.vm) == "made-2"
       assert access(ctx)["replacement_outstanding"]
 
-      :ok = stop_supervised(AccessDelivery)
+      :ok = stop_supervised(Incus.Access.Delivery)
       deliver!(ctx, 3_600_000)
       check!(ctx)
       before = records(ctx)
@@ -623,7 +624,7 @@ defmodule Macus.Incus.AccessTest do
 
   defp reach(ctx) do
     run(ctx, fn ->
-      working = Map.new(AgentProjects.list(), &{&1, "working"})
+      working = Map.new(Projects.list(), &{&1, "working"})
       view = %{answers: true, reach: fn "p", "look" -> working end}
       Incus.Access.limit(view, ctx.state).reach.("p", "look")
     end)
@@ -640,24 +641,24 @@ defmodule Macus.Incus.AccessTest do
     {:ok, client} = Macus.Runtime.Client.new(ctx.state, ctx.uid)
     seed = {__MODULE__, :seed, [ctx.key]}
     opts = [state: ctx.state, client: client, seed: seed, interval_ms: interval]
-    start_supervised!({AccessDelivery, opts ++ extra})
+    start_supervised!({Incus.Access.Delivery, opts ++ extra})
   end
 
   # One more comparison with the VM, which has ended.
   defp check!(ctx) do
-    AccessDelivery.kick(ctx.state)
+    Incus.Access.Delivery.kick(ctx.state)
     :sys.get_state(delivery(ctx))
   end
 
   defp delivery(ctx) do
-    key = {AccessDelivery, Configuration.gateway_dir(ctx.state)}
+    key = {Incus.Access.Delivery, Configuration.gateway_dir(ctx.state)}
     [{pid, _}] = Registry.lookup(Store.registry(), key)
     pid
   end
 
   # As if what the process saw had been so for this many seconds longer.
   defp later!(ctx, seconds) do
-    key = {AccessDelivery, Configuration.gateway_dir(ctx.state)}
+    key = {Incus.Access.Delivery, Configuration.gateway_dir(ctx.state)}
 
     :sys.replace_state(delivery(ctx), fn state ->
       Registry.update_value(Store.registry(), key, fn
@@ -702,23 +703,24 @@ defmodule Macus.Incus.AccessTest do
     end)
   end
 
-  defp events(ctx), do: events(ctx, ExOSCertificate.Event)
-  defp replacements(ctx), do: events(ctx, ExOSReplacement.Event)
+  defp events(ctx), do: events(ctx, ExOSCertificate)
+  defp replacements(ctx), do: events(ctx, ExOSReplacement)
 
   defp events(ctx, schema) do
     run(ctx, fn ->
       Repo.all(
-        from e in schema, join: a in assoc(e, :actor), order_by: e.id, select: {e.name, a.key}
+        from e in Event.of(schema),
+          join: a in assoc(e, :actor),
+          order_by: e.id,
+          select: {e.name, a.key}
       )
     end)
   end
 
   defp records(ctx) do
     run(ctx, fn ->
-      for table <- ~w(project_list_events exos_certificate_events exos_replacement_events) do
-        %{rows: [[count]]} = Repo.query!("SELECT count(*) FROM " <> table)
-        count
-      end
+      for schema <- [ProjectList, ExOSCertificate, ExOSReplacement],
+          do: Repo.aggregate(Event.of(schema), :count)
     end)
   end
 

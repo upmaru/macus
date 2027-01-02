@@ -59,12 +59,10 @@ defmodule Macus.Store.BearerToken do
   end
 
   defmodule Event do
-    @moduledoc "Append-only events of a bearer token."
-    alias Macus.Store.{Actor, BearerToken}
+    @moduledoc "Records the transitions of a bearer token in `Macus.Store.Event`."
+    use Eventful, recorder: Macus.Store.Event
 
-    use Eventful, parent: {:bearer_token, BearerToken}, actor: {:actor, Actor}
-
-    handle(:transitions, using: BearerToken.Transitions)
+    handle(:transitions, using: Transitions)
   end
 
   defmodule Transitions do

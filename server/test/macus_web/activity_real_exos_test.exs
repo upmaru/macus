@@ -19,7 +19,7 @@ defmodule MacusWeb.ActivityRealExOSTest do
 
   alias Macus.Auth.Bearer
   alias Macus.{Configuration, Store}
-  alias Macus.ExOS.{AgentAccess, Client, Executions, Key}
+  alias Macus.ExOS.{Client, Executions, Key, OwnerGrantsDelivery}
   alias Macus.Live.{Activity, Observers}
   alias Macus.MCP.CallLimit
   alias Macus.Store.WorkloadRoutes
@@ -82,13 +82,13 @@ defmodule MacusWeb.ActivityRealExOSTest do
     # The owner's agreement goes to exOS as a release would send it.
     run(ctx, fn -> {:ok, _} = WorkloadRoutes.change(uid, "exos") end)
     options = [state: state, uid: uid, client: {__MODULE__, :client, [client]}]
-    start_supervised!({AgentAccess, options ++ [interval_ms: 3_600_000]})
+    start_supervised!({OwnerGrantsDelivery, options ++ [interval_ms: 3_600_000]})
 
     # Macus asks for the reads of an agent by itself, soon after it was added.
     agents = %{claude: agent!(ctx, "claude", true), codex: agent!(ctx, "codex", false)}
-    :ok = run(ctx, fn -> AgentAccess.settle(state, 10_000) end)
+    :ok = run(ctx, fn -> OwnerGrantsDelivery.settle(state, 10_000) end)
     ctx = Map.merge(ctx, agents)
-    :ok = stop_supervised(AgentAccess)
+    :ok = stop_supervised(OwnerGrantsDelivery)
     Process.put(:seen, [])
     ctx
   end
@@ -329,7 +329,7 @@ defmodule MacusWeb.ActivityRealExOSTest do
 
   defp agent!(ctx, name, changes) do
     {:ok, token, _} =
-      run(ctx, fn -> AgentAccess.add(ctx.state, ctx.uid, name, changes, []) end)
+      run(ctx, fn -> OwnerGrantsDelivery.add(ctx.state, ctx.uid, name, changes, []) end)
 
     token
   end
