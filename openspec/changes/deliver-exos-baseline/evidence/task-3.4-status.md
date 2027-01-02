@@ -18,7 +18,7 @@ The texts are checked in [`status_test.exs`](../../../../server/test/macus/exos/
 | --- | --- | --- |
 | In force | `active` | Doctor names the projects that the list and the certificate both have, and the images that are ready. Status has no line. |
 | An entry of the owner names a closed project | `project_named` | Names the project and the entry. The same for an image version (`image_named`) and a limit (`limit_named`). |
-| An entry goes beyond the baseline | `entry_beyond` | Names the entry, for a project, an image and a limit, until the owner has corrected it. This is the end of the verification of task 2.5. If exOS refused the last document for this and Macus cannot find the entry, the line says so. |
+| An entry goes beyond the baseline | `entry_beyond` | Names the entry, for a project, an image and a limit, until the owner has corrected it. Task 2.5 needs this line too. If exOS refused the last document for this and Macus cannot find the entry, the line says so. |
 | Not in force for more than a minute | `waiting` | The line of the design. Before that, doctor has a note. A stopped runtime does not count. |
 | Refused, and a higher revision did not help | `refused` | Has the reason if it is one that Macus knows, otherwise `unknown`. A refusal that a higher revision can help with is `waiting`. |
 | The appliance takes no list | `unsupported` | The line of the design. |
