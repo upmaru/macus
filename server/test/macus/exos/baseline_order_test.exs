@@ -782,6 +782,8 @@ defmodule Macus.ExOS.BaselineOrderTest do
   end
 
   test "an agreement without names of images never gets another version", ctx do
+    # As all were before the command for images.
+    run(ctx, fn -> Repo.update_all(Grant, set: [images: []]) end)
     change!(ctx, :replace)
     finish!(ctx)
     assert images(ctx) == prints(~w(b))

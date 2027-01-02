@@ -18,7 +18,8 @@ defmodule Macus.ExOS.BaselineDelivery do
   appliance as before.
 
   Once exOS uses a new baseline, `Macus.ExOS.OwnerGrantsDelivery` is told,
-  because the owner grants for new things wait for it.
+  because the owner grants for new things wait for it. `Macus.Incus.Images` is told
+  each time which versions of images exOS allows, because their names wait for that.
 
   The size of the VM comes from its configuration. That can only change while the
   VM is off, and the daemon answers here only while it runs.
@@ -31,6 +32,7 @@ defmodule Macus.ExOS.BaselineDelivery do
 
   alias Macus.{Configuration, Runtime, Store}
   alias Macus.ExOS.{Baseline, Identity, OwnerGrantsDelivery}
+  alias Macus.Incus.Images
   alias Macus.Runtime.{Client, Response}
   alias Macus.Store.ExOSBaselines
 
@@ -74,8 +76,12 @@ defmodule Macus.ExOS.BaselineDelivery do
     with {:ok, found} <- found(client),
          {:ok, vm} <- vm(client),
          {:ok, host} <- Identity.names(state),
+         # Read first. A version that comes in between is then not taken for a listed one.
+         images when is_list(images) <- Store.run(state, &ExOSBaselines.images/0),
          {:ok, step} <-
            Store.run(state, fn -> ExOSBaselines.reconcile(host, vm, found) end) do
+      if step in [:active, :activated], do: Images.listed(state, images)
+
       case step do
         {:send, bytes} ->
           deliver(client, bytes)

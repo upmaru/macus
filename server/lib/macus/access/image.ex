@@ -7,7 +7,8 @@ defmodule Macus.Access.Image do
   gives again is a new record. The versions of a removed image have states of
   their own, so exOS can still have them for a while.
 
-  No command makes one yet.
+  The owner adds and removes them with `macus mcp client images`
+  (`Macus.Incus.Images`).
   """
 
   use Ecto.Schema

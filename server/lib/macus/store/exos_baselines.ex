@@ -362,7 +362,9 @@ defmodule Macus.Store.ExOSBaselines do
   @spec in_force?(String.t()) :: boolean()
   def in_force?(name), do: match?(%{current_state: "active"}, last()) and has?(name)
 
-  defp images, do: Enum.map(listed(), & &1.fingerprint)
+  @doc "The versions of images that a baseline made now has, newest first."
+  @spec images() :: [String.t()]
+  def images, do: Enum.map(listed(), & &1.fingerprint)
 
   defp listed do
     Repo.all(
