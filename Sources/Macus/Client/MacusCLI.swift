@@ -6,6 +6,9 @@ public struct MacusStreams: Sendable {
 
   public var stdoutIsTTY = false
   public var stderrIsTTY = false
+  public var stdinIsTTY = false
+  /// One line that the owner types, or nil at the end of the input.
+  public var readAnswer: @Sendable () -> String? = { nil }
 
   public static let standard = MacusStreams(
     writeOutput: { text in
@@ -15,7 +18,9 @@ public struct MacusStreams: Sendable {
       try? FileHandle.standardError.write(contentsOf: Data(text.utf8))
     },
     stdoutIsTTY: isatty(STDOUT_FILENO) == 1,
-    stderrIsTTY: isatty(STDERR_FILENO) == 1
+    stderrIsTTY: isatty(STDERR_FILENO) == 1,
+    stdinIsTTY: isatty(STDIN_FILENO) == 1,
+    readAnswer: { readLine() }
   )
 }
 
@@ -827,6 +832,14 @@ private func parse(_ arguments: [String]) throws -> Invocation {
       throw UsageError(message: "--none closes every project for agents, so name none with it")
     }
     command = .mcpClient(.projects(names.isEmpty && !none ? nil : names))
+  } else if positionals.prefix(3) == ["mcp", "client", "images"] {
+    // Not in the help yet: it has no effect before agents use exOS.
+    guard let images = AgentImages(arguments: Array(positionals.dropFirst(3))) else {
+      throw UsageError(
+        message:
+          "Use mcp client images, or mcp client images with add NAME, update [NAME] or remove NAME")
+    }
+    command = .mcpClient(.images(images, confirmed: confirm))
   } else if positionals.prefix(3) == ["mcp", "client", "route"], positionals.count <= 4 {
     // Not in the help yet either: agents cannot use exOS before all that it needs is built.
     let route = positionals.dropFirst(3).first.map(AgentRoute.init)
@@ -868,6 +881,7 @@ private func parse(_ arguments: [String]) throws -> Invocation {
   }
   if confirm, case .runtimeBackupsPrune = command {
   } else if confirm, case .mcpClient(.route(.some, _)) = command {
+  } else if confirm, case .mcpClient(.images(let images, _)) = command, images.allowsMore {
   } else if confirm, case .exosReaderKeyReplace = command {
   } else if confirm, case .exosCertificateReplace = command {
   } else if confirm {

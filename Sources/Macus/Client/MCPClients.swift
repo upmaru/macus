@@ -488,6 +488,7 @@ enum MCPClientCommand: Sendable {
   case remove(name: String)
   /// Nil shows them. An empty list closes all.
   case projects([String]?)
+  case images(AgentImages, confirmed: Bool)
   case route(AgentRoute?, confirmed: Bool)
 
   func run(
@@ -546,6 +547,10 @@ enum MCPClientCommand: Sendable {
       } else {
         presentation.agentProjects(projects)
       }
+    case .images(let images, let confirmed):
+      try await images.run(
+        confirmed: confirmed, directory: directory, json: json, streams: streams,
+        presentation: presentation)
     case .route(let route, let confirmed):
       try await AgentRoute.run(
         to: route, confirmed: confirmed, directory: directory, json: json, streams: streams,
