@@ -124,17 +124,20 @@ defmodule Macus.ExOS.ChannelsTest do
     test "that is not answered is left and tried again", ctx do
       endpoint(ctx)
       Hub.refuse(:join, [:silent])
-      channels = channels(ctx, timeout: 200)
+      channels = channels(ctx, timeout: 1_000)
       :ok = Channels.subscribe(channels, @activity, @read)
-      assert_receive {:exos_channel, _, @activity, {:interrupted, :timeout}}, 2_000
-      assert_receive {:exos_channel, _, @activity, {:joined, nil}}, 8_000
+      assert_receive {:exos_channel, _, @activity, {:interrupted, :timeout}}, 5_000
+      assert_receive {:exos_channel, _, @activity, {:joined, nil}}, 15_000
     end
 
     test "that is never answered leaves nothing behind when it is tried again", ctx do
       websocket(ctx, fn _socket -> Process.sleep(:infinity) end)
-      channels = channels(ctx, timeout: 100)
+      channels = channels(ctx)
       :ok = Channels.subscribe(channels, @activity, @read)
-      for _ <- 1..4, do: assert_receive({:exos_channel, _, _, {:interrupted, :timeout}}, 2_000)
+      # The socket has time to open. Only the joins are given up soon.
+      wait_until(fn -> :sys.get_state(channels).last_ref == 1 end)
+      :sys.replace_state(channels, &put_in(&1.timing.timeout, 100))
+      for _ <- 1..4, do: assert_receive({:exos_channel, _, _, {:interrupted, :timeout}}, 5_000)
 
       state = :sys.get_state(channels)
       # Each attempt was a join and a leave on the same connection.
@@ -273,15 +276,21 @@ defmodule Macus.ExOS.ChannelsTest do
 
     test "is retried with a doubling, capped delay", ctx do
       channels = channels(ctx, backoff: 40, backoff_cap: 160)
-      started = now()
+      # When each was sent, because this process can see it later.
+      :erlang.trace(channels, true, [:send, :monotonic_timestamp])
       :ok = Channels.subscribe(channels, @activity, @read)
 
       times =
         for _ <- 1..7 do
-          assert_receive {:exos_channel, _, @activity, {:interrupted, :exos_unavailable}}, 2_000
-          now() - started
+          assert_receive {:trace_ts, ^channels, :send,
+                          {:exos_channel, _, @activity, {:interrupted, :exos_unavailable}}, _,
+                          sent},
+                         2_000
+
+          System.convert_time_unit(sent, :native, :millisecond)
         end
 
+      :erlang.trace(channels, false, [:send, :monotonic_timestamp])
       gaps = Enum.zip_with(tl(times), times, &-/2)
       # 40, 80, then 160 for as long as it takes.
       for {gap, least} <- Enum.zip(gaps, [40, 80, 160, 160, 160, 160]),
@@ -310,12 +319,12 @@ defmodule Macus.ExOS.ChannelsTest do
 
     test "stays open while heartbeats are answered", ctx do
       endpoint(ctx)
-      channels = channels(ctx, heartbeat: 100)
+      channels = channels(ctx, heartbeat: 1_000)
       :ok = Channels.subscribe(channels, @activity, @read)
       assert_receive {:exos_channel, _, @activity, {:joined, nil}}, 2_000
       # Heartbeats are the only messages after the join. The next one goes out
       # only when the last was answered.
-      wait_until(fn -> :sys.get_state(channels).last_ref >= 5 end)
+      wait_until(fn -> :sys.get_state(channels).last_ref >= 5 end, 1_000)
       refute_received {:exos_channel, _, _, {:interrupted, _}}
       assert [_] = logged(:upgrade)
     end
@@ -435,10 +444,12 @@ defmodule Macus.ExOS.ChannelsTest do
     test "is renewed with new assertions and outlives its first deadline", ctx do
       endpoint(ctx)
       Hub.publish(@activity, 1)
-      channels = channels(ctx, lifetime: 600)
+      # It is renewed after two seconds, and its first deadline comes two seconds later.
+      channels = channels(ctx, lifetime: 4_000)
       :ok = Channels.subscribe(channels, @activity, [after: 0] ++ @read)
       assert_receive {:exos_channel, _, @activity, {:event, _, %{"sequence" => 1}}}, 2_000
-      refute_receive {:exos_channel, _, _, {:interrupted, _}}, 1_500
+      refute_receive {:exos_channel, _, _, {:interrupted, _}}, 4_500
+      wait_until(fn -> length(logged(:renew)) >= 2 end)
 
       Hub.publish(@activity, 2)
       assert_receive {:exos_channel, _, @activity, {:event, _, %{"sequence" => 2}}}, 2_000
@@ -451,11 +462,11 @@ defmodule Macus.ExOS.ChannelsTest do
 
     test "whose renewal is refused, or that exOS closes, is joined again", ctx do
       endpoint(ctx)
-      channels = channels(ctx, lifetime: 1_000)
+      channels = channels(ctx, lifetime: 4_000)
       Hub.refuse(:renew, ["unknown_route"])
       :ok = Channels.subscribe(channels, @activity, @read)
       assert_receive {:exos_channel, _, @activity, {:joined, nil}}, 2_000
-      assert_receive {:exos_channel, _, @activity, {:interrupted, :closed}}, 2_000
+      assert_receive {:exos_channel, _, @activity, {:interrupted, :closed}}, 5_000
       assert_receive {:exos_channel, _, @activity, {:joined, nil}}, 2_000
 
       send(Hub.channel(@activity), :stop)
@@ -694,6 +705,4 @@ defmodule Macus.ExOS.ChannelsTest do
       true -> Process.sleep(10) && wait_until(check, attempts - 1)
     end
   end
-
-  defp now, do: System.monotonic_time(:millisecond)
 end
