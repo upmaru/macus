@@ -212,7 +212,7 @@ Today Macus ends the **whole** access of an agent whose entry is listed there, i
 #### How Macus knows when
 
 - **What was in the baseline** is in its record: the projects and the limits. A closed project is then still known, and a new root gets the same bytes. Versions of images have states of their own, and one stays on the list until it is `dropped`.
-- **What the owner's document in exOS names** is a record too. The process for the owner grants reads the whole document and notes the projects, versions and limits in it, and which entry that Macus did not write names them.
+- **What the owner's document in exOS names** is in its record too. There is one record for each document that Macus sent or saw in exOS, and the one that exOS has now is `active`. The process for the owner grants reads the whole document and notes the projects, versions and limits in it, and which entry that Macus did not write names them.
 - **Something that the owner no longer wants leaves the baseline** if that document does not name it and no document of Macus can still arrive. If Macus does not know the document yet, everything stays. Before agents have ever used exOS there is none, and the baseline changes at once.
 - **Nothing gets in because an entry names it.** A name in the owner's document only keeps what the last baseline already had.
 - **Something new gets into the owner grants** only while exOS uses the last baseline that Macus made, by its hash. If exOS has refused that one, the earlier one goes on to count, and nothing may be in the owner grants that the owner no longer wants. Without this, a project that is closed and opened again could be named by the owner grants while a baseline without it is on its way.
@@ -316,11 +316,12 @@ Every state changes only through Eventful, each kind with its own table of event
 | Record | States |
 | --- | --- |
 | **Baseline**: revision, hash, its projects and limits, and the limits that the present VM gives. The event `resize` changes only the last | `sent` → `stored` → `active` → `superseded`; `sent`, `stored` → `refused`, `superseded` |
-| **The owner's document in exOS**: revision, hash, what it names, and the entries that Macus did not write | `present` → `replaced` |
-| **A document that Macus sends** (exists): also the projects whose approver entry in it is from Macus | As before |
+| **Owner grants document**, by its revision and hash: whether Macus sent it, the projects whose approver entry in it is from Macus, and, once exOS had it, what it names and the entries that Macus did not write | `sent` → `active`, `refused`, `unanswered`; `unanswered` → `active`, `superseded`; `active` → `replaced`; `replaced`, `refused`, `superseded` → `active`. One that Macus did not send begins as `active` |
 | **Image**: name | `active` → `removed` |
 | **Version of an image**: hash, date, whether Macus copied it | `copying` → `current` → `previous` → `dropped`; `copying` → `failed` |
 | **Agreement of an agent** (exists): also the image names that the owner agreed to. Its projects are [records of their own](../add-agent-repo-projects/design.md#8-records) | Its state does not change. The event `widen` records what the owner gave in addition, with a confirmation that names the agent, and `narrow` what was taken away. For another project `widen` is followed by `activate` once exOS has it |
+
+At most one owner grants document is `active`, and it is what exOS had when Macus looked last. Without one Macus has not looked yet. That exOS has no document is a record of its own, with the revision 0 and no hash. A document that exOS has again, for example from a backup, goes back to `active` in the same record.
 
 ### 10. Task for upmaru/macus-appliance
 

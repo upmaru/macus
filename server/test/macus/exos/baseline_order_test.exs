@@ -28,8 +28,7 @@ defmodule Macus.ExOS.BaselineOrderTest do
     ExOSBaselines,
     ExOSIdentity,
     Governed,
-    SeenOwnerGrant,
-    SentOwnerGrant,
+    OwnerGrant,
     WorkloadRoutes
   }
 
@@ -960,15 +959,15 @@ defmodule Macus.ExOS.BaselineOrderTest do
 
   # The codes with which documents of Macus were refused or lost.
   defp answers(ctx) do
-    run(ctx, fn -> for e <- Repo.all(SentOwnerGrant.Event), do: e.metadata.comment end)
+    run(ctx, fn -> for e <- Repo.all(OwnerGrant.Event), do: e.metadata.comment end)
   end
 
   defp counts(ctx) do
     run(ctx, fn ->
       %{
-        documents: Repo.aggregate(SentOwnerGrant, :count),
+        documents: Repo.aggregate(from(g in OwnerGrant, where: g.from_macus), :count),
         baselines: Repo.aggregate(ExOSBaseline, :count),
-        seen: Repo.aggregate(SeenOwnerGrant, :count)
+        seen: Repo.aggregate(OwnerGrant.Event, :count)
       }
     end)
   end

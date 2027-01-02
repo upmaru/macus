@@ -38,8 +38,8 @@ defmodule Macus.Access.Grants do
   import Ecto.Query
 
   alias Macus.Access.{Grant, Members, Projects, Requests}
-  alias Macus.Repo
-  alias Macus.Store.{Actor, Governed, SentOwnerGrants, WorkloadRoutes}
+  alias Macus.{Repo, Store}
+  alias Macus.Store.{Actor, Governed, WorkloadRoutes}
 
   @operations %{
     "look" => ~w(incus_instance_get incus_instance_list incus_instance_state_get),
@@ -193,7 +193,7 @@ defmodule Macus.Access.Grants do
 
       for %{principal: principal, agent_project: %{name: name}} = access <- ending,
           {principal, name} not in held,
-          do: Members.confirm!(access, revision || SentOwnerGrants.after_sent())
+          do: Members.confirm!(access, revision || Store.OwnerGrants.after_sent())
     end
 
     :ok

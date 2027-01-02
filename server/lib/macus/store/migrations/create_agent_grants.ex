@@ -2,7 +2,7 @@ defmodule Macus.Store.Migrations.CreateAgentGrants do
   @moduledoc false
   # What agents may reach at exOS: the projects the owner named for them
   # (`Macus.Access.Project`), each agent's grants (`Macus.Access.Grant`)
-  # and each document sent to exOS with them (`Macus.Store.SentOwnerGrant`).
+  # and each document sent to exOS with them (`Macus.Store.OwnerGrant`).
   use Ecto.Migration
 
   import Macus.Store.Migrations.Events

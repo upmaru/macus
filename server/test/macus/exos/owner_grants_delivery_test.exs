@@ -15,8 +15,7 @@ defmodule Macus.ExOS.OwnerGrantsDeliveryTest do
     ExOSBaseline,
     Expiry,
     Governed,
-    SentOwnerGrant,
-    SentOwnerGrants,
+    OwnerGrant,
     WorkloadRoutes
   }
 
@@ -329,7 +328,7 @@ defmodule Macus.ExOS.OwnerGrantsDeliveryTest do
       assert reduced["revision"] > full["revision"]
       assert reduced == %{full | "revision" => reduced["revision"], "grants" => []}
       assert states(ctx) == [{"agent:other", "look", "requested"}]
-      assert [%{current_state: "activated", digest: digest} | _] = changes(ctx)
+      assert [%{current_state: "active", digest: digest} | _] = changes(ctx)
       assert digest == OwnerGrants.digest(reduced)
       assert last_event(ctx, "agent:other", "changes") == {"refuse", "system:macus"}
       records = changes(ctx)
@@ -592,7 +591,7 @@ defmodule Macus.ExOS.OwnerGrantsDeliveryTest do
         {token, _} = add!(ctx, "claude", true)
         assert access(ctx, token) == :changes
         assert ctx |> methods() |> Enum.drop(before) == ["GET", "PUT", "GET"]
-        assert [%{current_state: "activated"} | _] = changes(ctx)
+        assert [%{current_state: "active"} | _] = changes(ctx)
       end
     end
 
@@ -721,8 +720,8 @@ defmodule Macus.ExOS.OwnerGrantsDeliveryTest do
       assert allowed(ctx, "claude") == reads()
 
       assert Enum.map(changes(ctx), & &1.current_state) |> Enum.take(2) == [
-               "activated",
-               "activated"
+               "active",
+               "replaced"
              ]
     end
 
@@ -962,8 +961,8 @@ defmodule Macus.ExOS.OwnerGrantsDeliveryTest do
         if unquote(author) == :macus do
           run(ctx, fn ->
             full["revision"]
-            |> SentOwnerGrants.create!(ExOSPolicy.digest(full), ["agents", "builds"])
-            |> SentOwnerGrants.answer!("activate")
+            |> Store.OwnerGrants.create!(ExOSPolicy.digest(full), ["agents", "builds"])
+            |> Store.OwnerGrants.answer!("lose")
           end)
         end
 
@@ -2263,7 +2262,156 @@ defmodule Macus.ExOS.OwnerGrantsDeliveryTest do
     assert {_, _} = add!(ctx, "claude", false)
   end
 
-  test "the graphs are exactly these" do
+  describe "a document that exOS has again" do
+    setup ctx do
+      switch!(ctx, "exos")
+      {token, _} = add!(ctx, "claude", true)
+      settled!(ctx)
+      %{token: token, document: ExOSPolicy.document(ctx.policy)}
+    end
+
+    for state <- ~w(replaced refused superseded unanswered) do
+      test "after it was #{state} is the same record", ctx do
+        # What Macus wants, so that nothing is sent only because of this.
+        again = %{ctx.document | "revision" => ctx.document["revision"] + 100}
+        id = known!(ctx, again, unquote(state))
+        assert %{current_state: unquote(state)} = record(ctx, again)
+        before = length(requests(ctx))
+        known = length(changes(ctx))
+
+        has!(ctx, again)
+        settled!(ctx)
+        assert ctx |> methods() |> Enum.drop(before) == ["GET"]
+        assert %{id: ^id, current_state: "active", names: names} = record(ctx, again)
+        assert Map.keys(names["projects"]) == ["agents"]
+        assert record(ctx, ctx.document).current_state == "replaced"
+        assert length(changes(ctx)) == known
+        assert access(ctx, ctx.token) == :changes
+
+        # Macus goes on above it.
+        add!(ctx, "other", false)
+        settled!(ctx)
+        assert ExOSPolicy.revision(ctx.policy) > again["revision"]
+        assert %{id: ^id, current_state: "replaced"} = record(ctx, again)
+      end
+    end
+
+    test "is over if a stopped process waited for its answer and exOS never got it", ctx do
+      lost = %{ctx.document | "revision" => ctx.document["revision"] + 100}
+
+      run(ctx, fn ->
+        {:ok, _} =
+          Repo.transaction(fn ->
+            Store.OwnerGrants.create!(lost["revision"], ExOSPolicy.digest(lost))
+          end)
+      end)
+
+      settled!(ctx)
+      assert record(ctx, lost).current_state == "superseded"
+      assert ExOSPolicy.revision(ctx.policy) > lost["revision"]
+      assert events(ctx, record(ctx, lost).id) == ~w(send lose supersede)
+    end
+
+    test "from a backup is replaced again by what Macus wants", ctx do
+      add!(ctx, "other", false)
+      settled!(ctx)
+      later = ExOSPolicy.document(ctx.policy)
+      assert record(ctx, ctx.document).current_state == "replaced"
+      id = record(ctx, ctx.document).id
+      reads = allowed(ctx, "other")
+      assert reads != []
+
+      has!(ctx, ctx.document)
+      # It looks at once after a start.
+      :ok = stop_supervised(OwnerGrantsDelivery)
+      access!(ctx)
+      settled!(ctx)
+      assert allowed(ctx, "other") == reads
+      assert ExOSPolicy.revision(ctx.policy) > later["revision"]
+
+      assert for(change <- changes(ctx), do: change.current_state) |> Enum.take(3) ==
+               ["active", "replaced", "replaced"]
+
+      assert events(ctx, id) == ~w(send activate replace activate replace)
+    end
+
+    test "after it had none is the same record, and so is none", ctx do
+      for _ <- 1..2 do
+        ExOSPolicy.set(ctx.policy, current: nil, used: nil)
+        :ok = run(ctx, fn -> look!(0, nil) end)
+        assert %{revision: 0, digest: nil} = run(ctx, &Store.OwnerGrants.active/0)
+        has!(ctx, ctx.document)
+        settled!(ctx)
+      end
+
+      all = run(ctx, fn -> Repo.all(OwnerGrant) end)
+      assert Enum.count(all, &is_nil(&1.digest)) == 1
+      assert Enum.count(all, &(&1.revision == ctx.document["revision"])) == 1
+      assert record(ctx, ctx.document).current_state == "active"
+    end
+  end
+
+  # exOS has `document` now.
+  defp has!(ctx, document) do
+    used = {document["revision"], ExOSPolicy.digest(document)}
+    ExOSPolicy.set(ctx.policy, current: document, used: used)
+    OwnerGrantsDelivery.compare(ctx.state)
+  end
+
+  # As if Macus had sent `document` before, and this became of it.
+  defp known!(ctx, document, state) do
+    run(ctx, fn ->
+      {:ok, id} =
+        Repo.transaction(fn ->
+          revision = document["revision"]
+          digest = ExOSPolicy.digest(document)
+          present = Store.OwnerGrants.active()
+          change = Store.OwnerGrants.create!(revision, digest, ["agents"])
+
+          case state do
+            "replaced" ->
+              look!(revision, digest)
+
+            "refused" ->
+              Store.OwnerGrants.answer!(change, "refuse", "x")
+
+            "unanswered" ->
+              Store.OwnerGrants.answer!(change, "lose", "x")
+
+            "superseded" ->
+              Store.OwnerGrants.answer!(change, "lose", "x")
+              look!(revision, "sha256:another")
+          end
+
+          look!(present.revision, present.digest)
+          change.id
+        end)
+
+      id
+    end)
+  end
+
+  defp look!(revision, digest) do
+    Store.OwnerGrants.seen!(revision, digest, %{})
+    :ok
+  end
+
+  defp events(ctx, id) do
+    run(ctx, fn ->
+      Repo.all(
+        from e in OwnerGrant.Event,
+          where: e.owner_grant_id == ^id,
+          order_by: e.id,
+          select: e.name
+      )
+    end)
+  end
+
+  defp record(ctx, document) do
+    run(ctx, fn -> Repo.get_by!(OwnerGrant, digest: ExOSPolicy.digest(document)) end)
+  end
+
+  test "the graph is exactly this" do
     assert Governed.graph(Grant.Transitions) == [
              {"active", "active", "activate"},
              {"active", "active", "narrow"},
@@ -2280,16 +2428,7 @@ defmodule Macus.ExOS.OwnerGrantsDeliveryTest do
              {"withdrawing", "withdrawn", "confirm"}
            ]
 
-    assert Governed.graph(SentOwnerGrant.Transitions) == [
-             {"sent", "activated", "activate"},
-             {"sent", "refused", "refuse"},
-             {"sent", "unanswered", "lose"},
-             {"unanswered", "activated", "activate"},
-             {"unanswered", "superseded", "supersede"}
-           ]
-
-    for schema <- [Grant, SentOwnerGrant],
-        do: assert([%{governs: :current_state, lock: :lock_version}] = schema.governors())
+    assert [%{governs: :current_state, lock: :lock_version}] = Grant.governors()
   end
 
   test "failures wait longer, up to five minutes" do
@@ -2408,9 +2547,12 @@ defmodule Macus.ExOS.OwnerGrantsDeliveryTest do
     |> Enum.sort()
   end
 
-  # Newest first.
-  defp changes(ctx),
-    do: run(ctx, fn -> Repo.all(from c in SentOwnerGrant, order_by: [desc: c.id]) end)
+  # The documents that Macus sent, newest first.
+  defp changes(ctx) do
+    run(ctx, fn ->
+      Repo.all(from g in OwnerGrant, where: g.from_macus, order_by: [desc: g.id])
+    end)
+  end
 
   defp token_count(ctx), do: length(run(ctx, &BearerTokens.list/0))
 

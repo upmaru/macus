@@ -413,7 +413,7 @@ defmodule Macus.Access.ClosingTest do
   defp records(ctx) do
     run(ctx, fn ->
       for table <- ~w(agent_project_events agent_grant_events project_list_events
-                      sent_owner_grant_events),
+                      owner_grant_events),
           do: Repo.query!("SELECT count(*) FROM " <> table).rows
     end) ++ [run(ctx, &Projects.list/0)]
   end

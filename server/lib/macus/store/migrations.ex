@@ -22,7 +22,7 @@ defmodule Macus.Store.Migrations do
     {20_261_231_000_001, Macus.Store.Migrations.CreateExOSBaselines},
     {20_261_231_000_010, Macus.Store.Migrations.CreateProjectRecords},
     {20_261_231_000_020, Macus.Store.Migrations.CreateOwnerDocuments},
-    {20_270_101_000_001, Macus.Store.Migrations.RenameOwnerGrantsRecords}
+    {20_270_101_000_001, Macus.Store.Migrations.CreateOwnerGrants}
   ]
 
   @doc "Every migration this build knows."

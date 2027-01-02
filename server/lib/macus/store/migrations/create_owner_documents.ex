@@ -1,10 +1,9 @@
 defmodule Macus.Store.Migrations.CreateOwnerDocuments do
   @moduledoc false
   # What the order of more and less needs (`Macus.Store.ExOSBaselines`): what a
-  # baseline allowed, what the owner's document in exOS names
-  # (`Macus.Store.SeenOwnerGrant`), and which approver entries of a document
-  # are from Macus (`Macus.Store.SentOwnerGrant`). A document from before this
-  # has none.
+  # baseline allowed, what the owner's document in exOS names, and which approver
+  # entries of a document are from Macus (now both in `Macus.Store.OwnerGrant`).
+  # A document from before this has none.
   use Ecto.Migration
 
   import Macus.Store.Migrations.Events

@@ -42,10 +42,9 @@ defmodule Macus.Store.ExOSBaselines do
 
   A closed project, a version of an image that is not wanted any more and a limit
   of a larger VM stay in the baseline while the owner's document in exOS names
-  them (`Macus.Store.SeenOwnerGrants`), whoever wrote the entry. They also stay
-  while a document of Macus can still arrive (`Macus.Store.SentOwnerGrants`),
-  and while Macus has not seen the document. Before agents have ever used exOS
-  there is none, and nothing has to stay.
+  them (`Macus.Store.OwnerGrants`), whoever wrote the entry. They also stay while
+  a document of Macus can still arrive, and while Macus has not looked yet. Before
+  agents have ever used exOS there is none, and nothing has to stay.
 
   Only what the last baseline had can stay. A name in the owner's document puts
   nothing into a baseline.
@@ -61,15 +60,12 @@ defmodule Macus.Store.ExOSBaselines do
 
   alias Macus.Access.{ImageVersion, Projects}
   alias Macus.ExOS.{Baseline, OwnerGrants}
-  alias Macus.Repo
+  alias Macus.{Repo, Store}
 
   alias Macus.Store.{
     Actor,
     ExOSBaseline,
     Governed,
-    SeenOwnerGrants,
-    SentOwnerGrant,
-    SentOwnerGrants,
     WorkloadRoutes
   }
 
@@ -240,14 +236,14 @@ defmodule Macus.Store.ExOSBaselines do
   # What may still be named at exOS: `:all` if that is not known, otherwise what
   # the owner's document there names.
   defp used do
-    case SeenOwnerGrants.present() do
+    case Store.OwnerGrants.active() do
       nil -> if agents_use_exos?(), do: :all, else: %{}
-      document -> if SentOwnerGrants.open?(), do: :all, else: document.names
+      document -> if Store.OwnerGrants.open?(), do: :all, else: document.names
     end
   end
 
   defp agents_use_exos?,
-    do: WorkloadRoutes.current() != "direct" or Repo.exists?(SentOwnerGrant)
+    do: WorkloadRoutes.current() != "direct" or Store.OwnerGrants.sent?()
 
   defp used?(:all, _kind, _value), do: true
   defp used?(used, kind, value), do: Map.has_key?(used[kind] || %{}, value)
@@ -513,7 +509,7 @@ defmodule Macus.Store.ExOSBaselines do
   """
   @spec waiting() :: [waiting()]
   def waiting do
-    names = with %{names: names} <- SeenOwnerGrants.present(), do: names
+    names = with %{names: names} <- Store.OwnerGrants.active(), do: names
 
     for {kind, value} <- unwanted(),
         entries = names && others(names[kind][value], kind, value),

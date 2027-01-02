@@ -13,10 +13,7 @@ defmodule Macus.Store.ExOSBaselinesTest do
     Governed,
     Migrations,
     Migrator,
-    SeenOwnerGrant,
-    SeenOwnerGrants,
-    SentOwnerGrant,
-    SentOwnerGrants,
+    OwnerGrant,
     WorkloadRoutes
   }
 
@@ -234,8 +231,21 @@ defmodule Macus.Store.ExOSBaselinesTest do
         {"previous", "drop"} => "dropped"
       }
     },
-    SeenOwnerGrant =>
-      {~w(present replaced), ~w(see replace), %{{"present", "replace"} => "replaced"}}
+    OwnerGrant => {
+      ~w(sent active refused unanswered superseded replaced),
+      ~w(send see activate refuse lose supersede replace),
+      %{
+        {"sent", "activate"} => "active",
+        {"sent", "refuse"} => "refused",
+        {"sent", "lose"} => "unanswered",
+        {"unanswered", "activate"} => "active",
+        {"unanswered", "supersede"} => "superseded",
+        {"active", "replace"} => "replaced",
+        {"replaced", "activate"} => "active",
+        {"refused", "activate"} => "active",
+        {"superseded", "activate"} => "active"
+      }
+    }
   }
 
   describe "the records" do
@@ -314,21 +324,21 @@ defmodule Macus.Store.ExOSBaselinesTest do
         image = image!("debian/13")
         image |> version!("a") |> move!("take")
         other = image!("debian/12")
-        SentOwnerGrants.create!(1, "sha256:x", ["agents"])
-        SeenOwnerGrants.seen!(1, "sha256:x", %{})
+        Store.OwnerGrants.create!(1, "sha256:x", ["agents"])
+        Store.OwnerGrants.seen!(1, "sha256:x", %{})
 
         for sql <- [
               "UPDATE exos_baselines SET revision = 9",
               "UPDATE exos_baselines SET digest = 'x'",
               "UPDATE exos_baselines SET projects = '[]'",
               "UPDATE exos_baselines SET limits = '{}'",
-              "UPDATE sent_owner_grants SET approvers = '[]'",
-              "UPDATE seen_owner_grants SET names = '{}'",
-              "UPDATE seen_owner_grants SET revision = 9",
-              "UPDATE seen_owner_grants SET digest = 'x'",
-              "UPDATE seen_owner_grant_events SET name = 'x'",
-              "DELETE FROM seen_owner_grant_events",
-              "DELETE FROM seen_owner_grants",
+              "UPDATE owner_grants SET approvers = '[]'",
+              "UPDATE owner_grants SET from_macus = 0",
+              "UPDATE owner_grants SET revision = 9",
+              "UPDATE owner_grants SET digest = 'x'",
+              "UPDATE owner_grant_events SET name = 'x'",
+              "DELETE FROM owner_grant_events",
+              "DELETE FROM owner_grants",
               "UPDATE agent_images SET name = 'x'",
               "UPDATE agent_image_versions SET fingerprint = 'x'",
               "UPDATE agent_image_versions SET agent_image_id = #{other.id}",
@@ -346,7 +356,7 @@ defmodule Macus.Store.ExOSBaselinesTest do
             do: assert({:error, %Exqlite.Error{}} = Repo.query(sql), sql)
 
         # Not even a record that no event refers to can go.
-        for schema <- [ExOSBaseline, ImageVersion, SeenOwnerGrant] do
+        for schema <- [ExOSBaseline, ImageVersion, OwnerGrant] do
           bare = record!(schema, List.last(elem(@graphs[schema], 0)))
 
           assert_raise Exqlite.Error, ~r/refuses DELETE/, fn -> Repo.delete(bare) end
@@ -360,7 +370,8 @@ defmodule Macus.Store.ExOSBaselinesTest do
                  digest: "x",
                  current_state: "refused"
                }, "revision"},
-              {%SeenOwnerGrant{revision: 2, names: %{}}, "current_state"},
+              {%OwnerGrant{revision: 2, from_macus: false, current_state: "active"},
+               "current_state"},
               {%Image{name: "debian/13"}, "name"},
               {version(image, "a"), "fingerprint"},
               {%{version(image, "b") | current_state: "current"}, "agent_image_id"}
@@ -431,10 +442,10 @@ defmodule Macus.Store.ExOSBaselinesTest do
                Migrator.migrate(%{store | migrations: nil}, DateTime.utc_now())
 
       assert added in applied
-      assert [%{revision: 7, digest: "sha256:x", approvers: []}] = Repo.all(SentOwnerGrant)
-      assert SentOwnerGrants.approvers(7, "sha256:x") == []
+      assert [%{revision: 7, digest: "sha256:x", approvers: []}] = Repo.all(OwnerGrant)
+      assert Store.OwnerGrants.approvers(7, "sha256:x") == []
       # Macus has to look before a baseline can get shorter.
-      assert SeenOwnerGrants.present() == nil
+      assert Store.OwnerGrants.active() == nil
       refute ExOSBaselines.shorter?()
     end)
   end
@@ -450,13 +461,13 @@ defmodule Macus.Store.ExOSBaselinesTest do
         baseline = &%ExOSBaseline{revision: &1, digest: "x#{&1}", projects: &2}
         Repo.insert!(%{baseline.(1, names) | current_state: "active"})
         used = Map.new(names, &{&1, []})
-        SentOwnerGrants.create!(7, "sha256:x") |> SentOwnerGrants.answer!("refuse", "x")
-        SeenOwnerGrants.seen!(7, "sha256:x", %{"projects" => used})
+        Store.OwnerGrants.create!(7, "sha256:x") |> Store.OwnerGrants.answer!("refuse", "x")
+        Store.OwnerGrants.seen!(7, "sha256:x", %{"projects" => used})
         {:ok, _} = Projects.set(ctx.uid, ["new", "p100"])
         assert projects(next!()) == names
 
         # One entry less gives the new one its place.
-        SeenOwnerGrants.seen!(8, "sha256:y", %{"projects" => Map.delete(used, "p200")})
+        Store.OwnerGrants.seen!(8, "sha256:y", %{"projects" => Map.delete(used, "p200")})
         assert projects(next!()) == Enum.sort(["new" | names -- ["p200"]])
       end)
     end
@@ -476,7 +487,7 @@ defmodule Macus.Store.ExOSBaselinesTest do
                 current_state: state
               })
 
-        SentOwnerGrants.create!(7, "sha256:x")
+        Store.OwnerGrants.create!(7, "sha256:x")
         assert projects(next!()) == ["before", "refused"]
       end)
     end
@@ -486,11 +497,11 @@ defmodule Macus.Store.ExOSBaselinesTest do
 
       run(ctx, fn ->
         next!()
-        SentOwnerGrants.create!(7, "sha256:x") |> SentOwnerGrants.answer!("refuse", "x")
+        Store.OwnerGrants.create!(7, "sha256:x") |> Store.OwnerGrants.answer!("refuse", "x")
 
         for {named, cpu} <- [{3, 3}, {64, 3}, {1, 2}, {nil, 2}] do
           names = if named, do: %{"limits" => %{"cpu" => %{"most" => named}}}, else: %{}
-          SeenOwnerGrants.seen!(7, "sha256:#{named}", names)
+          Store.OwnerGrants.seen!(7, "sha256:#{named}", names)
           assert {named, cpu(next!(nil, small))} == {named, cpu}
         end
       end)
@@ -553,8 +564,14 @@ defmodule Macus.Store.ExOSBaselinesTest do
   defp record!(ExOSBaseline, state),
     do: stored!(%ExOSBaseline{revision: 7, digest: "sha256:x", current_state: state})
 
-  defp record!(SeenOwnerGrant, state),
-    do: stored!(%SeenOwnerGrant{revision: 7, names: %{}, current_state: state})
+  defp record!(OwnerGrant, state) do
+    stored!(%OwnerGrant{
+      revision: 7,
+      digest: "sha256:x",
+      from_macus: true,
+      current_state: state
+    })
+  end
 
   defp record!(Image, state),
     do: stored!(%Image{name: "debian/13", current_state: state})

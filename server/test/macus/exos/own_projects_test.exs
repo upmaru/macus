@@ -9,7 +9,7 @@ defmodule Macus.ExOS.OwnProjectsTest do
   alias Macus.{Configuration, Repo, Store}
   alias Macus.Access.{Agents, Grant, Grants, Member, Project, Projects}
   alias Macus.ExOS.{Client, Key, OwnerGrants, OwnerGrantsDelivery, Policy}
-  alias Macus.Store.{BearerTokens, SentOwnerGrant, WorkloadRoutes}
+  alias Macus.Store.{BearerTokens, OwnerGrant, WorkloadRoutes}
   alias Macus.TestSupport.{ExOSPolicy, ExOSRouter, StoreFixtures}
 
   @reads ~w(incus_instance_get incus_instance_list incus_instance_state_get)
@@ -517,13 +517,17 @@ defmodule Macus.ExOS.OwnProjectsTest do
   defp pairs(projects, operations), do: Enum.sort(for o <- operations, p <- projects, do: {o, p})
   defp allowed(ctx, name), do: ctx.policy |> ExOSPolicy.allowed("agent:" <> name) |> Enum.sort()
   defp document(ctx), do: ExOSPolicy.document(ctx.policy)
-  defp sent(ctx), do: run(ctx, fn -> Repo.aggregate(SentOwnerGrant, :count) end)
+
+  defp sent(ctx),
+    do: run(ctx, fn -> Repo.aggregate(from(g in OwnerGrant, where: g.from_macus), :count) end)
 
   # The revisions that Macus sent, but for the last one, newest first.
   defp before_last(ctx),
     do:
       run(ctx, fn ->
-        Repo.all(from c in SentOwnerGrant, order_by: [desc: c.id], select: c.revision)
+        Repo.all(
+          from g in OwnerGrant, where: g.from_macus, order_by: [desc: g.id], select: g.revision
+        )
       end)
       |> Enum.drop(2)
 
