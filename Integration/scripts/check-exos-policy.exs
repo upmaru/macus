@@ -1,30 +1,12 @@
 # From server, with a trusted exOS checkout:
 # MIX_ENV=test mix run --no-start ../Integration/scripts/check-exos-policy.exs /path/to/exos
 # Load just the policy code in this VM. Neither application starts.
-#
-# A trusted checkout of upmaru/opsmaru-incus as a second argument replaces the
-# planner of the installed version, for example with one that is not released yet.
-# Its creates are planned over a private socket against a scripted Incus.
-{source, planner} =
-  case System.argv() do
-    [source] -> {source, nil}
-    [source, planner] -> {source, planner}
-  end
+# The creates are planned over a private socket against a scripted Incus.
+[source] = System.argv()
 
 for file <-
       ~w(canonical_json policy/request policy/grant policy/document policy/containment policy/approval policy) do
   Code.require_file(Path.join([source, "lib/exos", file <> ".ex"]))
-end
-
-if planner do
-  Code.put_compiler_option(:ignore_module_conflict, true)
-
-  files =
-    for file <- ~w(instance_plan instance_plan/effects),
-        do: Path.join([planner, "lib/opsmaru/incus/operations", file <> ".ex"])
-
-  {:ok, _, _} = Kernel.ParallelCompiler.compile(files, return_diagnostics: true)
-  Code.put_compiler_option(:ignore_module_conflict, false)
 end
 
 {:ok, _} = Application.ensure_all_started(:cowboy)
@@ -219,6 +201,94 @@ defmodule Macus.PolicyCheck do
     end
   end
 
+  # Task 2.5 of `deliver-exos-baseline`. The entry is from before each change, and exOS
+  # has the baseline from after it, as with a restored data disk.
+  test "exOS refuses an entry from before and takes the narrower one of Macus" do
+    target = "vz-1"
+    [old, new, other] = for letter <- ~w(a b c), do: String.duplicate(letter, 64)
+    both = ["agents", "builds"]
+    before = JSON.decode!(written(both, [old, new]).bytes)
+    empty = %{ExOSCore.owner_grants() | "grants" => []}
+    empty = Map.drop(empty, ["approvers", "operator_readers"])
+
+    grants =
+      for {access, operations, images} <- [
+            {"look", @reads, []},
+            {"changes", [@create], ["debian/13"]}
+          ] do
+        %Macus.Access.Grant{
+          principal: "agent:claude",
+          access: access,
+          operations: operations,
+          projects: both,
+          images: images,
+          current_state: "requested"
+        }
+      end
+
+    wanted = fn baseline ->
+      creates = Enum.at(baseline["grants"], 1)
+
+      %{
+        images: creates["images"],
+        versions: %{"debian/13" => creates["images"]},
+        names: Map.new([old, new, other], &{&1, ["debian/13"]}),
+        limits: creates["limits"],
+        last: true
+      }
+    end
+
+    policy = %{status: "active", baseline: before, document: empty, wanted: wanted.(before)}
+    scope = &%{open: &1, own: %{"agent:claude" => &1}}
+    first = applied(policy, grants, scope.(both), 2)
+    held = Enum.map(grants, &%{&1 | current_state: "active"})
+    {:ok, owner} = Document.parse(OwnerGrants.encode(first.document))
+    smaller = &update_in(&1, ["grants", Access.at(1), "limits"], fn l -> %{l | "cpu" => 1} end)
+
+    for {name, after_it, projects, refused} <- [
+          {"a closed project", JSON.decode!(written(["agents"], [old, new]).bytes), ["agents"],
+           2},
+          {"a removed image", JSON.decode!(written(both, [new]).bytes), both, 1},
+          {"an updated image", JSON.decode!(written(both, [new, other]).bytes), both, 1},
+          {"a smaller VM", smaller.(before), both, 1},
+          {"all of it", smaller.(JSON.decode!(written(["agents"], [other]).bytes)), ["agents"], 2}
+        ] do
+      {:ok, bounds} = Document.parse(OwnerGrants.encode(after_it))
+      excess = Containment.excess(owner, bounds)
+      assert {name, length(excess)} == {name, refused}
+      ids = for %{entry: "grants/" <> id} <- excess, do: id
+      now = %{first | baseline: after_it, wanted: wanted.(after_it)}
+      now = Map.put(now, :not_permitted, ids)
+      changes = List.last(held)
+      assert {:narrow, _} = OwnerGrants.standing(now, changes, scope.(projects), "macus", target)
+
+      second = applied(now, held, scope.(projects), 3)
+      {:ok, narrower} = Document.parse(OwnerGrants.encode(second.document))
+      assert {name, Containment.excess(narrower, bounds)} == {name, []}
+      # It names the agent, and the baseline names nobody.
+      {:ok, effective} = Policy.compose(:baseline, "fixture", [bounds, narrower])
+      agent = %{gateway: "macus", target: target, principal: "agent:claude"}
+      assert Policy.granted_namespaces(effective, agent, @create) == projects
+      assert Enum.all?(after_it["grants"], &(&1["principals"] == []))
+      others = %{agent | principal: "agent:other"}
+      assert Policy.granted_namespaces(effective, others, @create) == []
+      # Nor does it go beyond the old one, except for the version that replaces.
+      [_, entry] = second.document["grants"]
+      [_, earlier] = first.document["grants"]
+      assert entry["namespaces"] == projects
+
+      assert entry["images"] -- earlier["images"] ==
+               after_it |> images_of() |> Kernel.--([old, new])
+
+      for {limit, most} <- entry["limits"], do: assert(most <= earlier["limits"][limit])
+      # And there is nothing more to do.
+      again = Map.put(second, :not_permitted, [])
+      assert {:held, _} = OwnerGrants.standing(again, changes, scope.(projects), "macus", target)
+    end
+  end
+
+  defp images_of(baseline), do: Enum.at(baseline["grants"], 1)["images"]
+
   test "exOS accepts the baseline that Macus writes, for no project, one and several" do
     for projects <- [[], ["agents"], ["agents", "builds"], for(n <- 1..64, do: "p#{n}")],
         images <- [[], [PlannedCreates.listed()]] do
@@ -310,8 +380,7 @@ defmodule Macus.PolicyCheck do
 
     for {name, planned} <- PlannedCreates.cases() do
       effects = effects!(root, planned)
-      states_disk? = PlannedCreates.states_disk?(effects)
-      refused = PlannedCreates.refused(planned, states_disk?)
+      refused = PlannedCreates.refused(planned)
       request = create(effects)
       creates = Enum.at(bounds.grants, 1)
 
@@ -452,8 +521,6 @@ defmodule Macus.PolicyCheck do
       request = create(effects)
       codex = %{request | principal: "agent:codex"}
 
-      # opsmaru_incus 0.2.13 states no disk, and that alone refuses the create.
-      stated = &%{&1 | limits: Map.put(&1.limits, "disk_bytes", 2_147_483_648)}
       entries = fn policy -> Enum.filter(policy.document["grants"], &of?(&1, "agent:codex")) end
 
       for policy <- [first, second, third, last] do
@@ -467,20 +534,17 @@ defmodule Macus.PolicyCheck do
         assert allowed(policy, bounds, target) == agents
 
         # A create that waits in another project can be approved at every step.
-        waits = stated.(%{request | namespace: "agents"})
+        waits = %{request | namespace: "agents"}
         assert Policy.approver?(effective, "macus:owner", waits)
         assert {:approval_required, _} = Policy.evaluate(effective, waits, nil, 1)
 
         # One in the new project gets that far only at the last step, for its agent.
-        assert {:deny, _} = Policy.evaluate(effective, stated.(codex), nil, 1)
-        answer = Policy.evaluate(effective, stated.(request), nil, 1)
+        assert {:deny, _} = Policy.evaluate(effective, codex, nil, 1)
+        answer = Policy.evaluate(effective, request, nil, 1)
 
         if policy == last,
           do: assert({:approval_required, _} = answer),
           else: assert({:deny, _} = answer)
-
-        unless PlannedCreates.states_disk?(effects),
-          do: assert({:deny, _} = Policy.evaluate(effective, request, nil, 1))
 
         # Byte for byte.
         assert JSON.encode!(entries.(policy)) == JSON.encode!(entries.(first))

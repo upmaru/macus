@@ -5,7 +5,7 @@ The checks use isolated stores, the planner of opsmaru_incus against a scripted 
 | Part | Source |
 | --- | --- |
 | Policy code of exOS | [`6cee675`](https://github.com/upmaru/exos/tree/6cee675d91adbf1120f44fd5c574fa36fde3e0e1) |
-| Planner of the server | opsmaru_incus 0.2.13, from `mix.lock` |
+| Planner of the server | opsmaru_incus 0.2.13, from `mix.lock` at that time |
 | Planner that states the disk | [`8fc7308`](https://github.com/upmaru/opsmaru-incus/tree/8fc73085a639232fe8de62988825392881712c7d) on `develop`, **not released** |
 
 ## Task 1.1
@@ -19,6 +19,8 @@ The checks use isolated stores, the planner of opsmaru_incus against a scripted 
 | [Policy check](../../../../Integration/scripts/check-exos-policy.exs) | exOS parses the baseline for no project, one, two and 64, with and without an image. It gets the same digest and the same canonical bytes. The owner grants of Macus fit into it. Ten baselines that are broken on purpose are `policy_malformed`. |
 
 ## Task 1.2, not complete
+
+> Completed on 2027-01-02 with opsmaru_incus 0.2.15: [task 1.2](task-1.2-planned-creates.md). What follows is the state before that release.
 
 **With opsmaru_incus 0.2.13, exOS would refuse every create of an agent.** This planner does not state the size of the disk. The baseline limits it, and exOS refuses a create that leaves a limited amount open. The [change that states it](https://github.com/upmaru/opsmaru-incus/pull/127) is merged there and not in a release. `providers/exos-incus` of exOS pins 0.2.13 too.
 
@@ -50,14 +52,13 @@ export MIX_ENV=test HEX_OFFLINE=1
 mix test --warnings-as-errors test/macus/exos/baseline_test.exs \
   test/macus/exos/planned_creates_test.exs test/macus/store/exos_baselines_test.exs
 mix run --no-start ../Integration/scripts/check-exos-policy.exs /path/to/exos
-mix run --no-start ../Integration/scripts/check-exos-policy.exs /path/to/exos /path/to/opsmaru-incus
 ```
 
 Each guard in the new code and in the migration was broken once, 49 changes in all, and a test failed each time.
 
 ## Still open
 
-- **Task 1.2:** a release of opsmaru_incus with the size of the disk, here and in the provider of exOS.
+- **Task 1.2:** done here since. The provider of exOS needs opsmaru_incus 0.2.15 too.
 - **Task 2.4:** a closed project leaves the document at once. Nothing may send that before exOS has confirmed owner grants without the project. [Task 2.3](task-2.3-baseline-send.md) holds it back until then. The approver entries of Macus, which stay today, are part of that task.
 - **Tasks 2.4 and 3.1:** the owner grants still copy every image of the baseline into an agent's entry. They have to use the names in that agent's agreement. The column is there, and nothing fills it.
 - **Task 3.2:** the numbers in the status. Task 2.3 reads the size of the VM.

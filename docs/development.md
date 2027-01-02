@@ -162,7 +162,7 @@ mise exec -- mix test
 
 `server/mix.lock` records released dependencies, including Phoenix 1.8.18,
 Plug.Cowboy 2.9.0, Cowboy 2.21.0, Mint 1.12.2, TamaMCP 0.2.1,
-`opsmaru_incus` 0.2.13, `opsmaru_containers` 0.5.4, `teals` 0.3.0 (a rustls
+`opsmaru_incus` 0.2.15, `opsmaru_containers` 0.5.4, `teals` 0.3.0 (a rustls
 NIF, fetched precompiled through `rustler_precompiled` and checked against the
 checksums in its Hex package) and `tama_dex` 0.3.0 (which brings the exqlite
 SQLite NIF). All dependencies are released Hex packages; Hex is the only
@@ -627,6 +627,7 @@ The bridge also serves the guest side of the planned exOS connection. The daemon
 - After `policy_older` or `policy_revision_conflict` the same content gets a revision above `highest_revision`. Any other refusal stays until the content changes, the file is gone or exOS says something else. It also stays while the report is missing, as after each stop of exOS. A report counts only if it is about this host and exactly these bytes.
 - **What is new gets into the baseline first, and what the owner no longer wants leaves it last.** exOS refuses every owner grants document with one entry beyond the baseline. `Macus.ExOS.OwnerGrantsDelivery` keeps one record of each document, whoever wrote it, with its state and what it names (`Macus.Store.OwnerGrants`), and `Macus.Store.ExOSBaselines` keeps what the one in exOS names in the baseline until exOS has confirmed owner grants without it. A new project, version or limit gets into the owner grants only while exOS uses the last baseline that Macus made. The two processes wake each other, and each finds its work in the store after a stop.
 - **While a baseline is on its way, new things wait and are not refused.** `ExOSBaselines.bounds/1` says under `coming` what it can still bring. `macus mcp client add --allow-changes` then waits up to about 14 seconds, with one look at exOS each second. After that the agreement ends with `policy_baseline_pending`, without a token. `policy_outside_baseline` means a baseline that is in force or refused.
+- **An entry of an agent that goes too far is narrowed.** exOS can have one from an earlier data disk. `Macus.ExOS.OwnerGrants.standing/5` compares each entry with the agreement, the agent's projects, the images and the VM in the store, and with the baseline. The narrower entry only takes away. Anything more that the owner wants comes with the next document. `Macus.ExOS.OwnerGrantsDelivery` first records the projects that exOS really has (the event `see`), so Macus signs nothing for an agent with a closed project there. It ends the access with the code `not_in_force` if the store has no agreement for the present route, the agent has no valid token, or exOS has no entry of that agreement, one for somebody else or one without an operation. `Macus.Store.ExOSBaselines.outside/0` says which entries of the owner go beyond the baseline. exOS takes no document of Macus until the owner has corrected those.
 - Macus writes one approver entry for each agent project. It records with each document that it sends which of these entries are its own, and takes only those out when a project closes. In a document that Macus did not send, all count as the owner's. `GET /control/exos` lists under `baseline_waiting` what stays in the baseline because such an entry names it. `macus runtime status --json` has the same under `exos_identity`.
 
 **State of exOS on the data disk.** No released image has this yet. An image that keeps it there has the file `/etc/macus-exos-state` and runs `tama-storage.sh exos` in a unit of its own, `tama-exos-state.service`. Without that file the guest behaves as described above, and health adds only `exos.state` with the value `absent`.
@@ -674,7 +675,7 @@ Before the daemon sends a seed, it compares `image_versions` in health with `exo
 - It shows the commands for a missing disk or network. The owner runs them. Macus never changes the profile.
 - It names settings and devices that the baseline does not allow, and `restricted.images.servers` if a restricted project has a value there. Incus then refuses every create from an image in the project, whatever is on the list. It never shows a value.
 - It reads for at most 5 seconds and then finishes the project that it is at. Without an answer of Incus the state is `unknown`, and the projects are named all the same.
-- It does not judge the size of the disk.
+- It does not judge the size of the disk. Without a size in the profile, exOS refuses each create that does not name one itself. The check shows no command for that, because Incus applies a new size in a profile at once to the instances that use it.
 
 **Closing an agent project.** There are two commands, which are not in the help before the switch is published:
 - `macus mcp client projects` names the projects that the owner made themselves, and closes their others. It never closes one that Macus made. If it names one, the server refuses and changes nothing.

@@ -29,8 +29,9 @@ defmodule Macus.Access.Grant do
   `withdrawn` (confirm). `requested` and `active` stay as they are when lost
   projects are taken out of the record (narrow), and when the agent has another
   project that the owner gave to it (widen). `active` stays when exOS has that one
-  too (activate). An agreement that is still `requested` is not widened: it is
-  what the owner has just been asked.
+  too (activate), and when exOS has the grant in other projects than the record
+  says, as after a restored data disk (see). An agreement that is still `requested`
+  is not widened: it is what the owner has just been asked.
   """
 
   use Ecto.Schema
@@ -100,6 +101,11 @@ defmodule Macus.Access.Grant do
 
     Grant
     |> transition([from: "active", to: "active", via: "widen"], fn changes ->
+      transit(changes)
+    end)
+
+    Grant
+    |> transition([from: "active", to: "active", via: "see"], fn changes ->
       transit(changes)
     end)
 

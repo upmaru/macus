@@ -112,17 +112,29 @@ defmodule Macus.Incus.ProfileTest do
 
       # exOS refuses a create exactly for the same settings and devices. What is missing
       # is not refused, but such a container has no disk or no network.
-      {effects, violations} = planned(ctx)
+      {_effects, violations} = planned(ctx)
 
       assert Map.delete(violations, :limits) != %{} ==
                Enum.any?(codes, &(&1 in ~w(setting device)))
 
-      # Without these problems, only the size of the disk is refused. opsmaru_incus 0.2.13
-      # does not state it. Once a release does, this line fails. Then a disk of 2 GiB has
-      # to be allowed, and one without a size refused as long as the agent names none.
-      refute PlannedCreates.states_disk?(effects)
-      if codes == [], do: assert(violations == %{limits: ["disk_bytes"]})
+      # This create names CPUs and memory and no disk, so the profile has to have its size.
+      sized? = Enum.any?(Map.values(devices), &match?(%{"path" => "/", "size" => _}, &1))
+      assert "disk_bytes" in Map.get(violations, :limits, []) == not sized?
+      if codes == [] and sized?, do: assert(violations == %{})
     end
+  end
+
+  test "a disk without a size is refused while the agent names none, and the check is silent",
+       ctx do
+    put!(ctx, %{}, %{@good | "root" => Map.delete(@root, "size")})
+    assert check(ctx) == []
+    {effects, violations} = planned(ctx)
+    assert effects["limits"]["disk_bytes"] == nil
+    assert violations == %{limits: ["disk_bytes"]}
+
+    {effects, violations} = planned(ctx, %{"devices" => %{"root" => @root}})
+    assert effects["limits"]["disk_bytes"] == 2 * @gib
+    assert violations == %{}
   end
 
   test "each setting of Incus that the baseline lists is known here, and no other", ctx do
@@ -146,7 +158,8 @@ defmodule Macus.Incus.ProfileTest do
         {effects, violations} = planned(ctx)
         assert effects["networks"] == ["incusbr0"]
         assert [%{"type" => "nic"}, %{"type" => "disk"}] = effects["devices"]
-        assert violations == %{limits: ["disk_bytes"]}
+        assert effects["limits"]["disk_bytes"] == 2 * @gib
+        assert violations == %{}
       end
     end
 
@@ -322,9 +335,9 @@ defmodule Macus.Incus.ProfileTest do
   defp profile(ctx), do: ProjectIncus.projects(ctx.incus)["agents"]["profile"]
 
   # What an agent's create there uses, and what of it the baseline does not allow.
-  defp planned(ctx) do
+  defp planned(ctx, more \\ %{}) do
     {input, opts} = PlannedCreates.in_project(ctx.client, "agents")
-    assert {:ok, %{"effects" => effects}} = InstancePlan.prepare(input, opts)
+    assert {:ok, %{"effects" => effects}} = InstancePlan.prepare(Map.merge(input, more), opts)
     {_, creates} = baseline()
     {effects, PlannedCreates.violations(effects, creates)}
   end
