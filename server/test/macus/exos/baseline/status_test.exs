@@ -150,6 +150,17 @@ defmodule Macus.ExOS.Baseline.StatusTest do
     assert missing(ctx) == [:exos_baseline]
   end
 
+  test "a list is not in force while the appliance has another file", ctx do
+    exos(ctx)
+    active(ctx)
+    bytes = BaselineAppliance.get(ctx.vm, :file)
+    # exOS uses the last list, and the appliance has another file already.
+    BaselineAppliance.set!(ctx.vm, file: "{}")
+    assert show(ctx)["state"] == "waiting" and missing(ctx) == [:exos_baseline]
+    BaselineAppliance.set!(ctx.vm, file: bytes)
+    assert show(ctx)["state"] == "active"
+  end
+
   test "an answer does not count if the host was another one meanwhile", ctx do
     exos(ctx)
     active(ctx)
@@ -255,6 +266,11 @@ defmodule Macus.ExOS.Baseline.StatusTest do
 
         assert missing(ctx) == [:exos_baseline]
       end
+
+      # exOS says otherwise later, but Macus makes another list after a refusal.
+      BaselineAppliance.look(ctx.vm)
+      assert %{"state" => "waiting", "projects" => []} = show(ctx)
+      assert missing(ctx) == [:exos_baseline]
     end
 
     test "refused for a reason that only the VM knows", ctx do
