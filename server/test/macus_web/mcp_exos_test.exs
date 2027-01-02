@@ -8,7 +8,7 @@ defmodule MacusWeb.MCPExOSTest do
   use ExUnit.Case, async: false
 
   alias Macus.{Configuration, Store}
-  alias Macus.Access.{Agents, Members, Projects, Request, Requests}
+  alias Macus.Access.{Agents, Grants, Members, Projects, Request, Requests}
   alias Macus.ExOS.{Client, Executions, Identity, Key, ReaderKey, SeedDelivery}
   alias Macus.MCP.{CallLimit, IncusHost}
   alias Macus.Store.{BearerTokens, DispatchSecret, Event, ExOSAccess, RouteGate, WorkloadRoutes}
@@ -1007,6 +1007,75 @@ defmodule MacusWeb.MCPExOSTest do
       # Nothing was asked, and the key is still free.
       assert requests(ctx) == []
       assert {_id, "awaiting_approval"} = stage(execute(ctx.token, @create, ctx.keyed))
+    end
+
+    test "for a project that Macus still opens is not sent, and only its agent learns why",
+         ctx do
+      project(ctx.token, repository("upmaru/macus"))
+      [request] = run(ctx, &Requests.waiting/0)
+      {:ok, made} = run(ctx, fn -> Requests.approve(ctx.uid, request.id, 1, "macus") end)
+      input = Map.put(ctx.keyed, "project", "macus")
+
+      refused = fn ->
+        assert %{"error" => error} = execute(ctx.token, @create, input)
+        assert %{"kind" => "not_ready", "dispatched" => false} = error
+        assert error["details"] == %{"code" => "project_not_ready"}
+        assert error["message"] =~ "Macus does not have this project ready"
+        assert byte_size(error["message"]) <= 256
+      end
+
+      # At every step, also when exOS would allow it already.
+      refused.()
+
+      for step <- [&Projects.made/1, &Projects.covered/1] do
+        {:ok, _} = run(ctx, fn -> step.(made.id) end)
+        refused.()
+      end
+
+      confirmed!(ctx)
+      refused.()
+      assert requests(ctx) == []
+
+      # Another agent gets what exOS says about a project that it does not have.
+      other = agent!(ctx, "other", true)
+      sent = length(requests(ctx))
+      assert %{"error" => %{"details" => details}} = execute(other, @create, input)
+      assert details == %{"code" => "execution_forbidden"}
+      assert length(requests(ctx)) > sent
+      ExOSIntake.set(ctx.intake, projects: ["agents", "macus"])
+      assert {_id, "awaiting_approval"} = stage(execute(other, @create, input))
+
+      # A create in another project does not wait for it.
+      assert {_id, "awaiting_approval"} =
+               stage(execute(ctx.token, @create, %{ctx.keyed | "idempotency_key" => "else"}))
+
+      # The key is still free.
+      {:ok, _} = run(ctx, fn -> Projects.opened(made.id) end)
+      assert {id, "awaiting_approval"} = stage(execute(ctx.token, @create, input))
+
+      # Closed and opened again, the same call is not sent again either.
+      {:ok, _} = run(ctx, fn -> Projects.close(ctx.uid, {made.id, 1}) end)
+
+      {:ok, :ok} =
+        run(ctx, fn ->
+          Macus.Repo.transaction(fn ->
+            for grant <- Grants.open(), do: Grants.narrow!(grant, Grants.scope())
+            Grants.confirm_ended!(500)
+          end)
+        end)
+
+      address = %Macus.Access.Source{kind: :repository, address: "github.com/upmaru/macus"}
+
+      {:ok, _} =
+        run(ctx, fn -> Projects.open(ctx.uid, address, "macus", "agent:change") end)
+
+      count = length(requests(ctx))
+      assert %{"error" => error} = execute(ctx.token, @create, input)
+      assert %{"kind" => "not_ready", "dispatched" => false} = error
+      assert error["details"]["reason"] == "project_not_ready"
+      assert error["message"] =~ "Another call with this idempotency_key may have been"
+      assert length(requests(ctx)) == count
+      assert is_binary(id)
     end
 
     test "claims neither an instance nor its absence at any other stage", ctx do
@@ -2718,7 +2787,7 @@ defmodule MacusWeb.MCPExOSTest do
 
       assert missing(ctx) == codes
       refused!(ctx, "This Macus does not let exOS use Incus yet.")
-      refused!(ctx, "Macus cannot make a project yet that an agent asks you for.")
+      refused!(ctx, "You cannot answer yet when an agent asks you for a project.")
       refused!(ctx, "Macus has not verified exOS's journal yet.")
       refused!(ctx, "The Macus app would still describe what agents could do before the switch.")
 
