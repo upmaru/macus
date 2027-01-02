@@ -63,6 +63,7 @@ Macus code calls, and a binding with no library evidence fails
 | server information, readiness and extension checks (Opsmaru.Incus.has_extension?/2) | `helper:connect` | `Opsmaru.Incus.has_extension?/2` |
 | native Docker default profile update (Macus.Docker.Native) | `UpdateProfile` | `Opsmaru.Incus.Model.writable/1` |
 | projects that Macus makes for agents (Macus.Incus.Project; its calls are counted under the Docker engine entry) | `CreateProject` | _consumer tests only_ |
+| what a project of the owner lacks for agents (Macus.Incus.Profile; its calls are counted under the Docker engine entry) | `GetProfile` | _consumer tests only_ |
 | typed method calls with member selection (Opsmaru.Incus.call/4) | `GetInstance` | _consumer tests only_ |
 | instance file reads (Opsmaru.Incus.Files.read/4) | `helper:read` | _consumer tests only_ |
 | instance file creates (Opsmaru.Incus.Files.create/5) | `helper:create` | _consumer tests only_ |

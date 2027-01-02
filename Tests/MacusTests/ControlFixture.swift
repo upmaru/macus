@@ -23,6 +23,11 @@ final class ControlServerFixture: @unchecked Sendable {
   /// The path agents use, as the server would report it.
   private var route = "direct"
   private var projects: [String] = []
+  /// Projects that Macus made, which naming others does not close.
+  private var made: [String] = []
+  private var checks: [[String: Any]] = []
+  /// Whether Macus still opens a project, when the command reads it and when it closes it.
+  private var opening = (read: false, closed: false)
   /// Who has not confirmed a closed project yet.
   private var waitingFor: [String] = []
   private var closing: [[String: Any]] = []
@@ -84,6 +89,26 @@ final class ControlServerFixture: @unchecked Sendable {
   func answerAsEarlierServer() {
     lock.lock()
     earlier = true
+    lock.unlock()
+  }
+
+  /// Opens projects as if Macus had made them for an agent's repository.
+  func make(_ names: String...) {
+    lock.lock()
+    made += names
+    lock.unlock()
+  }
+
+  func setOpening(read: Bool, closed: Bool) {
+    lock.lock()
+    opening = (read, closed)
+    lock.unlock()
+  }
+
+  /// What the answer to naming projects says about them.
+  func setChecks(_ checks: [[String: Any]]) {
+    lock.lock()
+    self.checks = checks
     lock.unlock()
   }
 
@@ -173,7 +198,7 @@ final class ControlServerFixture: @unchecked Sendable {
     let request = (try? JSONSerialization.jsonObject(with: body)) as? [String: Any] ?? [:]
     var parts = path.split(separator: "/").map(String.init)
     var id = ""
-    if parts.count == 4, ["revoke", "complete", "remove"].contains(parts[3]) {
+    if parts.count == 4, ["revoke", "complete", "remove", "close"].contains(parts[3]) {
       id = parts[2]
       parts[2] = ":id"
     }
@@ -278,9 +303,50 @@ final class ControlServerFixture: @unchecked Sendable {
       }
       return mustJSON(200, ["removed": ended])
     case ("GET", ["control", "agent-projects"]):
-      return mustJSON(200, ["projects": projects, "closing": closing])
+      return mustJSON(
+        200,
+        ["projects": (projects + made).sorted(), "made_by_macus": made, "closing": closing])
+    case ("GET", ["control", "agent-projects", parts[parts.count - 1]]):
+      let name = parts[2]
+      guard let number = (projects + made).firstIndex(of: name) else {
+        return mustJSON(404, errorObject(code: "not_found", message: "No such record"))
+      }
+      return mustJSON(
+        200,
+        [
+          "project": [
+            "number": number + 1, "revision": 7, "name": name,
+            "state": opening.read ? "opening" : "active",
+            "made_by_macus": made.contains(name),
+            "agents": made.contains(name) ? ["claude", "codex"] : [String](),
+          ] as [String: Any]
+        ])
+    case ("POST", ["control", "agent-projects", ":id", "close"]):
+      let all = projects + made
+      guard let number = Int(id), all.indices.contains(number - 1),
+        jsonInt(request["revision"]) == 7
+      else {
+        return mustJSON(409, errorObject(code: "conflict", message: "The project was changed"))
+      }
+      let name = all[number - 1]
+      projects.removeAll { $0 == name }
+      made.removeAll { $0 == name }
+      closing = waitingFor.isEmpty ? [] : [["project": name, "waiting_for": waitingFor]]
+      return mustJSON(
+        200,
+        [
+          "project": name, "cancelled": opening.closed, "closing": closing,
+          "workload_route": route,
+        ])
     case ("POST", ["control", "agent-projects"]):
       guard let named = request["projects"] as? [String] else { return invalid("Give projects") }
+      if !Set(named).isDisjoint(with: made) {
+        return mustJSON(
+          409,
+          errorObject(
+            code: "conflict",
+            message: "To close one that Macus made, run macus mcp project close PROJECT"))
+      }
       if route == "exos", !Set(named).isSubset(of: projects) {
         return mustJSON(
           409,
@@ -294,7 +360,8 @@ final class ControlServerFixture: @unchecked Sendable {
       return mustJSON(
         200,
         [
-          "projects": projects, "closed": waitingFor.isEmpty && route == "exos" ? gone : [],
+          "projects": (projects + made).sorted(), "made_by_macus": made, "checks": checks,
+          "closed": waitingFor.isEmpty && route == "exos" ? gone : [],
           "closing": closing,
         ])
     case ("GET", ["control", "agent-route"]):

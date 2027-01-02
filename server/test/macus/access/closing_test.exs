@@ -270,6 +270,30 @@ defmodule Macus.Access.ClosingTest do
       assert access(ctx) == :changes
     end
 
+    test "that is named alone closes, and the others stay", ctx do
+      assert alone(ctx, "builds") ==
+               {:ok, %{project: "builds", cancelled: false, closing: [], route: "exos"}}
+
+      assert AccessProgram.covered(ctx.vm) == ["agents"]
+      assert granted(ctx) == ["agents"]
+      assert run(ctx, &Projects.list/0) == ["agents"]
+      assert access(ctx) == :changes
+    end
+
+    test "that is named alone is not closed until exOS has confirmed it", ctx do
+      :ok = stop_supervised(ExOSRouter)
+      left = fn sides -> [%{"project" => "builds", "waiting_for" => sides}] end
+      assert {:ok, %{project: "builds", closing: closing}} = alone(ctx, "builds", 0)
+      assert closing in [left.(["exos"]), left.(["incus", "exos"])]
+
+      # The other one says nothing about this one.
+      assert {:ok, %{project: "agents", closing: [%{"project" => "agents"}]}} =
+               alone(ctx, "agents", 0)
+
+      exos!(ctx)
+      eventually(fn -> waiting(ctx) == [] end)
+    end
+
     test "that is new is refused, and nothing is changed or sent", ctx do
       before = {records(ctx), length(AccessProgram.sent(ctx.vm)), ExOSPolicy.document(ctx.policy)}
 
@@ -372,6 +396,13 @@ defmodule Macus.Access.ClosingTest do
 
   defp change(ctx, names, wait_ms \\ 10_000),
     do: run(ctx, fn -> Closing.change(ctx.state, ctx.uid, names, wait_ms: wait_ms) end)
+
+  defp alone(ctx, name, wait_ms \\ 10_000) do
+    run(ctx, fn ->
+      %{id: id, revision: revision} = Projects.named(name)
+      Closing.close(ctx.state, ctx.uid, {id, revision}, wait_ms: wait_ms)
+    end)
+  end
 
   # A short command can return before either worker answers. Keep one side blocked
   # and check the exact reply again once the other has confirmed.

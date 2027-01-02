@@ -129,6 +129,8 @@ defmodule Macus.Incus.Evidence do
      [{Opsmaru.Incus.Model, :writable, 1}]},
     {"projects that Macus makes for agents (Macus.Incus.Project; its calls are counted under the Docker engine entry)",
      "CreateProject", []},
+    {"what a project of the owner lacks for agents (Macus.Incus.Profile; its calls are counted under the Docker engine entry)",
+     "GetProfile", []},
     {"typed method calls with member selection (Opsmaru.Incus.call/4)", "GetInstance", []},
     {"instance file reads (Opsmaru.Incus.Files.read/4)", "helper:read", []},
     {"instance file creates (Opsmaru.Incus.Files.create/5)", "helper:create", []},

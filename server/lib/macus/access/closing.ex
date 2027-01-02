@@ -23,7 +23,7 @@ defmodule Macus.Access.Closing do
   """
 
   alias Macus.{Configuration, Incus, Repo, Runtime}
-  alias Macus.Access.{Grants, Projects}
+  alias Macus.Access.{Grants, Opening, Projects}
   alias Macus.ExOS.OwnerGrantsDelivery
   alias Macus.Runtime.{Client, Response}
   alias Macus.Store.{ExOSAccess, WorkloadRoutes}
@@ -37,7 +37,7 @@ defmodule Macus.Access.Closing do
   @type waiting :: %{required(String.t()) => String.t() | [String.t(), ...]}
 
   @doc """
-  Makes `names` the agent projects (`Macus.Access.Projects.set/2`) and waits
+  Makes `names` the projects of the owner (`Macus.Access.Projects.set/2`) and waits
   up to `:wait_ms` (10 seconds) for both sides. `closed` are the projects that
   this change or an earlier one closed and that are confirmed now. `closing` is
   what is still outstanding, as in `waiting/2`. `projects` are those that are open
@@ -50,14 +50,57 @@ defmodule Macus.Access.Closing do
           {:ok, %{projects: [String.t()], closed: [String.t()], closing: [waiting()]}}
           | {:error, term()}
   def change(state, uid, names, opts \\ []) do
-    env = Application.get_env(:macus, __MODULE__, [])
-    wait_ms = opts[:wait_ms] || env[:wait_ms] || @wait_ms
     before = Projects.list() ++ names(waiting(state, uid))
 
     with {:ok, _projects} <- Projects.set(uid, names) do
-      {projects, closing} = state |> settle(uid, wait_ms) |> present()
+      {projects, closing} = state |> settle(uid, wait_ms(opts)) |> present()
       {:ok, %{projects: projects, closed: closed(before, projects, closing), closing: closing}}
     end
+  end
+
+  @doc """
+  Closes the one project that the owner saw (`Macus.Access.Projects.close/2`), made by
+  Macus or by the owner, and waits as `change/4` does. `closing` is what is still
+  outstanding of this project. On the route `direct` agents still reach it without
+  exOS.
+
+  `cancelled` is true if Macus was still opening it. Then `Macus.Access.Opening` takes
+  the project out of Incus, if only what Macus made is in it. That comes after both
+  sides, so it can be there after this returns.
+  """
+  @spec close(Configuration.t(), non_neg_integer(), Projects.seen(), keyword()) ::
+          {:ok,
+           %{
+             project: String.t(),
+             cancelled: boolean(),
+             closing: [waiting()],
+             route: String.t()
+           }}
+          | {:error, term()}
+  def close(state, uid, seen, opts \\ []) do
+    with {:ok, {name, cancelled?}} <- closed!(uid, seen) do
+      if cancelled?, do: Opening.kick(state)
+      {_projects, closing} = state |> settle(uid, wait_ms(opts)) |> present()
+      closing = Enum.filter(closing, &(&1["project"] == name))
+      route = WorkloadRoutes.current()
+      {:ok, %{project: name, cancelled: cancelled?, closing: closing, route: route}}
+    end
+  end
+
+  # The opening can end while the owner decides, and that does not change the revision.
+  # So the event of this change says which of the two it was.
+  defp closed!(uid, {id, _revision} = seen) do
+    Repo.transaction(fn ->
+      case Projects.close(uid, seen) do
+        {:ok, %{name: name}} -> {name, Enum.any?(Projects.cancelled(), &(&1.id == id))}
+        {:error, reason} -> Repo.rollback(reason)
+      end
+    end)
+  end
+
+  defp wait_ms(opts) do
+    env = Application.get_env(:macus, __MODULE__, [])
+    opts[:wait_ms] || env[:wait_ms] || @wait_ms
   end
 
   defp closed(before, projects, closing) do

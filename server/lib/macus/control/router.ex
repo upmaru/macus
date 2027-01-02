@@ -24,9 +24,16 @@ defmodule Macus.Control.Router do
                                              retire the client's other tokens {token_id}
       POST /control/agent-clients/:name/remove
                                              revoke and remove {token_id?}
-      GET  /control/agent-projects           the projects agents may use through exOS
-      POST /control/agent-projects           name them {projects} and close all others;
-                                             after a switch it only closes
+      GET  /control/agent-projects           the projects agents may use through exOS,
+                                             and which of them Macus made
+      POST /control/agent-projects           name those of the owner {projects} and close
+                                             the owner's others; after a switch it only
+                                             closes. Says what agents lack in them
+      GET  /control/agent-projects/:name     the project of this name that is open or that
+                                             Macus still opens
+      POST /control/agent-projects/:number/close
+                                             close this one {revision}, or cancel its
+                                             opening
       GET  /control/exos-incus-access        what exOS can use in Incus, for the owner
       POST /control/exos-incus-certificate/replace
                                              replace its certificate {confirm}
@@ -51,7 +58,7 @@ defmodule Macus.Control.Router do
 
   import Ecto.Query
 
-  alias Macus.Access.{Agents, Closing, Grant, Grants}
+  alias Macus.Access.{Agents, Closing, Grant, Grants, Members, Project, Projects}
   alias Macus.Auth.Token
   alias Macus.Docker.State
   alias Macus.ExOS.{Identity, OwnerGrantsDelivery, Switch}
@@ -227,20 +234,63 @@ defmodule Macus.Control.Router do
   get "/control/agent-projects" do
     run(conn, fn store ->
       {projects, closing} = Closing.show(store.state, store.uid)
-      {:ok, 200, %{"projects" => projects, "closing" => closing}}
+
+      {:ok, 200,
+       %{"projects" => projects, "made_by_macus" => made(projects), "closing" => closing}}
     end)
   end
 
   post "/control/agent-projects" do
     run(conn, fn store ->
-      with {:ok, change} <-
-             Closing.change(store.state, store.uid, conn.body_params["projects"]) do
+      names = conn.body_params["projects"]
+
+      with {:ok, change} <- Closing.change(store.state, store.uid, names) do
         {:ok, 200,
          %{
            "projects" => change.projects,
+           "made_by_macus" => made(change.projects),
            "closed" => change.closed,
-           "closing" => change.closing
+           "closing" => change.closing,
+           "checks" => Incus.Profile.check(store.state, store.uid, names)
          }}
+      end
+    end)
+  end
+
+  # Of both kinds. The number and the revision say which one the owner saw.
+  get "/control/agent-projects/:name" do
+    run(conn, fn _store ->
+      with %Project{} = project <- Projects.named(name) || {:error, :not_found} do
+        {:ok, 200,
+         %{
+           "project" => %{
+             "number" => project.id,
+             "revision" => project.revision,
+             "name" => name,
+             "state" => project.current_state,
+             "made_by_macus" => project.address != nil,
+             "agents" => for("agent:" <> agent <- Members.holders(project), do: agent)
+           }
+         }}
+      end
+    end)
+  end
+
+  post "/control/agent-projects/:number/close" do
+    run(conn, fn store ->
+      with {number, ""} <- Integer.parse(number),
+           revision when is_integer(revision) <- conn.body_params["revision"],
+           {:ok, done} <- Closing.close(store.state, store.uid, {number, revision}) do
+        {:ok, 200,
+         %{
+           "project" => done.project,
+           "cancelled" => done.cancelled,
+           "closing" => done.closing,
+           "workload_route" => done.route
+         }}
+      else
+        {:error, _reason} = error -> error
+        _ -> {:error, :invalid_project}
       end
     end)
   end
@@ -461,6 +511,11 @@ defmodule Macus.Control.Router do
     reply(conn, status, error(code, message))
   end
 
+  defp made(projects) do
+    given = Projects.given()
+    Enum.filter(projects, &(given[&1] != nil))
+  end
+
   defp shown(clients, store) do
     clients |> Agents.shown(fn -> view(store) end) |> local_access(store)
   end
@@ -541,7 +596,15 @@ defmodule Macus.Control.Router do
   def describe(:name_taken),
     do:
       {409, "conflict",
-       "Macus made a project of one of these names for a repository or a folder. Nothing was changed"}
+       "Macus made a project of one of these names for a repository or a folder, and this command changes only projects that you made yourself. To close one that Macus made, run macus mcp project close PROJECT. Nothing was changed"}
+
+  def describe(:invalid_project),
+    do: {400, "invalid_request", "Give the number and the revision of the project"}
+
+  def describe(:changed),
+    do:
+      {409, "conflict",
+       "The project was changed or closed since you looked at it. Nothing was changed now. Look at it again"}
 
   def describe(:too_many_projects),
     do:
