@@ -159,7 +159,8 @@ defmodule Macus.Store.CreateEventsTest do
     run(ctx, fn ->
       migrate!(ctx)
       before = schema()
-      assert {:error, {:store_too_new, @version}} = Migrator.migrate(ctx.store)
+      {newest, _} = List.last(Migrations.all())
+      assert {:error, {:store_too_new, ^newest}} = Migrator.migrate(ctx.store)
       assert schema() == before
     end)
   end

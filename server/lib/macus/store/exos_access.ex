@@ -5,8 +5,8 @@ defmodule Macus.Store.ExOSAccess do
   (`Macus.Store.ExOSCertificate`), and the owner's requests for another one
   while the VM has named none (`Macus.Store.ExOSReplacement`).
 
-  The projects that the owner named for agents (`Macus.Access.Projects`)
-  are the only source of a list. `next/1` compares them and the certificates
+  The projects for agents (`Macus.Access.Projects.list/1`) are the only source of a
+  list. `next/1` compares them and the certificates
   with the full report of the VM, and returns the list that the VM should have.
 
     * `revision` rises when the projects, the generation or the revoked
@@ -115,7 +115,7 @@ defmodule Macus.Store.ExOSAccess do
 
     since = Repo.one(confirmed) || 0
     lists = Repo.all(from l in ProjectList, where: l.revision >= ^since, select: l.projects)
-    lists |> Enum.concat() |> Enum.uniq() |> Kernel.--(Projects.list()) |> Enum.sort()
+    lists |> Enum.concat() |> Enum.uniq() |> Kernel.--(Projects.list(:certificate)) |> Enum.sort()
   end
 
   @doc """
@@ -363,7 +363,7 @@ defmodule Macus.Store.ExOSAccess do
     generation = generation(last, report)
 
     wanted = %{
-      projects: Projects.list(),
+      projects: Projects.list(:certificate),
       generation: asked!(replacement(), generation, last, report, system),
       revoked: revoked(present, report)
     }

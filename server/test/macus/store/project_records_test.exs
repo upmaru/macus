@@ -47,6 +47,8 @@ defmodule Macus.Store.ProjectRecordsTest do
          {"active", "active", "move"},
          {"active", "removed", "remove"},
          {"opening", "active", "activate"},
+         {"opening", "opening", "cover"},
+         {"opening", "opening", "make"},
          {"opening", "removed", "cancel"},
          {"removed", "opening", "open"}
        ]},
@@ -235,7 +237,7 @@ defmodule Macus.Store.ProjectRecordsTest do
         # No list has it and its agent cannot use it yet.
         assert {Projects.list(), Members.projects(@claude)} == {["agents"], []}
         assert Members.granting() == []
-        assert {:ok, %{current_state: "active", revision: 1}} = Projects.opened(project.id)
+        assert {:ok, %{current_state: "active", revision: 1}} = StoreFixtures.opened(project.id)
 
         assert {Projects.list(), Members.projects(@claude)} ==
                  {["agents", "macus"], ["macus"]}
@@ -258,6 +260,8 @@ defmodule Macus.Store.ProjectRecordsTest do
         assert [
                  {"name", ^owner},
                  {"open", ^owner},
+                 {"make", @system},
+                 {"cover", @system},
                  {"activate", @system},
                  {"remove", ^owner},
                  {"open", ^owner},
@@ -287,6 +291,129 @@ defmodule Macus.Store.ProjectRecordsTest do
         {:ok, _} = WorkloadRoutes.change(ctx.uid, "direct")
         assert Projects.set(ctx.uid, ["agents", "macus"]) == {:error, :name_taken}
         assert Projects.list() == ["agents"]
+      end)
+    end
+
+    test "is opened step by step, and each list has it only after its step", ctx do
+      run(ctx, fn ->
+        {:ok, %{id: id}} = Projects.open(ctx.uid, @repository, "macus", @claude)
+        lists = fn -> for(which <- [:certificate, :policy, :open], do: has?(which)) end
+
+        # {the step, what it records, which lists have the project then}
+        rows = [
+          {&Projects.made/1, "made", [true, false, false]},
+          {&Projects.covered/1, "covered", [true, true, false]},
+          {&Projects.opened/1, "covered", [true, true, true]}
+        ]
+
+        assert lists.() == [false, false, false]
+
+        for {{step, recorded, expected}, index} <- Enum.with_index(rows) do
+          # None is left out, and none is made twice.
+          for {{other, _, _}, at} <- Enum.with_index(rows),
+              at > index,
+              do: assert(other.(id) == {:error, :invalid_transition})
+
+          assert {:ok, %{step: ^recorded, revision: 1}} = step.(id)
+          assert step.(id) == {:error, :invalid_transition}
+          assert lists.() == expected
+          policy? = "macus" in Projects.list(:policy)
+          assert "macus" in Map.get(Members.agents(), @claude, []) == policy?
+          assert Members.granting() != [] == policy?
+          assert Members.projects(@claude) != [] == (recorded == "covered" and index == 2)
+          assert Members.agents()[@codex] == nil
+        end
+
+        # Opened again, it starts at the beginning.
+        {:ok, _} = Projects.close(ctx.uid, {id, 1})
+        assert lists.() == [false, false, false]
+        assert Projects.covered(id) == {:error, :invalid_transition}
+        settled!(ctx)
+        {:ok, again} = Projects.open(ctx.uid, @repository, "macus", @claude)
+        assert {again.step, lists.()} == {nil, [false, false, false]}
+        assert Projects.opened(id) == {:error, :invalid_transition}
+        assert Projects.made(0) == {:error, :not_found}
+      end)
+    end
+
+    test "gets another name only if Macus never made it", ctx do
+      run(ctx, fn ->
+        {:ok, project} = Projects.open(ctx.uid, @repository, "macus", @claude)
+        rename = &Repo.query("UPDATE agent_projects SET name = ? WHERE id = ?", [&1, project.id])
+        project!(name: "gone", current_state: "removed")
+
+        # Also not one that another record has or had.
+        for name <- ["agents", "gone"],
+            do: assert({:error, %Exqlite.Error{}} = rename.(name))
+
+        {:ok, _} = Projects.close(ctx.uid, {project.id, 1})
+        refute Projects.made?(project)
+
+        for name <- ["agents", "AGENTS"],
+            do: assert(Projects.open(ctx.uid, @repository, name, @claude) == {:error, :changed})
+
+        assert Projects.open(ctx.uid, @repository, "a/b", @claude) ==
+                 {:error, :invalid_projects}
+
+        {:ok, renamed} = Projects.open(ctx.uid, @repository, "upmaru-macus", @claude)
+        assert {renamed.id, renamed.name, renamed.revision} == {project.id, "upmaru-macus", 3}
+        {:ok, _} = Projects.made(project.id)
+        assert Projects.made?(project)
+        assert {:error, %Exqlite.Error{}} = rename.("macus")
+        {:ok, _} = Projects.close(ctx.uid, {project.id, 3})
+        assert {:error, %Exqlite.Error{}} = rename.("macus")
+        assert Projects.open(ctx.uid, @repository, "macus", @claude) == {:error, :changed}
+        assert {:ok, _} = Projects.open(ctx.uid, @repository, "upmaru-macus", @claude)
+      end)
+    end
+
+    test "that Macus cannot open is cancelled, only for a reason that holds", ctx do
+      run(ctx, fn ->
+        {:ok, project} = Projects.open(ctx.uid, @repository, "macus", @claude)
+        assert Projects.abandon(project, :no_access) == {:error, :changed}
+        {:ok, _} = Projects.made(project.id)
+        assert Projects.abandon(project, :foreign) == {:error, :changed}
+        {:ok, _} = Projects.close(ctx.uid, {project.id, 1})
+        assert Projects.abandon(project, :foreign) == {:error, :changed}
+        assert Enum.map(Projects.cancelled(), & &1.id) == [project.id]
+        assert Projects.cancelled(:foreign) == []
+
+        # Both agents are asked for again, each once.
+        {:ok, other} = Projects.open(ctx.uid, @other, "other-macus", @claude)
+        {:ok, other} = Projects.admit(ctx.uid, {other.id, 1}, @codex)
+        {:ok, %{current_state: "removed"}} = Projects.abandon(other, :foreign)
+        assert Projects.abandon(other, :foreign) == {:error, :changed}
+        waiting = for request <- Requests.waiting(), do: {request.principal, request.address}
+
+        assert Enum.sort(waiting) ==
+                 [{@claude, "github.com/other/macus"}, {@codex, "github.com/other/macus"}]
+
+        assert [%{name: "other-macus"}] = Projects.cancelled(:foreign)
+        assert Projects.cancelled(:no_access) == []
+        assert Members.agents() == %{}
+        assert {"cancel", @system} in steps(Project)
+      end)
+    end
+
+    test "whose opening nobody waits for any more is cancelled", ctx do
+      run(ctx, fn ->
+        {:ok, project} = Projects.open(ctx.uid, @repository, "macus", @claude)
+        {:ok, _} = Projects.admit(ctx.uid, {project.id, 1}, @codex)
+        assert Members.holders(project) == [@claude, @codex]
+
+        assert {:ok, %{current_state: "opening", revision: 3}} =
+                 Projects.dismiss(ctx.uid, {project.id, 2}, @claude)
+
+        # The agent goes for good, and that counts once.
+        {:ok, _} = Agents.remove(ctx.uid, "codex")
+        assert %{current_state: "removed", revision: 4} = Repo.reload!(project)
+
+        # An open one stays.
+        {:ok, other} = Projects.open(ctx.uid, @other, "other-macus", @claude)
+        {:ok, _} = StoreFixtures.opened(other.id)
+
+        assert {:ok, %{current_state: "active"}} =
+                 Projects.dismiss(ctx.uid, {other.id, 1}, @claude)
       end)
     end
 
@@ -325,14 +452,14 @@ defmodule Macus.Store.ProjectRecordsTest do
         end
 
         assert revision.() == 1
-        same.(fn -> {:ok, _} = Projects.opened(id) end)
+        same.(fn -> {:ok, _} = StoreFixtures.opened(id) end)
         # What exOS confirms, a new token and a new reading.
         same.(fn -> settled!(ctx) end)
         assert Enum.any?(Repo.all(Member), &(&1.current_state == "active"))
         same.(fn -> token!(ctx, "claude", false) end)
         same.(fn -> Grants.prepare!(now()) end)
         # Another project.
-        same.(fn -> {:ok, _} = Projects.opened(other.id) end)
+        same.(fn -> {:ok, _} = StoreFixtures.opened(other.id) end)
         same.(fn -> {:ok, _} = Projects.admit(ctx.uid, {other.id, 1}, @claude) end)
         same.(fn -> {:ok, _} = Projects.close(ctx.uid, {other.id, 2}) end)
 
@@ -359,7 +486,7 @@ defmodule Macus.Store.ProjectRecordsTest do
     test "changes only in the condition that the owner saw", ctx do
       run(ctx, fn ->
         {:ok, project} = Projects.open(ctx.uid, @repository, "macus", @claude)
-        {:ok, _} = Projects.opened(project.id)
+        {:ok, _} = StoreFixtures.opened(project.id)
         {:ok, %{revision: 2}} = Projects.admit(ctx.uid, {project.id, 1}, @codex)
         before = {Repo.reload!(project), steps(Member)}
 
@@ -511,7 +638,7 @@ defmodule Macus.Store.ProjectRecordsTest do
 
         # The reads follow. The agreement is what the owner has just been asked.
         {:ok, project} = Projects.open(ctx.uid, @repository, "macus", "agent:third")
-        {:ok, _} = Projects.opened(project.id)
+        {:ok, _} = StoreFixtures.opened(project.id)
 
         assert grants.() == %{
                  "look" => {"requested", ["agents", "macus"]},
@@ -637,7 +764,7 @@ defmodule Macus.Store.ProjectRecordsTest do
         [%{id: id}] = Requests.waiting()
         {:ok, project} = Requests.approve(ctx.uid, id, 1, "macus")
         assert request.() == {:ok, :waiting}
-        {:ok, _} = Projects.opened(project.id)
+        {:ok, _} = StoreFixtures.opened(project.id)
         assert request.() == {:ok, :waiting}
         settled!(ctx)
         assert request.() == {:ok, {:active, "macus"}}
@@ -698,7 +825,7 @@ defmodule Macus.Store.ProjectRecordsTest do
         {:ok, request} = Requests.ask("claude", @input)
         assert {:ok, project} = Requests.approve(ctx.uid, request.id, 1, "macus")
         assert {project.current_state, project.name, project.revision} == {"opening", "macus", 1}
-        {:ok, _} = Projects.opened(project.id)
+        {:ok, _} = StoreFixtures.opened(project.id)
         assert Members.agents() == %{@claude => ["macus"]}
         assert {:ok, %Project{name: "macus"}} = Requests.ask("claude", @input)
 
@@ -735,7 +862,7 @@ defmodule Macus.Store.ProjectRecordsTest do
 
         # Each change of the project gives it another revision too.
         token!(ctx, "third", false)
-        {:ok, _} = Projects.opened(project.id)
+        {:ok, _} = StoreFixtures.opened(project.id)
         assert Repo.reload!(second).revision == 2
         {:ok, _} = Projects.admit(ctx.uid, {project.id, 1}, "agent:third")
         assert Repo.reload!(second).revision == 3
@@ -767,7 +894,7 @@ defmodule Macus.Store.ProjectRecordsTest do
     test "follows a project that closes, that moves, and one that the agent gets", ctx do
       run(ctx, fn ->
         {:ok, project} = Projects.open(ctx.uid, @repository, "macus", @claude)
-        {:ok, _} = Projects.opened(project.id)
+        {:ok, _} = StoreFixtures.opened(project.id)
         {:ok, %{kind: "join"} = request} = Requests.ask("codex", @input)
         {:ok, elsewhere} = Requests.ask("codex", %{"repository" => "other/macus"})
 
@@ -970,7 +1097,7 @@ defmodule Macus.Store.ProjectRecordsTest do
                   Requests.approve(ctx.uid, request.id, 1, "p")
                 ]
 
-            {:ok, _} = Projects.opened(project.id)
+            {:ok, _} = StoreFixtures.opened(project.id)
 
             {:ok, project} =
               Projects.move(ctx.uid, {project.id, 1}, %{
@@ -1120,6 +1247,8 @@ defmodule Macus.Store.ProjectRecordsTest do
     {:ok, _, _} = Agents.complete(ctx.uid, name, client.bearer_token.token_id)
     client
   end
+
+  defp has?(which), do: "macus" in Projects.list(which)
 
   # As if exOS had a document of `revision` with exactly what Macus wants.
   defp settled!(_ctx, revision \\ 500) do

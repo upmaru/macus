@@ -351,6 +351,19 @@ defmodule Macus.Incus.ProjectTest do
     end
   end
 
+  test "the names that Incus has are all but the one that Macus made for this record", ctx do
+    number = %{"config" => %{@mark => Integer.to_string(ctx.id)}}
+    other = %{"config" => %{@mark => "999"}}
+    projects = %{"own" => %{}, "macus" => number, "another" => other}
+    reset!(ctx, Map.new(projects, fn {name, set} -> {name, ProjectIncus.project(set)} end))
+    assert {:ok, names} = Incus.Project.present(ctx.client, ctx.id)
+    assert Enum.sort(names) == ["another", "default", "own"]
+    assert {:ok, names} = Incus.Project.present(ctx.client, nil)
+    assert Enum.sort(names) == ["another", "default", "macus", "own"]
+    ProjectIncus.stop_at!(ctx.incus, 1, :refused)
+    assert Incus.Project.present(ctx.client, nil) == {:error, :unavailable}
+  end
+
   test "an image that Incus has nowhere ends the opening there, and it goes on later", ctx do
     run(ctx, fn -> image!("alpine/3.23", @older) end)
     known!(ctx, @older)
@@ -492,7 +505,7 @@ defmodule Macus.Incus.ProjectTest do
       assert ProjectIncus.projects(ctx.incus)["macus"] == own
 
       again(ctx)
-      run(ctx, fn -> {:ok, _} = Projects.opened(ctx.id) end)
+      run(ctx, fn -> {:ok, _} = StoreFixtures.opened(ctx.id) end)
       assert unmake(ctx) == refused
       assert make(ctx) == {:error, :not_opening}
       cancel!(ctx)

@@ -40,6 +40,8 @@ defmodule Macus.MCP.ExOS do
   execution and its stage, and claims no success. Macus has no way yet for the
   owner to approve one.
 
+  Nor is one sent for a project that Macus still opens (`Macus.Access.Opening`).
+
   A create without a project is not sent and binds no key. The answer names
   `macus_project_request`.
 
@@ -371,6 +373,7 @@ defmodule Macus.MCP.ExOS do
          :ok <- with_project(input),
          {:unread, {:ok, secret}} <- {:unread, secret(session)},
          {:unread, {:ok, found}} <- {:unread, find(session, principal, key)},
+         :ok <- opened(session, principal, input, found),
          session = Map.put(session, :secret, secret),
          {:ok, seen, dispatch, body} <- bind(found, session, principal, key, input, deadline),
          {:unread, {:ok, delivery}} <- {:unread, deliver(session, dispatch, deadline)} do
@@ -425,6 +428,37 @@ defmodule Macus.MCP.ExOS do
          "#{@create} needs a project, so this call was not sent. Run #{@project_request} in the cassette #{@host} to ask for yours or to find its name.",
          %{"code" => "project_required"}
        )}
+
+  # exOS can allow it a moment before the project is open. Only the agent that is to have
+  # it learns that, and no other one that Macus opens something.
+  defp opened(session, principal, %{"project" => project}, found) do
+    waits? = is_binary(project) and waits?(session, principal, project)
+
+    cond do
+      waits? == false ->
+        :ok
+
+      waits? == :unknown ->
+        {:unread, {:error, not_sent("store_unavailable")}}
+
+      found ->
+        {:unread, {:error, not_sent("project_not_ready")}}
+
+      true ->
+        {:refused,
+         error(
+           "not_ready",
+           "Macus does not have this project ready, so this call was not sent. Run #{@project_request} in the cassette #{@host} to see when it is.",
+           %{"code" => "project_not_ready"}
+         )}
+    end
+  end
+
+  defp waits?(session, principal, project) do
+    with {:error, _} <-
+           Store.run(session.state, fn -> Macus.Access.Members.waits?(principal, project) end),
+         do: :unknown
+  end
 
   defp may_change(session) do
     with {:error, %{code: code}} <-

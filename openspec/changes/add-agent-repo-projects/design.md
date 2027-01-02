@@ -48,7 +48,7 @@ agent ── macus_project_request ──► Macus ── "macus for upmaru/macu
 - **It never says that a project of another agent exists.** For the agent that is `waiting`, like any other.
 - **It is offered on the exOS route only,** to agents with changes allowed. The operation cannot approve, and no scope of a token can.
 - **So it is in no operation document.** Those hold for both routes, and what an agent may find there follows from the scopes of its token alone. `Macus.MCP.ExOS` adds it to a search and runs it, and both ask the store what the token may do now. It needs no answer from exOS.
-- **The switch waits for it.** Until Macus can open a project and the owner can answer (tasks 1.5 and 3.1), the switch to exOS is refused with `project_requests`. So no agent is offered what cannot work.
+- **The switch waits for it.** Until the owner can answer (task 3.1), the switch to exOS is refused with `project_requests`. So no agent is offered what cannot work.
 - **A bare token looks like the name of a folder,** and Macus cannot tell. The description says never to send one. If an agent does, it is in the record of the request, and the owner sees it.
 - A request ends with the token of its agent. If the owner does not answer for a day, it expires.
 
@@ -91,6 +91,15 @@ Building step 2 showed these rules:
 - **A project that is opened again keeps what is in it,** also a larger disk, and limits for CPUs and memory in its profile. What is missing is added. If a setting that restricts the project was changed, or the profile has another key or device, Macus overwrites nothing. It stops and names the setting.
 - **Without an allowed image** the project is made all the same.
 - **After a cancelled opening** the project still has the images that Macus added, and Incus deletes no project with an image. So Macus first takes those with its own mark out, and then deletes the project. It never forces Incus. If anything else is in it or was changed, such as an instance, a volume, an image or an alias of the owner, everything stays. If that comes in between, an image of Macus can be gone already. Only an opening that was cancelled is taken back. A project that the owner closed always stays.
+
+Building the other steps showed these rules:
+
+- **Each step is in the store,** and only that lets the next document have the project. So no process has to know where another one is, and each goes on by itself after a stop.
+- **The certificate is checked twice,** before the baseline gets the project and again before it is `active`. The VM can start again in between, and then it covers nothing until it has the list again.
+- **exOS can allow a create a moment before the project is `active`,** because it confirms the owner grants first. Macus sends none until then, and tells only the agent that is to have the project.
+- **A name is final once Macus has made the project.** Before that no document had it, so the address can still get another name when somebody else's project is in the way. If somebody replaced a project that Macus had made, the opening stays and says so.
+- **If a project of that name is in the way,** the request of each agent waits again. An agent that may not ask, and any agent on the direct path, has no request. Then only the status shows it.
+- **An opening also ends if nobody is left who would use it:** the owner took out the last agent, or on the exOS route no agent of it has a valid token.
 
 **Why this widens nothing by itself.** Each step comes from the stored answer of the owner, which only the control socket can write. An agent has no way to it. No step gives another agent more, because owner grants are written for each agent by itself.
 
@@ -187,7 +196,7 @@ Building it showed four more rules:
 - **The reads that exOS was asked for and has not confirmed are widened too,** because they need no answer of the owner. An agreement that is still being made is not. It says what the owner has just been asked, and the new project follows once it is in force.
 - **The owner can have named several agents in one entry of the owner grants.** If one of them loses a project, only this agent leaves the entry, and the others keep it.
 - **An access that exOS never had ends at once.** Its revision is the one after the last document that Macus sent, because no later document has a lower one.
-- **A project that is `opening` is in no list, baseline or grant.** Steps 3 to 5 of decision 4 need it in each of them before it is `active`, so task 1.5 has to add that for this one project.
+- **A project that is `opening` is in no list, baseline or grant** until its steps are recorded. Steps 3 to 5 of decision 4 need it in each of them before it is `active`, one after the other.
 
 A request has a `revision` of its own. It goes up when the request is about something else than before: joining instead of opening, or a project with another revision. An approval names the revision that the owner saw.
 
