@@ -159,6 +159,11 @@ defmodule Macus.ExOS.NarrowerEntryTest do
       assert [%{"images" => images}] = next(ctx, old, none)
       assert images == prints(~w(a))
 
+      # Also after the VM was made smaller, and the limits go down with it.
+      large = put_in(old["limits"]["cpu"], old["limits"]["cpu"] + 1)
+      assert {:narrow, _} = standing(ctx, large, none)
+      assert next(ctx, large, none) == [%{old | "images" => images}]
+
       for old <- [
             Map.update!(old, "namespaces", &["closed" | &1]),
             %{old | "approval" => "normal"}
@@ -322,6 +327,7 @@ defmodule Macus.ExOS.NarrowerEntryTest do
     # version that was not there before is one that the owner wants now.
     assert new["images"] -- bound["images"] == [], message
     had = for image <- old["images"], name <- wanted.names[image] || [], do: name
+    rest = &Map.drop(&1, ["images", "limits"])
 
     for image <- new["images"] do
       assert image in wanted.images, message
@@ -329,7 +335,8 @@ defmodule Macus.ExOS.NarrowerEntryTest do
       agreed = Enum.filter(names, &(&1 in grant.images))
 
       cond do
-        grant.images == [] -> assert image in old["images"] and how == :held, message
+        # An agreement without names keeps what it has if only limits went too far.
+        grant.images == [] -> assert image in old["images"] and rest.(new) == rest.(old), message
         how == :held -> assert agreed != [], message
         true -> assert Enum.any?(agreed, &(&1 in had)), message
       end
